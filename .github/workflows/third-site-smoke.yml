@@ -63,9 +63,9 @@ jobs:
         # The image is one of the test images of the unit shards (ci.yml).
         # github.com, and the other hosts a unit test shard stops without:
         # Python packages (uv sync), Helm (setup-helm), the embedding model
-        # (on a cache miss). --ubuntu-packages: Ubuntu packages (PHP for the
-        # pfSense tests, on a cache miss) from the archive or one of the
-        # mirrors in scripts/ci/ubuntu_package_sources.sh.
+        # (on a cache miss). --ubuntu-packages: php (for the pfSense tests)
+        # and the GBK locale data are in the runner image, or the Ubuntu
+        # archive answers, so a shard can install them on a cache miss.
         # Each URL names a file that exists, because the check needs a 2xx
         # answer: the root of some of these hosts answers 404. The Helm file
         # is of the Helm version that ci.yml pins.

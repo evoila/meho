@@ -459,7 +459,7 @@ def test_smoke_workflow_is_safe_by_construction() -> None:
     assert args[:4] == ["bash", "scripts/ci/second_site_smoke.sh", "--image", args[3]]
     assert args[4] == "--ubuntu-packages"
     assert args[5] == "https://github.com"
-    # The archive is in the shared list, not a URL of its own.
+    # --ubuntu-packages checks the archive itself, not as a URL of the list.
     assert not any("ubuntu.com" in arg for arg in args)
 
 
@@ -2459,6 +2459,8 @@ def _smoke(
     pull_exits: list[int] | None = None,
     pull_hangs: bool = False,
     packages: bool = False,
+    php: bool = False,
+    locale_files: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the smoke check with a fake curl, docker and sleep.
 
@@ -2469,7 +2471,10 @@ def _smoke(
     sleep writes its argument to ``sleep.log`` and returns at once.
     ``pull_hangs`` makes each pull hang. A fake ``timeout`` then writes its
     options to ``timeout.log`` and runs the real one with a limit of 1 second.
-    ``packages`` adds ``--ubuntu-packages``.
+    ``packages`` adds ``--ubuntu-packages``. Then PATH holds only the fakes
+    and the few real tools they need, so the runner's own php does not
+    count. ``php`` adds a fake ``php`` and ``localedef``, and
+    ``locale_files`` are made in a temporary i18n folder.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -2537,7 +2542,23 @@ exit "${{codes[n - 1]}}"
         env["MEHO_CI_DENY_PROBE_HOSTS"] = deny
     args = ["--site", site_flag] if site_flag is not None else []
     args += ["--image", image] if image is not None else []
-    args += ["--ubuntu-packages"] if packages else []
+    if packages:
+        args.append("--ubuntu-packages")
+        tools = tmp_path / "tools"
+        tools.mkdir(exist_ok=True)
+        for tool in ("bash", "timeout", "awk", "wc", "grep"):
+            real = shutil.which(tool)
+            assert real, tool
+            (tools / tool).symlink_to(real)
+        if php:
+            _fake(bin_dir, "php", "exit 0")
+            _fake(bin_dir, "localedef", "exit 0")
+        i18n = tmp_path / "i18n"
+        for name in locale_files:
+            (i18n / name).parent.mkdir(parents=True, exist_ok=True)
+            (i18n / name).touch()
+        env["MEHO_CI_I18N_DIR"] = str(i18n)
+        env["PATH"] = f"{bin_dir}{os.pathsep}{tools}"
     result = _run(_SMOKE, tmp_path, env, *args, *reach)
     return result, calls.read_text().splitlines() if calls.exists() else []
 
@@ -2812,95 +2833,77 @@ def test_smoke_stops_a_pull_that_hangs_at_the_limit(tmp_path: Path) -> None:
     _assert_private(result, _ADDRESS)
 
 
-def _ubuntu_package_sources() -> list[str]:
-    script = 'source "$1"; printf "%s\\n" "${ubuntu_package_sources[@]}"'
-    done = subprocess.run(
-        ["bash", "-c", script, "_", str(_SCRIPTS / "ubuntu_package_sources.sh")],
-        capture_output=True,
-        text=True,
-        check=True,
+_ARCHIVE = "http://archive.ubuntu.com/ubuntu/"
+_LOCALE_FILES = ("locales/zh_CN", "charmaps/GBK.gz", "charmaps/GB18030.gz")
+_NO_PACKAGES = (
+    "::error title=Second runner site smoke::php or the GBK locale data are missing in the "
+    f"runner image and the Ubuntu archive {_ARCHIVE} did not answer (curl exit code 28), so a "
+    "unit test shard whose package cache misses cannot install them, and this site must not "
+    "count as online."
+)
+
+
+def test_smoke_passes_when_php_and_the_locale_data_are_in_the_image(tmp_path: Path) -> None:
+    result, calls = _smoke(
+        tmp_path,
+        _ADDRESS,
+        _REACH,
+        packages=True,
+        php=True,
+        locale_files=_LOCALE_FILES,
+        exits={_ARCHIVE: 28},
     )
-    return done.stdout.split()
-
-
-_ARCHIVE, _MIRROR_1, _MIRROR_2 = _ubuntu_package_sources()
-
-
-def test_the_package_list_is_the_archive_and_two_official_mirrors() -> None:
-    assert _ARCHIVE == "http://archive.ubuntu.com/ubuntu/"
-    for mirror in (_MIRROR_1, _MIRROR_2):
-        assert re.fullmatch(r"http://[a-z]{2}\.archive\.ubuntu\.com/ubuntu/", mirror), mirror
-
-
-def test_smoke_passes_with_the_archive_down_and_names_the_mirror(tmp_path: Path) -> None:
-    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, exits={_ARCHIVE: 28})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (
-        f"Ubuntu packages: the archive {_ARCHIVE} did not answer, the mirror {_MIRROR_1} answered"
-        in result.stdout
-    )
-    assert f"Ubuntu packages ({_MIRROR_1}) reached" in result.stdout
-    assert f"try 1 of 3: cannot reach {_ARCHIVE} (curl exit code 28)" in result.stdout
-    assert (
-        f"::warning title=Second runner site smoke::The Ubuntu package source {_ARCHIVE} "
-        "(curl exit code 28) does not answer on this runner." in result.stdout
-    )
-    # One try asks every source once; no pause is needed.
-    asked = [call.split()[-1] for call in calls]
-    assert asked[1:4] == [_ARCHIVE, _MIRROR_1, _MIRROR_2]
-    assert "--max-time 10" in calls[1]
-    assert not (tmp_path / "sleep.log").exists()
+    assert "Ubuntu packages: php and the locale data are in the runner image" in result.stdout
+    assert "Ubuntu packages from the runner image" in result.stdout
+    assert not any(call.endswith(_ARCHIVE) for call in calls)
 
 
-def test_smoke_with_the_archive_up_names_the_archive(tmp_path: Path) -> None:
-    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True)
+def test_smoke_passes_without_php_when_the_archive_answers(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, locale_files=_LOCALE_FILES)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Ubuntu packages: the archive {_ARCHIVE} answered" in result.stdout
-    assert "::warning" not in result.stdout
+    assert "Ubuntu packages from the archive" in result.stdout
+    assert [call for call in calls if call.endswith(_ARCHIVE)] == [
+        f"--silent --head --location --connect-timeout 5 --max-time 30 --output /dev/null "
+        f"--write-out %{{http_code}} {_ARCHIVE}"
+    ]
 
 
-def test_smoke_warns_about_a_mirror_this_site_cannot_reach(tmp_path: Path) -> None:
-    """A site with an allow list: the archive answers, a mirror does not."""
-    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, statuses={_MIRROR_2: "403"})
+@pytest.mark.parametrize("missing", _LOCALE_FILES)
+def test_smoke_with_a_locale_file_missing_needs_the_archive(tmp_path: Path, missing: str) -> None:
+    files = tuple(name for name in _LOCALE_FILES if name != missing)
+    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, php=True, locale_files=files)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Ubuntu packages: the archive {_ARCHIVE} answered" in result.stdout
-    assert (
-        f"The Ubuntu package source {_MIRROR_2} (HTTP status 403) does not answer on this "
-        "runner. If this site has an allow list, the host of that source must be on it"
-    ) in result.stdout
+    assert "in the runner image" not in result.stdout
 
 
-def test_smoke_fails_with_one_sentence_when_no_package_source_answers(tmp_path: Path) -> None:
-    exits = {_ARCHIVE: 28, _MIRROR_1: 7, _MIRROR_2: 6}
-    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, exits=exits)
+def test_smoke_fails_with_one_sentence_without_php_and_the_archive(tmp_path: Path) -> None:
+    result, calls = _smoke(
+        tmp_path, _ADDRESS, _REACH, packages=True, locale_files=_LOCALE_FILES, exits={_ARCHIVE: 28}
+    )
     assert result.returncode == 1
     errors = [line for line in result.stdout.splitlines() if line.startswith("::error")]
-    assert errors == [
-        "::error title=Second runner site smoke::Cannot reach the Ubuntu package archive or any "
-        f"of its mirrors ({_ARCHIVE} (curl exit code 28), {_MIRROR_1} (curl exit code 7), "
-        f"{_MIRROR_2} (curl exit code 6)), so unit test shards cannot install packages when "
-        "their package cache misses, and this site must not count as online."
-    ]
-    # Three tries of the whole list, two pauses, then no other check.
-    assert [call.split()[-1] for call in calls[1:]] == [_ARCHIVE, _MIRROR_1, _MIRROR_2] * 3
+    assert errors == [_NO_PACKAGES]
+    assert sum(call.endswith(_ARCHIVE) for call in calls) == 3
+    assert f"try 3 of 3: cannot reach {_ARCHIVE} (curl exit code 28)" in result.stdout
     assert (tmp_path / "sleep.log").read_text().split() == ["10", "10"]
     assert "passed" not in result.stdout
 
 
-def test_smoke_passes_when_a_package_source_answers_on_a_later_try(tmp_path: Path) -> None:
-    try_exits = {_ARCHIVE: [28, 0], _MIRROR_1: [28, 28], _MIRROR_2: [28, 28]}
-    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, try_exits=try_exits)
+def test_smoke_passes_when_the_archive_answers_on_a_later_try(tmp_path: Path) -> None:
+    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, try_exits={_ARCHIVE: [28, 0]})
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"Ubuntu packages: the archive {_ARCHIVE} answered" in result.stdout
     assert (tmp_path / "sleep.log").read_text().split() == ["10"]
 
 
-def test_smoke_counts_only_a_2xx_answer_of_a_package_source(tmp_path: Path) -> None:
-    statuses = {_ARCHIVE: "502", _MIRROR_1: "404", _MIRROR_2: "200"}
-    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, statuses=statuses)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"the mirror {_MIRROR_2} answered" in result.stdout
+def test_smoke_counts_only_a_2xx_answer_of_the_archive(tmp_path: Path) -> None:
+    result, _ = _smoke(tmp_path, _ADDRESS, _REACH, packages=True, statuses={_ARCHIVE: "502"})
+    assert result.returncode == 1
     assert f"cannot reach {_ARCHIVE} (HTTP status 502)" in result.stdout
+    assert "did not answer (HTTP status 502)" in result.stdout
 
 
 @pytest.mark.parametrize("workflow", ["second-site-smoke.yml", "third-site-smoke.yml"])
@@ -2915,12 +2918,12 @@ def test_smoke_worst_case_fits_the_job_time_limit(workflow: str) -> None:
     urls = [word for word in step["run"].split() if word.startswith(("http://", "https://"))]
     tries = _smoke_setting("tries")
     pauses = (tries - 1) * _smoke_setting("pause_seconds")
-    reach = len(urls) * (tries * _smoke_setting("reach_max_seconds") + pauses)
+    # --ubuntu-packages may ask the Ubuntu archive: one more URL.
     assert "--ubuntu-packages" in step["run"].split()
-    sources = len(_ubuntu_package_sources()) * tries * _smoke_setting("source_max_seconds")
-    sources += pauses
+    urls.append(_ARCHIVE)
+    reach = len(urls) * (tries * _smoke_setting("reach_max_seconds") + pauses)
     pull = tries * (_smoke_setting("pull_max_seconds") + 5) + pauses
-    assert reach + sources + pull + 60 <= job["timeout-minutes"] * 60, (reach, sources, pull)
+    assert reach + pull + 60 <= job["timeout-minutes"] * 60, (reach, pull)
 
 
 @pytest.mark.parametrize(

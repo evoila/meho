@@ -3178,8 +3178,8 @@ and 37 of each hour. The schedule also runs while the site is switched off,
 so a site that was down can show that it is back before a person switches
 it on again. It has no `pull_request` and no `pull_request_target` trigger.
 `scripts/ci/second_site_smoke.sh` fails unless the runner has
-`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, reaches Ubuntu
-packages, and pulls one test image. Each host is checked on a file that
+`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, can get php and the
+GBK locale data, and pulls one test image. Each host is checked on a file that
 exists, and only a 2xx answer counts: an error answer from a proxy (for
 example 502) fails the check.
 A public server can be slow for a moment, so each host and the image pull
@@ -3188,23 +3188,21 @@ try prints one line with its exit code or HTTP status, and a pass after a
 retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
 to end it) and then counts as a failed try.
 
-Ubuntu packages (`--ubuntu-packages`) come from the list in
-`scripts/ci/ubuntu_package_sources.sh`: Ubuntu's main archive, then two
-official country mirrors. One source that answers is enough, because a
-unit shard whose package cache misses tries the same list (see
-`scripts/ci/apt_download_install.sh` below). The output says which source
-answered. A source that does not answer gets a warning with its name: a
-site with an allow list needs the host of that source on the list to use
-it when the archive is down. Each try asks every source once, with a limit
-of 10 seconds each, and there are up to three tries.
+Ubuntu packages (`--ubuntu-packages`): a unit shard needs php and the GBK
+locale data. The check passes in one of two ways, and the output says which:
+php, `localedef` and the files `locales/zh_CN`, `charmaps/GBK.gz` and
+`charmaps/GB18030.gz` under `/usr/share/i18n` are in the runner image (the
+same checks as the step "Install the GBK locale data" in `ci.yml`), or else
+Ubuntu's archive `http://archive.ubuntu.com/ubuntu/` gives a 2xx answer in
+up to three tries, as for the hosts above. Then a shard whose package cache
+misses can install them. When neither is true, the check fails. It only
+checks: it installs nothing and changes no apt file.
 
-In the worst case that still passes, the five hosts take 9 minutes 10
-seconds (two tries of 30 seconds, two pauses and a third try of 30 seconds
-each), the Ubuntu package sources take 110 seconds (three tries of three
-sources of 10 seconds, and two pauses) and the pulls take 155 seconds
-(three tries of 45 seconds and two pauses). That is 13 minutes 35 seconds,
-and the rest of the job's limit of 15 minutes is for the checkout and the
-addresses below (10 seconds each).
+In the worst case that still passes, the five hosts and the archive take 11
+minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds
+each) and the pulls take 155 seconds (three tries of 45 seconds and two
+pauses). That is 13 minutes 35 seconds, and the rest of the job's limit of
+15 minutes is for the checkout and the addresses below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never

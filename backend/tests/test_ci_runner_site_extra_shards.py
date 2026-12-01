@@ -11,8 +11,9 @@ shard 1 stays on our heavy pool. The promises these tests check:
 
 * the full table: for each state of the three switches and of the two extra
   shards, where each of the six shards runs, each shard once;
-* a site takes its extra shard only when its queue has room for it too:
-  its first shards count as jobs that wait in front of it;
+* a site takes its first shards only when it has free runners for them,
+  and its extra shard only when it has free runners for that too: the jobs
+  that run there and wait for it count against its number of runners;
 * a re-run, a site that is off and a full site keep today's split;
 * the hosted job gets no shard that a site took, and is skipped when no
   shard is left for it, and the required check expects that;
@@ -200,60 +201,149 @@ def _outputs(tmp_path: Path) -> dict[str, str]:
     return dict(line.split("=", 1) for line in lines)
 
 
+# The second site has 9 runners: shards 5-6 need 2 free runners, shard 3 one more.
 @pytest.mark.parametrize(
-    ("waiting", "site", "more"),
-    [(0, "on", "on"), (1, "on", "on"), (2, "on", ""), (3, "on", ""), (4, "", "")],
+    ("running", "waiting", "site", "more"),
+    [
+        (0, 0, "on", "on"),
+        (6, 0, "on", "on"),
+        (7, 0, "on", ""),
+        (8, 0, "", ""),
+        (0, 6, "on", "on"),
+        (0, 7, "on", ""),
+        (3, 4, "on", ""),
+        (4, 4, "", ""),
+    ],
 )
-def test_second_site_takes_shard_3_only_when_at_most_one_job_waits(
-    tmp_path: Path, waiting: int, site: str, more: str
+def test_second_site_takes_shard_3_only_with_a_free_runner_for_it(
+    tmp_path: Path, running: int, waiting: int, site: str, more: str
 ) -> None:
     second, _, notices, calls = _pick(
         tmp_path,
         MEHO_CI_THIRD_SITE=None,
         site_runs={"ci.yml": _open_runs(7)},
-        site_jobs={"7": _waiting(site2=waiting)},
+        site_jobs={"7": _waiting(site2=waiting, started2=running)},
     )
     outputs = _outputs(tmp_path)
     assert (second, outputs["second_site_more"]) == (site, more)
     assert outputs["third_site_more"] == ""
+    assert (
+        f"{waiting} jobs wait there, {running} jobs run there, and the site has 9 runners"
+    ) in notices[0]
     if more:
         assert "Shard 3 goes there too" in notices[0]
     elif site:
         assert "Shard 3 stays where it runs today" in notices[0]
-    # The extra shard needs no read of its own: 2 smoke reads, 1 page of
-    # ci.yml runs, 1 page of smoke runs and 1 job list.
+    else:
+        assert "has no free runner for this run" in notices[0]
+    # The rule needs no read of its own: 2 smoke reads, 1 page of ci.yml
+    # runs, 1 page of smoke runs and 1 job list.
     assert len(calls) == 5
 
 
+# The third site has 6 runners: shard 4 needs 1 free runner, shards 2 and 3 two more.
 @pytest.mark.parametrize(
-    ("waiting", "site", "more"),
-    [(0, "on", "on"), (1, "on", "on"), (2, "on", ""), (3, "on", ""), (4, "", "")],
+    ("running", "waiting", "site", "more"),
+    [
+        (0, 0, "on", "on"),
+        (3, 0, "on", "on"),
+        (4, 0, "on", ""),
+        (5, 0, "on", ""),
+        (6, 0, "", ""),
+        (0, 3, "on", "on"),
+        (0, 5, "on", ""),
+        (2, 3, "on", ""),
+        (3, 3, "", ""),
+    ],
 )
-def test_third_site_takes_shards_2_and_3_only_when_at_most_one_job_waits(
-    tmp_path: Path, waiting: int, site: str, more: str
+def test_third_site_takes_shards_2_and_3_only_with_free_runners_for_them(
+    tmp_path: Path, running: int, waiting: int, site: str, more: str
 ) -> None:
     _, third, notices, _ = _pick(
         tmp_path,
         MEHO_CI_SECOND_SITE=None,
         site_runs={"ci.yml": _open_runs(7)},
-        site_jobs={"7": _waiting(site3=waiting)},
+        site_jobs={"7": _waiting(site3=waiting, started=running)},
     )
     outputs = _outputs(tmp_path)
     assert (third, outputs["third_site_more"]) == (site, more)
     assert outputs["second_site_more"] == ""
+    assert (
+        f"{waiting} jobs wait there, {running} jobs run there, and the site has 6 runners"
+    ) in notices[1]
     if more:
         assert "Shards 2 and 3 go there too" in notices[1]
     elif site:
         assert "Shards 2 and 3 stay where they run today" in notices[1]
+    else:
+        assert "has no free runner for this run" in notices[1]
 
 
-def test_with_two_jobs_waiting_at_the_third_site_the_second_site_takes_shard_3(
+@pytest.mark.parametrize(
+    ("site", "variable", "runners", "running", "answer", "more"),
+    [
+        ("second", "MEHO_CI_SECOND_SITE_RUNNERS", "6", 6, "", ""),
+        ("second", "MEHO_CI_SECOND_SITE_RUNNERS", "6", 3, "on", "on"),
+        ("second", "MEHO_CI_SECOND_SITE_RUNNERS", "6", 4, "on", ""),
+        ("second", "MEHO_CI_SECOND_SITE_RUNNERS", "", 7, "on", ""),
+        ("second", "MEHO_CI_SECOND_SITE_RUNNERS", "0", 0, "", ""),
+        ("third", "MEHO_CI_THIRD_SITE_RUNNERS", "9", 6, "on", "on"),
+        ("third", "MEHO_CI_THIRD_SITE_RUNNERS", "09", 6, "on", "on"),
+        ("third", "MEHO_CI_THIRD_SITE_RUNNERS", "3", 3, "", ""),
+        ("third", "MEHO_CI_THIRD_SITE_RUNNERS", "", 3, "on", "on"),
+    ],
+)
+def test_the_repository_variable_replaces_the_runners_of_a_site(
+    tmp_path: Path,
+    site: str,
+    variable: str,
+    runners: str,
+    running: int,
+    answer: str,
+    more: str,
+) -> None:
+    jobs = _waiting(started2=running) if site == "second" else _waiting(started=running)
+    off = {"MEHO_CI_THIRD_SITE": None} if site == "second" else {"MEHO_CI_SECOND_SITE": None}
+    second, third, notices, _ = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": jobs},
+        **{variable: runners},
+        **off,
+    )
+    index = 0 if site == "second" else 1
+    output = f"{site}_site"
+    assert ([second, third][index], _outputs(tmp_path)[f"{output}_more"]) == (answer, more)
+    expected = runners.lstrip("0") or "0" if runners else ("9" if site == "second" else "6")
+    assert f"the site has {expected} runners" in notices[index]
+
+
+@pytest.mark.parametrize("runners", ["x", "1.5", "-1", "6 ", " 6", "10000", "0x6", "six"])
+def test_a_runner_number_that_is_no_whole_number_keeps_the_site_off(
+    tmp_path: Path, runners: str
+) -> None:
+    second, third, notices, calls = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        MEHO_CI_THIRD_SITE_RUNNERS=runners,
+    )
+    assert (second, third) == ("on", "")
+    assert _outputs(tmp_path)["third_site_more"] == ""
+    assert (
+        "today's pool: the repository variable MEHO_CI_THIRD_SITE_RUNNERS is not a whole"
+        " number from 0 to 9999"
+    ) in notices[1]
+    # The third site makes no read at all.
+    assert not [call for call in calls if "third-site-smoke" in call]
+
+
+def test_with_four_busy_runners_at_the_third_site_the_second_site_takes_shard_3(
     tmp_path: Path,
 ) -> None:
     second, third, notices, _ = _pick(
         tmp_path,
         site_runs={"ci.yml": _open_runs(7)},
-        site_jobs={"7": _waiting(site2=0, site3=2)},
+        site_jobs={"7": _waiting(site2=0, site3=2, started=2)},
     )
     pick = _outputs(tmp_path)
     assert (second, pick["second_site_more"]) == ("on", "on")
@@ -274,6 +364,58 @@ def test_with_two_jobs_waiting_at_the_third_site_the_second_site_takes_shard_3(
         5: _SITE2,
         6: _SITE2,
     }
+
+
+def _state(busy: int, runners: int, first: int, extra: int) -> str:
+    if busy + first > runners:
+        return "off"
+    return "more" if busy + first + extra <= runners else "on"
+
+
+# Runners busy at each site: room for all shards, for the first shards only, for none.
+@pytest.mark.parametrize("hosted", ["on", "off"])
+@pytest.mark.parametrize("busy2", [0, 7, 8])
+@pytest.mark.parametrize("busy3", [0, 4, 6])
+def test_each_shard_runs_once_for_every_number_of_busy_runners(
+    tmp_path: Path, hosted: str, busy2: int, busy3: int
+) -> None:
+    _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(started=busy3, started2=busy2)},
+    )
+    pick = _outputs(tmp_path)
+    state = (hosted, _state(busy2, 9, 2, 1), _state(busy3, 6, 1, 2))
+    first, hosted_shards, second, third = _TABLE[state]
+    context = _context(
+        pr_hosted="on" if hosted == "on" else "",
+        second_site=pick["second_site"],
+        second_site_more=_job_output("second_site_more", pick),
+        third_site=pick["third_site"],
+        third_site_more=_job_output("third_site_more", pick),
+    )
+    expected = {
+        **dict.fromkeys(first, _HEAVY),
+        **dict.fromkeys(hosted_shards, _HOSTED),
+        **dict.fromkeys(second, _SITE2),
+        **dict.fromkeys(third, _SITE3),
+    }
+    assert _placement(context) == expected
+    # The summing job passes when every job that runs passes and the others are skipped.
+    hosted_runs = _runs(_HOSTED_JOB, context)
+    assert hosted_runs is bool(hosted_shards)
+    changes = {
+        "CHANGES_PR_HOSTED": "on" if hosted == "on" else "",
+        "HOSTED_RESULT": "success" if hosted_runs else "skipped",
+        "CHANGES_SECOND_SITE": pick["second_site"],
+        "SECOND_SITE_RESULT": "success" if pick["second_site"] else "skipped",
+        "CHANGES_SECOND_SITE_MORE": _job_output("second_site_more", pick),
+        "CHANGES_THIRD_SITE": pick["third_site"],
+        "THIRD_SITE_RESULT": "success" if pick["third_site"] else "skipped",
+        "CHANGES_THIRD_SITE_MORE": _job_output("third_site_more", pick),
+    }
+    (tmp_path / "fan-in").mkdir()
+    assert _fan_in(tmp_path / "fan-in", **changes)
 
 
 def test_the_third_site_gets_shard_3_when_both_sites_have_room(tmp_path: Path) -> None:

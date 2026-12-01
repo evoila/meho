@@ -3002,9 +3002,10 @@ every run sent three shards there, more jobs came in than the site could
 finish, and jobs waited up to 70 minutes. GitHub does not hand out waiting
 jobs in the order they came in, so one run can wait much longer than the
 queue length suggests. So a run sends two shards, and none when the site
-already has a queue (see the last rule below). A run sends a third shard
-(shard 3) only when at most 1 job waits there and the third site does not
-take shard 3 (see "Extra shards" under "Third runner site").
+has no free runners for them (see the last rule below). A run sends a third
+shard (shard 3) only when the site has a free runner for it too and the
+third site does not take shard 3 (see "Extra shards" under "Third runner
+site").
 
 **When shards 5-6 go there.** The step "Pick the runner sites for unit
 shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
@@ -3026,9 +3027,12 @@ shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
 - the job "Smoke check of the second runner site" passed in that same run
   attempt. A run where the switch job skipped the smoke job also counts as
   passed on GitHub, but no runner of the site took a job in it;
-- at most 3 jobs already wait for a runner of the site (`max_waiting` at
-  the top of the script). A job counts when its labels hold the site label
-  and its status is queued, waiting, requested or pending. A job that waits
+- the site has free runners for shards 5-6: the jobs that run at the site,
+  the jobs that wait for it and shards 5-6 of this run are at most the
+  number of runners of the site (see "Free runners" below). A job counts
+  when its labels hold the site label. It runs there when its status is
+  in progress, and it waits when its status is queued, waiting, requested or
+  pending. A job that runs or waits
   must have a list of labels in which every entry is a text. When one does
   not, the script cannot tell which site it waits for, so the site stays on
   today's pool. The script reads
@@ -3040,8 +3044,29 @@ shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
   it reads the jobs of only the 8 newest (by `created_at`) and decides from
   those. Each open run counts once, also when it shows on two pages of the
   run list. An open run whose id is not a number is a doubt. The notice says
-  how many runs are open and how many were read, also when the count stopped
-  early because the site was already full ("read 1 of 2 open runs").
+  how many jobs run there, how many wait there and how many runners the site
+  has. It also says how many runs are open and how many were read, also when
+  the count stopped early because the site was already full ("read 1 of 2
+  open runs").
+
+**Free runners.** A site gets shards of a run only when it has free runners
+for them. Each site has a number of runners: one value per site at the top
+of `scripts/ci/pick_second_site.sh` (`site2_runners`, `site3_runners`). A
+repository variable per site replaces it; planning sets it when the number
+of runners of a site changes. An empty or unset variable means the value in
+the script. A value that is not a whole number from 0 to 9999 keeps the site
+off for the run, and the notice says why. The pick needs no more reads for
+this: it counts the running jobs in the same job lists as the waiting jobs.
+
+| Site | Runners (variable) | First shards | Extra shards | Gets its first shards when | Also gets its extra shards when |
+| --- | --- | --- | --- | --- | --- |
+| second | 9 (`MEHO_CI_SECOND_SITE_RUNNERS`) | 5, 6 | 3 | running + waiting + 2 <= runners | running + waiting + 3 <= runners |
+| third | 6 (`MEHO_CI_THIRD_SITE_RUNNERS`) | 4 | 2, 3 | running + waiting + 1 <= runners | running + waiting + 3 <= runners |
+
+"Running" and "waiting" are the jobs that run at the site and the jobs that
+wait for it. A site that has no room keeps the shards where they run without
+it. So with 6 runners at the third site: 6 running jobs give it no shard, 3
+give it shards 2, 3 and 4, and 4 give it shard 4 only.
 
 **How many reads one pick makes.** The job token may make 1,000 API reads
 per hour in this repository. So one pick has a fixed upper limit of 13
@@ -3156,7 +3181,7 @@ workflow.
 ### Third runner site
 
 **What it is for.** Shard 4 is the shard that always waited for our heavy
-pool. A third runner site takes it, and with a short queue also shards 2
+pool. A third runner site takes it, and with free runners also shards 2
 and 3. So with the second site and the third site picked, our heavy pool
 runs only shard 1 of a full pull request run.
 
@@ -3171,7 +3196,9 @@ runs only shard 1 of a full pull request run.
   third runner site", at minutes 22 and 52 of each hour. It runs
   `scripts/ci/second_site_smoke.sh --site site3`, so the runner must have
   `MEHO_CI_SITE=site3`;
-- at most 3 jobs may already wait for a runner with the site's label.
+- it gets shards only when it has free runners for them (see "Free
+  runners" under "Second runner site"); it has 6 runners, or the value of
+  `MEHO_CI_THIRD_SITE_RUNNERS`.
 
 The same step "Pick the runner sites for unit shards 2-6"
 (`scripts/ci/pick_second_site.sh`) decides both sites in one call. It
@@ -3226,13 +3253,11 @@ site3` watches only shard 4, the label of the third site and the runs of
 a site runs its extra shard, the job passes `on` as the second value, and
 the watchdog watches that shard too (`site2_more`, `site3_more`).
 
-**Extra shards.** A picked site also takes more shards when its queue has
-room: the second site shard 3, the third site shards 2 and 3. The rule is
-the same as for its first shards (at most 3 waiting jobs), but its first
-shards count as jobs that wait in front of the extra shards. So the second
-site takes shard 3 only when at most 1 job waits there (1 + shards 5-6 = 3),
-and the third site takes shards 2 and 3 only when at most 1 waits (1 +
-shards 4 and 2 = 3). A site that is fuller keeps only its first shards. The
+**Extra shards.** A picked site also takes more shards when it has free
+runners for them too: the second site shard 3, the third site shards 2 and
+3. The jobs that run and wait there, its first shards and its extra shards
+must be at most its runners (see "Free runners" under "Second runner
+site"). A site that is fuller keeps only its first shards. The
 pick writes `second_site_more=on` and `third_site_more=on` for this; the
 `changes` job passes each on only together with `on` for its site. Every
 doubt means empty.

@@ -69,6 +69,7 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_chart_vault_addr_optional.py",
     "tests/test_check_install_secrets.py",
     "tests/test_check_tested_live_claims.py",
+    "tests/test_ci_apt_download_install.py",
     "tests/test_ci_apt_install.py",
     "tests/test_ci_backend_python_skip.py",
     "tests/test_ci_check_chart_namespace_scope.py",

@@ -14,14 +14,16 @@ It does not read the certificate of the target's own host.
 
 from __future__ import annotations
 
+import ipaddress
 import ssl
 from typing import Any, NamedTuple
 
 import httpx
 
-from meho_backplane.auth.store_errors import hide_store_address
+from meho_backplane.auth.store_errors import STORE_ADDRESS_MARK
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS
+from meho_backplane.settings import get_settings
 
 __all__ = ["OtherOrigin", "other_host_of_failure", "result_other_host_tls_verify_failed"]
 
@@ -73,7 +75,7 @@ _REASONS: dict[int, str] = {
     9: "the certificate is not valid yet",
     10: "the certificate has expired",
     18: "the certificate is self-signed and MEHO does not trust it",
-    19: "the certificate is self-signed and MEHO does not trust it",
+    19: "the certificate chain ends in a self-signed root certificate that MEHO does not trust",
     20: "the certificate is not signed by an issuer that MEHO trusts",
     21: "the certificate is not signed by an issuer that MEHO trusts",
     23: "the certificate is revoked",
@@ -109,23 +111,35 @@ def _verify_reason(code: int | None) -> str:
     return _REASONS.get(code, f"the certificate check failed (OpenSSL verify code {code})")
 
 
-def _hide_store(address: str) -> str:
-    """*address* with the secret store address replaced by its mark.
+def _normal_host(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | str:
+    """*host* in one form, so that two spellings of the same host compare equal.
 
-    The ``//`` in front marks the text as an address, so a store host of one
-    word is replaced too.
+    Brackets and a zone id (``%en0``, in a URL ``%25en0``) are taken off. An
+    IP address becomes its value; an IPv4-mapped IPv6 address becomes the
+    IPv4 value. A name is lower case, with no trailing dot.
     """
-    return hide_store_address(f"//{address}").removeprefix("//")
+    bare = host.strip().removeprefix("[").removesuffix("]").split("%", 1)[0]
+    try:
+        value = ipaddress.ip_address(bare)
+    except ValueError:
+        return bare.lower().rstrip(".")
+    if isinstance(value, ipaddress.IPv6Address) and value.ipv4_mapped is not None:
+        return value.ipv4_mapped
+    return value
 
 
-def _shown_host(host: str) -> str:
-    """*host*, or the store mark when it is the secret store's host.
+def _is_store_host(host: str) -> bool:
+    """Say whether *host* is the host of the configured secret store.
 
-    The store mask reads an IPv6 host in brackets, as in a URL.
+    Only the host is compared, not the port.
     """
-    as_in_url = f"[{host}]" if ":" in host else host
-    hidden = _hide_store(as_in_url)
-    return host if hidden == as_in_url else hidden
+    try:
+        addr = get_settings().vault_addr
+    except Exception:  # never raise on an error path
+        return False
+    if addr is None or not addr.host:
+        return False
+    return _normal_host(host) == _normal_host(addr.host)
 
 
 def result_other_host_tls_verify_failed(
@@ -139,7 +153,8 @@ def result_other_host_tls_verify_failed(
     The host and port come only from *other*; the reason is one of MEHO's own
     sentences. No text of the TLS library goes into the answer.
     """
-    where = _hide_store(other.address)
+    store = _is_store_host(other.host)
+    where = STORE_ADDRESS_MARK if store else other.address
     code = _verify_code(exc)
     reason = _verify_reason(code)
     which = "another port of the target's host" if other.same_host else "not the target's own host"
@@ -155,7 +170,7 @@ def result_other_host_tls_verify_failed(
     )
     extras: dict[str, Any] = {
         "error_code": "connector_tls_verify_failed",
-        "host": _shown_host(other.host),
+        "host": STORE_ADDRESS_MARK if store else other.host,
         "port": other.port,
         "exception_class": type(exc).__name__,
         "exception_message": f"certificate check failed on {where}: {reason}",

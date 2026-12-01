@@ -79,6 +79,7 @@ from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
 from meho_backplane.api.v1.audit_counts import router as api_v1_audit_counts_router
+from meho_backplane.api.v1.audit_policy_shadow import router as api_v1_audit_policy_shadow_router
 from meho_backplane.api.v1.audit_reflex import router as api_v1_audit_reflex_router
 from meho_backplane.api.v1.auth_config import router as api_v1_auth_config_router
 from meho_backplane.api.v1.automation import router as api_v1_automation_router
@@ -1382,6 +1383,10 @@ app.include_router(api_v1_memory_router)
 # identity and broadcasts as aggregate-only per decision #3.
 app.include_router(api_v1_audit_router)
 app.include_router(api_v1_audit_counts_router)
+# #7567 -- the result of a shadow run of the policy evaluator at
+# `GET /api/v1/audit/policy-shadow`: the counts and the stored differences.
+# Same rights as the audit routes.
+app.include_router(api_v1_audit_policy_shadow_router)
 # #3134 (Initiative #3128) -- reflex-adoption KPIs at
 # `GET /api/v1/audit/reflex`. Read-only `audit_log` + announce-store
 # aggregation reusing the #444 usage-telemetry seam: read-before-act,

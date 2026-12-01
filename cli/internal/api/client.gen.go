@@ -9456,6 +9456,65 @@ type PolicyRevisionView struct {
 // PolicyRevisionViewScope defines model for PolicyRevisionView.Scope.
 type PolicyRevisionViewScope string
 
+// PolicyShadowCounts The three counts of one kind.
+//
+// “compared“ is the number of answers the evaluator compared with the
+// answer in force. Read it first: “differed“ = 0 means "no difference"
+// only when “compared“ is above 0. “failed“ is the number of compares
+// that broke before an answer.
+type PolicyShadowCounts struct {
+	Compared *int `json:"compared,omitempty"`
+	Differed *int `json:"differed,omitempty"`
+	Failed   *int `json:"failed,omitempty"`
+}
+
+// PolicyShadowDifferenceView One stored difference. It holds no parameter value and no secret.
+//
+// “kind“ is “call“ or “approval“. For a call the answers are
+// “run“, “wait“ or “deny“; for an approval “may_approve“ or
+// “may_not_approve“. “today_answer“ is the answer in force.
+// “shadow_rule“ is the evaluator's rule as “<source>:<rule id>“.
+// “caller_kind“ is “user“, “agent“, “service“ or “runner“.
+type PolicyShadowDifferenceView struct {
+	CallerKind   string             `json:"caller_kind"`
+	ConnectorId  *string            `json:"connector_id"`
+	Id           openapi_types.UUID `json:"id"`
+	Kind         string             `json:"kind"`
+	OccurredAt   time.Time          `json:"occurred_at"`
+	OpId         string             `json:"op_id"`
+	ShadowAnswer string             `json:"shadow_answer"`
+	ShadowRule   string             `json:"shadow_rule"`
+	TodayAnswer  string             `json:"today_answer"`
+}
+
+// PolicyShadowResult 200 body for “GET /api/v1/audit/policy-shadow“.
+//
+// “since“ and “until“ are the counted range, in whole hours: the
+// request's “since“ moved back and “until“ moved forward to the start
+// of an hour. “calls“ and “approvals“ hold the counts of each kind.
+// “differences“ lists up to “limit“ differences of the range, newest
+// first; “calls.differed + approvals.differed“ is how many there are.
+type PolicyShadowResult struct {
+	// Approvals The three counts of one kind.
+	//
+	// ``compared`` is the number of answers the evaluator compared with the
+	// answer in force. Read it first: ``differed`` = 0 means "no difference"
+	// only when ``compared`` is above 0. ``failed`` is the number of compares
+	// that broke before an answer.
+	Approvals PolicyShadowCounts `json:"approvals"`
+
+	// Calls The three counts of one kind.
+	//
+	// ``compared`` is the number of answers the evaluator compared with the
+	// answer in force. Read it first: ``differed`` = 0 means "no difference"
+	// only when ``compared`` is above 0. ``failed`` is the number of compares
+	// that broke before an answer.
+	Calls       PolicyShadowCounts           `json:"calls"`
+	Differences []PolicyShadowDifferenceView `json:"differences"`
+	Since       time.Time                    `json:"since"`
+	Until       time.Time                    `json:"until"`
+}
+
 // PolicyValidateResponse The mistakes and warnings of a file. “ok“ is true when it has no mistake.
 type PolicyValidateResponse struct {
 	Mistakes []string                    `json:"mistakes"`
@@ -13944,6 +14003,14 @@ type ClassCountsApiV1AuditClassCountsPostParams struct {
 // MyRecentApiV1AuditMyRecentGetParams defines parameters for MyRecentApiV1AuditMyRecentGet.
 type MyRecentApiV1AuditMyRecentGetParams struct {
 	Since         *string `form:"since,omitempty" json:"since,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// PolicyShadowApiV1AuditPolicyShadowGetParams defines parameters for PolicyShadowApiV1AuditPolicyShadowGet.
+type PolicyShadowApiV1AuditPolicyShadowGetParams struct {
+	Since         *string `form:"since,omitempty" json:"since,omitempty"`
+	Until         *string `form:"until,omitempty" json:"until,omitempty"`
 	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
@@ -18559,6 +18626,9 @@ type ClientInterface interface {
 	// MyRecentApiV1AuditMyRecentGet request
 	MyRecentApiV1AuditMyRecentGet(ctx context.Context, params *MyRecentApiV1AuditMyRecentGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PolicyShadowApiV1AuditPolicyShadowGet request
+	PolicyShadowApiV1AuditPolicyShadowGet(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// QueryApiV1AuditQueryPostWithBody request with any body
 	QueryApiV1AuditQueryPostWithBody(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -21059,6 +21129,18 @@ func (c *Client) ClassCountsApiV1AuditClassCountsPost(ctx context.Context, param
 
 func (c *Client) MyRecentApiV1AuditMyRecentGet(ctx context.Context, params *MyRecentApiV1AuditMyRecentGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewMyRecentApiV1AuditMyRecentGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) PolicyShadowApiV1AuditPolicyShadowGet(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPolicyShadowApiV1AuditPolicyShadowGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -31688,6 +31770,102 @@ func NewMyRecentApiV1AuditMyRecentGetRequest(server string, params *MyRecentApiV
 		if params.Since != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewPolicyShadowApiV1AuditPolicyShadowGetRequest generates requests for PolicyShadowApiV1AuditPolicyShadowGet
+func NewPolicyShadowApiV1AuditPolicyShadowGetRequest(server string, params *PolicyShadowApiV1AuditPolicyShadowGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/audit/policy-shadow")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Until != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "until", runtime.ParamLocationQuery, *params.Until); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err
@@ -57106,6 +57284,9 @@ type ClientWithResponsesInterface interface {
 	// MyRecentApiV1AuditMyRecentGetWithResponse request
 	MyRecentApiV1AuditMyRecentGetWithResponse(ctx context.Context, params *MyRecentApiV1AuditMyRecentGetParams, reqEditors ...RequestEditorFn) (*MyRecentApiV1AuditMyRecentGetResponse, error)
 
+	// PolicyShadowApiV1AuditPolicyShadowGetWithResponse request
+	PolicyShadowApiV1AuditPolicyShadowGetWithResponse(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*PolicyShadowApiV1AuditPolicyShadowGetResponse, error)
+
 	// QueryApiV1AuditQueryPostWithBodyWithResponse request with any body
 	QueryApiV1AuditQueryPostWithBodyWithResponse(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QueryApiV1AuditQueryPostResponse, error)
 
@@ -59906,6 +60087,29 @@ func (r MyRecentApiV1AuditMyRecentGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r MyRecentApiV1AuditMyRecentGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type PolicyShadowApiV1AuditPolicyShadowGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PolicyShadowResult
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r PolicyShadowApiV1AuditPolicyShadowGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PolicyShadowApiV1AuditPolicyShadowGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -70459,6 +70663,15 @@ func (c *ClientWithResponses) MyRecentApiV1AuditMyRecentGetWithResponse(ctx cont
 	return ParseMyRecentApiV1AuditMyRecentGetResponse(rsp)
 }
 
+// PolicyShadowApiV1AuditPolicyShadowGetWithResponse request returning *PolicyShadowApiV1AuditPolicyShadowGetResponse
+func (c *ClientWithResponses) PolicyShadowApiV1AuditPolicyShadowGetWithResponse(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*PolicyShadowApiV1AuditPolicyShadowGetResponse, error) {
+	rsp, err := c.PolicyShadowApiV1AuditPolicyShadowGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePolicyShadowApiV1AuditPolicyShadowGetResponse(rsp)
+}
+
 // QueryApiV1AuditQueryPostWithBodyWithResponse request with arbitrary body returning *QueryApiV1AuditQueryPostResponse
 func (c *ClientWithResponses) QueryApiV1AuditQueryPostWithBodyWithResponse(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QueryApiV1AuditQueryPostResponse, error) {
 	rsp, err := c.QueryApiV1AuditQueryPostWithBody(ctx, params, contentType, body, reqEditors...)
@@ -77551,6 +77764,39 @@ func ParseMyRecentApiV1AuditMyRecentGetResponse(rsp *http.Response) (*MyRecentAp
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest MyRecentPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePolicyShadowApiV1AuditPolicyShadowGetResponse parses an HTTP response from a PolicyShadowApiV1AuditPolicyShadowGetWithResponse call
+func ParsePolicyShadowApiV1AuditPolicyShadowGetResponse(rsp *http.Response) (*PolicyShadowApiV1AuditPolicyShadowGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PolicyShadowApiV1AuditPolicyShadowGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PolicyShadowResult
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

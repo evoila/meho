@@ -14,10 +14,17 @@ With the ``POLICY_ENGINE_SHADOW`` switch on:
 * :func:`shadow_approval` runs after today's "may this person approve
   this request?" check and compares the two answers.
 
-On a difference it writes one ``policy_shadow_mismatch`` log line with
-both answers and adds one to the ``policy_shadow_mismatch_total`` metric.
-Today's answer is always the one that counts. A failure inside the shadow
-is logged as ``policy_shadow_failed`` and never reaches the caller.
+Each compare adds one to ``policy_shadow_compared_total``. On a difference
+it writes one ``policy_shadow_mismatch`` log line with both answers and adds
+one to the ``policy_shadow_mismatch_total`` metric. Today's answer is always
+the one that counts. A failure inside the shadow is logged as
+``policy_shadow_failed``, adds one to ``policy_shadow_failed_total`` and
+never reaches the caller. Each metric has the label ``kind`` (``call`` or
+``approval``).
+
+The counts and every difference are also kept in the database
+(:mod:`meho_backplane.policy.shadow_results`), so they outlive the log and
+a restart. A difference row holds no parameter value and no secret.
 
 With the switch off, nothing here runs.
 
@@ -46,15 +53,19 @@ from meho_backplane.policy.evaluate import (
     AskerKind,
     Decision,
     Lookups,
+    RuleRef,
     Verdict,
     admin_console_rights_change,
     evaluate,
 )
+from meho_backplane.policy.shadow_results import Difference, Outcome, record, record_soon
 from meho_backplane.policy.stamp import RuleStamp, forget_rule, keep_rule
 from meho_backplane.policy.switches import engine_shadow_on
 from meho_backplane.settings import get_settings
 
 __all__ = [
+    "POLICY_SHADOW_COMPARED_TOTAL",
+    "POLICY_SHADOW_FAILED_TOTAL",
     "POLICY_SHADOW_MISMATCH_TOTAL",
     "approval_ask_of",
     "asked_of",
@@ -72,6 +83,21 @@ _log = structlog.get_logger(__name__)
 POLICY_SHADOW_MISMATCH_TOTAL: Counter = Counter(
     "policy_shadow_mismatch_total",
     "Differences between the policy evaluator in shadow mode and today's checks.",
+    ["kind"],
+)
+
+#: Answers the evaluator compared with today's checks, by kind. With no
+#: compares, "no difference" says nothing.
+POLICY_SHADOW_COMPARED_TOTAL: Counter = Counter(
+    "policy_shadow_compared_total",
+    "Answers the policy evaluator in shadow mode compared with today's checks.",
+    ["kind"],
+)
+
+#: Compares that failed inside the shadow, by kind.
+POLICY_SHADOW_FAILED_TOTAL: Counter = Counter(
+    "policy_shadow_failed_total",
+    "Compares of the policy evaluator in shadow mode that failed.",
     ["kind"],
 )
 
@@ -338,30 +364,67 @@ async def shadow_call(
             params=params,
         )
         keep_rule(_shadow_stamp(decision))
-        today_verdict, today_reason = today
-        if decision.verdict is _FROM_TODAY[today_verdict]:
-            return
-        POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="call").inc()
-        _log.warning(
-            "policy_shadow_mismatch",
-            kind="call",
-            tenant_id=str(operator.tenant_id),
-            operator_sub=operator.sub,
-            principal_kind=operator.principal_kind.value,
+        difference = _call_difference(
+            operator=operator,
+            descriptor=descriptor,
             connector_id=connector_id,
-            op_id=descriptor.op_id,
-            safety_level=descriptor.safety_level,
+            today=today,
+            decision=decision,
             decide_only=decide_only,
-            today_verdict=today_verdict.value,
-            today_reason=today_reason,
-            shadow_verdict=decision.verdict.value,
-            shadow_rule_source=decision.rule.source,
-            shadow_rule_id=decision.rule.rule_id,
-            shadow_rule_text=decision.rule.text,
-            shadow_trace=list(decision.trace),
         )
     except Exception:
         _log.exception("policy_shadow_failed", kind="call", op_id=descriptor.op_id)
+        POLICY_SHADOW_FAILED_TOTAL.labels(kind="call").inc()
+        await record(operator, kind="call", outcome="failed")
+        return
+    POLICY_SHADOW_COMPARED_TOTAL.labels(kind="call").inc()
+    outcome: Outcome = "same" if difference is None else "differed"
+    await record(operator, kind="call", outcome=outcome, difference=difference)
+
+
+def _rule_label(rule: RuleRef) -> str:
+    return f"{rule.source}:{rule.rule_id}"
+
+
+def _call_difference(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    connector_id: str | None,
+    today: tuple[PermissionVerdict, str | None],
+    decision: Decision,
+    decide_only: bool,
+) -> Difference | None:
+    """``None`` when the two verdicts agree; else log and count the difference."""
+    today_verdict, today_reason = today
+    if decision.verdict is _FROM_TODAY[today_verdict]:
+        return None
+    POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="call").inc()
+    _log.warning(
+        "policy_shadow_mismatch",
+        kind="call",
+        tenant_id=str(operator.tenant_id),
+        operator_sub=operator.sub,
+        principal_kind=operator.principal_kind.value,
+        connector_id=connector_id,
+        op_id=descriptor.op_id,
+        safety_level=descriptor.safety_level,
+        decide_only=decide_only,
+        today_verdict=today_verdict.value,
+        today_reason=today_reason,
+        shadow_verdict=decision.verdict.value,
+        shadow_rule_source=decision.rule.source,
+        shadow_rule_id=decision.rule.rule_id,
+        shadow_rule_text=decision.rule.text,
+        shadow_trace=list(decision.trace),
+    )
+    return Difference(
+        op_id=descriptor.op_id,
+        connector_id=connector_id,
+        today_answer=_FROM_TODAY[today_verdict].value,
+        shadow_answer=decision.verdict.value,
+        shadow_rule=_rule_label(decision.rule),
+    )
 
 
 def approval_ask_of(operator: Operator, request: ApprovalRequest) -> ApprovalAsk:
@@ -404,22 +467,43 @@ def shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool
         return
     try:
         allowed, rule = may_approve(asker_of(operator), approval_ask_of(operator, request))
-        if allowed == today:
-            return
-        POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="approval").inc()
-        _log.warning(
-            "policy_shadow_mismatch",
-            kind="approval",
-            tenant_id=str(operator.tenant_id),
-            operator_sub=operator.sub,
-            principal_kind=operator.principal_kind.value,
-            approval_request_id=str(request.id),
-            op_id=request.op_id,
-            today_may_approve=today,
-            shadow_may_approve=allowed,
-            shadow_rule_source=rule.source,
-            shadow_rule_id=rule.rule_id,
-            shadow_rule_text=rule.text,
-        )
     except Exception:
         _log.exception("policy_shadow_failed", kind="approval", op_id=request.op_id)
+        POLICY_SHADOW_FAILED_TOTAL.labels(kind="approval").inc()
+        record_soon(operator, kind="approval", outcome="failed")
+        return
+    POLICY_SHADOW_COMPARED_TOTAL.labels(kind="approval").inc()
+    if allowed == today:
+        record_soon(operator, kind="approval", outcome="same")
+        return
+    POLICY_SHADOW_MISMATCH_TOTAL.labels(kind="approval").inc()
+    _log.warning(
+        "policy_shadow_mismatch",
+        kind="approval",
+        tenant_id=str(operator.tenant_id),
+        operator_sub=operator.sub,
+        principal_kind=operator.principal_kind.value,
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        today_may_approve=today,
+        shadow_may_approve=allowed,
+        shadow_rule_source=rule.source,
+        shadow_rule_id=rule.rule_id,
+        shadow_rule_text=rule.text,
+    )
+    record_soon(
+        operator,
+        kind="approval",
+        outcome="differed",
+        difference=Difference(
+            op_id=request.op_id,
+            connector_id=request.connector_id,
+            today_answer=_approval_answer(today),
+            shadow_answer=_approval_answer(allowed),
+            shadow_rule=_rule_label(rule),
+        ),
+    )
+
+
+def _approval_answer(allowed: bool) -> str:
+    return "may_approve" if allowed else "may_not_approve"

@@ -9149,6 +9149,84 @@
         }
       }
     },
+    "/api/v1/audit/policy-shadow": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Policy Shadow",
+        "description": "The counts and differences of a shadow run in a time range, tenant-scoped.\n\n*since* and *until* take ``24h`` / ``7d`` or an ISO-8601 time; *until*\nis now when not set.",
+        "operationId": "policy_shadow_api_v1_audit_policy_shadow_get",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "24h",
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "nullable": true,
+              "title": "Until"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyShadowResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/audit/reflex": {
       "get": {
         "tags": [
@@ -42149,6 +42227,122 @@
         ],
         "title": "PolicyRevisionView",
         "description": "One imported policy file."
+      },
+      "PolicyShadowCounts": {
+        "properties": {
+          "compared": {
+            "type": "integer",
+            "title": "Compared",
+            "default": 0
+          },
+          "differed": {
+            "type": "integer",
+            "title": "Differed",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "PolicyShadowCounts",
+        "description": "The three counts of one kind.\n\n``compared`` is the number of answers the evaluator compared with the\nanswer in force. Read it first: ``differed`` = 0 means \"no difference\"\nonly when ``compared`` is above 0. ``failed`` is the number of compares\nthat broke before an answer."
+      },
+      "PolicyShadowDifferenceView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "caller_kind": {
+            "type": "string",
+            "title": "Caller Kind"
+          },
+          "connector_id": {
+            "type": "string",
+            "nullable": true,
+            "title": "Connector Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "today_answer": {
+            "type": "string",
+            "title": "Today Answer"
+          },
+          "shadow_answer": {
+            "type": "string",
+            "title": "Shadow Answer"
+          },
+          "shadow_rule": {
+            "type": "string",
+            "title": "Shadow Rule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "occurred_at",
+          "kind",
+          "caller_kind",
+          "connector_id",
+          "op_id",
+          "today_answer",
+          "shadow_answer",
+          "shadow_rule"
+        ],
+        "title": "PolicyShadowDifferenceView",
+        "description": "One stored difference. It holds no parameter value and no secret.\n\n``kind`` is ``call`` or ``approval``. For a call the answers are\n``run``, ``wait`` or ``deny``; for an approval ``may_approve`` or\n``may_not_approve``. ``today_answer`` is the answer in force.\n``shadow_rule`` is the evaluator's rule as ``<source>:<rule id>``.\n``caller_kind`` is ``user``, ``agent``, ``service`` or ``runner``."
+      },
+      "PolicyShadowResult": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "calls": {
+            "$ref": "#/components/schemas/PolicyShadowCounts"
+          },
+          "approvals": {
+            "$ref": "#/components/schemas/PolicyShadowCounts"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyShadowDifferenceView"
+            },
+            "type": "array",
+            "title": "Differences"
+          }
+        },
+        "type": "object",
+        "required": [
+          "since",
+          "until",
+          "calls",
+          "approvals",
+          "differences"
+        ],
+        "title": "PolicyShadowResult",
+        "description": "200 body for ``GET /api/v1/audit/policy-shadow``.\n\n``since`` and ``until`` are the counted range, in whole hours: the\nrequest's ``since`` moved back and ``until`` moved forward to the start\nof an hour. ``calls`` and ``approvals`` hold the counts of each kind.\n``differences`` lists up to ``limit`` differences of the range, newest\nfirst; ``calls.differed + approvals.differed`` is how many there are."
       },
       "PolicyValidateResponse": {
         "properties": {

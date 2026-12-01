@@ -21,11 +21,16 @@ today's answers. That is **shadow mode**:
   `features.policy.engine_shadow`.
 - With the switch **off**, the evaluator does not run.
 - With the switch **on**, the evaluator works out its own answer after
-  today's checks. When the two answers differ, MEHO writes one
-  `policy_shadow_mismatch` log line with both answers and adds one to the
-  metric `policy_shadow_mismatch_total{kind="call"|"approval"}`.
-  **Today's checks still decide.** A failure inside the shadow is logged
-  as `policy_shadow_failed` and never reaches the caller.
+  today's checks. Each compare adds one to
+  `policy_shadow_compared_total`. When the two answers differ, MEHO writes
+  one `policy_shadow_mismatch` log line with both answers and adds one to
+  `policy_shadow_mismatch_total`. **Today's checks still decide.** A
+  failure inside the shadow is logged as `policy_shadow_failed`, adds one
+  to `policy_shadow_failed_total` and never reaches the caller. Each
+  metric has the label `kind` (`call` or `approval`).
+- MEHO also keeps the counts and every difference in the database, so
+  they stay after the log rotates or MEHO restarts. See "How to read a
+  shadow run".
 - The switch becomes the default only after the parity test and a
   sandbox run show no difference.
 
@@ -229,9 +234,9 @@ preview binding. The approve still checks those at the click.
 - The approve itself (`_load_pending_for_approval` in
   `operations/approval_queue.py`), on both the allow and the refuse path.
 
-The shadow only reads. It looks up a standing grant and a run approval
-with `record=False`, so it never uses a grant and never writes an audit
-row. For a real `destructive` call without a preview hash it does not look
+The shadow only reads, apart from its own result (see "How to read a
+shadow run"). It looks up a standing grant and a run approval with
+`record=False`, so it never uses a grant and never writes an audit row. For a real `destructive` call without a preview hash it does not look
 up a delete grant, because today's gate never uses one there. Run
 approvals (the approval of a whole run's operation list) are not
 compared.
@@ -616,6 +621,74 @@ it (`InvalidStoredPolicyError`; for the routing `invalid_routing` in
 `POLICY_ENGINE_SHADOW` on, its `approvers` is `null` when the routing is
 not valid.
 
+## How to read a shadow run
+
+Ask MEHO for the result of a time range:
+
+```
+GET /api/v1/audit/policy-shadow?since=7d
+```
+
+`since` and `until` take `24h`, `7d` or an ISO-8601 time (`since`
+defaults to `24h`, `until` to now). The answer counts whole hours: `since`
+moves back and `until` moves forward to the start of an hour, and the
+answer says which range it counted.
+
+```json
+{
+  "since": "...", "until": "...",
+  "calls":     {"compared": 18342, "differed": 2, "failed": 0},
+  "approvals": {"compared": 311,   "differed": 0, "failed": 0},
+  "differences": [
+    {"occurred_at": "...", "kind": "call", "caller_kind": "service",
+     "connector_id": "...", "op_id": "...",
+     "today_answer": "wait", "shadow_answer": "run",
+     "shadow_rule": "standing_grant:standing_grant"}
+  ]
+}
+```
+
+Read it in this order:
+
+1. **`compared` first.** It is the number of answers the evaluator
+   compared. `differed: 0` means "no difference" only when `compared` is
+   above 0. With `compared: 0`, nothing was compared: the switch was off,
+   or nobody called.
+2. **`failed`.** Compares that broke before an answer. Each one is also a
+   `policy_shadow_failed` log line with the error. A run with failures is
+   not a clean run.
+3. **`differed` and `differences`.** One row per difference, newest first,
+   up to `limit` rows (default 100, at most 1000). `today_answer` is the
+   answer in force, `shadow_answer` the evaluator's: `run`, `wait` or
+   `deny` for a call, `may_approve` or `may_not_approve` for an approval.
+   `shadow_rule` is the evaluator's rule as `<source>:<rule id>`. To see
+   the steps of the evaluator, find the `policy_shadow_mismatch` line of
+   the same time and operation (next section).
+
+What is stored:
+
+- `policy_shadow_counts`: per tenant, hour, kind and login, the three
+  counts.
+- `policy_shadow_differences`: per difference the time, the kind, the
+  operation (connector and op id), the login and its kind, both answers,
+  the evaluator's rule and the tenant. **No parameter value and no
+  secret.**
+- MEHO writes both in one transaction of its own, after the compare. When
+  the write fails, the call goes on with today's answer and
+  `policy_shadow_store_failed_total{kind}` rises by one. An approval
+  answer is written in the background, because the "may I approve?"
+  answer cannot wait.
+- With the switch off, nothing is stored and nothing is counted.
+- The rows stay until someone removes them.
+
+Who may read: the same people as for the audit log. The `operator` role
+or higher, only the own tenant. A machine login (an agent, a service
+login) reads only the counts and differences of its own calls.
+
+A compare is one answer of the gate: a call, a preview and the step gate
+of a multi-step operation each count. The approval side counts every "may
+I approve this?" answer, also the ones that only show a button.
+
 ## How to read a mismatch line
 
 ```
@@ -745,7 +818,8 @@ agent, up to three for a service login, none for a person. The load check
 `tests/test_policy_shadow_load.py` (opt-in:
 `MEHO_RUN_LOAD_TESTS=1 uv run pytest -m load tests/test_policy_shadow_load.py -s`)
 prints the time per call with 20,000 registered operations, with the
-switch off and on.
+switch off and on. With the switch on, each compare also writes its
+count (and a difference row) in one small transaction.
 
 ## Dependencies
 
@@ -764,6 +838,10 @@ switch off and on.
   a failure, no grant use, and a table of caller kind x risk level x
   approval flag x delete sign x grant x gate in and out of sandbox mode
   with no difference; the kept rule (#6044).
+- `backend/tests/test_policy_shadow_results.py`: the stored result: a
+  difference with its fields and the counts, an agreement, a failed
+  compare, a failed write, the switch off, no parameter value in a row,
+  an approval difference, and the read path with its rights.
 - `backend/tests/test_operations_dispatcher.py`,
   `backend/tests/test_approval_queue.py`, `backend/tests/test_ui_approvals.py`
   and `backend/tests/migrations/test_migration_0168_add_policy_rule_columns.py`:

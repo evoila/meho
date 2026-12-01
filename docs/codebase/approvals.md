@@ -2055,9 +2055,10 @@ With the `POLICY_ENGINE_SHADOW` switch on (off by default), every "may I
 approve this?" answer (`approve_right`) and every approve also run the
 policy evaluator's `may_approve` (`policy/approve.py`). When the two
 answers differ, MEHO logs `policy_shadow_mismatch` with `kind=approval`
-and counts the metric `policy_shadow_mismatch_total`. Today's answer still
+and counts the metric `policy_shadow_mismatch_total`. It also stores the
+difference and counts every compare in the database. Today's answer still
 decides. Run approvals are not compared. See
-[policy-evaluator.md](policy-evaluator.md).
+[policy-evaluator.md](policy-evaluator.md), "How to read a shadow run".
 
 ### The policy rule on the request (#6044)
 

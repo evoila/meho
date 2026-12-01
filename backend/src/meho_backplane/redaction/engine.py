@@ -329,7 +329,9 @@ def _add_plain_read(
     The plain read is the walk with every list in list order, with no
     time and no column read. A text that only the plain read changes is
     taken from it, with its manifest entries. A text that the two reads
-    change in two ways is hidden whole, with the key block rule.
+    change in two ways is hidden whole, with the key block rule. A rule
+    gets an entry from the plain read only for a text where the first
+    read has none, so one match is counted once.
     """
     found: list[list[RedactionManifestEntry]] = [[] for _ in manifests]
     plain = _walk_and_apply(payload, rules, found, path="", plain=True)
@@ -342,7 +344,8 @@ def _add_plain_read(
         payload, current, plain, path="", taken=taken, block=keys[0] if keys else None
     )
     for own, extra in zip(manifests, found, strict=True):
-        own.extend(entry for entry in extra if entry.path in taken)
+        counted = {entry.path for entry in own}
+        own.extend(entry for entry in extra if entry.path in taken and entry.path not in counted)
     return merged
 
 

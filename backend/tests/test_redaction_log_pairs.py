@@ -27,7 +27,7 @@ from meho_backplane.redaction import (
     redact,
 )
 from meho_backplane.redaction.entry_time import entry_time_key, time_order
-from meho_backplane.redaction.flight_recorder._content import scrub_content
+from meho_backplane.redaction.flight_recorder._content import _CONTENT_POLICY, scrub_content
 from meho_backplane.redaction.flight_recorder.span import redact_span
 from tests._time_limits import check_time_limit, wallclock_limit
 
@@ -276,6 +276,22 @@ def test_report_only_mode_names_the_same_rows_as_enforce_mode() -> None:
     assert shadow_result.redacted == answer
     assert [(e.rule, e.path) for e in shadow_result.manifest] == enforce_rows
     assert "data.result.0.values.1.1" in [path for _, path in enforce_rows]
+
+
+@pytest.mark.parametrize("op", [None, "loki.query_range"])
+@pytest.mark.parametrize("policy", [get_default_policy(), _CONTENT_POLICY], ids=["answer", "trace"])
+def test_a_password_after_the_end_line_is_counted_once(
+    op: str | None, policy: RedactionPolicy
+) -> None:
+    lines = [_key_line("BEGIN"), "madeupbody", _key_line("END") + " password=madeupsecretvalue"]
+    pairs = _pairs(lines, newest_first=False)
+    entries = [
+        entry
+        for entry in redact(pairs, policy, op=op).manifest
+        if entry.pattern == "api_key" and entry.path == "2.1"
+    ]
+    assert len(entries) == 1
+    assert entries[0].count == 1
 
 
 def test_trace_of_a_newest_first_answer_hides_every_body_line() -> None:

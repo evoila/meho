@@ -107,6 +107,16 @@ memory entry, and the text of a solid error and warning alert.
 | ![Topology graph, light theme](ui-screenshots/topology-light.png) | ![Topology graph, dark theme](ui-screenshots/topology-dark.png) |
 | ![Code blocks and alerts, light theme](ui-screenshots/code-light.png) | ![Code blocks and alerts, dark theme](ui-screenshots/code-dark.png) |
 
+The topology graph with the theme switch, before and after
+[#7588](https://github.com/evoila/meho/pull/7588), is in
+[this comment](https://github.com/evoila/meho/pull/7588#issuecomment-7311673392).
+Each image is labelled with its theme and width:
+
+| | Light | Dark |
+|---|---|---|
+| Desktop (1440 px) | before and after | before and after |
+| Phone (390 px) | before and after | before and after |
+
 ## Two things that cost an afternoon
 
 ### The dev server can serve new templates against old Python

@@ -160,6 +160,14 @@ The policy gate already asks the run approval when a call of a service login wou
 6. A match: mark the line used, write the audit row (below), and let the call run.
 7. No match: the call waits for its own approval, as any waiting call does. The reason says why in one sentence: "not in the approved plan", "other values than in the approved plan", "a higher risk level than shown in the plan", or, for a line of a kind in the table "What a plan never covers", the line's `own_reason`, which names the kind (for example "a destructive step always waits for its own approval").
 
+At the moment the call runs, MEHO checks the kinds of the table "What a plan never covers" again, with the policy and the inputs as they are then. A line that was approved with `cover = plan` waits for its own approval when, at that moment, one of these holds:
+
+- the operation is marked "always wait";
+- the custom policy (the switch `CUSTOM_POLICY`) makes it a kind that waits;
+- a value from an earlier step makes it such a kind.
+
+The reason names the kind. What was stored when the plan was approved never wins over this check at the call.
+
 `last_activity_at` is updated on every call of the run, also on read calls (open, see Open points).
 
 When a call that ran under the plan ends with an error, or with an unknown outcome (`execution_outcome: "uncertain"`), MEHO ends the plan with `step_failed`. Every later step then waits for its own approval. The same holds when a step waited for its own approval and a person rejected it.
@@ -227,7 +235,7 @@ Each case becomes a test in the build Tasks.
 Core first, then the automation add-on.
 
 1. **Core: store a plan and its lines.** Migration (`run_approval.kind`, the new columns, the table `run_plan_line`), the request route for the add-on's login, the check values and the plan hash, the line text with secrets hidden, the tenant switch `policies.run_plan_approval` (on by default), the refusals at request time (cases 11, 18). Tests for each.
-2. **Core: the call-time check.** The plan branch of `consult_and_record_run_approval`: line lookup with a lock, used lines, the level in force, the 24-hour stop, the end on a failed step or a rejected step, the audit rows, the preview answer. A line of a kind in the table "What a plan never covers" never runs under the plan. The only exceptions are a call that reads or uses a credential and a change of rights, each up to `dangerous`, when no other kind of the table holds for the line. Cases 1 to 10, 12, 17 and 19 to 21.
+2. **Core: the call-time check.** The plan branch of `consult_and_record_run_approval`: line lookup with a lock, used lines, the level in force, the 24-hour stop, the end on a failed step or a rejected step, the audit rows, the preview answer. A line of a kind in the table "What a plan never covers" never runs under the plan. The only exceptions are a call that reads or uses a credential and a change of rights, each up to `dangerous`, when no other kind of the table holds for the line. At the call, MEHO checks these kinds again, with the policy and the inputs as they are then; what was stored at approval time never wins over this check. Cases 1 to 10, 12, 17 and 19 to 21.
 3. **Core: values from an earlier step.** The `from_earlier_step` lines: MEHO reads the value from the plan step's result and works out the check value. Case 13.
 4. **Core: the plan page in the web console.** Shows every line, the grouped summary and the lines that wait for their own approval; approve (one click, or one touch for the plan hash when signatures are on, built with #6205), stop; approver rights per line; REST and command line refuse to approve a plan. Cases 14 to 16. Waits for #6226 (the list page of #6205) for the shared parts.
 5. **Automation add-on: ask for a plan before the start.** The add-on builds the plan from the run's steps (change steps with exact values, read steps, values from earlier steps), asks MEHO, shows the console link, waits for the approval, runs with the run reference, and ends the plan when the run ends. When the tenant switched the feature off, it runs as today. Needs Tasks 1, 2 and 4.

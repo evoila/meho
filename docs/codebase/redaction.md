@@ -108,8 +108,8 @@ once, however many rules the policy has. The engine returns:
   order, with no time and no column read, each inner list on its own.
   A text that either read changes is hidden. A text that the two reads
   change in two ways is hidden whole, with the `pem_private_key` mark.
-  The audit record counts each match once: the plain read adds an
-  entry for a rule only for a text where the first read has none.
+  The audit record counts each match once: for each rule and text it
+  keeps the entries of the read that counts more matches there.
   So the column read and the time order can only hide more. A time
   that the plain read hides (the time of an `END` line) is hidden
   too. The plain read is a second walk, only for a payload with such

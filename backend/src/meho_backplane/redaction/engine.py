@@ -74,7 +74,7 @@ policy is responsible for ordering.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -329,9 +329,10 @@ def _add_plain_read(
     The plain read is the walk with every list in list order, with no
     time and no column read. A text that only the plain read changes is
     taken from it, with its manifest entries. A text that the two reads
-    change in two ways is hidden whole, with the key block rule. A rule
-    gets an entry from the plain read only for a text where the first
-    read has none, so one match is counted once.
+    change in two ways is hidden whole, with the key block rule. For each
+    rule and text, the manifest keeps the entries of the read that counts
+    more matches there: each match is counted once, never less than the
+    plain read counts.
     """
     found: list[list[RedactionManifestEntry]] = [[] for _ in manifests]
     plain = _walk_and_apply(payload, rules, found, path="", plain=True)
@@ -344,9 +345,19 @@ def _add_plain_read(
         payload, current, plain, path="", taken=taken, block=keys[0] if keys else None
     )
     for own, extra in zip(manifests, found, strict=True):
-        counted = {entry.path for entry in own}
-        own.extend(entry for entry in extra if entry.path in taken and entry.path not in counted)
+        first, second = _counts(own), _counts(extra)
+        more = {path for path, count in second.items() if count > first.get(path, 0)}
+        own[:] = [entry for entry in own if entry.path not in more]
+        own.extend(entry for entry in extra if entry.path in more)
     return merged
+
+
+def _counts(entries: Iterable[RedactionManifestEntry]) -> dict[str, int]:
+    """Return the number of matches per path in *entries*."""
+    counts: dict[str, int] = {}
+    for entry in entries:
+        counts[entry.path] = counts.get(entry.path, 0) + entry.count
+    return counts
 
 
 def _merge_texts(

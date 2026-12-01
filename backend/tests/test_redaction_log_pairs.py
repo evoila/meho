@@ -294,6 +294,24 @@ def test_a_password_after_the_end_line_is_counted_once(
     assert entries[0].count == 1
 
 
+@pytest.mark.parametrize("op", [None, "loki.query_range"])
+@pytest.mark.parametrize("policy", [get_default_policy(), _CONTENT_POLICY], ids=["answer", "trace"])
+def test_two_passwords_in_one_field_are_counted_twice(
+    op: str | None, policy: RedactionPolicy
+) -> None:
+    rows = [
+        ["-----BEGIN " + "PRIVATE " + "KEY-----", "start"],
+        ["password:", "madeupvalue123 password=madeupsecond456"],
+    ]
+    entries = [
+        entry
+        for entry in redact(rows, policy, op=op).manifest
+        if entry.pattern == "api_key" and entry.path == "1.1"
+    ]
+    assert len(entries) == 1
+    assert entries[0].count == 2
+
+
 def test_trace_of_a_newest_first_answer_hides_every_body_line() -> None:
     answer = _answer(_pairs(_key_lines(), newest_first=True))
     scrubbed, fired = scrub_content(answer, op="loki.query_range")

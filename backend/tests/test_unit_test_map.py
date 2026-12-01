@@ -1282,6 +1282,17 @@ def test_moved_test_file_keeps_its_tests_on_the_new_path(repo: Path) -> None:
     assert picked.line == "test map from 2026-11-02 (commit abc1234): 4 of 10 tests"
 
 
+def test_data_file_whose_reading_test_file_moved_picks_it_on_the_new_path(repo: Path) -> None:
+    """The record of read files names the whole test file: it follows the move too."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
 def test_moved_test_file_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
     _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
     _write_tree(repo, {"backend/tests/other/test_core.py": "def test_core():\n    pass\n"})
@@ -1289,6 +1300,19 @@ def test_moved_test_file_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) 
     picked = _pick(repo, [f"{SRC}/core.py"])
 
     assert picked.tests == [CONTRACT]
+
+
+def test_reader_in_the_record_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    """The reader whose name is twice is dropped; the one moved once still follows."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py", "tests/test_unrelated.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _move(repo, "tests/test_unrelated.py", "tests/cross/test_unrelated.py")
+    _write_tree(repo, {"backend/tests/other/test_unrelated.py": "def test_u():\n    pass\n"})
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
 
 
 def test_test_file_moved_to_another_suite_is_dropped(repo: Path) -> None:

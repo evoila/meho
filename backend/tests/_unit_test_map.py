@@ -906,15 +906,20 @@ def unit_test_files(backend: Path) -> list[str]:
 
 
 def follow_moved_tests(test_map: TestMap, backend: Path) -> TestMap:
-    """Return ``test_map`` with the test ids of moved test files on their new path.
+    """Return ``test_map`` with the moved test files on their new path.
 
-    A test file the map names is moved when its old path is gone and
-    exactly one unit test file has the same name. No such file, or more
-    than one, keeps the old path: :func:`_resolve` then drops its tests.
+    This holds for the test ids and for the test files that the record of
+    read files (``reads``) names. A test file the map names is moved when
+    its old path is gone and exactly one unit test file has the same name.
+    No such file, or more than one, keeps the old path: :func:`_resolve`
+    and :func:`_pick` then drop it.
     """
+    named = {test_id.split("::", 1)[0] for test_id, _ in test_map.tests}
+    for readers in (test_map.reads or {}).values():
+        named.update(r for r in readers if isinstance(r, str) and r and "::" not in r)
     gone = {
         file
-        for file in {test_id.split("::", 1)[0] for test_id, _ in test_map.tests}
+        for file in named
         if not file.startswith(OTHER_SUITES) and not (backend / file).is_file()
     }
     if not gone:
@@ -933,7 +938,13 @@ def follow_moved_tests(test_map: TestMap, backend: Path) -> TestMap:
     for test_id, count in test_map.tests:
         file, sep, rest = test_id.partition("::")
         tests.append((f"{moved.get(file, file)}{sep}{rest}", count))
-    return replace(test_map, tests=tests)
+    reads = test_map.reads
+    if reads is not None:
+        reads = {
+            path: [moved.get(r, r) if isinstance(r, str) else r for r in readers]
+            for path, readers in reads.items()
+        }
+    return replace(test_map, tests=tests, reads=reads)
 
 
 def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:

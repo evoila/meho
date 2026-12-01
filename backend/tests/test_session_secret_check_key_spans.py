@@ -4,9 +4,11 @@
 """The server's upload check hides private key blocks like the laptop check.
 
 The rows are in ``cli/internal/cmd/sessions/testdata/private_key_spans.json``.
-The Go check of ``meho sessions push`` runs the same rows
-(``secretcheck_keys_test.go``), so both checks give the same answer for the
-same text.
+This test runs every row. The Go check of ``meho sessions push`` runs the
+same rows but the server rows (``secretcheck_keys_test.go``), and both
+checks give the same answer for them. A server row has an END line with no
+BEGIN line: the laptop sends the text before that line, and the server
+hides it before it stores it.
 """
 
 from __future__ import annotations
@@ -18,11 +20,15 @@ from typing import Any
 
 import pytest
 
+from meho_backplane.session_store.archive import read_archive, write_archive
+from meho_backplane.session_store.prepare import prepare_upload
 from meho_backplane.session_store.secret_check import check_part, open_private_keys
 
 _SESSIONS_DIR = Path(__file__).resolve().parents[2] / "cli/internal/cmd/sessions"
 _ROWS_FILE = _SESSIONS_DIR / "testdata/private_key_spans.json"
 _ROWS: list[dict[str, Any]] = json.loads(_ROWS_FILE.read_text(encoding="utf-8"))["rows"]
+_PUSHES_FILE = _SESSIONS_DIR / "testdata/growing_session_pushes.json"
+_PARTS: list[list[str]] = json.loads(_PUSHES_FILE.read_text(encoding="utf-8"))["parts"]
 _KEY_TOKEN = re.compile(r"\{(BEGIN|END)((?: [A-Z0-9]+)*)\}")
 _MARKER = "[REDACTED:pem_private_key]"
 
@@ -73,3 +79,60 @@ def test_end_line_with_no_begin_line_in_a_later_upload_goes_to_quarantine() -> N
     second = check_part(data[cut:], open_keys=open_private_keys(data, cut), stored_before=True)
     assert second.content == _expand(["{HIDDEN}", "after"])
     assert second.unclear_reasons == ("split_private_key",)
+
+
+def _upload(n: int) -> bytes:
+    """Upload *n* of the growing session: the file after the first *n* parts.
+
+    The laptop hides nothing in it; the Go tests ``TestPushGrowingSession...``
+    in ``push_test.go`` check that ``meho sessions push`` sends these bytes.
+    """
+    return b"".join(_expand(lines) for lines in _PARTS[:n])
+
+
+_PATH = "s.jsonl"
+_LIMITS = {"max_files": 10, "max_unpacked_bytes": 1 << 20}
+
+
+def _store(sizes: list[int]) -> bytes:
+    """Run the uploads after these parts through the server's upload check.
+
+    It works as the session store does: each upload is compared with the
+    stored file states (``prepare_upload``), and the checked tail is added
+    to what is stored. Returns the stored text.
+    """
+    stored: dict[str, dict[str, Any]] = {}
+    earlier: list[dict[str, dict[str, Any]]] = []
+    text = b""
+    size_before = 0
+    for n in sizes:
+        upload = _upload(n)
+        prepared = prepare_upload(
+            write_archive({_PATH: upload}), **_LIMITS, stored=stored, earlier=earlier, final=False
+        )
+        assert prepared.conflicts == [], n
+        assert prepared.archive is not None, n
+        assert prepared.archive.files[_PATH]["offset"] == size_before, n
+        text += read_archive(prepared.archive.data, **_LIMITS)[_PATH]
+        stored = {path: state.as_json() for path, state in prepared.states.items()}
+        earlier.append(stored)
+        size_before = len(upload)
+    return text
+
+
+@pytest.mark.parametrize(
+    "sizes",
+    [
+        pytest.param([1, 2, 3, 4, 5], id="five pushes"),
+        pytest.param([1, 2, 3, 4], id="started by the older tool"),
+        pytest.param([1, 2, 3], id="after a lost answer"),
+        pytest.param([1, 2, 3, 4], id="tenant A, after a push to another tenant"),
+        pytest.param([2], id="tenant B"),
+    ],
+)
+def test_growing_session_is_stored_with_no_key_text(sizes: list[int]) -> None:
+    # Each upload starts with the stored file, so the server adds only its tail.
+    stored = _store(sizes)
+    assert b"madeup" not in stored
+    assert b"PRIVATE KEY" not in stored
+    assert stored.endswith(_expand(_PARTS[sizes[-1] - 1][-1:]))

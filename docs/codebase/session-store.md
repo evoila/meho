@@ -204,19 +204,18 @@ replacement never breaks the JSON. Other lines are checked as text.
   key block becomes one marker. The check counts the open keys per label
   (`RSA`, `EC`, ...), in one pass. A block starts at a `BEGIN` line and ends
   at the `END` line that closes the last open key, so keys whose lines are
-  mixed are one block. An `END` line with no `BEGIN` line hides the text
-  from the start up to it. On the laptop, the receipt keeps the sizes
-  where the earlier pushes of a file ended, and the text is hidden from the
-  largest of these sizes that is not after that `END` line. So the start
-  is the same at every push, the part sent before keeps its checked text,
-  and MEHO stores only the new part. A key with no `END` line hides the text to the
+  mixed are one block. A key with no `END` line hides the text to the
   end. This is the same rule as the log reads (`redaction.md`), and the
   laptop check follows it too: one table of test rows
   (`cli/internal/cmd/sessions/testdata/private_key_spans.json`) runs in the
-  Go test and in the Python test. A key can start in one upload and end in
-  the next. The upload always holds the whole file, so MEHO reads the
-  stored part before the new tail and knows which keys are open where the
-  tail starts (`open_private_keys`).
+  Go test and in the Python test. An `END` line with no `BEGIN` line is the
+  server's rule: the laptop sends that text as it is, and the server hides
+  the text from the start of the new part up to that line before it stores
+  it. The rows of this case are server rows, and only the Python test runs
+  them. A key can start in one upload and end in the next. The upload
+  always holds the whole file, so MEHO reads the stored part before the new
+  tail and knows which keys are open where the tail starts
+  (`open_private_keys`).
 - **Unclear content goes to quarantine.** The check is not sure when a file
   is not UTF-8 text, when a secret-like name still has a value, for
   example `"password": "..."` in JSON (a secret-like name is one that

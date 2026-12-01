@@ -274,12 +274,9 @@ func sha256Hex(data []byte) string {
 
 // receiptFileState is one file of a receipt: how many bytes of the local
 // file were sent (the offset of the next tail) and their SHA-256 hash.
-// Ends holds the sizes where the pushes of the file ended, oldest first;
-// its last entry is Offset.
 type receiptFileState struct {
 	Offset int    `json:"offset"`
 	SHA256 string `json:"sha256"`
-	Ends   []int  `json:"ends,omitempty"`
 }
 
 // receipt is the local record of the last upload of one session.
@@ -320,26 +317,6 @@ func writeReceipt(dir string, r receipt) error {
 	return privatefile.Write(filepath.Join(dir, receiptFile), append(raw, '\n'))
 }
 
-// sentEnds returns the sizes where the earlier pushes of this file to this
-// destination ended, or nil when part does not start with the bytes of the
-// last push. A receipt with no list of sizes gives its one offset.
-func sentEnds(r *receipt, dest destination, path string, part []byte) []int {
-	if r == nil || dest.Backplane == "" || r.Backplane != dest.Backplane || r.Tenant != dest.Tenant {
-		return nil
-	}
-	st, ok := r.Files[path]
-	if !ok || st.Offset <= 0 || st.Offset > len(part) || sha256Hex(part[:st.Offset]) != st.SHA256 {
-		return nil
-	}
-	var ends []int
-	for _, e := range st.Ends {
-		if e > 0 && e < st.Offset {
-			ends = append(ends, e)
-		}
-	}
-	return append(ends, st.Offset)
-}
-
 // sameAsReceipt says whether the receipt already covers these file states
 // and this state at this destination: then there is nothing new to send.
 func sameAsReceipt(r *receipt, dest destination, states map[string]receiptFileState, state string) bool {
@@ -348,7 +325,7 @@ func sameAsReceipt(r *receipt, dest destination, states map[string]receiptFileSt
 		return false
 	}
 	for path, st := range states {
-		if old := r.Files[path]; old.Offset != st.Offset || old.SHA256 != st.SHA256 {
+		if r.Files[path] != st {
 			return false
 		}
 	}

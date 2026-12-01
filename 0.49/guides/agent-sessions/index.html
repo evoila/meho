@@ -3791,6 +3791,10 @@ each file how many bytes were sent and their SHA-256 hash.</p>
   the last receipt, <code>push</code> sends the session again with the same id.
   MEHO stores only the new part, and the session stays <code>open</code> until the
   hook marks it as ended.</li>
+<li>After an update of <code>meho</code>, an open session that the earlier <code>meho</code>
+  already sent with a private key block in it can get a conflict on its
+  next push (409 <code>session_conflict</code>). Start a new session then. A session
+  started with the new <code>meho</code> grows as usual.</li>
 </ul>
 <h3 id="settings">Settings<a class="headerlink" href="#settings" title="Permanent link">&para;</a></h3>
 <p>The settings are in <code>sessions.json</code> in the meho config folder

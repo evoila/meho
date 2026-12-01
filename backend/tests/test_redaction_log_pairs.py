@@ -133,6 +133,14 @@ def test_list_of_pairs_without_a_declared_time_is_joined_in_list_order() -> None
     assert [pair[1] for pair in redacted["values"]] == _EXPECTED_OLDEST_FIRST  # type: ignore[index]
 
 
+def test_entry_time_too_long_to_read_as_a_number_keeps_the_list_order() -> None:
+    pairs = _pairs(_key_lines(), newest_first=False)
+    pairs[0][0] = "0" * 4300 + "1"
+    redacted = _redacted_answer(_answer(pairs))
+    assert _lines(redacted) == _EXPECTED_OLDEST_FIRST
+    assert _times(redacted)[0] == pairs[0][0]
+
+
 def test_key_inside_one_inner_list_is_hidden_and_a_plain_row_stays() -> None:
     rows = [[_key_line("BEGIN"), "madeupbody", _key_line("END")], ["plainA", "plainB", "plainC"]]
     redacted = apply_connector_boundary_redaction(

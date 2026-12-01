@@ -57,17 +57,20 @@ def time_order(items: Sequence[Mapping[object, object]], key: object) -> list[in
     """Return the indexes of *items* oldest first, or ``None`` to keep the list order.
 
     A time is a whole number, a decimal number, or a text of digits (Loki
-    gives nanoseconds as text). When an entry has no such time, the list
-    order is kept. A list that goes from newest to oldest is reversed, so
-    entries with the same time keep their order relative to the others; any
-    other order is sorted by time, and entries with the same time keep the
-    list order.
+    gives nanoseconds as text). When an entry has no such time, or a text
+    of digits too long to read as a number, the list order is kept. A
+    list that goes from newest to oldest is reversed, so entries with the
+    same time keep their order relative to the others; any other order is
+    sorted by time, and entries with the same time keep the list order.
     """
     times: list[int | float] = []
     for item in items:
         value = item.get(key)
         if isinstance(value, str) and value.isascii() and value.isdigit():
-            times.append(int(value))
+            try:
+                times.append(int(value))
+            except ValueError:  # more digits than Python reads as a whole number
+                return None
         elif isinstance(value, (int, float)) and not isinstance(value, bool):
             times.append(value)
         else:

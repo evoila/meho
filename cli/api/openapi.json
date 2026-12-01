@@ -5429,6 +5429,19 @@
             "description": "The product slug, for example `harbor` or `linux`."
           },
           {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "nullable": true,
+              "description": "A target name of your tenant. The answer is then for a call on that target. Without it, the answer is for a call with no target.",
+              "title": "Target"
+            },
+            "description": "A target name of your tenant. The answer is then for a call on that target. Without it, the answer is for a call with no target."
+          },
+          {
             "name": "authorization",
             "in": "header",
             "required": false,
@@ -43851,6 +43864,32 @@
         "title": "RunCompletedResponse",
         "description": "Returned by ``meho_runbook_next`` when the previous step was the last.\n\nThe terminal-state shape: no step body, just the run coordinates\nand the transition timestamp. The companion abort-side shape is\n:class:`AbortRunResponse`.\n\nThe :attr:`state` and :attr:`kind` literals both carry ``\"completed\"``\nby design: :attr:`kind` is the parent-union discriminator (per the\nexplicit-tag decision documented at the module docstring), while\n:attr:`state` matches the run's storage-level state column\n(``runbook_runs.state``) so the response shape mirrors the row\none-for-one."
       },
+      "RunNowModel": {
+        "properties": {
+          "can_run": {
+            "type": "boolean",
+            "title": "Can Run"
+          },
+          "code": {
+            "type": "string",
+            "nullable": true,
+            "title": "Code"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "can_run",
+          "code",
+          "reason"
+        ],
+        "title": "RunNowModel",
+        "description": "Whether the caller can run the test read now, with no wait.\n\n``code`` and ``reason`` are ``None`` when ``can_run`` is true. Otherwise\n``code`` is one of ``not_enabled``, ``fails_input_check``,\n``waits_for_approval``, ``needs_preview``, ``not_allowed``, ``no_target``,\n``ambiguous_target``, ``target_required``, ``connector_not_allowed``,\n``target_connector_mismatch``, ``version_not_served`` and ``cannot_run``,\nand ``reason`` is the one fixed sentence of that code."
+      },
       "RunSummary": {
         "properties": {
           "run_id": {
@@ -47228,6 +47267,22 @@
             "nullable": true,
             "title": "Flight Recorder Capture"
           },
+          "high_risk": {
+            "type": "boolean",
+            "title": "High Risk",
+            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "default": false
+          },
+          "high_risk_source": {
+            "type": "string",
+            "enum": [
+              "meho",
+              "admin"
+            ],
+            "nullable": true,
+            "title": "High Risk Source",
+            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -47519,6 +47574,14 @@
             "type": "string",
             "nullable": true,
             "title": "Test Operation"
+          },
+          "test_operation_run": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RunNowModel"
+              }
+            ],
+            "nullable": true
           }
         },
         "type": "object",
@@ -47529,10 +47592,11 @@
           "default_port",
           "target_fields",
           "credential_ways",
-          "test_operation"
+          "test_operation",
+          "test_operation_run"
         ],
         "title": "TargetFormClass",
-        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` is also ``None`` while the stored row of the test read\nhas a risk level other than ``safe`` or is turned off, or while an\noverride of the install or of the caller's tenant raises its risk level\nor makes it wait for approval. Otherwise it names the test read the\nconnector declares; whether the caller may run it is decided when it is\ncalled."
+        "description": "What one connector class declares. ``None`` means \"not declared\".\n\n``test_operation`` names the test read the class declares.\n``test_operation_run`` is ``None`` when the class declares none, or when\nMEHO left that read out at registration (then ``test_operation`` is\n``None`` too). Otherwise it says whether the caller can run that read now,\nwith the code and the fixed sentence of the reason when not. The code is\none of ``not_enabled``, ``fails_input_check``, ``waits_for_approval``,\n``needs_preview``, ``not_allowed``, ``no_target``, ``ambiguous_target``,\n``target_required``, ``connector_not_allowed``,\n``target_connector_mismatch``, ``version_not_served`` and ``cannot_run``."
       },
       "TargetFormResponse": {
         "properties": {
@@ -47679,6 +47743,22 @@
             "type": "boolean",
             "nullable": true,
             "title": "Flight Recorder Capture"
+          },
+          "high_risk": {
+            "type": "boolean",
+            "title": "High Risk",
+            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "default": false
+          },
+          "high_risk_source": {
+            "type": "string",
+            "enum": [
+              "meho",
+              "admin"
+            ],
+            "nullable": true,
+            "title": "High Risk Source",
+            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
           },
           "created_at": {
             "type": "string",
@@ -47951,6 +48031,22 @@
             "type": "boolean",
             "nullable": true,
             "title": "Flight Recorder Capture"
+          },
+          "high_risk": {
+            "type": "boolean",
+            "title": "High Risk",
+            "description": "True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.",
+            "default": false
+          },
+          "high_risk_source": {
+            "type": "string",
+            "enum": [
+              "meho",
+              "admin"
+            ],
+            "nullable": true,
+            "title": "High Risk Source",
+            "description": "Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark."
           },
           "created_at": {
             "type": "string",

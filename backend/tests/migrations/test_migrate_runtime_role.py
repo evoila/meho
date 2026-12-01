@@ -46,6 +46,7 @@ from meho_backplane.db.runtime_role import (
     RUNTIME_ROLE_ENV_VAR,
     runtime_role_from_env,
 )
+from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -120,13 +121,17 @@ def pg_server() -> Iterator[dict[str, Any]]:
     """One PostgreSQL server for the module; each test makes its own database."""
     from testcontainers.postgres import PostgresContainer
 
-    with PostgresContainer(pgvector_test_image()) as pg:
+    image = pgvector_test_image()
+    pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+    try:
         yield {
             "host": pg.get_container_host_ip(),
             "port": int(pg.get_exposed_port(5432)),
             "user": pg.username,
             "password": pg.password,
         }
+    finally:
+        pg.stop()
 
 
 def _auth(server: dict[str, Any], user: str, password: str) -> str:

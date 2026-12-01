@@ -951,6 +951,12 @@ const (
 	SurfaceMetricsSurfaceCliRest SurfaceMetricsSurface = "cli_rest"
 )
 
+// Defines values for TargetHighRiskSource.
+const (
+	TargetHighRiskSourceAdmin TargetHighRiskSource = "admin"
+	TargetHighRiskSourceMeho  TargetHighRiskSource = "meho"
+)
+
 // Defines values for TargetCreateProduct.
 const (
 	TargetCreateProductArgocd     TargetCreateProduct = "argocd"
@@ -982,6 +988,18 @@ const (
 	TargetCreateProductWindns     TargetCreateProduct = "windns"
 	TargetCreateProductWinsrv     TargetCreateProduct = "winsrv"
 	TargetCreateProductWsfc       TargetCreateProduct = "wsfc"
+)
+
+// Defines values for TargetSummaryHighRiskSource.
+const (
+	TargetSummaryHighRiskSourceAdmin TargetSummaryHighRiskSource = "admin"
+	TargetSummaryHighRiskSourceMeho  TargetSummaryHighRiskSource = "meho"
+)
+
+// Defines values for TargetWriteResultHighRiskSource.
+const (
+	TargetWriteResultHighRiskSourceAdmin TargetWriteResultHighRiskSource = "admin"
+	TargetWriteResultHighRiskSourceMeho  TargetWriteResultHighRiskSource = "meho"
 )
 
 // Defines values for TemplateSummaryStatus.
@@ -10374,6 +10392,20 @@ type RunCompletedResponse struct {
 	State       *string            `json:"state,omitempty"`
 }
 
+// RunNowModel Whether the caller can run the test read now, with no wait.
+//
+// “code“ and “reason“ are “None“ when “can_run“ is true. Otherwise
+// “code“ is one of “not_enabled“, “fails_input_check“,
+// “waits_for_approval“, “needs_preview“, “not_allowed“, “no_target“,
+// “ambiguous_target“, “target_required“, “connector_not_allowed“,
+// “target_connector_mismatch“, “version_not_served“ and “cannot_run“,
+// and “reason“ is the one fixed sentence of that code.
+type RunNowModel struct {
+	CanRun bool    `json:"can_run"`
+	Code   *string `json:"code"`
+	Reason *string `json:"reason"`
+}
+
 // RunSummary List-view projection returned by “meho_runbook_list_runs“.
 //
 // Run-level state plus the current step's *state* -- no step
@@ -12277,15 +12309,21 @@ type Target struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Notes                 *string                 `json:"notes"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetHighRiskSource `json:"high_risk_source"`
+	Host            string                `json:"host"`
+	Id              openapi_types.UUID    `json:"id"`
+	Name            string                `json:"name"`
+	Notes           *string               `json:"notes"`
+	Port            *int                  `json:"port"`
+	PreferredImplId *string               `json:"preferred_impl_id"`
+	Product         string                `json:"product"`
+	SecretFieldMap  *map[string]string    `json:"secret_field_map,omitempty"`
+	SecretRef       *string               `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12297,6 +12335,9 @@ type Target struct {
 	Version          *string            `json:"version"`
 	VpnRequired      bool               `json:"vpn_required"`
 }
+
+// TargetHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetHighRiskSource string
 
 // TargetCreate POST /api/v1/targets body.
 //
@@ -12374,12 +12415,15 @@ type TargetFieldModel_Default struct {
 
 // TargetFormClass What one connector class declares. “None“ means "not declared".
 //
-// “test_operation“ is also “None“ while the stored row of the test read
-// has a risk level other than “safe“ or is turned off, or while an
-// override of the install or of the caller's tenant raises its risk level
-// or makes it wait for approval. Otherwise it names the test read the
-// connector declares; whether the caller may run it is decided when it is
-// called.
+// “test_operation“ names the test read the class declares.
+// “test_operation_run“ is “None“ when the class declares none, or when
+// MEHO left that read out at registration (then “test_operation“ is
+// “None“ too). Otherwise it says whether the caller can run that read now,
+// with the code and the fixed sentence of the reason when not. The code is
+// one of “not_enabled“, “fails_input_check“, “waits_for_approval“,
+// “needs_preview“, “not_allowed“, “no_target“, “ambiguous_target“,
+// “target_required“, “connector_not_allowed“,
+// “target_connector_mismatch“, “version_not_served“ and “cannot_run“.
 type TargetFormClass struct {
 	CredentialWays        *[]CredentialWayModel `json:"credential_ways"`
 	DefaultPort           *int                  `json:"default_port"`
@@ -12387,6 +12431,7 @@ type TargetFormClass struct {
 	SupportedVersionRange *string               `json:"supported_version_range"`
 	TargetFields          *[]TargetFieldModel   `json:"target_fields"`
 	TestOperation         *string               `json:"test_operation"`
+	TestOperationRun      *RunNowModel          `json:"test_operation_run"`
 	Version               string                `json:"version"`
 }
 
@@ -12450,14 +12495,20 @@ type TargetSummary struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetSummaryHighRiskSource `json:"high_risk_source"`
+	Host            string                       `json:"host"`
+	Id              openapi_types.UUID           `json:"id"`
+	Name            string                       `json:"name"`
+	Port            *int                         `json:"port"`
+	PreferredImplId *string                      `json:"preferred_impl_id"`
+	Product         string                       `json:"product"`
+	SecretFieldMap  *map[string]string           `json:"secret_field_map,omitempty"`
+	SecretRef       *string                      `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12469,6 +12520,9 @@ type TargetSummary struct {
 	Version          *string            `json:"version"`
 	VpnRequired      bool               `json:"vpn_required"`
 }
+
+// TargetSummaryHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetSummaryHighRiskSource string
 
 // TargetUpdate PATCH /api/v1/targets/{name} body.
 //
@@ -12547,15 +12601,21 @@ type TargetWriteResult struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Notes                 *string                 `json:"notes"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetWriteResultHighRiskSource `json:"high_risk_source"`
+	Host            string                           `json:"host"`
+	Id              openapi_types.UUID               `json:"id"`
+	Name            string                           `json:"name"`
+	Notes           *string                          `json:"notes"`
+	Port            *int                             `json:"port"`
+	PreferredImplId *string                          `json:"preferred_impl_id"`
+	Product         string                           `json:"product"`
+	SecretFieldMap  *map[string]string               `json:"secret_field_map,omitempty"`
+	SecretRef       *string                          `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12570,6 +12630,9 @@ type TargetWriteResult struct {
 	// Warnings Plain lines about a setting that is allowed but risky. Empty when none.
 	Warnings *[]string `json:"warnings,omitempty"`
 }
+
+// TargetWriteResultHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetWriteResultHighRiskSource string
 
 // TargetsDiscoverResult Aggregated discover output across every connector for a product.
 //
@@ -14071,7 +14134,10 @@ type ListOperationOverridesApiV1ConnectorsOperationOverridesGetParams struct {
 // GetTargetFormApiV1ConnectorsTargetFormGetParams defines parameters for GetTargetFormApiV1ConnectorsTargetFormGet.
 type GetTargetFormApiV1ConnectorsTargetFormGetParams struct {
 	// Product The product slug, for example `harbor` or `linux`.
-	Product       string  `form:"product" json:"product"`
+	Product string `form:"product" json:"product"`
+
+	// Target A target name of your tenant. The answer is then for a call on that target. Without it, the answer is for a call with no target.
+	Target        *string `form:"target,omitempty" json:"target,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -33690,6 +33756,22 @@ func NewGetTargetFormApiV1ConnectorsTargetFormGetRequest(server string, params *
 					queryValues.Add(k, v2)
 				}
 			}
+		}
+
+		if params.Target != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target", runtime.ParamLocationQuery, *params.Target); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
 		}
 
 		queryURL.RawQuery = queryValues.Encode()

@@ -297,6 +297,69 @@ key with the value the request would store:
 the operation answers with an invalid-parameters error that names the
 403 detail.
 
+## The high risk mark
+
+Every target stores `high_risk` (yes or no) and `high_risk_source`:
+who set the mark, `meho` or `admin`. Migration `0199` adds both
+columns; a CHECK allows only `meho`, `admin` or `NULL` as the source.
+The code is in `targets/high_risk.py`. No decision reads the mark yet.
+
+**MEHO marks its own components by itself**, with the source `meho`
+(`meho_own_reason`):
+
+- `secret_store`: every target with product `vault`. The secret-store
+  connector always uses MEHO's own `VAULT_ADDR`, so every such target
+  is MEHO's own secret store.
+- `login_system`: a `keycloak` target whose `host`, `fqdn` or
+  `tls_server_name` is the host of `KEYCLOAK_ISSUER_URL`,
+  `KEYCLOAK_ADMIN_URL` or `KEYCLOAK_DISCOVERY_URL`.
+- `database`: a `postgres` target whose `host`, `fqdn` or
+  `tls_server_name` is the host of `DATABASE_URL`.
+
+Addresses are compared in lower case, without a trailing dot and
+without a port. A name is never resolved to an IP, or an IP to a name.
+When MEHO cannot read its settings, every Keycloak target counts as its
+login system (fail closed).
+
+**When MEHO checks.** `create_target` and `apply_target_update` call
+`mark_after_write` after the change. The REST routes, the web console,
+the settings file, `targets.register` and `targets.update` all go
+through these two functions. `apply_target_update` also calls
+`mark_meho_own` before the change, so a row from before the mark keeps
+its `meho` mark when its address changes.
+
+- A `meho` mark is never taken off, also when the address changes later.
+- A target at the same `host` or `fqdn` as a marked live target of the
+  same tenant gets the mark with the source `admin`.
+- A fail-closed answer is not stored: a stored `meho` mark never goes
+  away, and the reader gives the fail-closed answer by itself.
+
+**A target change never sets or clears the mark.** `high_risk` and
+`high_risk_source` are not fields of `TargetCreate` or `TargetUpdate`,
+so a body that sends them gets 422. The two names are refused as keys
+of `extras` and `extras_changes` too (`refuse_mark_keys`).
+
+**Reading the mark.** `is_high_risk(target)` says yes when the stored
+mark is yes, or when `meho_own_reason` says yes now. The read surfaces
+show `high_risk_view(target)`: the same answer, and its source (`meho`
+for a component of MEHO that has no stored mark yet). They are
+`GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
+`list_targets`, `meho targets list` (column `HIGH RISK`),
+`meho targets describe` (line `high_risk:`) and the console target
+list (a "high risk" badge next to the name).
+
+**What an agent reads.** The rows of MCP `list_targets`, and the
+near-miss rows of a `no_target` / `ambiguous_target` answer of
+`call_operation`, carry `high_risk` and `high_risk_source` only while
+the switch `AGENT_TARGET_HIGH_RISK` is on (off by default,
+`Settings.agent_target_high_risk`, `agent_sees_mark`). With the switch
+off, these answers are as before.
+
+**Existing rows.** The data step of migration `0199` marks every live
+`vault` row, a `postgres` row at the host of the database it runs on,
+and a `keycloak` row at the host of the Keycloak addresses in its
+environment.
+
 ## Control flow — listing targets
 
 ### REST and CLI: `GET /api/v1/targets`
@@ -324,8 +387,11 @@ context window, which the REST front does not feed.
    exists or not, and MEHO reads no tenant row but the caller's own. A
    platform admin naming a tenant that does not exist gets
    `no tenant matches`.
-2. **One query.** A single SELECT of the five projected columns —
-   `id`, `name`, `aliases`, `product`, `host` — keyset on `name`,
+2. **One query.** A single SELECT of the projected columns —
+   `id`, `name`, `aliases`, `product`, `host`, plus `fqdn`,
+   `tls_server_name`, `high_risk` and `high_risk_source` for the high
+   risk mark (see "The high risk mark"; the rows carry it only while
+   `AGENT_TARGET_HIGH_RISK` is on) — keyset on `name`,
    `limit` default 100 / max 500, optionally narrowed by the product
    component of `connector_id`. No joins, no per-row follow-up query,
    and the `fingerprint` / `extras` JSON and CA pin are never loaded.

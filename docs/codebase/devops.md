@@ -3549,7 +3549,8 @@ The rule:
   into the node (`tests/integration/_k3s_node_images.py`) and starts k3s
   with `--pause-image`. The node then pulls nothing for these pods. When a
   copy fails, the test run gives a warning, and a pod test that cannot
-  start skips with the pod's warning events.
+  start skips with the pod's warning events. The warning names the image
+  without its registry part and the exit code of the import.
 - Packages that a Dockerfile installs at build time (the bind9 test images
   run `apt-get`) come from the Debian package servers. They are a package
   download, not an image pull, and stay outside the proxy.
@@ -3883,6 +3884,13 @@ A job must not fail because a download failed once. The rules:
   last.
 - `scripts/ci/retry.sh` runs any download command (the language model
   warm-up) with the same three tries.
+- A `curl` call in a workflow file uses one form:
+  `--retry 3 --retry-all-errors --max-time 120`. That is three more tries,
+  also after an error answer, and at most two minutes for each try. The
+  `sha256sum -c` check after the download stays. A call that writes to
+  `/dev/null` is left out: it only checks that an address answers, in a
+  loop that already tries again. `backend/tests/test_ci_curl_retry.py`
+  reads the workflow files and names each call without the form.
 - `scripts/ci/apt_install.sh <package>...` installs Ubuntu packages. Every
   workflow step that runs `apt-get` uses it. The Ubuntu package mirror
   sometimes answers with an error (520 or 522) for a minute, and apt's
@@ -3912,8 +3920,10 @@ A job must not fail because a download failed once. The rules:
   (`GITHUB_ACTIONS` set) a container test whose container does not start
   fails instead of skipping. `tests/test_ci_pull_test_images.py` checks
   the step, the script and the fixtures.
-- Every fixture under `backend/tests/integration/` starts its containers
-  with `start_test_container` from `backend/tests/_container_ready.py`.
+- Every test under `backend/tests/` starts its containers with
+  `start_test_container` from `backend/tests/_container_ready.py`. This
+  holds for the integration fixtures and for the tests in other folders
+  (acceptance, migrations, the unit tests that use a real container).
   An image build or a network for a container goes through
   `run_docker_step` from the same file. The helper waits until the
   container answers, and starts a fresh container once when it gives no
@@ -3927,7 +3937,14 @@ A job must not fail because a download failed once. The rules:
   `tests/test_integration_container_start_guard.py` fails when a fixture
   calls `start()`, `build()` or `create()` itself, starts a container
   with a `with <...>Container(...)` block, or puts a Docker client error
-  into a text.
+  into a text. It reads every module under `tests/integration/` and every
+  other module under `tests/` that imports `docker` or `testcontainers`.
+  A module that may run a Docker step itself is in the guard's list
+  `_OWN_DOCKER_STEP_REASONS`, with the reason.
+- `_container_ready.py` sets the `testcontainers`, `docker` and `urllib3`
+  loggers to WARNING. `tests/_stand_in_docker_daemon.py` is a
+  stand-in Docker daemon on a loopback port whose pulls always fail; the
+  tests of a failed start use it.
 - `.github/actions/setup-kind` installs kind this way and starts the
   cluster. It replaces `helm/kind-action`, which downloaded kind on every
   run. It also installs kubectl (`azure/setup-kubectl`), yq (pinned in

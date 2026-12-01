@@ -180,8 +180,9 @@ async def connect_client(
       makes no SRV lookup of its own.
     * ``directConnection=True`` keeps the client on that one node. The driver
       does not add replica-set members it learns from the server.
-    * A host name trusted verbatim on the allowlist is dialed by name, so it
-      must be one plain host: a connection string or a seed list is refused.
+    * The host must be one plain host name or address: a connection string
+      or a seed list is refused, so the driver never gets hosts that MEHO
+      did not check.
     * pymongo does not take a bare IPv6 address, so a checked IPv6 address
       is given in brackets.
     """

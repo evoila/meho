@@ -10,6 +10,7 @@ Docker daemon's error is in no output line, no traceback and no junit file.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from tests._container_ready import ContainerStartRetryWarning, start_test_container
+from tests._stand_in_docker_daemon import stand_in_docker_daemon  # noqa: F401 -- pytest fixture
 from tests._strategies import wait_for_log_message
 
 if TYPE_CHECKING:
@@ -350,3 +352,60 @@ def test_the_daemon_text_is_in_no_output_and_no_junit_file(tmp_path: Path, ci: b
     assert "failed on both tries" in output
     assert _MARKER not in output
     assert _MARKER not in junit.read_text()
+
+
+@pytest.fixture
+def package_loggers_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turns on the package loggers that a log setup of another test turned off."""
+    import testcontainers.core.container  # noqa: F401 -- makes its loggers
+
+    for name, logger in list(logging.Logger.manager.loggerDict.items()):
+        if name.split(".")[0] in {"testcontainers", "docker", "urllib3"} and isinstance(
+            logger, logging.Logger
+        ):
+            monkeypatch.setattr(logger, "disabled", False)
+
+
+def _package_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.split(".")[0] in {"testcontainers", "docker", "urllib3"}
+    ]
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon", "package_loggers_on")
+def test_a_failed_pull_gives_the_fixed_message_with_the_package_logger_setting(
+    under_ci: None,
+    caplog: pytest.LogCaptureFixture,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    from testcontainers.core.container import DockerContainer
+
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(pytest.fail.Exception) as excinfo:
+        start_test_container(lambda: DockerContainer(_IMAGE), image=_IMAGE, what="mongodb")
+
+    assert str(excinfo.value) == (
+        "container did not start: mongodb (image mongo:7): start failed (APIError)"
+    )
+    assert not [record for record in caplog.records if _MARKER in record.getMessage()]
+    out, err = capfd.readouterr()
+    assert _MARKER not in out + err
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon", "package_loggers_on")
+def test_the_check_above_needs_the_package_logger_setting(
+    under_ci: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Shows that the check above depends on the package logger setting."""
+    from testcontainers.core.container import DockerContainer
+
+    caplog.set_level(logging.INFO, logger="testcontainers")
+
+    with pytest.raises(pytest.fail.Exception):
+        start_test_container(lambda: DockerContainer(_IMAGE), image=_IMAGE, what="mongodb")
+
+    assert [line for line in _package_log_lines(caplog) if _MARKER in line]

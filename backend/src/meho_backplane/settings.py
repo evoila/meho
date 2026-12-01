@@ -2871,6 +2871,13 @@ class Settings(BaseModel):
     #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
     #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
     keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The high risk mark of a target in what an agent reads, behind a switch
+    #: that is off by default. When on, each row of ``list_targets`` and each
+    #: near-miss row of a ``no_target`` / ``ambiguous_target`` answer has
+    #: ``high_risk`` and ``high_risk_source``
+    #: (:mod:`meho_backplane.targets.high_risk`). Off: these answers are as
+    #: before. Set via ``AGENT_TARGET_HIGH_RISK``.
+    agent_target_high_risk: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
     #: behind a switch that is off by default. When on, the preview sends a
     #: server-side apply with ``dryRun=All`` for every document of the
@@ -4087,6 +4094,9 @@ def get_settings() -> Settings:
         ),
         keycloak_answer_realm=parse_bool_env(
             os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        agent_target_high_risk=parse_bool_env(
+            os.environ.get("AGENT_TARGET_HIGH_RISK"),
         ),
         k8s_apply_preview_dry_run=parse_bool_env(
             os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),

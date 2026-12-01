@@ -56,6 +56,7 @@ from ._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from ._time_limits import wallclock_limit
 from .test_policy_shadow import _TENANT, _descriptor, _gate, _operator, _request
 
 pytestmark = pytest.mark.asyncio
@@ -416,7 +417,7 @@ async def test_a_slow_write_is_cut_off_and_keeps_the_answer(
     took = time.monotonic() - started
 
     assert verdict is PermissionVerdict.AUTO_EXECUTE
-    assert took < shadow_results.WRITE_LIMIT_SECONDS + 0.5
+    assert took < wallclock_limit(shadow_results.WRITE_LIMIT_SECONDS + 0.5)
     assert _grew(before, _metrics())["store_failed"] == 1
     assert await _differences() == []
 

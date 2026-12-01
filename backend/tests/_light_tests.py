@@ -75,6 +75,7 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_ci_check_plugin_version.py",
     "tests/test_ci_check_private_names.py",
     "tests/test_ci_check_release_body_paths.py",
+    "tests/test_ci_curl_retry.py",
     "tests/test_ci_dockerhub_login_soft_fail.py",
     "tests/test_ci_docs_deploy.py",
     "tests/test_ci_fork_runner_isolation.py",

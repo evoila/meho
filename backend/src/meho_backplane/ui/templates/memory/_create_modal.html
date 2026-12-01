@@ -93,6 +93,11 @@
             warning the moment the operator carries on typing -- which is
             the one warning they must not lose. -#}
         hx-on::before-request="window.memoryCreateBeforeRequest(this, event)"
+        {#- A recovered preview has to take its own message down. The
+            successful answer swaps #memory-create-preview, which is
+            outside the banner, so without this the operator reads a fresh
+            preview beside "the preview could not be updated". -#}
+        hx-on::after-request="window.memoryCreateAfterRequest(this, event)"
         {#- All three ways a submit can fail without reaching the page, not
             just the first. The attribute above silences the shared bar for
             every one of them, so a kind this form does not answer is a kind
@@ -290,6 +295,26 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     form.removeAttribute('data-create-unconfirmed');
   };
 
+  window.memoryCreateAfterRequest = window.memoryCreateAfterRequest || function (form, event) {
+    if (!form) return;
+    var ok = event && event.detail ? event.detail.successful : false;
+    if (!ok) return;
+    var banner = form.querySelector('[data-create-error]');
+    if (!banner) return;
+    if (window.memoryCreateIsSubmit(form, event)) {
+      // The submit went through. Nothing is unconfirmed any more.
+      form.removeAttribute('data-create-unconfirmed');
+      banner.classList.add('hidden');
+      return;
+    }
+    // A preview recovered. Its own message goes; a warning about a save
+    // this page could not confirm stays, because the preview knows
+    // nothing about that and it is the warning that stops a duplicate.
+    if (banner.getAttribute('data-create-error-origin') === 'preview') {
+      banner.classList.add('hidden');
+    }
+  };
+
   window.memoryCreateShowError = window.memoryCreateShowError || function (form, event) {
     if (!form) return;
     var banner = form.querySelector('[data-create-error]');
@@ -307,6 +332,11 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     // here too -- and telling someone to try Create again before they
     // have clicked it is both wrong and alarming.
     var isSubmit = window.memoryCreateIsSubmit(form, event);
+    // The three failures after which the browser cannot know whether the
+    // write landed. Kept as one name so the message and the mark below
+    // can never disagree about which case this is.
+    var unknownOutcome =
+      kind === 'htmx:timeout' || kind === 'htmx:sendError' || status >= 500;
     var text;
     if (!isSubmit) {
       // A standing unconfirmed-save warning outranks this. The preview is
@@ -316,17 +346,25 @@ Markdown body. Bare URLs (https://example.com) are linkified."
       // Says nothing about saving: after an unconfirmed Create it would be
       // a guess, and before one there is nothing to report.
       text = 'The preview could not be updated. What you typed is still here.';
-    } else if (kind === 'htmx:timeout' || kind === 'htmx:sendError') {
-      // The submit is a write, and it saves before it answers. A request
-      // that never arrived and one that arrived and did not answer in
-      // time are both unknown outcomes from here, so neither may claim
-      // nothing was saved: it may well have been, and a second Create
-      // with the slug left blank auto-generates a different one and
-      // makes a duplicate.
+    } else if (unknownOutcome) {
+      // The submit is a write that commits before it answers, so three
+      // failures leave the outcome unknown from here: a request that
+      // never arrived, one that arrived and did not answer in time, and
+      // a 5xx -- the create commits and a later audit failure still
+      // returns 500. None of them may claim nothing was saved: it may
+      // well have been, and a second Create with the slug left blank
+      // auto-generates a different one and makes a duplicate.
+      //
+      // A 4xx is different and stays below: the CSRF 403 is refused
+      // before the route runs and a 422 fails validation before the
+      // write, so those really did save nothing.
       text =
         (kind === 'htmx:timeout'
           ? 'The server did not answer in time, so the memory may or may not have been created. '
-          : 'The server could not be reached, so the memory may or may not have been created. ') +
+          : kind === 'htmx:sendError'
+            ? 'The server could not be reached, so the memory may or may not have been created. '
+            : 'The server failed after the memory was sent (error ' + status + '), so it ' +
+              'may or may not have been created. ') +
         'Check the memory list before trying again -- creating it twice ' +
         'makes two entries.';
     } else if (status === 403) {
@@ -352,13 +390,16 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     }
     // Remember an unknown outcome so a later preview cannot talk over it.
     if (isSubmit) {
-      if (kind === 'htmx:timeout' || kind === 'htmx:sendError') {
+      if (unknownOutcome) {
         form.setAttribute('data-create-unconfirmed', '');
       } else {
-        // An HTTP status means the server answered: the outcome is known.
+        // A 4xx: refused before the write, so the outcome is known.
         form.removeAttribute('data-create-unconfirmed');
       }
     }
+    // Whose message this is. A preview that recovers clears its own and
+    // must leave a standing unconfirmed-save warning alone.
+    banner.setAttribute('data-create-error-origin', isSubmit ? 'submit' : 'preview');
     message.textContent = text;
     banner.classList.remove('hidden');
   };

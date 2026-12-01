@@ -36,6 +36,17 @@ from meho_backplane.ui.paths import templates_dir
 
 _TEMPLATE = templates_dir() / "memory" / "_create_modal.html"
 
+#: Every handler the form has to wire, and the attribute that wires it.
+#: These tests call the functions directly, so a function that is right
+#: and simply never runs would pass all of them.
+_WIRING = {
+    "before-request": "memoryCreateBeforeRequest",
+    "after-request": "memoryCreateAfterRequest",
+    "response-error": "memoryCreateShowError",
+    "send-error": "memoryCreateShowError",
+    "timeout": "memoryCreateShowError",
+}
+
 requires_node = pytest.mark.skipif(
     shutil.which("node") is None and os.environ.get("MEHO_REQUIRE_NODE") != "1",
     reason="node not on PATH (set MEHO_REQUIRE_NODE=1 to force)",
@@ -131,6 +142,9 @@ for (const step of steps) {
   };
   if (step.phase === "before") {
     sandbox.window.memoryCreateBeforeRequest(form, event);
+  } else if (step.phase === "after") {
+    event.detail.successful = step.ok !== false;
+    sandbox.window.memoryCreateAfterRequest(form, event);
   } else {
     sandbox.window.memoryCreateShowError(form, event);
   }
@@ -156,6 +170,8 @@ def _run(steps: list[dict[str, object]]) -> list[dict[str, object]]:
 
 
 _CREATE_LOST = {"event": "htmx:sendError", "from": "form", "status": 0}
+_CREATE_500 = {"event": "htmx:responseError", "from": "form", "status": 500}
+_PREVIEW_OK = {"event": "htmx:afterRequest", "from": "preview", "phase": "after"}
 _PREVIEW_LOST = {"event": "htmx:sendError", "from": "preview", "status": 0}
 _PREVIEW_SENT = {"event": "htmx:sendError", "from": "preview", "phase": "before"}
 
@@ -238,3 +254,75 @@ def test_an_answered_failure_does_not_leave_the_outcome_unknown() -> None:
     )
 
     assert "preview could not be updated" in str(after_preview["text"])
+
+
+@requires_node
+def test_a_500_is_not_proof_that_nothing_was_saved() -> None:
+    """``remember`` commits and *then* answers, so a 5xx can follow a save.
+
+    The create commits in ``memory/revisions.py``; an audit write failing
+    after that still returns 500. Reporting it as "no changes were saved"
+    sends the operator to make a second entry. A 4xx is different and
+    stays as it was -- the CSRF 403 is refused before the route runs and
+    a 422 fails validation before the write.
+    """
+    (after,) = _run([_CREATE_500])
+
+    text = str(after["text"])
+    assert "No changes were saved" not in text
+    assert "may or may not have been created" in text
+    assert "Check the memory list" in text
+
+
+@requires_node
+def test_the_500_warning_also_survives_a_later_preview() -> None:
+    """Same reason as the lost connection: it is what stops a duplicate."""
+    warned, after_preview = _run([_CREATE_500, _PREVIEW_LOST])
+
+    assert after_preview["text"] == warned["text"]
+    assert not after_preview["hidden"]
+
+
+@requires_node
+def test_a_recovered_preview_takes_its_own_message_down() -> None:
+    """The successful answer swaps the preview, which is outside the banner.
+
+    Without this the operator reads a fresh preview beside a message
+    saying the preview could not be updated.
+    """
+    failed, recovered = _run([_PREVIEW_LOST, _PREVIEW_OK])
+
+    assert "preview could not be updated" in str(failed["text"])
+    assert recovered["hidden"], "the preview error outlived the preview recovering"
+
+
+@requires_node
+def test_a_recovered_preview_leaves_the_create_warning_standing() -> None:
+    """The preview knows nothing about whether the memory was created."""
+    _warned, _failed, after = _run([_CREATE_LOST, _PREVIEW_LOST, _PREVIEW_OK])
+
+    assert not after["hidden"], "a recovered preview cleared the unconfirmed-save warning"
+    assert "Check the memory list" in str(after["text"])
+
+
+@requires_node
+def test_a_successful_submit_clears_everything() -> None:
+    """Nothing is unconfirmed once the submit has actually answered."""
+    _warned, after = _run(
+        [_CREATE_LOST, {"event": "htmx:afterRequest", "from": "form", "phase": "after"}]
+    )
+
+    assert after["hidden"]
+
+
+@pytest.mark.parametrize(("event", "handler"), sorted(_WIRING.items()))
+def test_the_form_actually_wires_each_handler(event: str, handler: str) -> None:
+    """No node needed, and nothing else here would notice.
+
+    Every other test in this file calls the handlers directly, so one of
+    them could be exactly right and never run. This is the half that says
+    it runs.
+    """
+    markup = _TEMPLATE.read_text("utf-8")
+    wiring = f'hx-on::{event}="window.{handler}(this, event)"'
+    assert wiring in markup, f"the form no longer wires {event} to {handler}"

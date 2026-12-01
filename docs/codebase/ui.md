@@ -745,13 +745,23 @@ after an unknown outcome and clears it only on a fresh submit, or when an
 HTTP status says the server answered.
 
 *Do not claim an outcome the page cannot know.* `POST /ui/memory/create`
-persists and **then** answers. So a send error or a timeout leaves the
-result genuinely unknown in the browser: the memory may well exist.
+persists and **then** answers — `remember` commits in
+`memory/revisions.py`, and a later audit-write failure still returns 500.
+So three failures leave the result genuinely unknown in the browser: a
+send error, a timeout, **and a 5xx**. The memory may well exist.
 "No changes were saved" is a claim the page cannot make there, and acting
 on it — a second Create with the slug left blank, which auto-generates a
 different one — writes a duplicate. Those two cases say the outcome is
-unknown and point at the list instead. An HTTP status is different: the
-server answered, so the 403 and 422 messages stay as they are.
+unknown and point at the list instead. A **4xx** is the one that really
+does know: the CSRF 403 is refused before the route runs and a 422 fails
+validation before the write, so those messages stay as they are.
+
+*Take a message down when it stops being true.* A recovered preview swaps
+`#memory-create-preview`, which is outside the banner, so nothing else
+clears it — the operator would read a fresh preview beside "the preview
+could not be updated". The banner records whose message it is holding, and
+a successful preview clears only its own. An unconfirmed-save warning is
+untouched: the preview knows nothing about whether the memory exists.
 
 The eight forms that swap their own 4xx body in with `hx-on::before-swap`
 are fine for a different reason: each sets `event.detail.isError = false`,

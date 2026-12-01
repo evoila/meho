@@ -2142,7 +2142,7 @@ changed by a maintainer, never by a pull request.
 | --- | --- | --- |
 | `python-lint` (`Python lint + typecheck (ruff + mypy)`) | `backend/src/` + `backend/tests/` | `uv sync --locked --all-groups` -> `ruff check` -> `ruff format --check` -> `mypy --strict`. Non-required; whole-tree, unshardable-by-file, runs once on a GitHub-hosted runner (#3251, #4626). |
 | `python-unit-shard` (`Python unit shard N/6`) | `backend/` unit + acceptance subtree, split 6 ways | `pytest -n 3 --dist loadscope --maxfail=1 --timeout=180 --timeout-method=signal` over a deterministic file set split by measured time (excludes `tests/integration/` and `tests/migrations/`; `-n 3` per shard for CPU/memory headroom — see [runner-CPU rule](#runner-cpu-rule)). Non-required matrix (#3251). A pull request that changes one connector runs one leg instead (`Python unit tests for connector <name>`, see [One-connector unit run](#one-connector-unit-run-5297)). Another pull request may run one leg with the tests the test map picked (`Python unit tests picked by the test map`, see [Test map run](#test-map-run-5642)). |
-| `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the fixed list in `backend/tests/_outside_backend_tests.py`, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
+| `python-outside-backend` (`Python tests that read files outside backend`) | the backend tests that read files outside `backend/` | Runs only on a PR with no `backend/` change (`backend_python=false`) that is not docs-only. `pytest -n 3` over the files that `backend/tests/_outside_backend_tests.py` finds, on a GitHub-hosted runner. Non-required; the fan-in requires it on that path (#5296). See [No-backend path (#5296)](#no-backend-path-5296). |
 | `python-light-tests` (`Python light tests (CI files, chart, docs)`) | the unit test files that read only CI files, the chart or the docs | Runs whenever the unit shards run (backend change, merge queue, nightly run). `pytest -n 3` over the fixed list in `backend/tests/_light_tests.py`, then the skip check. The six shards leave these files out on a full run. GitHub-hosted runner, `meho-runners-ci` in the merge queue (GitHub-hosted there too when `MEHO_CI_QUEUE_LIGHT_HOSTED` is `on`). Non-required; the fan-in requires it on a backend change. See [Light tests](#light-tests). |
 | `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests]`; **required check** — fails iff lint, any shard or the light tests failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched; reports success-by-skip on a docs-only diff; on a no-backend diff it requires `python-outside-backend` to pass. |
 | `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
@@ -2171,6 +2171,20 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
   in `_ms`, `monotonic()`, `perf_counter()`, `loop.time()`) with a
   number without the helper. The files that still do it are listed
   there with their count, and the counts may only go down.
+  Only the integration tests are left on that list.
+
+The nightly coverage job (`python-coverage`) sets `MEHO_TIME_LIMIT_FACTOR`
+to 3 at every run, because coverage makes the code slower. The unit
+shards of the same nightly run check the real limits without coverage.
+`check_time_limit` takes the factor too, so a marked test does not fail
+the coverage job on time either. The `python-timing-tests` job sets no
+factor, so it checks the real limits.
+
+A test whose limit must stay the real one on a pull request, in the merge
+queue and in the nightly unit shards takes it from `coverage_time_limit`.
+That helper reads only `MEHO_COVERAGE_TIME_FACTOR`, and only the coverage
+job sets it (to 3). Inside the coverage job such a test can pass on a slow
+case, because time is checked in the other jobs.
 
 The six `python-unit-shard` legs run on one of two heavy runner sets
 (ARC scale sets on the same machines; their sizes live outside this
@@ -2674,18 +2688,20 @@ runs one short job instead.
 - **What runs instead.** Some backend tests read files outside `backend/`:
   the Helm chart, the Go CLI, the workflows, the docs and the examples. A PR
   that changes no backend file can still break them. The job
-  `python-outside-backend` runs exactly these test files. The list lives in
-  `backend/tests/_outside_backend_tests.py`; the job reads it with
-  `uv run python tests/_outside_backend_tests.py`. It runs on a GitHub-hosted
+  `python-outside-backend` runs exactly these test files. The job gets them
+  from `uv run python tests/_outside_backend_tests.py`, which works them out
+  from the test source (there is no hand-kept list). It runs on a GitHub-hosted
   runner with Helm and node installed, `MEHO_REQUIRE_HELM=1` and
   `MEHO_REQUIRE_NODE=1`.
-- **The list stays complete.** `backend/tests/test_outside_backend_tests.py`
-  scans the unit test files (everything under `backend/tests/` except
+- **How a file is found.** `scan()` in `backend/tests/_outside_backend_tests.py`
+  reads the unit test files (everything under `backend/tests/` except
   `integration/` and `migrations/`). A file reads outside `backend/` when it
   climbs from `Path(__file__)` to the repository root with `.parents[N]` or a
   `.parent` chain, calls a local `_repo_root` helper, or imports a helper
-  module in `tests/` that does. The test fails when the scan and the list
-  differ. Add a new file to the list in the same PR that adds it.
+  module in `tests/` that does. A new test file needs no list edit.
+  `backend/tests/test_outside_backend_tests.py` checks the scan, and checks
+  that it still finds every file the old hand-kept list held on 2026-11-28
+  (`FOUND_ON_2026_11_28`; a deleted file is skipped).
 - **The fan-in.** On this path `python-unit-lane` accepts the skipped lint and
   shards and requires `python-outside-backend` to pass. On a full run that job
   is skipped and lint and shards must pass, as before. The required check name
@@ -2784,8 +2800,10 @@ the six shards, so every test still runs before a change lands on `main`.
   unit test walks a folder tree (`rglob`, `os.walk`) and is neither in
   `CONTRACT_TESTS` nor in its short list of tests that walk something else.
   So a new test that scans every connector cannot be left out of the
-  short run by mistake. It also checks the test folders with
-  `folder_problems` (see "Where tests go" in
+  short run by mistake. These two lists stay by hand: whether a walk
+  reads every connector is a choice the file does not show. The failure
+  names the file, both lists and the exact line to add to each. It also
+  checks the test folders with `folder_problems` (see "Where tests go" in
   [how-code-is-organised.md](how-code-is-organised.md)).
 
 ### Test map run (#5642)
@@ -2829,7 +2847,19 @@ run, not a broken `main`.
   arguments of a program a test starts, or the folder the program runs in
   (stored as `<folder>/**`, but never the repository root or `backend/`),
   and a folder whose file list a test reads (`Path.glob`,
-  `Path.iterdir`; stored as `<folder>/`). The reader comes from the
+  `Path.iterdir`; stored as `<folder>/`, the repository root as `/`). A
+  program counts the same way when it starts with `subprocess`,
+  `os.system` or `os.posix_spawn`, and the paths of a program
+  whose folder is a relative path are read from that folder. A unit test
+  file must not start a program with `os.spawn*`, `os.posix_spawn*`,
+  `os.fork` or `os.exec*`: the record does not see all of them, so a guard
+  in `tests/test_unit_test_map.py` asks for `subprocess`. Two folder
+  listings are no read and are left out: pytest's own listing of the test
+  folders while it collects (it looks only for Python test files and
+  `conftest.py`), and a search for installed packages (`importlib.metadata`,
+  which looks only for `*.dist-info` and `*.egg-info`). Without them,
+  `backend/`, `backend/tests/` and `backend/src/` got the reader "unknown",
+  and every file under them that is not Python meant all the shards. The reader comes from the
   innermost call in the repository: a template that Jinja looks up belongs
   to the running test; a read by the code of the running test's own file
   (the test, or a fixture or helper in that file) belongs to that whole
@@ -2840,7 +2870,24 @@ run, not a broken `main`.
   The same holds for a folder that other code lists and for the paths of
   a program that other code starts. What a program reads by itself is not
   known, so the record also keeps every test that started a program (key
-  `<programs>`). Two reads stay unseen: a template that the code keeps
+  `<programs>`). A fixture that runs once for many tests (scope `class`,
+  `module`, `package` or `session`) can start a program during the first
+  test and serve the others. So when the code of such a fixture starts a
+  program, at setup or at teardown, every test that uses a fixture of that
+  name is kept in `<programs>`, not only the test that ran. A test of a
+  file that calls `request.getfixturevalue()` counts as a user of every
+  such fixture, because pytest does not list a fixture fetched that way.
+  A program that a teardown callback of such a fixture starts (for example
+  one added with `request.addfinalizer`) keeps the whole test file of the
+  fixture, or the reader "unknown" when the fixture is not in a test file.
+  When no test
+  that uses it is known, `<programs>` gets the reader "unknown", and every
+  file that is not Python means all the shards. A tool that the standard
+  library starts to look up system libraries (`ctypes.util`, `platform`:
+  `ldconfig`, `gcc`, `file`) reads no file of the repository, so it keeps
+  only the running test, also from a shared fixture: a session fixture
+  that imports all modules would else put every test into every pick.
+  Two reads stay unseen: a template that the code keeps
   after one lookup and uses again with no new lookup, and a check whether
   a file exists (`os.path.exists`), which opens nothing. Python files, the
   virtual environment and git data are left out. Each test worker writes
@@ -2865,11 +2912,13 @@ run, not a broken `main`.
   Python (a template, a data file, a snapshot under `backend/tests/`, the
   Dockerfile, a file outside `backend/` such as the Go CLI) picks the
   tests and test files that read it in the record, plus the tests that
-  listed its folder or a folder above it, or started a program on a
-  folder above it, plus every test that started a program. A file with no
+  listed its folder or a folder above it (the repository root too), or
+  started a program on a folder above it, plus every test that started a
+  program. A file with no
   record means all the shards, and so does a file that "unknown" code
   read, or whose folder or a folder above it "unknown" code listed or
-  started a program on. One exception: a file under
+  started a program on, and every such file when `<programs>` holds
+  "unknown". One exception: a file under
   `cli/` with no record picks only the tests that listed its folder or a
   folder above it; when no folder above it has a record either, all the
   shards run. No unit test starts a program in `cli/`, so the record sees every read
@@ -3127,10 +3176,21 @@ site. It has no `pull_request` and no `pull_request_target` trigger.
 `MEHO_CI_SITE=site2`, reaches the hosts a shard needs, and pulls one test
 image. Each host is checked on a file that exists, and only a 2xx answer
 counts: an error answer from a proxy (for example 502) fails the check.
+A public server can be slow for a moment, so each host and the image pull
+get up to three tries, with a pause of 10 seconds between them. Each failed
+try prints one line with its exit code or HTTP status, and a pass after a
+retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
+to end it) and then counts as a failed try. In the worst case that still
+passes, the six hosts take 11 minutes (two tries of 30 seconds, two pauses
+and a third try of 30 seconds each) and the pulls take 155 seconds (three
+tries of 45 seconds and two pauses). That is 13 minutes 35 seconds, and the
+rest of the job's limit of 15 minutes is for the checkout and the addresses
+below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never
-resolved and an empty list all fail. The log shows only the position and
+resolved and an empty list all fail. These addresses get one try each, never
+a retry: one answer fails the check at once. The log shows only the position and
 the exit code of each address, never the address. The smoke job sets
 `cache-mode: none`, so GitHub gives it no cache access.
 
@@ -3693,7 +3753,7 @@ The rule:
 `backend/tests/_ci_image_check.py`. It finds the test jobs in `ci.yml` itself:
 each job with a pytest step (`uv run pytest`, `uv run python -m pytest` or
 `python -m pytest`), and the test files that step runs (its `find` and
-`grep -rl` lists, the list of `tests/_outside_backend_tests.py`, and the
+`grep -rl` lists, the files that `tests/_outside_backend_tests.py` finds, and the
 paths on the pytest command line). It fails:
 
 - when a test file names an image in plain text, or has a `FROM` line with a

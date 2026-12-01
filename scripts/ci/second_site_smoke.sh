@@ -13,6 +13,11 @@
 #            check needs a 2xx answer, after redirects. An error answer such
 #            as a 502 from a proxy does not count as reached.
 #
+# A public server can be slow for a moment. So each URL and the image pull get
+# up to three tries, with a pause of 10 seconds between them. One failed try
+# does not fail the check. A failed try prints one line with its exit code.
+# The addresses this runner must NOT reach get one try only, see below.
+#
 # The runner must have MEHO_CI_SITE=<site> in its pod env, for example
 # MEHO_CI_SITE=site2. It proves the job reached that site.
 #
@@ -34,6 +39,11 @@ set -uo pipefail
 connect_seconds=5
 deny_max_seconds=10
 reach_max_seconds=30
+# A pull that hangs is stopped here and counts as a failed try. With the URL
+# tries this keeps the whole check inside the job's limit of 15 minutes.
+pull_max_seconds=40
+tries=3
+pause_seconds=10
 
 site="site2"
 title="Second runner site smoke"
@@ -115,28 +125,59 @@ if [[ "${total}" -eq 0 ]]; then
 fi
 
 for url in "$@"; do
-  # Only a 2xx answer counts. A proxy that cannot reach the server answers
-  # with an error status (for example 502), and curl still ends with 0.
-  status="$(curl --silent --head --location --connect-timeout "${connect_seconds}" \
-    --max-time "${reach_max_seconds}" --output /dev/null --write-out '%{http_code}' \
-    "${url}" 2>/dev/null)"
-  code=$?
-  if [[ "${code}" -ne 0 ]]; then
-    fail "Cannot reach ${url} (curl exit code ${code}). Unit test shards need it, so this site must not count as online."
+  for (( try = 1; try <= tries; try++ )); do
+    # Only a 2xx answer counts. A proxy that cannot reach the server answers
+    # with an error status (for example 502), and curl still ends with 0.
+    status="$(curl --silent --head --location --connect-timeout "${connect_seconds}" \
+      --max-time "${reach_max_seconds}" --output /dev/null --write-out '%{http_code}' \
+      "${url}" 2>/dev/null)"
+    code=$?
+    if [[ "${code}" -eq 0 && "${status}" =~ ^2[0-9][0-9]$ ]]; then
+      break
+    fi
+    if [[ "${code}" -ne 0 ]]; then
+      why="curl exit code ${code}"
+    else
+      why="HTTP status ${status:-none}"
+    fi
+    echo "try ${try} of ${tries}: cannot reach ${url} (${why})"
+    if (( try < tries )); then
+      sleep "${pause_seconds}"
+    fi
+  done
+  if (( try > tries )); then
+    fail "Cannot reach ${url} (${why}). Unit test shards need it, so this site must not count as online."
   fi
-  if [[ ! "${status}" =~ ^2[0-9][0-9]$ ]]; then
-    fail "Cannot reach ${url} (HTTP status ${status:-none}). Unit test shards need it, so this site must not count as online."
+  if (( try > 1 )); then
+    echo "reached ${url} (HTTP status ${status}) on try ${try} of ${tries}, after a retry"
+  else
+    echo "reached ${url} (HTTP status ${status})"
   fi
-  echo "reached ${url} (HTTP status ${status})"
 done
 
-if docker pull --quiet "${image}" >/dev/null 2>&1; then
-  echo "pulled ${image}"
+for (( try = 1; try <= tries; try++ )); do
+  timeout --kill-after=5 "${pull_max_seconds}" docker pull --quiet "${image}" >/dev/null 2>&1
+  code=$?
+  if [[ "${code}" -eq 0 ]]; then
+    break
+  fi
+  echo "try ${try} of ${tries}: docker pull ${image} failed (exit code ${code})"
+  if (( try < tries )); then
+    sleep "${pause_seconds}"
+  fi
+done
+if (( try > tries )); then
+  fail "docker pull ${image} failed (exit code ${code}). Unit test shards pull test images, so this site must not count as online."
+fi
+if (( try > 1 )); then
+  echo "pulled ${image} on try ${try} of ${tries}, after a retry"
 else
-  fail "docker pull ${image} failed (exit code $?). Unit test shards pull test images, so this site must not count as online."
+  echo "pulled ${image}"
 fi
 
 bad=0
+# One try per address, never a retry: a single answer from such an address
+# shows the packets got through, and a later timeout cannot undo that.
 for (( i = 0; i < total; i++ )); do
   # No --insecure: a certificate error must count as "got through".
   # --noproxy: this checks the runner's own network path.

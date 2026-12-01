@@ -2330,9 +2330,9 @@ jobs:
     # request python-lint, the six unit shards and python-integration skip.
     # Some backend tests still read files outside backend/: the Helm chart,
     # the Go CLI, the workflows, the docs and the examples. This job runs
-    # exactly those test files, from the list in
-    # backend/tests/_outside_backend_tests.py. The guard test
-    # tests/test_outside_backend_tests.py keeps the list complete.
+    # exactly those test files. backend/tests/_outside_backend_tests.py
+    # works them out from the test source; there is no hand-kept list. The
+    # guard test tests/test_outside_backend_tests.py checks the scan.
     #
     # Non-required check. The python-unit-lane fan-in fails the required
     # context when this job does not pass on such a pull request.
@@ -3557,6 +3557,15 @@ jobs:
           # (templates, data files, files outside backend/): see
           # tests/_test_map_reads.py. Each worker writes one record here.
           MEHO_TEST_MAP_READS_DIR: test-map-reads
+          # Coverage makes the code slower, so a time limit in a test
+          # (wallclock_limit, check_time_limit) is 3 times longer here, at
+          # every run. The unit shards of the same nightly run check the
+          # real limits without coverage (tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: "3"
+          # The same for the limits through coverage_time_limit. Only this
+          # job sets it, so those limits stay the real ones on a pull
+          # request, in the merge queue and in the nightly unit shards.
+          MEHO_COVERAGE_TIME_FACTOR: "3"
         # Same unit sweep as the required lane (--ignore=tests/integration),
         # with -n 3 like the unit shards (#7103; see THREE WORKERS, 10 SHARDS
         # in this job's header). Each worker writes its own data file. --dist loadscope keeps a

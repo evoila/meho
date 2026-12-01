@@ -65,6 +65,7 @@ from meho_backplane.policy.evaluate import Verdict
 from meho_backplane.policy.shadow import evaluate_call
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 from tests.test_credential_calls_always_wait import (
     _TENANT,
     _agent,
@@ -266,7 +267,7 @@ def test_a_manifest_of_many_aliases_is_read_once_per_object() -> None:
     assert len(manifest) < 4096
     started = time.perf_counter()
     assert manifest_holds_credential({"manifest": manifest}) is False
-    assert time.perf_counter() - started < 1.0
+    assert time.perf_counter() - started < coverage_time_limit(1.0)
 
 
 def test_a_manifest_with_too_many_objects_counts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,7 +301,7 @@ def test_list_objects_that_share_one_items_array_read_it_once() -> None:
     docs = list(yaml.safe_load_all(manifest))
     started = time.perf_counter()
     assert k8s_op_classes._any_object_counts(docs, k8s_op_classes._is_credential_kind) is False
-    assert time.perf_counter() - started < 0.5
+    assert time.perf_counter() - started < coverage_time_limit(0.5)
 
 
 def test_list_objects_that_share_one_items_array_with_a_secret_count() -> None:

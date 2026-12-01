@@ -71,13 +71,13 @@ because the local name would still point at the original object.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.secret_read_as import record_caller_kv_read
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.store_errors import (
     has_store_detail,
     store_request_id,
@@ -405,7 +405,7 @@ async def vault_kv_read(operator: Operator, target: Any, params: dict[str, Any])
     # test monkeypatches on vault_module._build_client propagate through
     # the call chain. It reads operator.raw_jwt for the JWT/OIDC login.
     async with vault_client_for_target(operator, target) as client:
-        secret_payload = await asyncio.to_thread(
+        secret_payload = await to_thread_checked(
             client.secrets.kv.v2.read_secret_version,
             path=path,
             mount_point=mount,
@@ -542,7 +542,7 @@ async def vault_kv_list(operator: Operator, target: Any, params: dict[str, Any])
             )
             return {"keys": tree}
         try:
-            list_payload = await asyncio.to_thread(
+            list_payload = await to_thread_checked(
                 client.secrets.kv.v2.list_secrets,
                 path=path,
                 mount_point=mount,
@@ -652,7 +652,7 @@ async def vault_kv_put(operator: Operator, target: Any, params: dict[str, Any]) 
     enforce_tenant_scope(operator, mount=mount, path=path, read_only=False)
 
     async with vault_client_for_target(operator, target) as client:
-        write_payload = await asyncio.to_thread(
+        write_payload = await to_thread_checked(
             client.secrets.kv.v2.create_or_update_secret,
             path=path,
             secret=secret,
@@ -823,7 +823,7 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
     enforce_tenant_scope(operator, mount=mount, path=path, read_only=False)
 
     async with vault_client_for_target(operator, target) as client:
-        patch_payload = await asyncio.to_thread(
+        patch_payload = await to_thread_checked(
             _patch_noting_read,
             operator,
             client.secrets.kv.v2,
@@ -927,7 +927,7 @@ async def vault_kv_versions(
     enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
 
     async with vault_client_for_target(operator, target) as client:
-        meta_payload = await asyncio.to_thread(
+        meta_payload = await to_thread_checked(
             client.secrets.kv.v2.read_secret_metadata,
             path=path,
             mount_point=mount,
@@ -1023,7 +1023,7 @@ async def vault_kv_delete(
     enforce_tenant_scope(operator, mount=mount, path=path, read_only=False)
 
     async with vault_client_for_target(operator, target) as client:
-        await asyncio.to_thread(
+        await to_thread_checked(
             client.secrets.kv.v2.delete_secret_versions,
             path=path,
             versions=versions,
@@ -1121,7 +1121,7 @@ async def _kv_metadata_exists(client: Any, *, mount: str, path: str) -> bool:
     to the dispatcher unchanged. The metadata itself is never returned.
     """
     try:
-        await asyncio.to_thread(
+        await to_thread_checked(
             client.secrets.kv.v2.read_secret_metadata,
             path=path,
             mount_point=mount,
@@ -1167,7 +1167,7 @@ async def vault_kv_metadata_delete(
                 "object": secret,
                 "guidance": "No secret exists at this path. Nothing was deleted.",
             }
-        await asyncio.to_thread(
+        await to_thread_checked(
             client.secrets.kv.v2.delete_metadata_and_all_versions,
             path=path,
             mount_point=mount,
@@ -1338,7 +1338,7 @@ async def vault_capabilities_preflight(
     paths = [auth_path for auth_path, _ in checks]
     try:
         async with vault_client_for_target(operator, target) as client:
-            response = await asyncio.to_thread(client.sys.get_capabilities, paths=paths)
+            response = await to_thread_checked(client.sys.get_capabilities, paths=paths)
     except Exception as exc:
         # Fail-soft: the park is the safety-relevant action; a probe that
         # cannot reach Vault (or whose role login transiently fails) must
@@ -1476,6 +1476,12 @@ async def vault_kv_write_capability_preflight(
 _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.kv.read",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_read,
         "summary": "Read a single KV v2 secret from HashiCorp Vault.",
         "description": (
@@ -1500,6 +1506,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.list",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_list,
         "summary": "List key names at a KV v2 folder path.",
         "description": (
@@ -1521,6 +1533,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.put",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_put,
         "summary": "Write a new version of a KV v2 secret.",
         "description": (
@@ -1544,6 +1562,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.patch",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_patch,
         "summary": "Merge fields onto the current version of a KV v2 secret.",
         "description": (
@@ -1567,6 +1591,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.versions",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_versions,
         "summary": "Read the version metadata for a KV v2 secret.",
         "description": (
@@ -1587,6 +1617,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_delete,
         "summary": "Soft-delete specific versions of a KV v2 secret.",
         "description": (
@@ -1609,6 +1645,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.metadata.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_metadata_delete,
         "summary": "Permanently remove a KV v2 secret: every version and its metadata.",
         "description": (

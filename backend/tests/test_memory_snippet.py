@@ -13,6 +13,7 @@ from meho_backplane.memory.snippet import (
     SNIPPET_SCAN_MAX_CHARS,
     query_snippet,
 )
+from tests._time_limits import coverage_time_limit
 
 
 def test_body_that_fits_is_returned_whole() -> None:
@@ -84,4 +85,4 @@ def test_many_words_and_a_long_body_still_return_a_window() -> None:
     elapsed = time.perf_counter() - started
     assert truncated is True
     assert snippet == "q" * SNIPPET_MAX_CHARS + "…"
-    assert elapsed < 1.0
+    assert elapsed < coverage_time_limit(1.0)

@@ -108,6 +108,7 @@ from meho_backplane.runbooks.service import (
     TemplateNotFoundError,
 )
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
@@ -1750,7 +1751,7 @@ async def test_next_step_does_not_pin_connection_across_dispatch(
     pinned_sessionmaker = async_sessionmaker(pinned_engine, expire_on_commit=False)
     monkeypatch.setattr(run_service_mod, "get_sessionmaker", lambda: pinned_sessionmaker)
 
-    dispatch_secs = 0.5
+    dispatch_secs = coverage_time_limit(0.5)
 
     async def _slow_resolve(**kwargs: Any) -> Any:
         # Stand in for a slow external connector dispatch. The real

@@ -71,7 +71,7 @@ def test_list_matches_the_scan() -> None:
 
 def test_list_is_sorted_unique_and_part_of_the_outside_list() -> None:
     assert list(light.LIGHT_TESTS) == sorted(set(light.LIGHT_TESTS))
-    assert set(light.LIGHT_TESTS) <= set(outside.OUTSIDE_BACKEND_TESTS)
+    assert set(light.LIGHT_TESTS) <= outside.scan()
     assert light.LIGHT_TESTS
 
 

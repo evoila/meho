@@ -55,12 +55,12 @@ operator-actionable error class as the read ops.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops_auth import (
     VaultAuthBackendNotMountedError,
     _reclassify_not_found,
@@ -202,7 +202,7 @@ async def vault_auth_userpass_update_password(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(
+            await to_thread_checked(
                 client.auth.userpass.update_password_on_user,
                 username=username,
                 password=password,
@@ -231,7 +231,7 @@ async def vault_auth_userpass_delete(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(
+            await to_thread_checked(
                 client.auth.userpass.delete_user,
                 username=username,
                 mount_point=mount,
@@ -281,7 +281,7 @@ async def vault_auth_approle_write(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(client.auth.approle.create_or_update_approle, **kwargs)
+            await to_thread_checked(client.auth.approle.create_or_update_approle, **kwargs)
         except hvac.exceptions.InvalidPath as exc:
             raise VaultAuthBackendNotMountedError(
                 f"approle auth backend not mounted at {mount!r}"
@@ -305,7 +305,7 @@ async def vault_auth_approle_delete(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(
+            await to_thread_checked(
                 client.auth.approle.delete_role,
                 role_name=role_name,
                 mount_point=mount,
@@ -349,7 +349,7 @@ async def vault_auth_approle_generate_secret_id(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.auth.approle.generate_secret_id, **kwargs)
+            payload = await to_thread_checked(client.auth.approle.generate_secret_id, **kwargs)
         except hvac.exceptions.InvalidPath as exc:
             await _reclassify_not_found(client, exc, mount=mount, backend="approle")
 
@@ -375,6 +375,12 @@ async def vault_auth_approle_generate_secret_id(
 _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.write",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_write,
         "summary": "Create or update a userpass user (password + token policies).",
         "description": (
@@ -402,6 +408,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.update_password",
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_update_password,
         "summary": "Rotate an existing userpass user's password.",
         "description": (
@@ -425,6 +437,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_delete,
         "summary": "Delete a userpass user.",
         "description": (
@@ -445,6 +463,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.write",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": True,
+        "interrupts_service": False,
         "handler": vault_auth_approle_write,
         "summary": "Create or update an AppRole's token/SecretID config.",
         "description": (
@@ -466,6 +490,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_delete,
         "summary": "Delete an AppRole.",
         "description": (
@@ -486,6 +516,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.generate_secret_id",
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_generate_secret_id,
         "summary": "Mint a fresh SecretID for an AppRole (non-idempotent).",
         "description": (
@@ -553,6 +589,12 @@ async def register_vault_auth_write_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

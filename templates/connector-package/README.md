@@ -38,6 +38,8 @@ tests/
   test_example_widget.py   both operations through MEHO, against a fake widget API
   test_kit_imports.py      the package imports MEHO only through the kit
   test_version_range.py    each connector has a version range, or says why not
+  test_httpx_clients_have_the_check.py
+                           every httpx client of the package comes from kit.build_http_client
 ```
 
 The two operations:
@@ -64,7 +66,8 @@ version. It is not the MEHO release number. A package that uses
 `interrupts_service` needs kit 1.10 or higher: set
 `meho-connector-kit>=1.10,<2`. A package that uses
 `AUTH_REASON_MISSING_RIGHT` needs kit 1.11 or higher: set
-`meho-connector-kit>=1.11,<2`.
+`meho-connector-kit>=1.11,<2`. A package that uses `build_http_client` needs
+kit 1.12 or higher: set `meho-connector-kit>=1.12,<2`.
 
 - The first number goes up when a change can break a package: a name
   is removed, a function gets a new input that can be given by its place
@@ -124,6 +127,11 @@ uv run pytest tests/example_widget tests/cross/test_operation_contracts.py
 - `tests/test_version_range.py` fails when a connector class of the package
   has no `supported_version_range` and no `version_range_reason`. Without a
   range, MEHO picks the connector for every version of the product.
+- `tests/test_httpx_clients_have_the_check.py` fails when a file of the
+  package builds an `httpx` client another way than
+  `kit.build_http_client`. It follows each name through the imports, the
+  other files of the package, a second name, `getattr` and
+  `importlib.import_module`.
 - `tests/cross/test_operation_contracts.py` is MEHO's check of the operation
   texts and schemas. Run it with the package's folder in the checkout.
 

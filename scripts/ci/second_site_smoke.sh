@@ -5,10 +5,15 @@
 # Checks one runner of the second or third runner site. The result decides
 # if CI may use the site, so it fails on every doubt.
 #
-# Usage: second_site_smoke.sh [--site <site>] --image <image> <url>...
+# Usage: second_site_smoke.sh [--site <site>] --image <image>
+#                             [--ubuntu-packages] <url>...
 #   --site   the site this runner must be on: site2 (the default) or site3
 #   --image  a public test image; `docker pull` must get it (on the site it
 #            comes through the site's own Docker Hub cache)
+#   --ubuntu-packages
+#            this runner must reach Ubuntu packages: the archive or one of
+#            the mirrors in scripts/ci/ubuntu_package_sources.sh. One that
+#            answers is enough, and the output says which one it was.
 #   <url>    the URLs this runner must reach. Name a file that exists: the
 #            check needs a 2xx answer, after redirects. An error answer such
 #            as a 502 from a proxy does not count as reached.
@@ -16,6 +21,10 @@
 # A public server can be slow for a moment. So each URL and the image pull get
 # up to three tries, with a pause of 10 seconds between them. One failed try
 # does not fail the check. A failed try prints one line with its exit code.
+# For Ubuntu packages a try asks every source of the list once, and the
+# check passes when one of them answers. A source that does not answer then
+# gets a warning that names it: a site with an allow list needs its host on
+# that list to use it when the archive is down.
 # The addresses this runner must NOT reach get one try only, see below.
 #
 # The runner must have MEHO_CI_SITE=<site> in its pod env, for example
@@ -39,6 +48,9 @@ set -uo pipefail
 connect_seconds=5
 deny_max_seconds=10
 reach_max_seconds=30
+# Each Ubuntu package source gets a shorter limit: each try asks every
+# source of the list.
+source_max_seconds=10
 # A pull that hangs is stopped here and counts as a failed try. With the URL
 # tries this keeps the whole check inside the job's limit of 15 minutes.
 pull_max_seconds=40
@@ -74,6 +86,11 @@ image=""
 if [[ "${1:-}" == "--image" ]]; then
   image="${2:-}"
   shift 2 || shift $#
+fi
+packages=""
+if [[ "${1:-}" == "--ubuntu-packages" ]]; then
+  packages="yes"
+  shift
 fi
 if [[ ! "${image}" =~ ^docker\.io/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})$ ]]; then
   fail "No public docker.io test image to pull was given (--image)."
@@ -155,6 +172,62 @@ for url in "$@"; do
   fi
 done
 
+# Asks each Ubuntu package source once, in up to three tries of the whole
+# list. Sets `answered` to the sources that answered in the last try, and
+# `silent` to the others, each with the reason.
+check_ubuntu_packages() {
+  local here source status code why
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  # shellcheck source=scripts/ci/ubuntu_package_sources.sh
+  . "${here}/ubuntu_package_sources.sh" || fail "Cannot read the list of Ubuntu package sources."
+  for (( try = 1; try <= tries; try++ )); do
+    answered=()
+    silent=()
+    for source in "${ubuntu_package_sources[@]}"; do
+      status="$(curl --silent --head --location --connect-timeout "${connect_seconds}" \
+        --max-time "${source_max_seconds}" --output /dev/null --write-out '%{http_code}' \
+        "${source}" 2>/dev/null)"
+      code=$?
+      if [[ "${code}" -eq 0 && "${status}" =~ ^2[0-9][0-9]$ ]]; then
+        answered+=("${source}")
+        continue
+      fi
+      if [[ "${code}" -ne 0 ]]; then
+        why="curl exit code ${code}"
+      else
+        why="HTTP status ${status:-none}"
+      fi
+      silent+=("${source} (${why})")
+      echo "try ${try} of ${tries}: cannot reach ${source} (${why})"
+    done
+    if [[ "${#answered[@]}" -gt 0 ]]; then
+      return 0
+    fi
+    if (( try < tries )); then
+      sleep "${pause_seconds}"
+    fi
+  done
+  return 1
+}
+
+if [[ -n "${packages}" ]]; then
+  if ! check_ubuntu_packages; then
+    tried=""
+    for entry in "${silent[@]}"; do
+      tried+="${tried:+, }${entry}"
+    done
+    fail "Cannot reach the Ubuntu package archive or any of its mirrors (${tried}), so unit test shards cannot install packages when their package cache misses, and this site must not count as online."
+  fi
+  if [[ "${answered[0]}" == "${ubuntu_package_sources[0]}" ]]; then
+    echo "Ubuntu packages: the archive ${answered[0]} answered"
+  else
+    echo "Ubuntu packages: the archive ${ubuntu_package_sources[0]} did not answer, the mirror ${answered[0]} answered. Unit test shards use the mirrors when their package cache misses."
+  fi
+  for entry in ${silent[@]+"${silent[@]}"}; do
+    echo "::warning title=${title}::The Ubuntu package source ${entry} does not answer on this runner. If this site has an allow list, the host of that source must be on it before the site can use it."
+  done
+fi
+
 for (( try = 1; try <= tries; try++ )); do
   timeout --kill-after=5 "${pull_max_seconds}" docker pull --quiet "${image}" >/dev/null 2>&1
   code=$?
@@ -207,4 +280,8 @@ done
 if [[ "${bad}" -ne 0 ]]; then
   exit 1
 fi
-echo "${title} passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."
+if [[ -n "${packages}" ]]; then
+  echo "${title} passed: ${#} URL(s) and Ubuntu packages (${answered[0]}) reached, 1 test image pulled, ${total} address(es) timed out."
+else
+  echo "${title} passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."
+fi

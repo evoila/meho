@@ -3074,12 +3074,14 @@ shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
 - it is the first attempt of the run;
 - all six shards really run (not docs-only, a backend change, not a
   one-connector run, not a test map run);
-- the newest passed run of `second-site-smoke.yml` on `main` of this
-  repository started at most 45 minutes ago. Both repository names of that
-  run must be this repository; a missing name does not count;
+- the newest finished run of `second-site-smoke.yml` on `main` of this
+  repository passed and started at most 45 minutes ago. The pick reads the
+  newest finished run, passed or not: a failed or cancelled newest run keeps
+  the site off at once, also when an older run passed. Both repository
+  names of that run must be this repository; a missing name does not count;
 - the job "Smoke check of the second runner site" passed in that same run
-  attempt. A run where the switch job skipped the smoke job also counts as
-  passed on GitHub, but no runner of the site took a job in it;
+  attempt. A run where the smoke job did not run can also count as passed
+  on GitHub, but no runner of the site took a job in it;
 - the site has free runners for shards 5-6: the jobs that run at the site,
   the jobs that wait for it and shards 5-6 of this run are at most the
   number of runners of the site (see "Free runners" below). A job counts
@@ -3172,24 +3174,37 @@ The fan-in `Python (ruff + mypy + pytest)` needs both jobs to succeed when
 the site is on. When it is off, the second-site job must be skipped.
 
 **The smoke check.** `second-site-smoke.yml` runs by hand, and at minutes 7
-and 37 of each hour while the variable is exactly `on`. GitHub compares
-strings in an `if` without regard to case, so a small job on a GitHub-hosted
-runner checks the exact value in bash before the smoke job is queued on the
-site. It has no `pull_request` and no `pull_request_target` trigger.
+and 37 of each hour. The schedule also runs while the site is switched off,
+so a site that was down can show that it is back before a person switches
+it on again. It has no `pull_request` and no `pull_request_target` trigger.
 `scripts/ci/second_site_smoke.sh` fails unless the runner has
-`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, and pulls one test
-image. Each host is checked on a file that exists, and only a 2xx answer
-counts: an error answer from a proxy (for example 502) fails the check.
+`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, reaches Ubuntu
+packages, and pulls one test image. Each host is checked on a file that
+exists, and only a 2xx answer counts: an error answer from a proxy (for
+example 502) fails the check.
 A public server can be slow for a moment, so each host and the image pull
 get up to three tries, with a pause of 10 seconds between them. Each failed
 try prints one line with its exit code or HTTP status, and a pass after a
 retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
-to end it) and then counts as a failed try. In the worst case that still
-passes, the six hosts take 11 minutes (two tries of 30 seconds, two pauses
-and a third try of 30 seconds each) and the pulls take 155 seconds (three
-tries of 45 seconds and two pauses). That is 13 minutes 35 seconds, and the
-rest of the job's limit of 15 minutes is for the checkout and the addresses
-below (10 seconds each).
+to end it) and then counts as a failed try.
+
+Ubuntu packages (`--ubuntu-packages`) come from the list in
+`scripts/ci/ubuntu_package_sources.sh`: Ubuntu's main archive, then two
+official country mirrors. One source that answers is enough, because a
+unit shard whose package cache misses tries the same list (see
+`scripts/ci/apt_download_install.sh` below). The output says which source
+answered. A source that does not answer gets a warning with its name: a
+site with an allow list needs the host of that source on the list to use
+it when the archive is down. Each try asks every source once, with a limit
+of 10 seconds each, and there are up to three tries.
+
+In the worst case that still passes, the five hosts take 9 minutes 10
+seconds (two tries of 30 seconds, two pauses and a third try of 30 seconds
+each), the Ubuntu package sources take 110 seconds (three tries of three
+sources of 10 seconds, and two pauses) and the pulls take 155 seconds
+(three tries of 45 seconds and two pauses). That is 13 minutes 35 seconds,
+and the rest of the job's limit of 15 minutes is for the checkout and the
+addresses below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never
@@ -3226,8 +3241,8 @@ that it passes. Then set the repository variable `MEHO_CI_SECOND_SITE` to
 `on`.
 
 **Switch off.** Set `MEHO_CI_SECOND_SITE` to any other value, or delete it.
-The next run uses today's pool for all six shards. A scheduled smoke run
-then starts no job on the second site.
+The next run uses today's pool for all six shards. The scheduled smoke runs
+go on, so their history shows when the site works again.
 
 **A re-run.** A re-run (attempt 2 or later) never uses the site. "Re-run all
 jobs" picks again, and the pick says today's pool. "Re-run failed jobs"
@@ -4096,11 +4111,24 @@ A job must not fail because a download failed once. The rules:
   one dead mirror makes it fail even when the Ubuntu indexes downloaded.
   After the last try the step fails with apt's exit code, and apt's error
   is in the log. It runs apt as root, or with `sudo -n` when the job is
-  not root. Three steps keep their own apt commands: "Install PHP CLI"
-  and "Install the GBK locale data" in `ci.yml` have their own two tries
-  and a package cache, and the quality gate job must not run files from
-  its checkout. `backend/tests/test_ci_apt_install.py` tests the script
-  with a stand-in `apt-get` and checks that no other step runs `apt-get`.
+  not root. Other steps do not use it: "Install PHP CLI" and "Install the
+  GBK locale data" in `ci.yml` use a package cache and, when it misses,
+  `scripts/ci/apt_download_install.sh` (below), and the quality gate job
+  must not run files from its checkout. `backend/tests/test_ci_apt_install.py`
+  tests the script with a stand-in `apt-get` and checks that no other step
+  runs `apt-get`.
+- `scripts/ci/apt_download_install.sh <cache folder> <seconds> <package>...`
+  downloads Ubuntu packages into the cache folder of a unit shard and
+  installs them, when the shard's package cache misses. It tries the
+  runner's own package sources first (on the runner sites: Ubuntu's main
+  archive), then each mirror of `scripts/ci/ubuntu_package_sources.sh`. For
+  a mirror it writes a copy of the runner's Ubuntu package sources that
+  names the mirror, and points apt at the copy; `/etc/apt` does not change.
+  So an outage of the archive does not fail the shard. apt waits 10 seconds
+  for a server that does not answer and does not retry a file, each apt
+  call stops after at most 150 seconds, and no try starts when less than
+  30 seconds of the step's time are left. If no try works, it prints
+  "SETUP FAILURE". `backend/tests/test_ci_apt_download_install.py` tests it.
 - `scripts/ci/pull_test_images.sh` pulls the test images in the step
   "Pull the test images", before pytest, in every job that starts test
   containers. It pulls each `MEHO_TEST_*_IMAGE` and `RYUK_CONTAINER_IMAGE`

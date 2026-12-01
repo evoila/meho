@@ -44,7 +44,9 @@
 #
 # How it knows a site is online: the job token cannot list self-hosted
 # runners (GitHub answers 403), so it reads the run history of the site's
-# smoke workflow, which runs on the site twice an hour. A smoke run that
+# smoke workflow, which runs on the site twice an hour. Only the newest
+# finished smoke run counts, passed or not: when it failed or was cancelled,
+# the site is not used, also when an older run passed. A smoke run that
 # passed proves that a runner of the site really took a job, when its smoke
 # job passed too (see below). GitHub writes that history itself, so the site
 # has nothing to upload.
@@ -175,7 +177,8 @@ shared_rule() {
 # 0 when the site may be used if it is not full, and sets ${1}_age. Else it
 # gives the site its answer and returns 1.
 check_site() {
-  local site="$1" name switch rule variable runners workflow runs newest run_id run_attempt age jobs
+  local site="$1" name switch rule variable runners workflow runs newest run_id run_attempt age
+  local conclusion jobs
   name="$(value "${site}" name)"
   switch="$(value "${site}" switch)"
   if [[ "${!switch:-}" != "on" ]]; then
@@ -198,30 +201,37 @@ check_site() {
   printf -v "${site}_runner_count" '%s' "$(( 10#${runners} ))"
 
   workflow="$(value "${site}" smoke_workflow)"
-  if ! runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?branch=main&status=success&per_page=10" 2>/dev/null)"; then
+  if ! runs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=10" 2>/dev/null)"; then
     answer "${site}" "" "today's pool: could not read the smoke runs"
     return 1
   fi
 
-  # Prints the id, the attempt and the age in seconds of the newest smoke run
-  # that passed on main of this repository. jq's `max_by` so the order of the
-  # answer does not matter. Both names must be this repository: two missing
-  # names are equal in jq, so comparing them only to each other proves nothing.
+  # Prints the id, the attempt, the age in seconds and the conclusion of the
+  # newest finished smoke run on main of this repository, passed or not. A
+  # newer failed run must win over an older pass. jq's `max_by` so the order
+  # of the answer does not matter. Both names must be this repository: two
+  # missing names are equal in jq, so comparing them only to each other
+  # proves nothing.
   newest="$(jq -er --arg repo "${GITHUB_REPOSITORY:-}" '
     [.workflow_runs[]
-     | select(.conclusion == "success" and .head_branch == "main"
+     | select(.status == "completed" and .head_branch == "main"
               and $repo != ""
               and .head_repository.full_name == $repo
               and .repository.full_name == $repo)
-     | {id, attempt: .run_attempt, started: (.run_started_at | fromdateiso8601)}]
+     | {id, attempt: .run_attempt, conclusion: (.conclusion // "unknown"),
+        started: (.run_started_at | fromdateiso8601)}]
     | max_by(.started) // empty
-    | "\(.id) \(.attempt) \(now - .started | floor)"' <<<"${runs}" 2>/dev/null)"
-  read -r run_id run_attempt age <<<"${newest}"
+    | "\(.id) \(.attempt) \(now - .started | floor) \(.conclusion)"' <<<"${runs}" 2>/dev/null)"
+  read -r run_id run_attempt age conclusion <<<"${newest}"
 
   # Also catches an unreadable answer, no run at all and a time in the future.
   if [[ ! "${run_id:-}" =~ ^[0-9]+$ || ! "${run_attempt:-}" =~ ^[0-9]+$ \
     || ! "${age:-}" =~ ^[0-9]+$ ]]; then
-    answer "${site}" "" "today's pool: no smoke run passed that this job can use"
+    answer "${site}" "" "today's pool: no finished smoke run that this job can use"
+    return 1
+  fi
+  if [[ "${conclusion}" != "success" ]]; then
+    answer "${site}" "" "today's pool: the newest finished smoke run did not pass (it ended as ${conclusion:0:20})"
     return 1
   fi
   if (( age > max_age_seconds )); then
@@ -229,9 +239,10 @@ check_site() {
     return 1
   fi
 
-  # A run also counts as passed when its smoke job was skipped (the switch job
-  # found the variable not exactly `on`). Only a passed smoke job in that same
-  # attempt proves that a runner of the site took a job.
+  # A run can count as passed on GitHub while its smoke job did not run (an
+  # older version of the smoke workflow skipped it while the site was off).
+  # Only a passed smoke job in that same attempt proves that a runner of the
+  # site took a job.
   if ! jobs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs?per_page=100" 2>/dev/null)"; then
     answer "${site}" "" "today's pool: could not read the jobs of the newest smoke pass"
     return 1

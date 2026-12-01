@@ -150,7 +150,7 @@ def _pick(
         f"""echo "$*" >> "{calls}"
 args="$*"
 case "$args" in
-  *"status=success"*)
+  *"status=completed"*)
     rest="${{args#*/actions/workflows/}}"
     file="{answers}/smoke-${{rest%%/*}}"; empty='{{"workflow_runs": []}}' ;;
   *"/attempts/"*)
@@ -303,7 +303,7 @@ def test_shared_rules_keep_today_s_pool(
 @pytest.mark.parametrize(
     ("smoke", "passes", "reason"),
     [
-        ({_SMOKE3: json.dumps({"workflow_runs": []})}, {}, "no smoke run passed"),
+        ({_SMOKE3: json.dumps({"workflow_runs": []})}, {}, "no finished smoke run"),
         (
             {_SMOKE3: json.dumps({"workflow_runs": [_smoke_run(45 * 60 + 120, run_id=4343)]})},
             {},
@@ -313,8 +313,8 @@ def test_shared_rules_keep_today_s_pool(
         ({}, {4343: _smoke_job(_SMOKE2_JOB)}, "the smoke job did not pass"),
         ({_SMOKE3: "FAIL"}, {}, "could not read the smoke runs"),
         ({}, {4343: "FAIL"}, "could not read the jobs of the newest smoke pass"),
-        ({_SMOKE3: "not json"}, {}, "no smoke run passed"),
-        ({_SMOKE3: '{"workflow_runs": "x"}'}, {}, "no smoke run passed"),
+        ({_SMOKE3: "not json"}, {}, "no finished smoke run"),
+        ({_SMOKE3: '{"workflow_runs": "x"}'}, {}, "no finished smoke run"),
     ],
     ids=[
         "no-pass",
@@ -998,14 +998,8 @@ def test_smoke_workflow_is_a_copy_for_the_third_site() -> None:
     assert third[True]["schedule"] != second[True]["schedule"]
     assert third["concurrency"] == {"group": "third-site-smoke", "cancel-in-progress": True}
     assert third["permissions"] == {"contents": "read"}
-    switch = third["jobs"]["switch"]
-    assert switch["name"] == "Check the switch of the third runner site"
-    assert switch["if"] == "github.event_name != 'schedule' || vars.MEHO_CI_THIRD_SITE == 'on'"
-    assert switch["runs-on"] == "ubuntu-latest"
     smoke = third["jobs"]["smoke"]
     assert smoke["name"] == _SMOKE3_JOB
-    assert smoke["needs"] == "switch"
-    assert smoke["if"] == "needs.switch.outputs.run == 'true'"
     assert smoke["cache-mode"] == "none"
     assert "env" not in smoke
     assert all("env" not in step for step in smoke["steps"])
@@ -1015,31 +1009,6 @@ def test_smoke_workflow_is_a_copy_for_the_third_site() -> None:
     assert args == [*second_args[:2], "--site", "site3", *second_args[2:]]
     assert f'site3_smoke_job="{_SMOKE3_JOB}"' in _PICK.read_text()
     _assert_no_secret_environment_or_id_token(_without_comments((_WORKFLOWS / _SMOKE3).read_text()))
-
-
-@pytest.mark.parametrize(
-    ("event", "value", "runs"),
-    [
-        ("schedule", "on", True),
-        ("schedule", "ON", False),
-        ("schedule", None, False),
-        ("workflow_dispatch", None, True),
-    ],
-)
-def test_smoke_schedule_needs_the_exact_value_on(
-    tmp_path: Path, event: str, value: str | None, runs: bool
-) -> None:
-    switch = _workflow(_SMOKE3)["jobs"]["switch"]
-    if event == "schedule" and (value or "").lower() != "on":
-        assert not runs
-        return
-    (step,) = switch["steps"]
-    output = tmp_path / "output.txt"
-    output.touch()
-    env = {"EVENT_NAME": event, "MEHO_CI_THIRD_SITE": value or "", "GITHUB_OUTPUT": str(output)}
-    result = _bash_step(step["run"], tmp_path, env)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert (output.read_text().strip() == "run=true") is runs
 
 
 @pytest.mark.parametrize(

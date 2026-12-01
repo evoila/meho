@@ -52,6 +52,7 @@ import hvac
 import meho_backplane.auth.vault as _auth_vault
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.vault.path_params import MOUNT, path_part_problem
+from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.schemas import Target
 
 __all__ = [
@@ -118,8 +119,9 @@ def check_target_login_mount(product: str | None, extras: Any) -> None:
     stored. Only a vault-family target logs in with the value, so another
     product passes. A missing, ``None`` or blank value names no mount
     (:func:`resolve_vault_target_auth`), so it passes too. A value that is
-    given and is not a string is refused. Raises :class:`ValueError` with a
-    text that names the key, never the value.
+    given and is not a string is refused. Raises
+    :class:`~meho_backplane.input_refusal.FixedMessageError` (a
+    :class:`ValueError`) with a fixed text that names the key, never the value.
     """
     if product not in _VAULT_PRODUCT_FAMILY or not isinstance(extras, Mapping):
         return
@@ -128,7 +130,7 @@ def check_target_login_mount(product: str | None, extras: Any) -> None:
         return
     problem = path_part_problem(mount, MOUNT)
     if problem is not None:
-        raise ValueError(
+        raise FixedMessageError(
             f"extras.{VAULT_MOUNT_EXTRAS_KEY} must be a plain Vault login mount path "
             "such as 'jwt' or 'team-a/jwt': no empty, '.' or '..' part, no '?', '#', "
             f"'%', '\\' or control character; {problem}."

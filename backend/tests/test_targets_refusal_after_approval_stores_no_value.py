@@ -9,7 +9,9 @@ and no map key that the caller sent:
 * a Keycloak realm that is not a plain name: the text names the field and
   the reason;
 * a ``secret_field_map`` key that is too long: the text names the key by its
-  place (``<key 2>``), not by its text.
+  place (``<key 2>``), not by its text;
+* a Vault login mount that is not a plain mount path: the text keeps the
+  fixed reason of the mount check.
 
 Every test value is made up at run time.
 """
@@ -77,7 +79,7 @@ async def _registered(_settings_env: None) -> AsyncIterator[None]:
     yield
 
 
-def _person(sub: str, *, web_session: bool = False) -> Operator:
+def _person(sub: str, *, web_session: bool = False, platform_admin: bool = False) -> Operator:
     return Operator(
         sub=sub,
         name=None,
@@ -87,12 +89,13 @@ def _person(sub: str, *, web_session: bool = False) -> Operator:
         tenant_role=TenantRole.TENANT_ADMIN,
         principal_kind=PrincipalKind.USER,
         web_session=web_session,
+        platform_admin=platform_admin,
     )
 
 
-async def _wait(params: dict[str, Any]) -> uuid.UUID:
+async def _wait(params: dict[str, Any], *, platform_admin: bool = False) -> uuid.UUID:
     waiting = await dispatch(
-        operator=_person("person-token"),
+        operator=_person("person-token", platform_admin=platform_admin),
         connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
         op_id=TARGETS_REGISTER_OP_ID,
         target=None,
@@ -104,8 +107,8 @@ async def _wait(params: dict[str, Any]) -> uuid.UUID:
     return request.id
 
 
-async def _approve_and_run(request_id: uuid.UUID) -> Any:
-    approver = _person("approver-person", web_session=True)
+async def _approve_and_run(request_id: uuid.UUID, *, platform_admin: bool = False) -> Any:
+    approver = _person("approver-person", web_session=True, platform_admin=platform_admin)
     async with get_sessionmaker()() as session:
         request = await approve_request(session, request_id, operator=approver)
         await session.commit()
@@ -178,4 +181,26 @@ async def test_a_long_map_key_after_approval_is_stored_by_its_place(
     for part in ("api_password", made, "kkkk"):
         assert part not in text
         assert part not in await _stored_results()
+    await _no_target()
+
+
+async def test_a_refused_vault_login_mount_keeps_its_fixed_reason() -> None:
+    made = f"m{secrets.token_hex(6)}"
+    params = {
+        "name": "vault-01",
+        "product": "vault",
+        "host": "vault-01.example",
+        "extras": {"vault_mount": f"jwt?{made}"},
+    }
+
+    ran = await _approve_and_run(await _wait(params, platform_admin=True), platform_admin=True)
+
+    text = json.dumps(ran.model_dump(mode="json"), default=str)
+    assert ran.status == "error", text
+    assert "extras.vault_mount must be a plain Vault login mount path" in text
+    assert "it holds a refused character" in text
+    assert made not in text
+    stored = await _stored_results()
+    assert "extras.vault_mount must be a plain Vault login mount path" in stored
+    assert made not in stored
     await _no_target()

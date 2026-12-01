@@ -12,7 +12,8 @@ only text that is known to hold no sent value:
 * a structured ``detail`` keeps the keys of :data:`_DETAIL_KEYS_WITHOUT_INPUT`,
   and its ``message`` only for a kind in :data:`_KINDS_WITH_FIXED_MESSAGE`;
 * a string ``detail`` stays only when it is in :data:`_FIXED_STRING_DETAILS`.
-  A refused Keycloak realm gets the realm check's text without the value.
+  A refused Keycloak realm gets the realm check's text without the value,
+  and a refused Vault login mount keeps its fixed reason.
   Any other string gets a fixed text for its status.
 """
 
@@ -23,6 +24,7 @@ from typing import Final
 from fastapi import HTTPException
 
 from meho_backplane.api.v1.targets import TLS_PIN_EXCLUSION_DETAIL
+from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.required_extras import KeycloakRealmError
 from meho_backplane.targets.vault_login_extras import VAULT_LOGIN_ROLE_REQUIRES_PLATFORM_ADMIN
 
@@ -80,4 +82,6 @@ def service_refusal_text(exc: HTTPException) -> str:
         return detail
     if isinstance(exc.__cause__, KeycloakRealmError):
         return f"{status}: {exc.__cause__.fixed_text}"
+    if isinstance(exc.__cause__, FixedMessageError):
+        return f"{status}: {exc.__cause__}"
     return f"{status}: {_STATUS_TEXT.get(status, _OTHER_STATUS_TEXT)}"

@@ -1928,6 +1928,7 @@ _CLI_PROGRAM_FILES_CHECKED = {
     "tests/test_ci_backend_python_skip.py",
     "tests/test_ci_check_contract_compat.py",
     "tests/test_ci_check_release_body_paths.py",
+    "tests/test_outside_backend_tests.py",
     "tests/test_unit_test_map.py",
 }
 _STARTS_PROGRAM = re.compile(

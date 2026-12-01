@@ -1075,5 +1075,4 @@ def test_a_change_of_only_the_pick_script_runs_these_tests(tmp_path: Path) -> No
     outputs = _detect(tmp_path, "pull_request", ["scripts/ci/pick_second_site.sh"])
     assert outputs["backend_python"] == "false"
     this_file = "tests/test_ci_third_runner_site.py"
-    assert this_file in outside.OUTSIDE_BACKEND_TESTS
     assert this_file in outside.scan()

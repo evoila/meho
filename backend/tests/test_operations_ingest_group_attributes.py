@@ -31,7 +31,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
+from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts, facts_of, lowest_level
 from meho_backplane.operations.ingest import catalog as catalog_module
 from meho_backplane.operations.ingest.api_schemas import SpecSource
@@ -44,9 +44,12 @@ from meho_backplane.operations.ingest.declared_attributes import (
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
     AttributesNotConfirmableError,
+    ImportNeedsOperatorError,
     apply_overlay,
 )
+from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
+from meho_backplane.operations.ingest.register_ingested import register_ingested_operations
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.policy.fixed_rules import fixed_rule_of_operation
@@ -221,6 +224,14 @@ async def _confirm() -> None:
     await ReviewService(_operator()).confirm_group_attributes(
         _CONNECTOR_ID, "items", tenant_id=_TENANT, answers=None
     )
+
+
+async def _changed_answers_audit() -> list[AuditLog]:
+    async with get_sessionmaker()() as session:
+        found = await session.execute(
+            select(AuditLog).where(AuditLog.path == OP_IMPORT_CHANGED_CONFIRMED_ANSWERS)
+        )
+        return list(found.scalars())
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +530,7 @@ async def test_overlay_with_a_less_strict_answer_clears_a_persons_mark(
             .one()
         )
     assert audit.operator_sub == "person-7327"
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
     assert audit.payload["connector_id"] == _CONNECTOR_ID
     assert audit.payload["group_key"] == "items"
     assert audit.payload["cleared_confirmed_by"] == "person-7327"
@@ -554,6 +566,117 @@ async def test_overlay_with_the_same_answer_keeps_a_persons_mark(
             select(AuditLog).where(AuditLog.path == OP_IMPORT_CHANGED_CONFIRMED_ANSWERS)
         )
         assert found.scalars().first() is None
+
+
+@pytest.mark.asyncio
+async def test_changed_answer_and_changed_operation_in_one_import_write_one_audit_row(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+
+    overlay = "    attributes_overlay:\n" + _overlay_entry("GET", "/items", effect="change")
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    await _import(embedding, _spec("item_id"), llm=[])
+
+    assert (await _rows())[_LIST].effect == "change"
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    assert {
+        "op_id": _LIST,
+        "fact": "effect",
+        "value_before": "read",
+        "value_after": "change",
+    } in audit.payload["changes"]
+
+
+@pytest.mark.asyncio
+async def test_changed_operation_alone_writes_one_audit_row_for_the_cleared_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+
+    await _import(embedding, _spec("item_id"), llm=[])
+
+    assert (await _group()).attributes_confirmed_by is None
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.operator_sub == "person-7327"
+    assert audit.payload["group_key"] == "items"
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    changes = audit.payload["changes"]
+    assert {change["op_id"] for change in changes} == {_DROP}
+    assert all(change["value_after"] is None for change in changes)
+    assert {
+        "op_id": _DROP,
+        "fact": "deletes",
+        "value_before": True,
+        "value_after": None,
+    } in changes
+
+
+@pytest.mark.asyncio
+async def test_overlay_with_the_same_answers_for_every_row_keeps_the_mark_and_its_time(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    confirmed = await _group()
+
+    overlay = (
+        "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items", effect="read")
+        + _overlay_entry("POST", "/items")
+        + _overlay_entry("DELETE", "/items/{id}", deletes="true", cannot_be_undone="true")
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    await _import(embedding, _spec(), llm=[])
+
+    group = await _group()
+    assert group.attributes_confirmed_by == "person-7327"
+    assert group.attributes_confirmed_at == confirmed.attributes_confirmed_at
+    assert await _changed_answers_audit() == []
+
+
+@pytest.mark.asyncio
+async def test_register_without_an_operator_refuses_to_clear_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    confirmed = await _group()
+
+    overlay = "    attributes_overlay:\n" + _overlay_entry(
+        "DELETE", "/items/{id}", deletes="true", cannot_be_undone="false"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    with pytest.raises(ImportNeedsOperatorError, match="items"):
+        await register_ingested_operations(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            spec_source="items.yaml",
+            operations=parse_openapi("items.yaml", spec_source="items.yaml", content=_spec()),
+            tenant_id=_TENANT,
+            embedding_service=embedding,
+        )
+
+    assert (await _rows())[_DROP].cannot_be_undone is True
+    group = await _group()
+    assert group.attributes_confirmed_by == "person-7327"
+    assert group.attributes_confirmed_at == confirmed.attributes_confirmed_at
+    assert await _changed_answers_audit() == []
 
 
 # ---------------------------------------------------------------------------

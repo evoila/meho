@@ -31,7 +31,7 @@ import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.ingest._internals import write_audit_row
 from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
@@ -54,14 +54,17 @@ __all__ = [
     "AttributesNotConfirmableError",
     "ConfirmNeedsTenantAdminError",
     "GroupConfirmation",
+    "ImportNeedsOperatorError",
+    "answer_changes",
     "apply_overlay",
     "clear_attributes",
     "clear_marks_of_changed_answers",
     "confirm_group",
     "facts_from_declared",
-    "overlay_answer_changes",
     "pack_confirmer",
+    "person_marks",
     "refresh_group_marks",
+    "stored_answers",
     "unconfirm_group",
 ]
 
@@ -99,6 +102,17 @@ class AttributesNotConfirmableError(ValueError):
     def __init__(self, message: str, *, op_id: str | None = None) -> None:
         super().__init__(message)
         self.op_id = op_id
+
+
+class ImportNeedsOperatorError(RuntimeError):
+    """An import must clear a person's mark but has no operator for the audit row."""
+
+    def __init__(self, group_key: str) -> None:
+        super().__init__(
+            f"the import changes confirmed answers of group {group_key!r} and needs the "
+            "operator who runs it for the audit row."
+        )
+        self.group_key = group_key
 
 
 class ConfirmNeedsTenantAdminError(Exception):
@@ -184,19 +198,19 @@ _STORED_ANSWERS = (
 )
 
 
-def overlay_answer_changes(
-    row: EndpointDescriptor, overlay: Mapping[tuple[str, str], AttributesOverlayEntry]
-) -> tuple[bool, list[AnswerChange]]:
-    """Apply the overlay to *row* and list each stored answer it changed.
+def stored_answers(row: EndpointDescriptor) -> dict[str, object]:
+    """The stored answers of *row*, by fact name."""
+    return {name: getattr(row, name) for name in _STORED_ANSWERS}
 
-    Returns ``(named, changes)``: *named* is True when the overlay names the
-    row. A row with no group gives no change to report.
+
+def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> list[AnswerChange]:
+    """List each stored answer of *row* that differs from *before*.
+
+    A row with no group gives no change to report.
     """
-    before = {name: getattr(row, name) for name in _STORED_ANSWERS}
-    named = apply_overlay(row, overlay)
-    if not named or row.group_id is None:
-        return named, []
-    changes = [
+    if row.group_id is None:
+        return []
+    return [
         AnswerChange(
             group_id=row.group_id,
             op_id=row.op_id,
@@ -207,7 +221,6 @@ def overlay_answer_changes(
         for name in _STORED_ANSWERS
         if getattr(row, name) != before[name]
     ]
-    return named, changes
 
 
 def apply_overlay(
@@ -328,39 +341,86 @@ async def unconfirm_group(session: AsyncSession, group_id: UUID) -> None:
     )
 
 
+async def person_marks(
+    session: AsyncSession,
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    tenant_id: UUID | None,
+) -> dict[UUID, tuple[str, str]]:
+    """The groups of the connector a person confirmed: ``{id: (group_key, confirmed_by)}``.
+
+    A group the pack confirmed is left out. The import reads these marks
+    before it writes the first row, so it still knows them after a row
+    update has cleared one.
+    """
+    stmt = select(
+        OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by
+    ).where(
+        OperationGroup.product == product,
+        OperationGroup.version == version,
+        OperationGroup.impl_id == impl_id,
+        OperationGroup.attributes_confirmed_by.is_not(None),
+        OperationGroup.attributes_confirmed_by != pack_confirmer(product, version),
+        OperationGroup.tenant_id.is_(None)
+        if tenant_id is None
+        else OperationGroup.tenant_id == tenant_id,
+    )
+    return {
+        group_id: (group_key, confirmed_by)
+        for group_id, group_key, confirmed_by in (await session.execute(stmt)).all()
+        if confirmed_by is not None
+    }
+
+
 async def clear_marks_of_changed_answers(
     session: AsyncSession,
     changes: Sequence[AnswerChange],
     *,
+    marks_before: Mapping[UUID, tuple[str, str]],
     connector_id: str,
-    pack_confirmer_id: str,
     operator_sub: str | None,
     operator_tenant_id: UUID | None,
 ) -> None:
     """Clear the mark of each group whose confirmed answers the import changed.
 
-    A group names a person only for answers that this person gave. So when
-    the pack's overlay changed a stored answer of a group that a person
-    confirmed, the group loses its mark and waits for a new confirmation.
-    A group the same pack confirmed keeps its mark: the answers are still
-    the pack's. One audit row per cleared group names each changed row and
-    fact, with the value before and after, in the import's transaction.
-    The audit row needs the importing operator; without one, the mark is
-    still cleared and the change is logged. The caller commits.
+    A group names a person only for answers that this person gave.
+    *marks_before* holds the marks persons had on the connector's groups
+    before the import wrote its first row (:func:`person_marks`). A group
+    of *marks_before* loses its mark when the import changed one of its
+    stored answers, or when a changed operation already cleared the mark.
+    Each such group gets one audit row in the import's transaction: it
+    names each changed row and fact with the value before and after, and
+    that the mark was cleared. A group the pack confirmed is not in
+    *marks_before* and keeps its mark.
+
+    Raises :class:`ImportNeedsOperatorError` before the first write of this
+    step when a mark must be cleared and no operator is given; the caller
+    rolls the import back. The caller commits.
     """
+    if not marks_before:
+        return
     by_group: dict[UUID, list[AnswerChange]] = {}
     for change in changes:
         by_group.setdefault(change.group_id, []).append(change)
-    if not by_group:
-        return
-    marks = await session.execute(
-        select(
-            OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by
-        ).where(OperationGroup.id.in_(by_group))
+    found = await session.execute(
+        select(OperationGroup.id, OperationGroup.attributes_confirmed_by).where(
+            OperationGroup.id.in_(marks_before)
+        )
     )
-    for group_id, group_key, confirmed_by in marks.all():
-        if confirmed_by is None or confirmed_by == pack_confirmer_id:
-            continue
+    marks_now: dict[UUID, str | None] = {row.id: row.attributes_confirmed_by for row in found}
+    cleared = [
+        group_id
+        for group_id in marks_before
+        if by_group.get(group_id) or (group_id in marks_now and marks_now[group_id] is None)
+    ]
+    if not cleared:
+        return
+    if operator_sub is None or operator_tenant_id is None:
+        raise ImportNeedsOperatorError(marks_before[cleared[0]][0])
+    for group_id in cleared:
+        group_key, confirmed_by = marks_before[group_id]
         await unconfirm_group(session, group_id)
         changed = [
             {
@@ -369,7 +429,7 @@ async def clear_marks_of_changed_answers(
                 "value_before": c.value_before,
                 "value_after": c.value_after,
             }
-            for c in by_group[group_id]
+            for c in by_group.get(group_id, [])
         ]
         _log.warning(
             "ingest_cleared_confirmed_group_mark",
@@ -377,13 +437,12 @@ async def clear_marks_of_changed_answers(
             group_key=group_key,
             changed_count=len(changed),
         )
-        if operator_sub is None or operator_tenant_id is None:
-            continue
         await write_audit_row(
             session,
             operator_sub=operator_sub,
             operator_tenant_id=operator_tenant_id,
             op_id=OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+            event_class=AuditEventClass.CONFIG_CHANGE,
             payload={
                 "connector_id": connector_id,
                 "group_id": str(group_id),
@@ -419,7 +478,10 @@ async def refresh_group_marks(
     """Set the confirmation of each group of the connector after an import.
 
     A group whose imported operations the pack's overlay names, every one
-    of them, counts as confirmed by the pack. Otherwise a group is not
+    of them, counts as confirmed by the pack. A group that still holds the
+    answers of the person who confirmed it (no answer changed and no
+    operation joined it since) keeps that person's mark and its time.
+    Otherwise a group is not
     confirmed when one of its imported operations has no stored attributes,
     or was added after the group was confirmed (nobody reviewed it). Every
     other group keeps its mark. The caller commits.
@@ -446,7 +508,10 @@ async def refresh_group_marks(
             and all(((row.method or "").upper(), row.path or "") in named for row in rows)
         ):
             confirmer = pack_confirmer(product, version)
-            if group.attributes_confirmed_by != confirmer:
+            kept = group.attributes_confirmed_by is not None and not _added_after(
+                rows, group.attributes_confirmed_at
+            )
+            if not kept:
                 group.attributes_confirmed_by = confirmer
                 group.attributes_confirmed_at = now
         elif not declared or _added_after(rows, group.attributes_confirmed_at):

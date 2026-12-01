@@ -43,9 +43,10 @@ from meho_backplane.operations.ingest.declared_attributes import AttributesOverl
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     AnswerChange,
+    answer_changes,
     apply_overlay,
     clear_attributes,
-    overlay_answer_changes,
+    stored_answers,
     unconfirm_group,
 )
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
@@ -442,17 +443,17 @@ async def _apply_attributes(
     group is confirmed again only when the overlay names every imported
     operation of it (:func:`refresh_group_marks`).
 
-    Returns each stored answer of an unchanged row that the overlay changed.
-    The caller clears the mark of a group a person confirmed for them
+    Returns each stored answer of the row that the import changed, by the
+    overlay or by clearing a changed row. The caller writes them into the
+    audit row of a group a person confirmed
     (:func:`clear_marks_of_changed_answers`).
     """
     if not same_shape and row.group_id is not None:
         await unconfirm_group(session, row.group_id)
-    named, changes = overlay_answer_changes(row, ctx.overlay)
-    if named or same_shape:
-        return changes if same_shape else []
-    clear_attributes(row)
-    return []
+    before = stored_answers(row)
+    if not apply_overlay(row, ctx.overlay) and not same_shape:
+        clear_attributes(row)
+    return answer_changes(row, before)
 
 
 async def upsert_one_operation(
@@ -469,8 +470,8 @@ async def upsert_one_operation(
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
     (first-register rows have no previous value to diff against);
-    *answer_changes* lists each stored answer of an unchanged row that the
-    pack's overlay changed. The three branches (skip-re-embed / re-embed / first-register) live
+    *answer_changes* lists each stored answer of the row that the import
+    changed. The three branches (skip-re-embed / re-embed / first-register) live
     in dedicated helpers; this function is the orchestrator that
     chooses between them.
 

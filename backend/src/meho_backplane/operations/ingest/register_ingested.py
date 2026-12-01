@@ -146,7 +146,7 @@ from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     AnswerChange,
     clear_marks_of_changed_answers,
-    pack_confirmer,
+    person_marks,
 )
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
@@ -471,10 +471,11 @@ async def register_ingested_operations(
             triple from an operator-selected ``auth_scheme``; a bare shim
             would occupy the triple and make that stamp a no-op.
         operator: The person or login that runs the import. When the
-            pack's overlay changes a stored answer of a group a person
-            confirmed, the group loses its mark, and the audit row of
-            that change names this operator. The ingest pipeline always
-            passes it.
+            import changes a stored answer or an operation of a group a
+            person confirmed, the group loses its mark, and the audit row
+            of that change names this operator. Without an operator such
+            an import stops with an error and writes nothing. The ingest
+            pipeline always passes it.
 
     Returns:
         :class:`IngestionResult` with per-action counts +
@@ -491,6 +492,10 @@ async def register_ingested_operations(
             this ``op_id`` from a different ``spec_source`` (raised
             per-row in :func:`_upsert.upsert_one_operation`); the
             exception names both colliding specs.
+        ImportNeedsOperatorError: The import would clear the mark of a
+            group a person confirmed, and *operator* is ``None``. A
+            helper-owned session is rolled back; a caller-owned session
+            must be rolled back by the caller.
     """
     # Security floor (T3-F01): drop any parsed op outside the product's
     # declared ingest allowlist BEFORE persistence, so it is never staged and
@@ -694,6 +699,13 @@ async def _register_in_session(
     shifts: list[SafetyLevelChange] = []
     refused: list[RefusedOp] = []
     answer_changes: list[AnswerChange] = []
+    marks_before = await person_marks(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
 
     for proto in operations:
         ctx = build_upsert_context(
@@ -744,8 +756,8 @@ async def _register_in_session(
     await clear_marks_of_changed_answers(
         session,
         answer_changes,
+        marks_before=marks_before,
         connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
-        pack_confirmer_id=pack_confirmer(coords.product, coords.version),
         operator_sub=None if operator is None else operator.sub,
         operator_tenant_id=None if operator is None else operator.tenant_id,
     )

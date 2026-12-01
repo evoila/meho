@@ -468,8 +468,8 @@ def shadow_approval(
 ) -> None:
     """Compare the evaluator with today's answer *today* to "may approve?". Never raises.
 
-    With *after*, the result is stored only when the open transaction of
-    *after* ends (:func:`~meho_backplane.policy.shadow_results.record_soon`).
+    With *after*, the result is stored only when the session *after* is
+    closed (:func:`~meho_backplane.policy.shadow_results.record_soon`).
     Does nothing while the ``POLICY_ENGINE_SHADOW`` switch is off.
     """
     if not shadow_enabled():

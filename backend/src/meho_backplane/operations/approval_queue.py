@@ -5120,7 +5120,7 @@ def _shadow_approval(
 ) -> None:
     """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on.
 
-    The result is stored only after the transaction of *session* ends.
+    The result is stored only after *session* is closed.
     """
     from meho_backplane.policy.shadow import shadow_approval
 

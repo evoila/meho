@@ -673,7 +673,9 @@ Read it in this order:
    Send the same request again with `cursor=<next_cursor>` to read the
    next page. Keep doing so until `next_cursor` is `null`; then you have
    read every difference of the range. The counts are always for the
-   whole range, on every page.
+   whole range, on every page. To read more than one page, send `since`
+   and `until` as two fixed ISO-8601 times, for example the `since` and
+   `until` of the first answer, not a relative range such as `7d`.
 
 During a live run, the counts and the list are read one after the
 other. So for a moment they can differ by a compare that was written
@@ -691,11 +693,13 @@ What is stored:
   the write fails, or takes longer than half a second
   (`WRITE_LIMIT_SECONDS` in `policy/shadow_results.py`), MEHO stops it.
   The call goes on with today's answer, only the shadow result is lost,
-  and `policy_shadow_store_failed_total{kind}` rises by one. An approval
+  and `policy_shadow_store_failed_total{kind}` rises by one. On SQLite a
+  call can wait for the database's own lock wait (5 s) when another write
+  holds the database; the call's answer does not change. An approval
   answer is written in the background, because the "may I approve?"
   answer cannot wait. When the answer is part of an approve or a reject,
-  the write starts only after the database transaction of that approve
-  or reject ends, so it never waits for the approve's own lock.
+  the write starts only when the database session of that approve or
+  reject is closed, so it never waits for the approve's own lock.
 - With the switch off, nothing is stored and nothing is counted.
 - Rows older than 30 days are removed. The clean-up loop of the
   flight-recorder traces does it once per hour

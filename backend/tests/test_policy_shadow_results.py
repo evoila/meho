@@ -422,7 +422,7 @@ async def test_a_slow_write_is_cut_off_and_keeps_the_answer(
     assert await _differences() == []
 
 
-async def test_an_approval_write_waits_until_the_transaction_ends(
+async def test_an_approval_write_waits_until_the_session_is_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -434,9 +434,12 @@ async def test_an_approval_write_waits_until_the_transaction_ends(
     async with get_sessionmaker()() as session:
         await session.execute(select(PolicyShadowCount))
         shadow.shadow_approval(_operator("person"), request, today=True, after=session)
+        await session.commit()
         assert set() == shadow_results._PENDING
+        await session.execute(select(PolicyShadowCount))
         await session.rollback()
-    await _pending_writes()
+        assert set() == shadow_results._PENDING
+        assert await _differences() == []
 
     (row,) = await _differences()
     assert row.kind == "approval"

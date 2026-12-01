@@ -20,17 +20,17 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import structlog
 from prometheus_client import Counter
-from sqlalchemy import and_, delete, event, func, or_, select, tuple_
+from sqlalchemy import and_, delete, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, SessionTransaction
 
 from meho_backplane.audit_query.cursor import CursorPosition
 from meho_backplane.auth.operator import Operator
@@ -79,6 +79,9 @@ DELETE_MAX_ROWS = 10_000
 #: Writes started by :func:`record_soon` that have not ended yet. The set
 #: keeps a reference, so the event loop does not drop a running write.
 _PENDING: set[asyncio.Task[None]] = set()
+
+#: The key in ``Session.info`` of the writes that wait for that session's close.
+_WRITE_WHEN_CLOSED = "policy_shadow_write_when_closed"
 
 
 @dataclass(frozen=True)
@@ -187,12 +190,14 @@ def record_soon(
     difference: Difference | None = None,
     after: AsyncSession | None = None,
 ) -> None:
-    """:func:`record`, started on the running event loop, for code that cannot wait.
+    """:func:`record`, for code that cannot wait.
 
-    With *after*, the write starts only when the open transaction of *after*
-    ends (commit or rollback), so it never waits for a lock that transaction
-    holds. Without a running loop nothing is stored, and the failure is
-    counted.
+    Without *after*, the write starts at once on the running event loop.
+    With *after*, the write runs when the session *after* is closed, before
+    its ``close`` returns. So it never runs beside a transaction of the code
+    that owns that session, never waits for a lock it holds, and ends before
+    the owner leaves its ``async with`` block. Without a running loop
+    nothing is stored, and the failure is counted.
     """
     try:
         loop = asyncio.get_running_loop()
@@ -201,24 +206,45 @@ def record_soon(
         _log.warning("policy_shadow_store_failed", kind=kind, outcome=outcome, reason="no_loop")
         return
 
-    def start() -> None:
-        task = loop.create_task(record(operator, kind=kind, outcome=outcome, difference=difference))
-        _PENDING.add(task)
-        task.add_done_callback(_PENDING.discard)
+    def write() -> Coroutine[Any, Any, None]:
+        return record(operator, kind=kind, outcome=outcome, difference=difference)
 
-    if after is None or not after.in_transaction():
-        start()
+    if after is not None:
+        _write_when_closed(after, write)
         return
-    started = False
+    task = loop.create_task(write())
+    _PENDING.add(task)
+    task.add_done_callback(_PENDING.discard)
 
-    def on_end(_session: Session, transaction: SessionTransaction) -> None:
-        nonlocal started
-        if started or transaction.parent is not None:
-            return
-        started = True
-        start()
 
-    event.listen(after.sync_session, "after_transaction_end", on_end)
+def _write_when_closed(
+    session: AsyncSession, write: Callable[[], Coroutine[Any, Any, None]]
+) -> None:
+    """Run *write* once, right after *session* is closed, inside its ``close``.
+
+    SQLAlchemy has no event for the close of a session, so the session's
+    own ``close`` is wrapped once and awaits every waiting *write* after it.
+    """
+    found: list[Callable[[], Coroutine[Any, Any, None]]] | None = session.info.get(
+        _WRITE_WHEN_CLOSED
+    )
+    if found is not None:
+        found.append(write)
+        return
+    waiting = [write]
+    session.info[_WRITE_WHEN_CLOSED] = waiting
+    close = session.close
+
+    async def close_then_write() -> None:
+        try:
+            await close()
+        finally:
+            ready = list(waiting)
+            waiting.clear()
+            for each in ready:
+                await each()
+
+    session.close = close_then_write  # type: ignore[method-assign]
 
 
 async def read_results(

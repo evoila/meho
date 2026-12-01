@@ -22,6 +22,16 @@ def test_console_app_is_shared_between_calls(monkeypatch: pytest.MonkeyPatch) ->
     assert console_app() is console_app()
 
 
+def test_console_app_outside_the_guard_builds_a_new_app_each_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(_console_app.FRESH_ENV, raising=False)
+    monkeypatch.setattr(_console_app, "_guard_active", False)
+    first = console_app()
+    assert first is not console_app()
+    assert first is not _console_app._shared
+
+
 def test_env_switch_builds_a_new_app_each_call(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(_console_app.FRESH_ENV, "1")
     first = console_app()

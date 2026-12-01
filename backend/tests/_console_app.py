@@ -17,6 +17,10 @@ How a test file uses it:
   changed the shared app: its routes, its middleware list,
   ``dependency_overrides`` or ``app.state``.
 
+Only a test that runs :func:`console_app_guard` gets the shared app.
+Outside the guard, :func:`console_app` builds a new app on each call, so
+a test file that does not import the guard never shares an app.
+
 A test that changes process-wide state before the build gets its own
 build. It asks for it by name:
 
@@ -55,6 +59,7 @@ FRESH_MARKER = "fresh_console"
 
 _shared: FastAPI | None = None
 _fresh_for_current_test = False
+_guard_active = False
 
 
 def build_console_app() -> FastAPI:
@@ -83,9 +88,13 @@ def _fresh_requested() -> bool:
 
 
 def console_app() -> FastAPI:
-    """Return the shared console app, or a new one when a fresh build is asked for."""
+    """Return the shared console app, or a new one when a fresh build is asked for.
+
+    The shared app goes only to a test that runs :func:`console_app_guard`.
+    Any other caller gets a new app.
+    """
     global _shared
-    if _fresh_requested():
+    if not _guard_active or _fresh_requested():
         return build_console_app()
     if _shared is None:
         _shared = build_console_app()
@@ -128,14 +137,16 @@ def console_app_guard(request: pytest.FixtureRequest) -> Iterator[None]:
 
     Also turns on a fresh build for a test marked ``fresh_console``.
     """
-    global _fresh_for_current_test
+    global _fresh_for_current_test, _guard_active
     _fresh_for_current_test = request.node.get_closest_marker(FRESH_MARKER) is not None
-    app = None if _fresh_requested() else console_app()
-    before = None if app is None else _snapshot(app)
+    _guard_active = True
     try:
+        app = None if _fresh_requested() else console_app()
+        before = None if app is None else _snapshot(app)
         yield
     finally:
         _fresh_for_current_test = False
+        _guard_active = False
     if app is not None and before is not None:
         changed = _changes(before, _snapshot(app))
         if changed:

@@ -194,6 +194,12 @@ _LOGS_READ_OP = KubernetesOp(
             "the pod, call k8s.event.list."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.

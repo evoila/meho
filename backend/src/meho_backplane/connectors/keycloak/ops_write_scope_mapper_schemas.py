@@ -168,5 +168,11 @@ SCOPE_MAPPER_OPS: tuple[KeycloakOp, ...] = (
                 "unrequested_changes, read_back_checked}``. Names only, no values."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

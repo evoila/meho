@@ -98,7 +98,7 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         effect="change",
-        deletes=False,
+        deletes=True,
         # WITH INIT writes over an older backup at the same path; that backup is lost.
         cannot_be_undone=True,
         runs_caller_code=False,
@@ -149,12 +149,12 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         safety_level="dangerous",
         requires_approval=True,
         effect="change",
-        deletes=False,
+        deletes=True,
         # The strictest case of 'replace': the existing database is overwritten.
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

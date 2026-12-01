@@ -243,19 +243,24 @@ one list of secret shapes. These places use it:
   uploaded session file (`session_store/secret_check.py`), through
   `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
   names it there, with the reason. The command preview leaves out the shapes
-  whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
+  whose match holds a label (`api_key`, `Authorization:`, `Bearer`),
   the link rule (it has its own, which keeps the user), `kubeconfig`, and
   `pem_private_key_tail` (a command is shown whole, so a key in it starts with
-  its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
-  can hold a BIND key secret. The preview puts one marker in place of the
-  whole value in these two forms, before its word-by-word rules run:
-  * the value after `secret` in a `key "<name>" {` block, when no other `{`
-    and no `}` stand between the `{` of the block and the value;
-  * the value after `cookie-secret`.
+  its `BEGIN` line).
 
-  So a `NAME=` inside the base64 value never leaves the head of the key
-  readable. A command such as `kubectl delete secret "name";`, also after a
-  closed key block, keeps the name. The knowledge page check refuses a page
+  The shared table of secret shapes (`tests/test_secret_shapes_table.py`) is
+  the exact list of the BIND key and Ceph key forms that the command preview
+  and the secret checks find. Examples, each a row of the table (`<key>`
+  stands for the made-up key of the row):
+  * `key "rndc-key" { algorithm hmac-sha256; secret "<key>"; };`: row `BIND key hmac-sha256 ends in =`;
+  * `key "k" /* c */ { algorithm hmac-sha256; secret "<key>"; };`: row `BIND key in a script, a block comment before the brace, plain`;
+  * `options { cookie-secret /* c */ "<key>"; };`: row `BIND key in a script, a comment after cookie-secret, plain`;
+  * `echo "key \"k\" { algorithm hmac-sha256; secret \"<key>\"; };" > rndc.key`: row `BIND key in a script, echo with escaped quotes, plain`;
+  * `sed -i 's/secret ".*";/secret "<key>";/' /etc/bind/rndc.key`: row `BIND key in a script, a lone secret line, plain`;
+  * `key = <key>`: row `Ceph key that holds pwd`;
+  * `key: <key>`: row `Ceph key that holds key`.
+
+  The knowledge page check refuses a page
   with a BIND key secret and names the rule and the line. It leaves out
   `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
   `END` lines of a key over the parts of a file itself.
@@ -312,7 +317,9 @@ label. It also checks that every rule of the default policy has a row.
 The made-up values come from one fixed seed, set again before each test, so
 every run checks the same values. Fixed rows
 keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
-algorithm BIND knows, in every place.
+algorithm BIND knows, in every place. Fixed rows also keep each example of
+BIND keys and Ceph keys in the list above. A test checks that every example
+in that list is a row of the table.
 
 ## A password on a command line
 

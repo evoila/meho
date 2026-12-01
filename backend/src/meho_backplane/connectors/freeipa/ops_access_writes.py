@@ -10,7 +10,7 @@ bodies are methods of
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from meho_backplane.connectors.freeipa._op_common import (
     APPROVAL_NOTE,
@@ -73,6 +73,12 @@ def _create_op(
     tags: tuple[str, ...],
     llm_instructions: dict[str, Any],
     changes_rights: bool = False,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> FreeipaTypedOp:
     """A write that creates one object, picked by *name_key*, with an optional description."""
     return write_op(
@@ -89,6 +95,12 @@ def _create_op(
         safety_level="caution",
         llm_instructions=llm_instructions,
         changes_rights=changes_rights,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
     )
 
 
@@ -106,6 +118,12 @@ def _member_add_op(
     llm_instructions: dict[str, Any],
     external: bool = False,
     changes_rights: bool = False,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> FreeipaTypedOp:
     """A write that adds members to the rule ``name``.
 
@@ -132,6 +150,12 @@ def _member_add_op(
         safety_level="caution",
         llm_instructions=llm_instructions,
         changes_rights=changes_rights,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
     )
 
 
@@ -198,6 +222,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "error means the sudo command exists already."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _create_op(
         op_id="freeipa.sudorule.create",
@@ -231,6 +261,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "DuplicateEntry error means the rule exists already."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_add_op(
         op_id="freeipa.sudorule.user.add",
@@ -267,6 +303,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"the rule with freeipa.sudorule.show. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_add_op(
         op_id="freeipa.sudorule.host.add",
@@ -305,6 +347,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"with freeipa.sudorule.show. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_add_op(
         op_id="freeipa.sudorule.command.add",
@@ -342,6 +390,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Read the rule with freeipa.sudorule.show. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _create_op(
         op_id="freeipa.hbacrule.create",
@@ -377,6 +431,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "turns it off. A DuplicateEntry error means the rule exists already."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_add_op(
         op_id="freeipa.hbacrule.user.add",
@@ -407,6 +467,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Test access with freeipa.hbac.test. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_add_op(
         op_id="freeipa.hbacrule.host.add",
@@ -440,6 +506,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Test access with freeipa.hbac.test. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_add_op(
         op_id="freeipa.hbacrule.service.add",
@@ -483,6 +555,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Test access with freeipa.hbac.test. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         op_id=HBACRULE_DISABLE_OP_ID,
@@ -527,6 +605,12 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "Test access with freeipa.hbac.test. A NotFound error means no such rule exists."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
     ),
     write_op(
         op_id=PWPOLICY_SET_OP_ID,
@@ -582,5 +666,11 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "error means the group has no policy of its own."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
 )

@@ -5,10 +5,17 @@
 # Checks one runner of the second or third runner site. The result decides
 # if CI may use the site, so it fails on every doubt.
 #
-# Usage: second_site_smoke.sh [--site <site>] --image <image> <url>...
+# Usage: second_site_smoke.sh [--site <site>] --image <image>
+#                             [--ubuntu-packages] <url>...
 #   --site   the site this runner must be on: site2 (the default) or site3
 #   --image  a public test image; `docker pull` must get it (on the site it
 #            comes through the site's own Docker Hub cache)
+#   --ubuntu-packages
+#            a unit test shard on this runner must get php and the GBK locale
+#            data: they are in the runner image, or the Ubuntu archive
+#            answers, so a shard whose package cache misses can install
+#            them. The output says which of the two it was. This only
+#            checks: it installs nothing and changes no apt file.
 #   <url>    the URLs this runner must reach. Name a file that exists: the
 #            check needs a 2xx answer, after redirects. An error answer such
 #            as a 502 from a proxy does not count as reached.
@@ -16,6 +23,8 @@
 # A public server can be slow for a moment. So each URL and the image pull get
 # up to three tries, with a pause of 10 seconds between them. One failed try
 # does not fail the check. A failed try prints one line with its exit code.
+# The Ubuntu archive gets the same three tries when php or the locale data
+# are not in the runner image.
 # The addresses this runner must NOT reach get one try only, see below.
 #
 # The runner must have MEHO_CI_SITE=<site> in its pod env, for example
@@ -74,6 +83,11 @@ image=""
 if [[ "${1:-}" == "--image" ]]; then
   image="${2:-}"
   shift 2 || shift $#
+fi
+packages=""
+if [[ "${1:-}" == "--ubuntu-packages" ]]; then
+  packages="yes"
+  shift
 fi
 if [[ ! "${image}" =~ ^docker\.io/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})$ ]]; then
   fail "No public docker.io test image to pull was given (--image)."
@@ -155,6 +169,55 @@ for url in "$@"; do
   fi
 done
 
+ubuntu_archive="http://archive.ubuntu.com/ubuntu/"
+i18n_dir="${MEHO_CI_I18N_DIR:-/usr/share/i18n}"
+
+# The same checks as ready() in the step "Install the GBK locale data" of
+# ci.yml, and php for the step "Install PHP CLI".
+in_image() {
+  command -v php >/dev/null 2>&1 \
+    && command -v localedef >/dev/null 2>&1 \
+    && [[ -f "${i18n_dir}/locales/zh_CN" ]] \
+    && [[ -f "${i18n_dir}/charmaps/GBK.gz" ]] \
+    && [[ -f "${i18n_dir}/charmaps/GB18030.gz" ]]
+}
+
+# True when the archive gives a 2xx answer in up to three tries.
+archive_answers() {
+  for (( try = 1; try <= tries; try++ )); do
+    status="$(curl --silent --head --location --connect-timeout "${connect_seconds}" \
+      --max-time "${reach_max_seconds}" --output /dev/null --write-out '%{http_code}' \
+      "${ubuntu_archive}" 2>/dev/null)"
+    code=$?
+    if [[ "${code}" -eq 0 && "${status}" =~ ^2[0-9][0-9]$ ]]; then
+      return 0
+    fi
+    if [[ "${code}" -ne 0 ]]; then
+      why="curl exit code ${code}"
+    else
+      why="HTTP status ${status:-none}"
+    fi
+    echo "try ${try} of ${tries}: cannot reach ${ubuntu_archive} (${why})"
+    if (( try < tries )); then
+      sleep "${pause_seconds}"
+    fi
+  done
+  return 1
+}
+
+packages_from=""
+if [[ -n "${packages}" ]]; then
+  if in_image; then
+    packages_from="the runner image"
+    echo "Ubuntu packages: php and the locale data are in the runner image"
+  elif archive_answers; then
+    packages_from="the archive"
+    echo "Ubuntu packages: the archive ${ubuntu_archive} answered"
+  else
+    fail "php or the GBK locale data are missing in the runner image and the Ubuntu archive ${ubuntu_archive} did not answer (${why}), so a unit test shard whose package cache misses cannot install them, and this site must not count as online."
+  fi
+fi
+
 for (( try = 1; try <= tries; try++ )); do
   timeout --kill-after=5 "${pull_max_seconds}" docker pull --quiet "${image}" >/dev/null 2>&1
   code=$?
@@ -207,4 +270,8 @@ done
 if [[ "${bad}" -ne 0 ]]; then
   exit 1
 fi
-echo "${title} passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."
+if [[ -n "${packages}" ]]; then
+  echo "${title} passed: ${#} URL(s) reached, Ubuntu packages from ${packages_from}, 1 test image pulled, ${total} address(es) timed out."
+else
+  echo "${title} passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."
+fi

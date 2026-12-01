@@ -4,6 +4,7 @@
 package sessions
 
 import (
+	"encoding/base64"
 	"regexp"
 	"sort"
 	"strings"
@@ -13,8 +14,11 @@ import (
 // found the way the server finds them
 // (backend/src/meho_backplane/redaction/bind_secret.py). The text is cut
 // into comments, quoted strings and code the way BIND reads it. The
-// keyword counts in code and in comments, never in a string. Only the
-// value is reported, so the keyword and the comments stay readable.
+// keyword counts in code and in comments. In a string it counts only
+// before a value between escaped quotes (`secret \"<value>\"`), the form
+// of a shell script that writes a key file with echo in double quotes.
+// Only the value is reported, so the keyword and the comments stay
+// readable.
 
 type bindScope struct {
 	kind       int
@@ -37,7 +41,14 @@ var (
 	bindBareValue    = regexp.MustCompile(`^[^\s;{}/*"!#]+`)
 	bindCommentValue = regexp.MustCompile(`^(?:\s*("[A-Za-z0-9+/=\s]+")|\s+([^\s;{}/*"!#]+))`)
 	bindSpaceAndSemi = regexp.MustCompile(`^\s*;`)
+	// Inside a string: the keyword, white space and a value between
+	// escaped quotes.
+	bindEscapedValue = regexp.MustCompile(`(?i)((?:cookie-)?secret)\s+(\\"([A-Za-z0-9+/=]+)\\")`)
 )
+
+// bindKeyBytes are the key sizes in bytes of the HMAC algorithms of BIND:
+// md5, sha1, sha224, sha256, sha384 and sha512.
+var bindKeyBytes = map[int]bool{16: true, 20: true, 28: true, 32: true, 48: true, 64: true}
 
 const bindValueMax = 4096
 
@@ -53,6 +64,7 @@ func bindSecretSpans(text string) [][2]int {
 	var found [][2]int
 	for i, sc := range scopes {
 		if sc.kind == bindString {
+			found = append(found, bindEscapedValues(text, sc)...)
 			continue
 		}
 		for _, kw := range bindKeyword.FindAllStringIndex(text[sc.start:sc.end], -1) {
@@ -86,6 +98,36 @@ func bindSecretSpans(text string) [][2]int {
 			spans = append(spans, s)
 			lastEnd = s[1]
 		}
+	}
+	return spans
+}
+
+// isBindKeyValue says whether value is a BIND key: base64 of a key size
+// of BIND that encodes back to itself, with a capital, "+", "/" or "=",
+// which no Kubernetes object name holds.
+func isBindKeyValue(value string) bool {
+	decoded, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || !bindKeyBytes[len(decoded)] || base64.StdEncoding.EncodeToString(decoded) != value {
+		return false
+	}
+	return strings.ContainsAny(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZ+/=")
+}
+
+// bindEscapedValues returns the values between escaped quotes in the
+// quoted string sc. After "secret" the value must be a BIND key, so
+// `kubectl delete secret \"name\"` in an echo keeps its name.
+func bindEscapedValues(text string, sc bindScope) [][2]int {
+	var spans [][2]int
+	body := text[sc.start+1 : sc.end-1]
+	for _, m := range bindEscapedValue.FindAllStringSubmatchIndex(body, -1) {
+		start := sc.start + 1 + m[0]
+		if !isBindBoundary(text[start-1]) || m[7]-m[6] > bindValueMax {
+			continue
+		}
+		if strings.EqualFold(body[m[2]:m[3]], "secret") && !isBindKeyValue(body[m[6]:m[7]]) {
+			continue
+		}
+		spans = append(spans, [2]int{sc.start + 1 + m[4], sc.start + 1 + m[5]})
 	}
 	return spans
 }

@@ -233,6 +233,16 @@ rule of MEHO's client. A request through `_get_json` or `_post_json` is
 part of an operation, never a login, also inside a
 `with kit.login_request():` block.
 
+The TLS setting of a target holds only for the target's own host and port.
+A login request to a path on the target, or to a full address with the
+target's host and port, uses the target's `verify_tls`, CA pin and TLS
+server name. An `https` request to any other host, for example a sign-in
+host, is sent with the normal certificate check of MEHO's trust store, the
+same check as for a target with `verify_tls` on and no CA pin. A
+sub-domain or another port counts as another host. This holds for
+`kit.send_login_request` and for a full address that you pass to
+`_get_json` or `_post_json`.
+
 Without `names_its_logins`, every request of your package keeps the rule
 of a read, so a login that is not named still follows a redirect on the
 same address. With it, such a login gets the change rule and can end on a

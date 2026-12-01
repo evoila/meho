@@ -83,6 +83,12 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "the group exists already."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -137,6 +143,12 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Check the members with freeipa.hostgroup.show. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -183,6 +195,12 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "freeipa.automember.condition.add."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -245,6 +263,12 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"read its host groups with freeipa.host.show. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -293,6 +317,12 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "a new host entry."
             ),
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -328,5 +358,11 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "output_shape": "{deleted, warnings}: the deleted names, and FreeIPA's warnings.",
             "next_step": "A NotFound error means no such host group exists.",
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

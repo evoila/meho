@@ -360,6 +360,12 @@ async def _table_mismatches() -> tuple[int, list[dict[str, Any]]]:
 async def test_the_evaluator_gives_todays_verdict_in_every_cell(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def no_store(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    # This table checks verdicts only; storing the result has its own tests
+    # (test_policy_shadow_results.py) and would slow down the 3,360 calls.
+    monkeypatch.setattr(shadow, "record", no_store)
     await _seed_grants()
     turn_sandbox_mode_off(monkeypatch)
     cells, off = await _table_mismatches()

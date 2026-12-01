@@ -81,6 +81,15 @@ rules:
     action: redact
     reason: "vendor access token with a clear prefix (GitHub, cloud access key id, chat bot, payment key)"
 
+  # After the api_key and vendor_token rules. It hides a password that
+  # stands as one plain word on a command line (``--password VALUE``,
+  # ``mysql -pVALUE``, ``DB_PASS=VALUE``) and keeps the option name. A value
+  # that an earlier rule hid holds a mark, and this rule leaves it alone.
+  - name: strip-command-line-secret
+    pattern: command_line_secret
+    action: redact
+    reason: "password as one plain word after a command line option or a secret variable name"
+
   - name: strip-kubeconfig
     pattern: kubeconfig
     action: redact

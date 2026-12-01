@@ -140,6 +140,12 @@ GUEST_OPS: tuple[HypervOp, ...] = (
         tags=("read-only", "vms", "inventory", "guest"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call to find which guest OS each VM runs, or to match a Hyper-V "

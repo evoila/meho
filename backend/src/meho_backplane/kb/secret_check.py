@@ -38,7 +38,10 @@ __all__ = ["SECRET_PATTERNS", "find_secret"]
 #: The patterns the check runs: the one list of secret shapes, in its order,
 #: without the shapes named here.
 SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
-    {"kubeconfig": "product pages show config shapes all the time"}
+    {
+        "kubeconfig": "product pages show config shapes all the time",
+        "command_line_secret": "product pages show example commands",
+    }
 )
 
 #: A value that is one placeholder, with at most quotes around it and

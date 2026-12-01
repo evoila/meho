@@ -167,6 +167,12 @@ EXPORT_OPS: tuple[HypervOp, ...] = (
         tags=("write", "export", "migration"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Export a source VM to a folder on the Hyper-V host to seed a "

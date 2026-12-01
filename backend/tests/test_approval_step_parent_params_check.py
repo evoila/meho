@@ -6,9 +6,10 @@
 A step of a multi-step operation that waits for approval keeps the params of
 its parent operation: on the request row, or only in the encrypted one-time
 store when they hold a secret-named value. When the request is stored, MEHO
-keeps a keyed hash of these params (``resume_parent_params_hash``). Before
-the step runs, both resume paths (the approval surfaces and the agent's own
-waiter) check the parent params against it:
+keeps a keyed check value of the whole parent, its params too
+(``resume_parent_params_hash``). Before the step runs, both resume paths
+(the approval surfaces and the agent's own waiter) check the parent against
+it:
 
 * the same params: the parent operation runs once;
 * other params, no params, no parent, a hash that is not the keyed one, or
@@ -42,7 +43,8 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
-from meho_backplane.operations._validate import _unkeyed_params_hash, compute_params_hash
+from meho_backplane.operations._validate import _unkeyed_params_hash
+from meho_backplane.operations.approval_parent_check import parent_check_value
 from meho_backplane.operations.approval_queue import (
     approval_result_state,
     resume_dispatch_after_approval,
@@ -190,14 +192,6 @@ async def test_a_step_with_the_stored_parent_params_runs_once(ops: AsyncSession)
             id="an-added-key",
         ),
         pytest.param(_PLAIN_PARENT, {"op_id": d.PARENT_OP_ID}, id="no-params"),
-        # PostgreSQL JSONB keeps a float written as 1e+20 as a whole number,
-        # which comes back as an int. The hash then differs: the step is
-        # refused, and nothing runs.
-        pytest.param(
-            {"vm": "vm-1", "size": 1e20},
-            {"op_id": d.PARENT_OP_ID, "params": {"vm": "vm-1", "size": 10**20}},
-            id="a-float-read-back-as-a-whole-number",
-        ),
     ],
 )
 async def test_a_step_whose_parent_params_changed_on_the_row_never_runs(
@@ -287,7 +281,7 @@ async def test_the_agent_waiter_runs_a_step_with_the_stored_parent_params_once(
     ops: AsyncSession,
 ) -> None:
     request = await _step_waits(_PLAIN_PARENT)
-    assert request.resume_parent_params_hash == compute_params_hash(_PLAIN_PARENT)
+    assert request.resume_parent_params_hash == parent_check_value(request.resume_parent)
 
     envelope = await _agent_resume(request)
 

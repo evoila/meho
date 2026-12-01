@@ -160,6 +160,12 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         tags=("read-only", "forwarder", "settings"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check where the DNS server sends names it cannot answer itself. "
@@ -225,6 +231,12 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         tags=("write", "forwarder", "settings"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_call": (
                 "Call while building a DNS server to set where it sends names it cannot "

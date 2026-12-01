@@ -21,7 +21,7 @@ import pytest_asyncio
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.dialects import postgresql
 
@@ -37,6 +37,7 @@ from meho_backplane.connectors.targets.update import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.instance_settings.schema import SettingsTarget
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
@@ -46,7 +47,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.targets.extras_changes import merge_extras_changes
 from meho_backplane.targets.resolver import resolve_target_by_id, target_by_id_stmt
-from meho_backplane.targets.schemas import TargetUpdate
+from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from tests._people_behind_helpers import give_known_person
 
 from ._oidc_jwt_helpers import (
@@ -176,6 +177,17 @@ def test_a_body_with_an_empty_or_null_change_is_refused(value: Any) -> None:
         TargetUpdate(extras_changes=value)
 
 
+def test_a_body_with_extras_null_is_refused() -> None:
+    with pytest.raises(ValidationError, match="extras may not be null"):
+        TargetUpdate(extras=None)
+
+
+@pytest.mark.parametrize("model", [TargetCreate, SettingsTarget])
+def test_a_new_target_with_extras_null_is_refused(model: type[BaseModel]) -> None:
+    with pytest.raises(ValidationError, match="valid dictionary"):
+        model(name="a", product="ssh", host="example.com", extras=None)
+
+
 def test_a_body_with_extras_and_extras_changes_is_refused() -> None:
     with pytest.raises(ValidationError, match="not both"):
         TargetUpdate(extras={"a": 1}, extras_changes={"b": 2})
@@ -213,6 +225,32 @@ async def test_rest_change_with_extras_and_extras_changes_changes_nothing(
     assert response.status_code == 422, response.text
     assert "not both" in response.text
     assert await _extras(row.id) == _THREE
+
+
+async def test_rest_change_with_extras_null_is_refused_and_changes_nothing(
+    console: TestClient,
+) -> None:
+    row = await _insert_target(name=_NAME, extras=dict(_THREE))
+
+    response = _patch(console, {"extras": None})
+
+    assert response.status_code == 422, response.text
+    [error] = response.json()["detail"]
+    assert error["loc"][-1] == "extras"
+    assert "extras may not be null" in error["msg"]
+    assert await _extras(row.id) == _THREE
+
+
+async def test_rest_change_with_a_null_key_in_extras_changes_removes_the_key(
+    console: TestClient,
+) -> None:
+    row = await _insert_target(name=_NAME, extras=dict(_THREE))
+
+    response = _patch(console, {"extras_changes": {"strict": None}})
+
+    assert response.status_code == 200, response.text
+    expected = {k: v for k, v in _THREE.items() if k != "strict"}
+    assert await _extras(row.id) == expected
 
 
 async def test_the_whole_map_form_replaces(console: TestClient) -> None:

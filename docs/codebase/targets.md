@@ -799,7 +799,9 @@ with a token becomes a call of this op.
   map from a key to a value. A value sets or replaces that key and keeps
   its JSON type (text, number, `true` or `false`, list, map). `null`
   removes the key. A key that is not named keeps its value and its type.
-  `extras` replaces the whole map, and a body with both is refused
+  `extras` replaces the whole map. `{"extras": null}` is refused with
+  422 and changes nothing: send `{}` to remove every key. A body with both
+  is refused
   (`TargetUpdate`, and for `targets.update` a params check before the call
   can wait for approval, so no approval request is stored). The merge (`targets/extras_changes.py`) runs when the
   change runs, on the map stored then, so a key added while the call

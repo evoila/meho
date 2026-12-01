@@ -682,7 +682,13 @@ class TargetUpdate(BaseModel):
 
     @field_validator("extras")
     @classmethod
-    def _check_extras_size(cls, value: Any) -> Any:
+    def _check_extras_size(cls, value: dict[str, Any] | None) -> dict[str, Any]:
+        # ``None`` here is a sent ``null``: a field left out is not checked.
+        if value is None:
+            raise FixedMessageError(
+                "extras may not be null: send {} to remove every key, or "
+                "extras_changes with a null value to remove one key; nothing was changed"
+            )
         return refuse_mark_keys(check_extras_size(value), "extras")
 
     @field_validator("extras_changes")

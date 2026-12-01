@@ -47973,7 +47973,8 @@
             "additionalProperties": true,
             "type": "object",
             "nullable": true,
-            "title": "Extras"
+            "title": "Extras",
+            "description": "Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key."
           },
           "extras_changes": {
             "additionalProperties": true,

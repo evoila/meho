@@ -722,6 +722,39 @@ def test_confirm_update_is_sparse_does_not_wipe_omitted_columns() -> None:
     assert list(alpha.aliases) == ["a1"]
 
 
+@pytest.mark.parametrize(
+    "extras_line", ["", "\n    extras: null"], ids=["no-extras-key", "extras-null"]
+)
+def test_confirm_update_without_extras_keeps_the_stored_extras(extras_line: str) -> None:
+    """A file with no extras sends no ``extras``, so the update keeps the stored map."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="alpha", extras={"site": "a"})
+    yaml_text = (
+        "targets:\n  - name: alpha\n    product: fakeprod\n    host: new.example.test" + extras_line
+    )
+    entry: dict[str, Any] = {"name": "alpha", "product": _PRODUCT, "host": "new.example.test"}
+    if extras_line:
+        entry["extras"] = None
+    [planned] = build_plan([entry], existing={"alpha"})
+    assert planned.body.model_dump(exclude_unset=True) == {"host": "new.example.test"}
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.post(
+            "/ui/connectors/import/confirm",
+            headers=_form_headers(csrf),
+            data={"pasted": yaml_text},
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    alpha = _load_target(_TENANT_A, "alpha")
+    assert alpha is not None
+    assert alpha.host == "new.example.test"
+    assert alpha.extras == {"site": "a"}
+
+
 def test_confirm_malformed_yaml_renders_inline_error_no_write() -> None:
     """A malformed YAML on confirm renders the inline error and writes nothing."""
     _seed_tenant(_TENANT_A, "tenant-a")

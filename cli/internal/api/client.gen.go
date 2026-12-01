@@ -12562,7 +12562,9 @@ type TargetUpdate struct {
 	Aliases *[]string `json:"aliases"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
+	AuthModel *AuthModel `json:"auth_model,omitempty"`
+
+	// Extras Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key.
 	Extras                *map[string]interface{} `json:"extras"`
 	ExtrasChanges         *map[string]interface{} `json:"extras_changes"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`

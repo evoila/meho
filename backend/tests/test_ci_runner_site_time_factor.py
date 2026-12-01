@@ -10,7 +10,9 @@ pool. Each site job sets ``MEHO_CI_SITE_TIME_FACTOR`` in its ``env``. Then:
 * the shard budget prints a warning and does not fail the job;
 * the cap of the whole job is the cap of our own pool times the factor.
 
-Every other unit shard job keeps 180 s, fails on the budget and keeps its
+This holds for the first attempt only, which runs on the site. A later
+attempt runs on our own pool, so it gets no factor and the cap of our own
+pool. Every other unit shard job keeps 180 s, fails on the budget and keeps its
 cap. The budget and limit part of the pytest step runs for real in bash,
 with ``uv`` and ``date`` replaced by small fakes on ``PATH``.
 """
@@ -23,13 +25,31 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_ci_second_runner_site import _ci_jobs, _step
+from tests.test_ci_second_runner_site import _ci_jobs, _expression, _step
 
 _OWN_POOL_JOB = "python-unit-shard"
 _SITE_JOBS = ("python-unit-shard-second-site", "python-unit-shard-third-site")
 _OTHER_JOBS = (_OWN_POOL_JOB, "python-unit-shard-hosted")
 _FACTOR_VAR = "MEHO_CI_SITE_TIME_FACTOR"
 _PYTEST_STEP = "Pytest (unit shard ${{ matrix.shard }}/6)"
+_SITE_LABELS = {
+    "python-unit-shard-second-site": "meho-runners-ci-heavy-site2",
+    "python-unit-shard-third-site": "meho-runners-ci-heavy-site3",
+}
+_OWN_POOL_LABEL = "meho-runners-ci-heavy"
+
+
+def _on_attempt(value: object, attempt: str) -> object:
+    """A job value as GitHub works it out for run attempt ``attempt``."""
+    return _expression(str(value), {"github.run_attempt": attempt})
+
+
+def _site_factor(job: str, attempt: str = "1") -> str:
+    return str(_on_attempt(_ci_jobs()[job]["env"][_FACTOR_VAR], attempt))
+
+
+def _site_cap(job: str, attempt: str = "1") -> int:
+    return int(str(_on_attempt(_ci_jobs()[job]["timeout-minutes"], attempt)))
 
 
 def _pytest_script(job: str) -> str:
@@ -42,9 +62,8 @@ def _budget_part(script: str) -> str:
 
 
 def test_each_site_job_sets_the_factor_in_its_env() -> None:
-    jobs = _ci_jobs()
     for job in _SITE_JOBS:
-        assert float(jobs[job]["env"][_FACTOR_VAR]) == 1.5, job
+        assert float(_site_factor(job)) == 1.5, job
 
 
 def test_other_unit_shard_jobs_set_no_factor() -> None:
@@ -60,8 +79,7 @@ def test_site_job_cap_grows_by_its_factor() -> None:
     base = jobs[_OWN_POOL_JOB]["timeout-minutes"]
     assert base == 35
     for job in _SITE_JOBS:
-        factor = float(jobs[job]["env"][_FACTOR_VAR])
-        assert jobs[job]["timeout-minutes"] == math.ceil(base * factor), job
+        assert _site_cap(job) == math.ceil(base * float(_site_factor(job))), job
 
 
 def test_other_unit_shard_jobs_keep_their_cap() -> None:
@@ -142,3 +160,29 @@ def test_site_under_the_budget_prints_no_warning(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "--timeout=270" in args.splitlines()
     assert "::warning" not in result.stdout
+
+
+@pytest.mark.parametrize("job", _SITE_JOBS)
+@pytest.mark.parametrize("attempt", ["1", "2"])
+def test_a_later_attempt_of_a_site_job_gets_the_limits_of_our_own_pool(
+    tmp_path: Path, job: str, attempt: str
+) -> None:
+    runs_on = _on_attempt(_ci_jobs()[job]["runs-on"], attempt)
+    factor = _site_factor(job, attempt)
+    cap = _site_cap(job, attempt)
+    result, args = _run_budget_part(tmp_path, seconds=1914, factor=factor)
+    if attempt == "1":
+        assert runs_on == _SITE_LABELS[job]
+        assert cap == 53
+        assert "--timeout=270" in args.splitlines()
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "::warning title=Unit perf budget exceeded on a runner site" in result.stdout
+        assert "::error" not in result.stdout
+    else:
+        assert runs_on == _OWN_POOL_LABEL
+        assert factor == ""
+        assert cap == 35
+        assert "--timeout=180" in args.splitlines()
+        assert result.returncode == 1
+        assert "::error title=Unit perf budget exceeded (shard 4/6)::" in result.stdout
+        assert "::warning" not in result.stdout

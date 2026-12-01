@@ -602,10 +602,15 @@ def test_each_report_upload_of_the_second_site_job_needs_the_hide_step() -> None
 
 def test_second_site_job_has_the_time_limit_of_the_normal_job_times_its_factor() -> None:
     # The site is slower than our own pool (tests/test_ci_runner_site_time_factor.py).
+    # A later attempt runs on our own pool: no factor, and the normal cap.
     jobs = _ci_jobs()
-    factor = float(jobs[_NEW_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"])
     normal = jobs["python-unit-shard"]["timeout-minutes"]
-    assert jobs[_NEW_JOB]["timeout-minutes"] == math.ceil(normal * factor)
+    first = {"github.run_attempt": "1"}
+    factor = float(_expression(jobs[_NEW_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"], first))
+    assert _expression(jobs[_NEW_JOB]["timeout-minutes"], first) == math.ceil(normal * factor)
+    later = {"github.run_attempt": "2"}
+    assert _expression(jobs[_NEW_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"], later) == ""
+    assert _expression(jobs[_NEW_JOB]["timeout-minutes"], later) == normal
 
 
 # --- The second-site job restores caches and never saves one ---------------------

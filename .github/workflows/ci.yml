@@ -1957,20 +1957,24 @@ jobs:
         # second_site_watchdog.sh watches these shards (`site2_shards`, and
         # `site2_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[3, 5, 6]' || '[5, 6]') }}
-    # The cap of python-unit-shard (35 minutes) times MEHO_CI_SITE_TIME_FACTOR
-    # below, rounded up: this site runs a shard slower than our own pool, so
-    # a slow shard ends by itself and is not cut. A job that waits for a
-    # runner is not stopped by it: the job `second-site-watchdog` covers that.
-    timeout-minutes: 53
+    # On the first attempt (on the site): the cap of python-unit-shard
+    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # runs a shard slower than our own pool, so a slow shard ends by itself
+    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # minutes. A job that waits for a runner is not stopped by it: the job
+    # `second-site-watchdog` covers that.
+    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
       # This site is slower than our own pool. The pytest step multiplies
       # the time limit of one test (180 s) by this factor, and the shard
-      # budget only warns here. Change `timeout-minutes` above with it.
+      # budget only warns here. A later attempt runs on our own pool, so it
+      # gets no factor: 180 s per test, and the budget fails the job. Same
+      # attempt check as `runs-on`. Change `timeout-minutes` above with it.
       # See docs/codebase/devops.md, "A runner site can be slower".
-      MEHO_CI_SITE_TIME_FACTOR: "1.5"
+      MEHO_CI_SITE_TIME_FACTOR: ${{ github.run_attempt == '1' && '1.5' || '' }}
     defaults:
       run:
         working-directory: backend
@@ -2119,20 +2123,24 @@ jobs:
         # second_site_watchdog.sh watches these shards (`site3_shards`, and
         # `site3_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.third_site_more == 'on' && '[2, 4]' || '[4]') }}
-    # The cap of python-unit-shard (35 minutes) times MEHO_CI_SITE_TIME_FACTOR
-    # below, rounded up: this site runs a shard slower than our own pool, so
-    # a slow shard ends by itself and is not cut. A job that waits for a
-    # runner is not stopped by it: the job `second-site-watchdog` covers that.
-    timeout-minutes: 53
+    # On the first attempt (on the site): the cap of python-unit-shard
+    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # runs a shard slower than our own pool, so a slow shard ends by itself
+    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # minutes. A job that waits for a runner is not stopped by it: the job
+    # `second-site-watchdog` covers that.
+    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
       # This site is slower than our own pool. The pytest step multiplies
       # the time limit of one test (180 s) by this factor, and the shard
-      # budget only warns here. Change `timeout-minutes` above with it.
+      # budget only warns here. A later attempt runs on our own pool, so it
+      # gets no factor: 180 s per test, and the budget fails the job. Same
+      # attempt check as `runs-on`. Change `timeout-minutes` above with it.
       # See docs/codebase/devops.md, "A runner site can be slower".
-      MEHO_CI_SITE_TIME_FACTOR: "1.5"
+      MEHO_CI_SITE_TIME_FACTOR: ${{ github.run_attempt == '1' && '1.5' || '' }}
     defaults:
       run:
         working-directory: backend

@@ -3215,6 +3215,10 @@ Three numbers follow the speed of a site. Each site job
   `python-unit-shard` (35 minutes) times the factor, rounded up (53
   minutes). Change it together with the factor.
 
+A later attempt of a site job (a re-run) runs on our own pool, so it has
+no factor: 180 s per test, a budget that fails the job, and a cap of 35
+minutes. The factor and the cap use the same attempt check as `runs-on`.
+
 Every other job has no factor: our own pool, the GitHub-hosted shards, the
 merge queue and the nightly run keep 180 s per test, fail on the budget,
 and keep 35 minutes. Tests that use `wallclock_limit` have their own factor

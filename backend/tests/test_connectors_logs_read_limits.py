@@ -29,15 +29,12 @@ from meho_backplane.connectors.linux.logs_journal import (
 )
 from meho_backplane.connectors.linux.ops_file import CONTENT_MARKER
 from meho_backplane.connectors.linux.ops_inspect import LinuxInspectError
-from meho_backplane.connectors.log_key_text import HIDDEN_KEY_TEXT, hide_key_text
 from meho_backplane.connectors.log_read import (
     MAX_CONTEXT_LINE_CHARS,
     LogEntry,
     LogReadError,
     bound_context_line,
-    build_log_answer,
     redact_entries,
-    take_page,
 )
 from tests._log_read_helpers import (
     START,
@@ -71,10 +68,6 @@ def _assert_hidden(answer: dict[str, Any], total: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-#: Text of other services that stands between the lines of a key.
-_OTHER = [f"svc: request {i} ok" for i in range(300)]
-
-
 async def _redacted(lines: list[str], context: list[str]) -> list[str]:
     entries = await redact_entries(
         [LogEntry(None, line) for line in lines],
@@ -92,58 +85,6 @@ async def test_a_key_that_starts_in_the_context_is_hidden() -> None:
     assert "madeUpKeyBody" not in "".join(shown)
     closed = await _redacted(["plain"], [_BEGIN, "body", _END])
     assert closed == ["plain"]
-
-
-def test_text_that_can_be_a_key_body_is_hidden_whatever_is_before_it() -> None:
-    mixed = "MIIEvQIBADANBgkqhkiG9w0BAQEF"
-    body = [mixed, "A" * 64, f"app: {'A' * 64}", f"app[1]: {mixed}==", "c2Vj", "aB3dE6gH8j+="]
-    shown = hide_key_text([*body[:4], "next", *body[4:]])
-    assert shown[:4] == [
-        HIDDEN_KEY_TEXT,
-        HIDDEN_KEY_TEXT,
-        f"app: {HIDDEN_KEY_TEXT}",
-        f"app[1]: {HIDDEN_KEY_TEXT}",
-    ]
-    assert shown[4] == "next" and shown[6] == HIDDEN_KEY_TEXT
-    # The short last line of a body.
-    assert hide_key_text([mixed, "c2Vj", "after it", "c2Vj"])[1:] == [
-        HIDDEN_KEY_TEXT,
-        "after it",
-        "c2Vj",
-    ]
-
-
-def test_ordinary_log_text_is_not_hidden() -> None:
-    lines = [
-        "",
-        "done",
-        "Started",
-        "1234567890",
-        "========================",
-        "/var/log/messages",
-        "open /var/lib/app/data/current failed",
-        "java.lang.IllegalArgumentException: bad value",
-        "digest sha256:" + "0123456789abcdef" * 4,
-        "trace=4bf92f3577b34da6a3ce929d0e0e4736 status=200",
-    ]
-    assert hide_key_text(lines) == lines
-
-
-async def test_hidden_key_text_is_said_in_the_answer() -> None:
-    entries = await redact_entries(
-        [LogEntry("t1", _BODY[0]), LogEntry("t2", "plain text")],
-        context=[],
-        connector=LinuxSshConnector(),
-        operator=None,
-        op_id="linux.logs.read",
-    )
-    # The filter does not see the hidden text, and the answer says so.
-    page = await take_page(entries, lines=5, needle="madeUp", keep="newest")
-    answer = build_log_answer(page, warning="from the source")
-    assert answer["rows"] == []
-    assert answer["warning"].startswith("from the source; 1 of the lines")
-    plain = await take_page(entries[1:], lines=5, needle=None, keep="newest")
-    assert "warning" not in build_log_answer(plain)
 
 
 def test_a_long_context_line_keeps_its_last_key_mark() -> None:
@@ -174,17 +115,6 @@ async def test_journal_window_inside_a_key_shows_no_part_of_it() -> None:
     _assert_hidden(await _journal(journal, until=journal_time(59), lines=5), 5)
     _assert_hidden(await _journal(journal, until=cursor(60), lines=5), 5)
     _assert_hidden(await _journal(journal, since=cursor(60), lines=5), 5)
-
-
-async def test_journal_key_that_starts_far_before_the_page_is_hidden() -> None:
-    """The first line of the key is more than 256 entries back, and its last line is not read."""
-    journal = FakeJournal([_BEGIN, *_BODY[:9], *_OTHER, *_BODY[9:20], "svc: done", _END])
-    window = {"since": journal_time(310), "until": journal_time(321)}
-    for params in (window, {"until": journal_time(321), "lines": 12}):
-        answer = await _journal(journal, **params)
-        _assert_hidden(answer, 12)
-        assert _lines_of(answer)[-1] == "svc: done" and "11 of the lines" in answer["warning"]
-        _assert_hidden(await _journal(journal, **params, filter="madeUpKeyBody"), 0)
 
 
 async def test_journal_large_entries_before_a_page_do_not_hide_the_start_of_a_key() -> None:
@@ -225,15 +155,6 @@ async def test_journal_rotated_during_the_read_is_an_error() -> None:
         pytest.raises(LinuxInspectError, match="rotated during the read"),
     ):
         await connector.logs_read(MagicMock(), {"source": "journal", "since": START})
-
-
-async def test_journal_entry_without_a_marker_leaves_the_context_unknown() -> None:
-    entry = json.dumps({"MESSAGE": _BODY[0], "__REALTIME_TIMESTAMP": "1"})
-    connector = LinuxSshConnector()
-    out = proc(f"{entry}\nMEHO_JOURNAL_RC=0\n")
-    with patch.object(connector, "_run_command", return_value=out):
-        answer = await connector.logs_read(MagicMock(), {"source": "journal", "since": START})
-    _assert_hidden(answer, 1)
 
 
 async def test_journal_without_entries_is_an_empty_answer() -> None:
@@ -327,22 +248,6 @@ async def test_file_that_ends_inside_a_key_shows_no_part_of_it(
     log = tmp_path / "app.log"
     log.write_text("\n".join(["before", *_KEY[:-1]]) + "\n")
     _assert_hidden(await _linux_file(log, **params), 0 if "filter" in params else 5)
-
-
-async def test_file_key_that_starts_far_before_the_page_is_hidden(tmp_path: Path) -> None:
-    log = tmp_path / "app.log"
-    log.write_text("\n".join([_BEGIN, _BODY[0], *_OTHER, *_BODY[1:4], "svc: done"]) + "\n")
-    answer = await _linux_file(log, lines=4)
-    _assert_hidden(answer, 4)
-    assert _lines_of(answer)[-1] == "svc: done"
-    log.write_text("\n".join([_BEGIN, *_OTHER * 34, _BODY[0], "svc: done"]) + "\n")
-    _assert_hidden(await _linux_file(log, filter="madeUpKeyBody"), 0)
-
-
-async def test_file_lone_end_line_far_behind_the_body_hides_it(tmp_path: Path) -> None:
-    log = tmp_path / "app.log"
-    log.write_text("\n".join([*_BODY[:3], *_OTHER, _END]) + "\n")
-    _assert_hidden(await _linux_file(log, lines=400), 304)
 
 
 @pytest.mark.parametrize("awk", _AWKS)
@@ -461,18 +366,6 @@ async def test_k8s_window_inside_a_key_shows_no_part_of_it() -> None:
     assert _lines_of(after)[-1] == "after"
 
 
-async def test_k8s_key_that_starts_far_before_the_page_is_hidden() -> None:
-    lines = [_BEGIN, *_BODY[:9], *_OTHER, *_BODY[9:20], "svc: done", _END]
-    log = FakePodLog([f"{_stamp(i)} {line}" for i, line in enumerate(lines)])
-    window = {"since": _stamp(310), "until": _stamp(321)}
-    newest = FakePodLog(log.lines[:-1])
-    for source, params in ((log, window), (newest, {"lines": 12})):
-        answer = await _k8s(source, **params)
-        _assert_hidden(answer, 12)
-        assert _lines_of(answer)[-1] == "svc: done" and "11 of the lines" in answer["warning"]
-        _assert_hidden(await _k8s(source, **params, filter="madeUpKeyBody"), 0)
-
-
 async def test_k8s_log_that_ends_inside_a_key_shows_no_part_of_it() -> None:
     log = FakePodLog([f"{_stamp(i)} {line}" for i, line in enumerate(["-", *_KEY[:-1]])])
     _assert_hidden(await _k8s(log, lines=5), 5)
@@ -495,19 +388,6 @@ async def test_k8s_looks_back_only_as_far_as_needed() -> None:
     marked = FakePodLog([f"{_stamp(i)} {_END if i == 899 else 'x'}" for i in range(1000)])
     await _k8s(marked, since=_stamp(900))
     assert [query.get("sinceTime") for query in marked.queries] == [_stamp(600), _stamp(900)]
-
-
-@pytest.mark.parametrize("cap", [10, 1500])
-async def test_k8s_too_much_log_before_a_window_hides_lines_that_can_be_a_key(
-    monkeypatch: pytest.MonkeyPatch, cap: int
-) -> None:
-    """The look back is too large at once, or only from the start of the log."""
-    monkeypatch.setattr(logs_read_source, "_MAX_LOOK_BACK_BYTES", cap)
-    lines = [*["plain text"] * 60, *_BODY, "after the key"]
-    log = FakePodLog([f"{_stamp(i * 100)} {line}" for i, line in enumerate(lines)])
-    answer = await _k8s(log, since=_stamp(100 * 100))
-    assert _lines_of(answer)[-1] == "after the key"
-    _assert_hidden(answer, 81)
 
 
 @pytest.mark.parametrize("older", [0, 1])

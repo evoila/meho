@@ -187,8 +187,7 @@ _LOGS_READ_OP = KubernetesOp(
             "searched, also when no line matches; it is null without 'since'. "
             "'line_truncated' marks a line that was cut at 4096 characters; the filter looks "
             "at the whole line. Kubernetes keeps only part of a log: check 'covered' and "
-            "'truncated' before you conclude that something is absent. 'warning' says when "
-            "text that can be a key was hidden."
+            "'truncated' before you conclude that something is absent."
         ),
         "next_step": (
             "To read on, call again with 'since' set to 'continuation'. For the events of "

@@ -16,9 +16,7 @@ parsing, and the steps from source entries to the answer, in this order:
 1. :func:`redact_entries` hides secrets in the entries as one text, so a
    secret that spans lines (a PEM key) is found whole. The connector gives
    it some lines from before the entries too: an entry can be in the middle
-   of a key that started earlier. That key can have started even before
-   them, so text that can be part of a key is always hidden
-   (:mod:`~meho_backplane.connectors.log_key_text`).
+   of a key that started earlier.
 2. :func:`take_page` applies the text filter and the line limit. It also
    says which entries were looked at.
 3. :func:`build_log_answer` builds the answer.
@@ -35,7 +33,6 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
-from meho_backplane.connectors.log_key_text import HIDDEN_KEY_TEXT, hide_key_text
 from meho_backplane.redaction import apply_connector_boundary_redaction
 from meho_backplane.redaction.secret_text import hide_secret_text
 
@@ -223,15 +220,13 @@ class LogEntry:
 
     ``group`` is set by a source whose continuation marker is a time: the
     entries of one time share it, and a page never ends between them.
-    ``marker`` is the source's own marker of this entry. ``key_text_hidden``
-    is set when text that can be part of a private key was hidden in it.
+    ``marker`` is the source's own marker of this entry.
     """
 
     time: str | None
     line: str
     group: tuple[int, int] | None = None
     marker: str | None = None
-    key_text_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,10 +286,8 @@ def bound_context_line(line: str) -> str:
     return f"{head} {line[max(0, mark - _PEM_MARK_CHARS) : mark + len(_PEM_MARK_END)]}"
 
 
-def _redact_lines(
-    lines: list[str], context: list[str], labels: dict[str, str | None]
-) -> tuple[list[str], list[bool]]:
-    """Return the redacted lines, and which of them lost text that can be part of a key."""
+def _redact_lines(lines: list[str], context: list[str], labels: dict[str, str | None]) -> list[str]:
+    """Return *lines* redacted, with *context* before them as one text."""
     everything = context + lines
     starts = _close_cut_keys(everything)
     text: list[str] = []
@@ -306,9 +299,7 @@ def _redact_lines(
         text.append(line)
         real.append(index >= len(context))
     redacted = apply_connector_boundary_redaction(text, **labels).redacted
-    shown = hide_key_text(redacted)
-    kept = [index for index, keep in enumerate(real) if keep]
-    return [shown[i] for i in kept], [shown[i] != redacted[i] for i in kept]
+    return [line for line, keep in zip(redacted, real, strict=True) if keep]
 
 
 async def redact_entries(
@@ -325,8 +316,8 @@ async def redact_entries(
     are never returned. They and the entries go through the redaction of
     the result boundary as one text, under the same policy. This runs
     before the filter and the line limit: they can take the ``BEGIN`` and
-    ``END`` lines of a key away. Text that can be part of a key is hidden
-    after that. The result boundary still redacts the answer.
+    ``END`` lines of a key away. The result boundary still redacts the
+    answer.
     """
     tenant_id = None if operator is None else operator.tenant_id
     labels = {
@@ -334,13 +325,10 @@ async def redact_entries(
         "tenant": None if tenant_id is None else str(tenant_id),
         "op": op_id,
     }
-    lines, hidden = await asyncio.to_thread(
+    lines = await asyncio.to_thread(
         _redact_lines, [entry.line for entry in entries], context, labels
     )
-    return [
-        replace(entry, line=line, key_text_hidden=lost)
-        for entry, line, lost in zip(entries, lines, hidden, strict=True)
-    ]
+    return [replace(entry, line=line) for entry, line in zip(entries, lines, strict=True)]
 
 
 def _matches(entry: LogEntry, needle: str | None) -> bool:
@@ -431,17 +419,9 @@ def build_log_answer(
     span of the entries that were looked at, also when none matches
     (``null`` for entries without times). ``continuation`` is the
     source's own marker to read on from, passed on as it is. The answer
-    has a ``warning`` when the source gave one, or when text was hidden
-    that only can be part of a key: the filter does not see that text.
+    has a ``warning`` when the source gave one.
     """
     times = [entry.time for entry in page.examined if entry.time]
-    hidden = sum(entry.key_text_hidden for entry in page.examined)
-    if hidden:
-        note = (
-            f"{hidden} of the lines that were searched have text that can be part of a "
-            f"private key; it is hidden as {HIDDEN_KEY_TEXT}, and the filter does not see it"
-        )
-        warning = f"{warning}; {note}" if warning else note
     answer: dict[str, Any] = {
         "rows": page.rows,
         "total": len(page.rows),

@@ -665,7 +665,14 @@ async def test_confirmation_does_not_wait_for_the_grouping_model(
 
         async def confirm() -> None:
             async with get_sessionmaker()() as session:
-                await _confirm_as(session, group_id, "person-b")
+                group = await session.get_one(OperationGroup, group_id)
+                await confirm_group(
+                    session,
+                    group,
+                    confirmed_by="person-b",
+                    now=datetime(2026, 1, 2, tzinfo=UTC),
+                    answers={_LIST: _answers(deletes=True)[_LIST]},
+                )
                 await session.commit()
 
         await asyncio.wait_for(confirm(), timeout=5)

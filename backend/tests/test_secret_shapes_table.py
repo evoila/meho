@@ -30,9 +30,11 @@ from __future__ import annotations
 import base64
 import json
 import random
+import re
 import string
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -755,6 +757,27 @@ _HEX_COOKIE = "0123456789abcdef0123456789abcdef"
 def test_the_command_preview_finds_the_place_of_a_value_of_another_size(script: str) -> None:
     value = _HEX_COOKIE if "cookie-secret" in script else _VALUE_OF_ANOTHER_SIZE
     assert _command(script) == script.replace(f'"{value}"', HIDDEN)
+
+
+#: The docs page that names examples of the table, one per line:
+#: ``* `<example>`: row `<row name>`;``, with ``<key>`` for the made-up key.
+_DOCS_PAGE = Path(__file__).resolve().parents[2] / "docs" / "codebase" / "redaction.md"
+_DOCS_EXAMPLE = re.compile(r"\s*\* `(?P<text>.+)`: row `(?P<row>[^`]+)`[;.]")
+_MADE_UP_KEYS = (*_BIND_VALUES.values(), *_SCRIPT_KEYS.values(), *_CEPH_KEYS.values())
+
+
+def test_every_example_on_the_docs_page_is_a_row_of_the_table() -> None:
+    lines = [
+        line for line in _DOCS_PAGE.read_text(encoding="utf-8").splitlines() if ": row `" in line
+    ]
+    assert lines
+    rows = {shape.name: shape for shape in SHAPES}
+    for line in lines:
+        example = _DOCS_EXAMPLE.fullmatch(line)
+        assert example is not None, line
+        assert example["row"] in rows, line
+        made = rows[example["row"]].make()
+        assert any(example["text"].replace("<key>", key) == made for key in _MADE_UP_KEYS), line
 
 
 def test_the_command_preview_hides_a_bind_key_in_a_kubernetes_command() -> None:

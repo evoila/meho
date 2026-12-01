@@ -19,17 +19,9 @@ words stay, so the approver still reads what runs. Hidden are:
   not one of the labels above, wherever they are: vendor access tokens with a
   clear prefix (``ghp_...``, ``AKIA...``), signed tokens, private key blocks,
   password hashes and BIND key secrets (a script that writes a ``named.conf``
-  or an rndc key file holds one). A BIND value is hidden inside a ``key
-  "<name>" { ... }`` block, after ``cookie-secret``, and after ``secret`` as a
-  word of its own when it is base64 of a BIND key size, so ``kubectl delete
-  secret "name";`` keeps the name. BIND comments may stand between ``key
-  "<name>"`` and its ``{``, and between ``cookie-secret`` and its value in
-  plain config text, within 256 characters. In these forms the whole value
-  of a BIND key, and the whole value of a Ceph key that ``ceph_key`` finds,
-  is hidden before the word-by-word rules below run, so a ``NAME=`` inside
-  the value (base64 can hold ``pwd`` and ends in ``=``) never leaves the head
-  of the key readable.
-  The label of a Ceph key (``key = ``) stays.
+  or an rndc key file holds one). The command preview hides a BIND key and a
+  Ceph key in the forms of the shared table of secret shapes
+  (``tests/test_secret_shapes_table.py``); the table is the exact list.
 
 :func:`hide_shell_script` runs all of these over a whole shell script. There
 ``-p`` is a secret flag only in a command that takes a password with it

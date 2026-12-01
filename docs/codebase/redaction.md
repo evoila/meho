@@ -206,16 +206,6 @@ only those spans and reports the first one in the manifest, so the
 comment or quote that never closes is looked for once, so a payload
 full of `/*` or `"` cannot keep the middleware busy.
 
-Inside a quoted string the BIND finder reads one form: a value between
-escaped quotes after the keyword and white space (`secret \"<key>\";`), as a shell script
-writes a key file with `echo` in double quotes. After `cookie-secret` that
-value may be any base64 or hex text. After `secret` it must be a BIND key:
-base64 that decodes to 16, 20, 28, 32, 48 or 64 bytes (the key sizes of the
-HMAC algorithms of BIND), encodes back to the same text, and holds a capital
-letter, `+`, `/` or `=`. So `kubectl delete secret \"name\"` in an `echo`
-keeps its name. The Go copy of the session upload check
-(`cli/internal/cmd/sessions/bindsecret.go`) reads the same form.
-
 Calibration notes (over-match vs under-match) are inline in
 `patterns.py`. The Tier-1 posture deliberately leans toward
 **over-redaction**: a false positive on a benign UUID is recoverable
@@ -256,39 +246,21 @@ one list of secret shapes. These places use it:
   whose match holds a label (`api_key`, `Authorization:`, `Bearer`),
   the link rule (it has its own, which keeps the user), `kubeconfig`, and
   `pem_private_key_tail` (a command is shown whole, so a key in it starts with
-  its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
-  can hold a BIND key secret. The preview puts one marker in place of the
-  whole value in these forms, before its word-by-word rules run:
-  * the value (base64 or hex text) after `secret` in a `key "<name>" {`
-    block in plain config text (a `named.conf` file, a here-document, an
-    `echo` in single quotes), when `key` starts at most 256 characters
-    before the `{`, and no other `{` and no `}` stand between the `{` of the
-    block and the value. White space and BIND comments (`/* */`, `//`, `#`)
-    may stand between `key "<name>"` and its `{`;
-  * the value after `cookie-secret` in plain config text, when
-    `cookie-secret` starts at most 256 characters before the value. White
-    space and BIND comments may stand between the two;
-  * a value after `secret` that is a BIND key: base64 that decodes to 16, 20,
-    28, 32, 48 or 64 bytes (the key sizes of the HMAC algorithms of BIND),
-    encodes back to the same text, and holds a capital letter, `+`, `/` or
-    `=`. Here `secret` stands in plain config text or in a BIND comment, as a
-    word of its own: right before it and right after it stand white space,
-    the start or the end of the text, or one of `{`, `}`, `;`, `!`, `/`, `"`,
-    `#`. The value is the next text in `"`, or a word that `;` follows.
-    White space may stand between `secret` and the value, and in plain
-    config text BIND comments may stand there too. A lone line such as
-    `sed -i 's/secret ".*";/secret "<key>";/' rndc.key` is one such form;
-  * a value between escaped quotes inside a double-quoted shell string
-    (`echo "key \"k\" { secret \"<key>\"; };"`), right after the keyword and
-    white space: after `cookie-secret` any base64 or hex value, after
-    `secret` a BIND key as above. The command preview, the approval card,
-    the stored result and the knowledge page check find this form. The
-    session upload check and its Go copy find it when the value stands on
-    the line of the opening `"` of the shell string.
+  its `BEGIN` line).
 
-  The preview also puts one marker in place of the whole value of a Ceph key that the `ceph_key` shape finds, before its word-by-word rules run: `key`, then `=` or `:` (plain quotes and white space may stand around it), then a value that starts with `AQ` (`key = AQ...==`, `key: AQ...`, `"key": "AQ..."`). The label and the quotes stay. So in the forms of this list, a `NAME=` inside the base64 value never leaves the head of a key readable. A command such as
-  `kubectl delete secret "name";`, also after a closed key block or inside
-  another `{ }`, keeps the name. The knowledge page check refuses a page
+  The shared table of secret shapes (`tests/test_secret_shapes_table.py`) is
+  the exact list of the BIND key and Ceph key forms that the command preview
+  and the secret checks find. Examples, each a row of the table (`<key>`
+  stands for the made-up key of the row):
+  * `key "rndc-key" { algorithm hmac-sha256; secret "<key>"; };`: row `BIND key hmac-sha256 ends in =`;
+  * `key "k" /* c */ { algorithm hmac-sha256; secret "<key>"; };`: row `BIND key in a script, a block comment before the brace, plain`;
+  * `options { cookie-secret /* c */ "<key>"; };`: row `BIND key in a script, a comment after cookie-secret, plain`;
+  * `echo "key \"k\" { algorithm hmac-sha256; secret \"<key>\"; };" > rndc.key`: row `BIND key in a script, echo with escaped quotes, plain`;
+  * `sed -i 's/secret ".*";/secret "<key>";/' /etc/bind/rndc.key`: row `BIND key in a script, a lone secret line, plain`;
+  * `key = <key>`: row `Ceph key that holds pwd`;
+  * `key: <key>`: row `Ceph key that holds key`.
+
+  The knowledge page check refuses a page
   with a BIND key secret and names the rule and the line. It leaves out
   `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
   `END` lines of a key over the parts of a file itself.
@@ -340,10 +312,9 @@ label. It also checks that every rule of the default policy has a row.
 The made-up values come from one fixed seed, set again before each test, so
 every run checks the same values. Fixed rows
 keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
-algorithm BIND knows, in every place. Fixed rows also keep each script form
-of the command preview list above, with valid made-up keys, in the command
-preview, the approval page of a script, the approval card, the stored result
-and the session upload check, and Ceph keys that hold a secret word.
+algorithm BIND knows, in every place. Fixed rows also keep each example of
+BIND keys and Ceph keys in the list above. A test checks that every example
+in that list is a row of the table.
 
 ## A password on a command line
 

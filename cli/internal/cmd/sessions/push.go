@@ -215,17 +215,18 @@ func prepareSession(s outboxSession, settings pushSettings, dest destination) (p
 	checked := map[string][]byte{}
 	var unsure []string
 	whole := 0
+	last := loadReceipt(s.Dir)
 	for _, path := range sortedKeys(files) {
 		part := wholeLines(files[path], s.Ended)
 		whole += len(part)
 		states[path] = receiptFileState{Offset: len(part), SHA256: sha256Hex(part)}
-		result := checkFile(part)
+		result := checkFileAfter(part, sentBefore(last, dest, path, part))
 		for _, reason := range result.Unsure {
 			unsure = append(unsure, path+": "+reason)
 		}
 		checked[path] = result.Content
 	}
-	if sameAsReceipt(loadReceipt(s.Dir), dest, states, s.State()) {
+	if sameAsReceipt(last, dest, states, s.State()) {
 		row.Result = resultAlreadySent
 		return row, nil
 	}

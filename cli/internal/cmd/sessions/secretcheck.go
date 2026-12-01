@@ -347,13 +347,17 @@ type keySpans struct {
 //     while no key is open, and ends at the END line that closes the last
 //     open key. So keys whose lines are mixed are one block.
 //   - An END line with no open key of its label shows that the text before
-//     it is inside a key: the span runs from the start of the text.
+//     it is inside a key: the span runs from the start of the text. When
+//     the first sent bytes of the file went out in an earlier push, and the
+//     END line is after them, the span starts after them. So the part that
+//     was sent before keeps its checked text, and the server adds the new
+//     part to what it stored.
 //   - A key that stays open runs the block to the end of the text. In
 //     plain text the last line break stays.
 //
 // With plain set, the marks in a JSON line do not count while no key is
 // open: each string of that line is checked on its own.
-func findKeySpans(text string, plain bool) keySpans {
+func findKeySpans(text string, plain bool, sent int) keySpans {
 	labels := map[string]int{}
 	count, blockStart := 0, 0
 	var spans [][2]int
@@ -376,11 +380,23 @@ func findKeySpans(text string, plain bool) keySpans {
 				spans = append(spans, [2]int{blockStart, m[1]})
 			}
 		case plain:
-			spans = nil
+			start := 0
+			if m[0] >= sent {
+				start = sent
+			}
+			kept := spans[:0]
+			for _, sp := range spans {
+				if sp[1] <= start {
+					kept = append(kept, sp)
+				} else {
+					start = min(start, sp[0])
+				}
+			}
+			spans = kept
 			if count > 0 {
-				blockStart = 0
+				blockStart = min(blockStart, start)
 			} else {
-				spans = append(spans, [2]int{0, m[1]})
+				spans = append(spans, [2]int{start, m[1]})
 			}
 		}
 	}
@@ -398,7 +414,7 @@ func findKeySpans(text string, plain bool) keySpans {
 // server's pem_private_key pattern does. An END line with no BEGIN line
 // before it does not count there.
 func pemKeyBlocks(text string) [][2]int {
-	return findKeySpans(text, false).spans
+	return findKeySpans(text, false, 0).spans
 }
 
 func inJSONLine(text string, pos int) bool {
@@ -480,13 +496,19 @@ func (c *lineCheck) lines(out *strings.Builder, text string) {
 
 // checkFile runs the secret check on the bytes of one file.
 func checkFile(data []byte) checkedFile {
+	return checkFileAfter(data, 0)
+}
+
+// checkFileAfter runs the secret check on the bytes of one file whose first
+// sent bytes went out in an earlier push. See findKeySpans.
+func checkFileAfter(data []byte, sent int) checkedFile {
 	if !utf8.Valid(data) {
 		return checkedFile{Content: data, Unsure: []string{reasonNotUTF8}}
 	}
 	var c lineCheck
 	var out strings.Builder
 	text := string(data)
-	keys := findKeySpans(text, true)
+	keys := findKeySpans(text, true, sent)
 	last := 0
 	for _, sp := range keys.spans {
 		c.lines(&out, text[last:sp[0]])

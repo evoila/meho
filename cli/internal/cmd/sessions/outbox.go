@@ -326,6 +326,19 @@ func writeReceipt(dir string, r receipt) error {
 	return os.Rename(tmp.Name(), filepath.Join(dir, receiptFile))
 }
 
+// sentBefore returns how many first bytes of part went out in the last
+// push to this destination, or 0 when part does not start with them.
+func sentBefore(r *receipt, dest destination, path string, part []byte) int {
+	if r == nil || dest.Backplane == "" || r.Backplane != dest.Backplane || r.Tenant != dest.Tenant {
+		return 0
+	}
+	st, ok := r.Files[path]
+	if !ok || st.Offset <= 0 || st.Offset > len(part) || sha256Hex(part[:st.Offset]) != st.SHA256 {
+		return 0
+	}
+	return st.Offset
+}
+
 // sameAsReceipt says whether the receipt already covers these file states
 // and this state at this destination: then there is nothing new to send.
 func sameAsReceipt(r *receipt, dest destination, states map[string]receiptFileState, state string) bool {

@@ -648,3 +648,35 @@ func TestPushHoldsBackAnUnfinishedBINDSecretInAnOpenSession(t *testing.T) {
 		t.Fatal("the reason shows the value")
 	}
 }
+
+func TestCheckGrowsAtTheEndWhenALoneEndLineArrives(t *testing.T) {
+	// Two pushes of one open session. The server adds the second upload
+	// only when it starts with the first one.
+	fake, srv, outbox := setup(t, opsFolder)
+	first := userLine(opsFolder, "step one") + "line one\n"
+	dir := writeSession(t, outbox, "s10", first)
+	if _, err := push(t, srv, false); err != nil || fake.count() != 1 {
+		t.Fatalf("first push: %v, %d", err, fake.count())
+	}
+	grown := first + keyEnd + "\nline two\n"
+	if err := os.WriteFile(filepath.Join(dir, "s10.jsonl"), []byte(grown), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := push(t, srv, false); err != nil || fake.count() != 2 {
+		t.Fatalf("second push: %v, %d", err, fake.count())
+	}
+	a, b := fake.uploads[0].Files["s10.jsonl"], fake.uploads[1].Files["s10.jsonl"]
+	if !strings.HasPrefix(b, a) {
+		t.Fatalf("%q is no prefix of %q", a, b)
+	}
+	if want := first + keyMarker + "\nline two\n"; b != want {
+		t.Fatalf("second upload\n got %q\nwant %q", b, want)
+	}
+
+	// A file whose sent part changed gets the whole check again.
+	r := loadReceipt(dir)
+	changed := []byte("line 0ne\n" + keyEnd + "\n")
+	if got := sentBefore(r, destination{Backplane: r.Backplane, Tenant: r.Tenant}, "s10.jsonl", changed); got != 0 {
+		t.Fatalf("sent before = %d, want 0", got)
+	}
+}

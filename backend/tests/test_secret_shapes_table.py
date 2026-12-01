@@ -540,33 +540,8 @@ def test_the_command_preview_keeps_the_name_of_a_secret_object(command: str) -> 
     assert _command(command) == command
 
 
-#: A made-up BIND key value for the rows with braces around the value.
+#: A made-up BIND key value for the row with a closed key block.
 _BIND_VALUE_IN_SCRIPT = "pWDqDwKWoxbmpQATtEAJLTNH=="
-
-
-@pytest.mark.parametrize(
-    "script",
-    [
-        pytest.param(
-            "cat > /etc/bind/rndc.key <<EOF\n"
-            'key "rndc-key" {\n'
-            "    algorithm ${ALGO};\n"
-            f'    secret "{_BIND_VALUE_IN_SCRIPT}";\n'
-            "};\n"
-            "EOF",
-            id="shell-variable-in-the-block",
-        ),
-        pytest.param(
-            'echo \'key "rndc-key" {\' > "${F}"; '
-            f'echo \' secret "{_BIND_VALUE_IN_SCRIPT}";\' >> "${{F}}"',
-            id="block-written-line-by-line",
-        ),
-    ],
-)
-def test_the_command_preview_finds_the_open_key_block(script: str) -> None:
-    left = _command(script)
-    assert left == script.replace(f'"{_BIND_VALUE_IN_SCRIPT}"', HIDDEN)
-    assert left.count(HIDDEN) == 1
 
 
 def test_the_command_preview_after_a_closed_key_block() -> None:

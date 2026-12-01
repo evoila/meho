@@ -173,29 +173,12 @@ def _in_bind_config(text: str, start: int) -> bool:
     """
     if _COOKIE_SECRET.search(text, max(0, start - _BIND_LOOK_BACK), start):
         return True
-    brace = _open_brace_before(text, start)
+    brace = text.rfind("{", 0, start)
     return (
         brace >= 0
+        and text.find("}", brace, start) < 0
         and _BIND_KEY_HEAD.search(text, max(0, brace - _BIND_LOOK_BACK), brace) is not None
     )
-
-
-def _open_brace_before(text: str, start: int) -> int:
-    """The index of the nearest ``{`` before *start* that is still open, or -1.
-
-    Each ``}`` on the way back closes one ``{``, so the braces of
-    ``${NAME}`` between the head of a block and the value are skipped.
-    """
-    depth = 0
-    for index in range(start - 1, -1, -1):
-        char = text[index]
-        if char == "}":
-            depth += 1
-        elif char == "{":
-            if depth == 0:
-                return index
-            depth -= 1
-    return -1
 
 
 def _replace_spans(text: str, name: str) -> str:

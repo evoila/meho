@@ -85,8 +85,9 @@ once, however many rules the policy has. The engine returns:
   found either way is hidden. A whole key inside one inner list is
   hidden there and is left out of the column scan, so a row with no
   key below it stays as it is. Part of a key inside one inner list is
-  hidden there too, unless the column holds that key whole. The entry
-  time is left out of the row scan.
+  hidden there too. The row scan leaves it when the column holds that
+  key whole, and the plain read (below) hides it. The entry time is
+  left out of the row scan.
   A log read can return the newest entry first (Loki's default
   `direction=backward`). So an operation can say where the time of
   each entry is, with `declare_entry_time(key, op_ids)` in
@@ -102,6 +103,15 @@ once, however many rules the policy has. The engine returns:
   answer, the audit replay and the trace of the call (the flight
   recorder passes the op id to `scrub_content`) all read the entries
   in the same order.
+  When the walk reads a list by column or in time order, the engine
+  also reads the whole payload the plain way: every list in list
+  order, with no time and no column read, each inner list on its own.
+  A text that either read changes is hidden. A text that the two reads
+  change in two ways is hidden whole, with the `pem_private_key` mark.
+  So the column read and the time order can only hide more. A time
+  that the plain read hides (the time of an `END` line) is hidden
+  too. The plain read is a second walk, only for a payload with such
+  a list.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first

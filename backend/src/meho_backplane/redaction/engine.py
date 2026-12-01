@@ -206,6 +206,8 @@ def redact(
     # ``list``) that the JSONFlux reducer relies on.
     time_key = entry_time_key(op)
     current = _walk_and_apply(payload, applicable_rules, manifests, path="", time_key=time_key)
+    if _has_new_read(payload, time_key):
+        current = _add_plain_read(payload, current, applicable_rules, manifests)
     if policy.mode == "shadow":
         current = _walk_and_apply(payload, (), [], path="")
 
@@ -227,6 +229,7 @@ def _walk_and_apply(
     *,
     path: str,
     time_key: object = None,
+    plain: bool = False,
 ) -> object:
     """Recurse through *node* once, applying every rule of *rules* at each string leaf.
 
@@ -247,7 +250,9 @@ def _walk_and_apply(
     is duck-typed against ``Mapping`` and ``Sequence``.
     With no rules the walk only makes this JSON-shaped copy (shadow
     mode, see :func:`redact`). *time_key* is where the operation keeps
-    the time of a log entry (:mod:`.entry_time`), or ``None``.
+    the time of a log entry (:mod:`.entry_time`), or ``None``. With
+    *plain* every list is read in list order, with no time and no column
+    read (:func:`_add_plain_read`).
     """
     if isinstance(node, str):
         leaf = node
@@ -262,6 +267,7 @@ def _walk_and_apply(
                 manifests,
                 path=_join_path(path, str(key)),
                 time_key=time_key,
+                plain=plain,
             )
             for key, value in node.items()
         }
@@ -272,8 +278,10 @@ def _walk_and_apply(
                 rows = _apply_to_rows(rows, rule, manifest, path=path)
             return rows
         if rules and len(node) > 1 and all(isinstance(item, Mapping) for item in node):
-            return _apply_to_objects(node, rules, manifests, path=path, time_key=time_key)
-        if rules and len(node) > 1 and _same_length_lists(node):
+            return _apply_to_objects(
+                node, rules, manifests, path=path, time_key=time_key, plain=plain
+            )
+        if rules and len(node) > 1 and not plain and _same_length_lists(node):
             columns: list[dict[object, object]] = [dict(enumerate(item)) for item in node]
             objects = _apply_to_objects(
                 columns, rules, manifests, path=path, time_key=time_key, rows=True
@@ -286,6 +294,7 @@ def _walk_and_apply(
                 manifests,
                 path=_join_path(path, str(index)),
                 time_key=time_key,
+                plain=plain,
             )
             for index, item in enumerate(node)
         ]
@@ -293,6 +302,92 @@ def _walk_and_apply(
     # Regex redaction on these is nonsensical; the C1-b middleware is
     # the boundary that asserts what shapes the engine ever sees.
     return node
+
+
+def _has_new_read(node: object, time_key: object) -> bool:
+    """Return whether the walk reads a list of *node* by column or in time order."""
+    if isinstance(node, Mapping):
+        return any(_has_new_read(value, time_key) for value in node.values())
+    if not isinstance(node, Sequence) or isinstance(node, (str, bytes, bytearray)):
+        return False
+    if len(node) > 1 and (
+        _same_length_lists(node)
+        or (time_key is not None and all(isinstance(item, Mapping) for item in node))
+    ):
+        return True
+    return any(_has_new_read(item, time_key) for item in node)
+
+
+def _add_plain_read(
+    payload: object,
+    current: object,
+    rules: tuple[RedactionRule, ...],
+    manifests: list[list[RedactionManifestEntry]],
+) -> object:
+    """Hide each text that the plain read hides too, so the column read never hides less.
+
+    The plain read is the walk with every list in list order, with no
+    time and no column read. A text that only the plain read changes is
+    taken from it, with its manifest entries. A text that the two reads
+    change in two ways is hidden whole, with the key block rule.
+    """
+    found: list[list[RedactionManifestEntry]] = [[] for _ in manifests]
+    plain = _walk_and_apply(payload, rules, found, path="", plain=True)
+    keys = sorted(
+        (rule for rule in rules if rule.pattern in _KEY_BLOCK_PATTERNS),
+        key=lambda rule: rule.pattern != "pem_private_key",
+    )
+    taken: set[str] = set()
+    merged = _merge_texts(
+        payload, current, plain, path="", taken=taken, block=keys[0] if keys else None
+    )
+    for own, extra in zip(manifests, found, strict=True):
+        own.extend(entry for entry in extra if entry.path in taken)
+    return merged
+
+
+def _merge_texts(
+    original: object,
+    new: object,
+    plain: object,
+    *,
+    path: str,
+    taken: set[str],
+    block: RedactionRule | None,
+) -> object:
+    """Return *new*, with each text that *plain* changed in another way taken or hidden whole."""
+    if isinstance(new, str) and isinstance(original, str):
+        if plain in (original, new):
+            return new
+        taken.add(path)
+        if new == original or block is None:
+            return plain
+        return _replacement_for(block, original)
+    if isinstance(new, dict) and isinstance(original, Mapping) and isinstance(plain, dict):
+        return {
+            key: _merge_texts(
+                original[key],
+                value,
+                plain[key],
+                path=_join_path(path, str(key)),
+                taken=taken,
+                block=block,
+            )
+            for key, value in new.items()
+        }
+    if isinstance(new, list) and isinstance(original, Sequence) and isinstance(plain, list):
+        return [
+            _merge_texts(
+                original[index],
+                value,
+                plain[index],
+                path=_join_path(path, str(index)),
+                taken=taken,
+                block=block,
+            )
+            for index, value in enumerate(new)
+        ]
+    return new
 
 
 def _same_length_lists(node: Sequence[object]) -> bool:
@@ -377,6 +472,7 @@ def _apply_to_objects(
     path: str,
     time_key: object = None,
     rows: bool = False,
+    plain: bool = False,
 ) -> list[dict[object, object]]:
     """Walk a list of objects; run each key block rule over each field of all entries.
 
@@ -405,7 +501,7 @@ def _apply_to_objects(
     texts, so a label in one position and its value in the next are found.
     """
     out = [dict(item) for item in items]
-    order = None if time_key is None else time_order(out, time_key)
+    order = None if time_key is None or plain else time_order(out, time_key)
     for start, stop in _rule_runs(rules):
         key_block = rules[start].pattern in _KEY_BLOCK_PATTERNS
         joined = (
@@ -437,6 +533,7 @@ def _apply_to_objects(
                         manifests[start:stop],
                         path=_join_path(item_path, str(key)),
                         time_key=time_key,
+                        plain=plain,
                     )
     return out
 

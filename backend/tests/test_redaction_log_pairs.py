@@ -77,6 +77,12 @@ def _times(answer: dict[str, Any], stream: int = 0) -> list[str]:
     return [pair[0] for pair in answer["data"]["result"][stream]["values"]]
 
 
+def _times_as_on_main(answer: dict[str, Any]) -> list[str]:
+    """The times of stream 0; the time of the ``END`` line is hidden, as its pair alone hides it."""
+    pairs = answer["data"]["result"][0]["values"]
+    return [_TAIL if line == _key_line("END") else time for time, line in pairs]
+
+
 _EXPECTED_OLDEST_FIRST: Final = ["plain0", _BLOCK, _BLOCK, _BLOCK, _BLOCK, "plain1"]
 
 
@@ -92,7 +98,7 @@ def test_oldest_first_answer_hides_every_body_line(op: str) -> None:
     answer = _answer(_pairs(_key_lines(), newest_first=False))
     redacted = _redacted_answer(answer, op)
     assert _lines(redacted) == _EXPECTED_OLDEST_FIRST
-    assert _times(redacted) == _times(answer)
+    assert _times(redacted) == _times_as_on_main(answer)
 
 
 @pytest.mark.parametrize("op", ["loki.query", "loki.query_range", "loki.get"])
@@ -100,7 +106,7 @@ def test_newest_first_answer_hides_every_body_line_and_keeps_the_order(op: str) 
     answer = _answer(_pairs(_key_lines(), newest_first=True))
     redacted = _redacted_answer(answer, op)
     assert _lines(redacted) == _EXPECTED_OLDEST_FIRST[::-1]
-    assert _times(redacted) == _times(answer)
+    assert _times(redacted) == _times_as_on_main(answer)
     for body in _BODY:
         assert body not in json.dumps(redacted)
 
@@ -158,9 +164,9 @@ def test_key_inside_one_inner_list_and_down_a_column_are_both_hidden() -> None:
     ]
     redacted = redact({"rows": rows}, get_default_policy()).redacted
     text = json.dumps(redacted)
-    assert "madeupbodyone" not in text
-    assert "madeupbodytwo" not in text
-    assert [row[0] for row in redacted["rows"]] == [_BLOCK] * 4  # type: ignore[index]
+    for hidden in ("madeupbodyone", "madeupbodytwo", "x0", "y0"):
+        assert hidden not in text
+    assert {row[0] for row in redacted["rows"]} <= {_BLOCK, _TAIL}  # type: ignore[index]
 
 
 def test_key_that_ends_inside_one_inner_list_hides_the_lines_before_its_end() -> None:
@@ -217,6 +223,48 @@ def test_label_and_value_in_neighbour_positions_are_hidden_as_on_a_list_of_texts
         assert value not in json.dumps(out)
         assert out["rows"][0] == alone
         assert out["rows"][1:] == filler
+
+
+def _objects(*texts: str) -> list[dict[str, str]]:
+    return [{"message": text} for text in texts]
+
+
+_EACH_INNER_LIST_ALONE: Final = [
+    pytest.param(
+        [_objects(_key_line("BEGIN"), "madeupbody", _key_line("END")), _objects("a", "b", "c")],
+        id="key-over-the-objects-of-one-inner-list",
+    ),
+    pytest.param(
+        [_objects(_key_line("BEGIN"), "madeupbody", "madeupbodytwo"), _objects("a", "b", "c")],
+        id="open-key-over-the-objects-of-one-inner-list",
+    ),
+    pytest.param(
+        [[_key_line("BEGIN"), "madeupbodyone", "madeupbodytwo"], [_key_line("END"), "x", "y"]],
+        id="open-key-in-a-row-whose-first-text-closes-a-column-key",
+    ),
+    pytest.param(
+        [[_key_line("BEGIN"), "p01"], ["madeupbody", "madeupbodytwo"], [_key_line("END"), "p21"]],
+        id="key-down-a-column-and-a-row",
+    ),
+]
+
+
+@pytest.mark.parametrize("rows", _EACH_INNER_LIST_ALONE)
+@pytest.mark.parametrize("op", [None, "loki.query_range"])
+def test_a_text_hidden_when_each_inner_list_is_read_alone_stays_hidden(
+    rows: list[list[Any]], op: str | None
+) -> None:
+    policy = get_default_policy()
+    alone = [redact(row, policy).redacted for row in rows]
+    answer = apply_connector_boundary_redaction(
+        {"rows": rows}, connector_id="loki" if op else None, tenant=None, op=op
+    ).redacted
+    scrubbed, _ = scrub_content({"rows": rows}, op=op)
+    for out in (answer, scrubbed):
+        for row, before, after in zip(rows, alone, out["rows"], strict=True):
+            for cell, hidden, got in zip(row, before, after, strict=True):
+                if hidden != cell:
+                    assert got != cell
 
 
 def test_report_only_mode_names_the_same_rows_as_enforce_mode() -> None:

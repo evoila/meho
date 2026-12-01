@@ -355,3 +355,10 @@ def test_the_cross_folder_holds_exactly_the_contract_tests(
         "tests/cross/test_extra.py is not in CONTRACT_TESTS",
         "tests/cross/ has no __init__.py",
     ]
+
+
+def test_the_connectors_folder_needs_its_init_file(repo: Path) -> None:
+    backend = _with_folders(repo)
+    (backend / "tests" / "connectors" / "__init__.py").unlink()
+
+    assert picker.folder_problems(backend) == ["tests/connectors/ has no __init__.py"]

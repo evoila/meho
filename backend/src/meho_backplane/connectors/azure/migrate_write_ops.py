@@ -308,7 +308,7 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         _GROUP_CREATE_GUIDANCE,
         "group",
         effect="change",
-        deletes=False,
+        deletes=True,
         cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,

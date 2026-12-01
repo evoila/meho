@@ -289,7 +289,10 @@ secret check and the CI check (below) catch secret-shaped values anywhere.
 - Fields the server manages: `id` (of a target or convention), `tenant_id`,
   `fingerprint`, `created_at`, `updated_at`, `deleted_at`.
 - Settings that exist only as environment variables (the per-tenant maps,
-  `APPROVAL_ALLOW_SELF_APPROVAL`).
+  `APPROVAL_ALLOW_SELF_APPROVAL`, and test mode: `YOLO_MODE` and
+  `YOLO_MODE_ROBOT_SUB`, see [test-mode.md](test-mode.md)). Test mode is an
+  install variable on purpose: a file from a test install must never turn
+  it on somewhere else.
 
 ## Moving the login setup
 

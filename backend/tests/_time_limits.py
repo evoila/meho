@@ -33,11 +33,19 @@ coverage job sets that variable (to 3), so on a pull request, in the merge
 queue and in the nightly unit shards the limit is the real one.
 ``test_time_limits.py`` fails on a new raw comparison of a measured time
 with a number.
+
+:func:`fastest_times` is for a test that times code that runs for well
+under a second. A busy runner can pause such a test in the middle of one
+run, and that one time is then far too long. The helper times the code up
+to three times and keeps the fastest time, which is the time the code needs.
 """
 
 from __future__ import annotations
 
+import math
 import os
+import time
+from collections.abc import Callable, Sequence
 
 
 def check_time_limit(value: float, limit: float, message: str) -> None:
@@ -55,6 +63,28 @@ def wallclock_limit(seconds: float) -> float:
 def coverage_time_limit(seconds: float) -> float:
     """Return ``seconds`` times the factor in ``MEHO_COVERAGE_TIME_FACTOR`` (default 1)."""
     return seconds * _factor("MEHO_COVERAGE_TIME_FACTOR")
+
+
+def fastest_times(
+    runs: Sequence[Callable[[], object]],
+    good_enough: Callable[[list[float]], bool],
+    tries: int = 3,
+) -> list[float]:
+    """Time each of ``runs`` and return the fastest time of each, over up to ``tries`` rounds.
+
+    After each round ``good_enough`` gets the fastest times so far. The rounds
+    stop as soon as it returns true, so quick code is timed only once. Slow code
+    is timed ``tries`` times, and the test's own check then fails on the times.
+    """
+    fastest = [math.inf] * len(runs)
+    for _ in range(tries):
+        for index, run in enumerate(runs):
+            started = time.perf_counter()
+            run()
+            fastest[index] = min(fastest[index], time.perf_counter() - started)
+        if good_enough(fastest):
+            break
+    return fastest
 
 
 def _factor(variable: str) -> float:

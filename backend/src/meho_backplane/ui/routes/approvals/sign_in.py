@@ -16,6 +16,10 @@
 console's approval client
 (:func:`~meho_backplane.auth.approval_sign_in_flow.read_web_approval_sign_in`).
 An empty console approval client setting makes ``auto`` record only.
+
+Test mode (``YOLO_MODE``): the one robot login it names approves without
+the approval sign-in (:func:`web_approval_auth`). Every other login, and
+every other step that needs a fresh sign-in, keeps its rule.
 """
 
 from __future__ import annotations
@@ -25,7 +29,11 @@ import uuid
 
 from fastapi import HTTPException
 
-from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_sign_in_max_age
+from meho_backplane.auth.approval_sign_in import (
+    ApprovalAuth,
+    approval_sign_in_max_age,
+    test_mode_robot_auth,
+)
 from meho_backplane.auth.approval_sign_in_flow import SignInLevel, sign_in_level_in_force
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.web_approval_sign_in import (
@@ -36,6 +44,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.approval_sign_in_routes import approval_sign_in_location
 from meho_backplane.ui.auth.approval_token_store import approval_operator
 from meho_backplane.ui.auth.routes import login_location
+from meho_backplane.yolo_mode import is_test_mode_robot
 
 __all__ = [
     "approve_sign_in_state",
@@ -64,7 +73,14 @@ def sign_in_url(return_to: str, level: SignInLevel) -> str:
 
 
 async def web_approval_auth(operator: Operator, session_id: uuid.UUID) -> ApprovalAuth:
-    """The proof for a console approve by *operator*, or the console's ``401``."""
+    """The proof for a console approve by *operator*, or the console's ``401``.
+
+    With test mode on, the robot login it names gets the proof of its own
+    session sign-in (:func:`~meho_backplane.auth.approval_sign_in.test_mode_robot_auth`)
+    and no approval sign-in is asked.
+    """
+    if is_test_mode_robot(operator):
+        return test_mode_robot_auth(operator)
     level = await web_sign_in_level()
     return check_web_approval_sign_in(
         operator,
@@ -110,6 +126,8 @@ async def approve_sign_in_state(
 ) -> tuple[bool, str]:
     """``(needs a sign-in, the sign-in link)`` for the Approve button of *operator*."""
     level = await web_sign_in_level()
+    if is_test_mode_robot(operator):
+        return False, sign_in_url(return_to, level)
     ready = web_approval_sign_in_ready(
         operator,
         await approval_operator(session_id),

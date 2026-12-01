@@ -28,7 +28,7 @@ import httpx
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
 from meho_backplane.auth.vault import VaultClientError
-from meho_backplane.connectors._shared.cache_key import TenantScopedTargetLike
+from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS, TenantScopedTargetLike
 from meho_backplane.connectors._shared.cache_key import target_cache_key as _target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors._shared.http_client import build_http_client
@@ -141,6 +141,11 @@ def target_cache_key(target: Target) -> tuple[str, str]:
     return _target_cache_key(target)
 
 
+def _port_or_default(url: httpx.URL) -> int | None:
+    """The port of *url*, or the default port of its scheme."""
+    return url.port if url.port is not None else DEFAULT_PORTS.get(url.scheme)
+
+
 async def send_login_request(
     connector: HttpConnector,
     target: Target,
@@ -157,12 +162,17 @@ async def send_login_request(
     inside :func:`login_request`. So MEHO treats it as a login: it follows a
     redirect only on the same scheme, host and port. *url* is a path on the
     target or a full address. A path, or a full address on the target's
-    host, uses the target's TLS server name. Check the answer before you
-    read it, for example with ``response.raise_for_status()``.
+    host and port, uses the target's TLS setting and TLS server name. A
+    full address on any other host or port gets the normal certificate
+    check of the system trust store. Check the answer before you read it,
+    for example with ``response.raise_for_status()``.
     """
     client = await connector._http_client(target)
     sent_to = httpx.URL(url)
-    on_target_host = not sent_to.is_absolute_url or sent_to.host == client.base_url.host
+    on_target_host = not sent_to.is_absolute_url or (
+        sent_to.host == client.base_url.host
+        and _port_or_default(sent_to) == _port_or_default(client.base_url)
+    )
     extensions = connector._request_extensions(target) if on_target_host else {}
     with login_request():
         return await client.request(

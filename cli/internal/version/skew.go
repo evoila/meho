@@ -25,12 +25,15 @@ const ReleaseURLBase = "https://github.com/evoila/meho/releases/tag/"
 // ChartVersion is nil when the backplane runs without the helm chart.
 // ConnectorPackages lists the connector packages the image carries
 // (#5036); it is empty for the plain public image and nil for a
-// backplane older than the field.
+// backplane older than the field. AgentSwitches holds each setting
+// that changes what an AI agent sees, keyed by its env name (for
+// example YOLO_MODE); nil for a backplane older than the field.
 type Backplane struct {
 	GitSHA            string                 `json:"git_sha"`
 	BuildDate         string                 `json:"build_date"`
 	ChartVersion      *string                `json:"chart_version"`
 	ConnectorPackages []api.ConnectorPackage `json:"connector_packages"`
+	AgentSwitches     map[string]bool        `json:"agent_switches"`
 }
 
 // FetchBackplane reads GET <backplaneURL>/version. The route needs no

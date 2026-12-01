@@ -371,7 +371,7 @@ SHAPES = (
         "key body and end line",
         lambda: f"{_word(63)}\n-----END RSA {_KEY_LINE}",
         **_HIDDEN_ONLY,
-        others=frozenset({"knowledge"}),
+        others=frozenset({"knowledge", "session"}),
         pattern="pem_private_key_tail",
     ),
     Shape(

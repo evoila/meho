@@ -20,8 +20,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from requests.exceptions import ReadTimeout
 
-from tests._container_ready import ContainerStartRetryWarning, start_test_container
+from tests._container_ready import (
+    ContainerStartRetryWarning,
+    site_time_factor,
+    start_test_container,
+)
 from tests._stand_in_docker_daemon import stand_in_docker_daemon  # noqa: F401 -- pytest fixture
 from tests._strategies import wait_for_log_message
 
@@ -130,6 +135,12 @@ def _start(make: Callable[[], _StandInContainer]) -> _StandInContainer:
         )
 
 
+@pytest.fixture(autouse=True)
+def no_site_factor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A runner site job sets the factor; these tests check the limits without it."""
+    monkeypatch.delenv("MEHO_CI_SITE_TIME_FACTOR", raising=False)
+
+
 @pytest.fixture
 def on_a_laptop(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
@@ -210,8 +221,8 @@ def test_both_tries_without_an_answer_name_both_tries(on_a_laptop: None) -> None
 
     assert str(excinfo.value) == (
         "container not ready: mongodb (image mongo:7) failed on both tries\n"
-        "  try 1: no answer in 60 s (ContainerNotReadyError)\n"
-        "  try 2: start failed (RuntimeError)"
+        "  try 1: no answer in 60 s (ContainerNotReadyError), took 60 s\n"
+        "  try 2: start failed (RuntimeError), took 0 s"
     )
     assert excinfo.value.__context__ is None
     assert made[0].stopped
@@ -226,10 +237,78 @@ def test_a_429_inside_a_word_is_no_rate_limit_on_the_second_try(on_a_laptop: Non
 
     assert str(excinfo.value) == (
         "container not ready: mongodb (image mongo:7) failed on both tries\n"
-        "  try 1: no answer in 60 s (TimeoutError)\n"
-        "  try 2: start failed (APIError)"
+        "  try 1: start timed out (TimeoutError), took 0 s\n"
+        "  try 2: start failed (APIError), took 0 s"
     )
     assert all(container.stopped for container in made)
+
+
+def test_a_slow_docker_call_on_the_first_start_gets_a_second_start(on_a_laptop: None) -> None:
+    made, make = _maker(ReadTimeout(_MARKER), True)
+
+    assert _start(make) is made[1]
+    assert made[0].stopped
+    assert not made[1].stopped
+
+
+def test_a_container_whose_docker_call_always_times_out_fails_with_the_time_of_each_try(
+    under_ci: None,
+) -> None:
+    fake = _FakeClock()
+    made: list[_StandInContainer] = []
+
+    def make() -> _StandInContainer:
+        # Each start waits for the Docker client's limit of 60 s, then times out.
+        container = _StandInContainer(ReadTimeout(_MARKER))
+        made.append(container)
+        fake.now += 61 if len(made) == 1 else 62
+        return container
+
+    with (
+        warnings.catch_warnings(),
+        pytest.raises(pytest.fail.Exception) as excinfo,
+    ):
+        warnings.simplefilter("ignore", ContainerStartRetryWarning)
+        start_test_container(
+            make, image=_IMAGE, what="pgvector", clock=fake.clock, sleep=fake.sleep
+        )
+
+    assert str(excinfo.value) == (
+        "container not ready: pgvector (image mongo:7) failed on both tries\n"
+        "  try 1: start timed out (ReadTimeout), took 61 s\n"
+        "  try 2: start timed out (ReadTimeout), took 62 s"
+    )
+    assert excinfo.value.pytrace is False
+    assert excinfo.value.__context__ is None
+    assert _MARKER not in str(excinfo.value)
+    assert len(made) == 2
+    assert all(container.stopped for container in made)
+
+
+def test_on_a_runner_site_both_wait_limits_are_times_the_factor(
+    on_a_laptop: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MEHO_CI_SITE_TIME_FACTOR", "1.5")
+    _, make = _maker(False, False)
+
+    with pytest.raises(pytest.skip.Exception) as excinfo:
+        _start(make)
+
+    assert str(excinfo.value) == (
+        "container not ready: mongodb (image mongo:7) failed on both tries\n"
+        "  try 1: no answer in 90 s (ContainerNotReadyError), took 90 s\n"
+        "  try 2: no answer in 180 s (ContainerNotReadyError), took 180 s"
+    )
+
+
+@pytest.mark.parametrize(("value", "factor"), [(None, 1.0), ("", 1.0), ("1.5", 1.5)])
+def test_site_time_factor_reads_the_ci_variable(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, factor: float
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("MEHO_CI_SITE_TIME_FACTOR", value)
+
+    assert site_time_factor() == factor
 
 
 def test_a_container_that_stopped_ends_the_wait_at_once(on_a_laptop: None) -> None:

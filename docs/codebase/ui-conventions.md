@@ -107,15 +107,16 @@ memory entry, and the text of a solid error and warning alert.
 | ![Topology graph, light theme](ui-screenshots/topology-light.png) | ![Topology graph, dark theme](ui-screenshots/topology-dark.png) |
 | ![Code blocks and alerts, light theme](ui-screenshots/code-light.png) | ![Code blocks and alerts, dark theme](ui-screenshots/code-dark.png) |
 
-The topology graph with the theme switch, before and after
-[#7588](https://github.com/evoila/meho/pull/7588), is in
-[this comment](https://github.com/evoila/meho/pull/7588#issuecomment-7311673392).
-Each image is labelled with its theme and width:
+The topology graph before and after the theme switch of
+[#7588](https://github.com/evoila/meho/pull/7588), in Light and Dark at
+two widths. Each link opens that one image; [this
+comment](https://github.com/evoila/meho/pull/7588#issuecomment-7314177785)
+shows each pair side by side.
 
 | | Light | Dark |
 |---|---|---|
-| Desktop (1440 px) | before and after | before and after |
-| Phone (390 px) | before and after | before and after |
+| Desktop (1440 px) | [before](https://github.com/user-attachments/assets/e347b713-8f8f-423d-8d2b-1a72a2a5cdcb) · [after](https://github.com/user-attachments/assets/c11edba0-08bd-41f8-8f68-7cf3979ff443) | [before](https://github.com/user-attachments/assets/b324f101-6404-4955-9079-0426c15be23f) · [after](https://github.com/user-attachments/assets/f1eca396-6e9a-486a-9891-99c97f7492c3) |
+| Phone (390 px) | [before](https://github.com/user-attachments/assets/a1d16383-c26c-42c5-a263-9b7f78d5af8a) · [after](https://github.com/user-attachments/assets/545dfb89-54d3-45bf-bd5d-8dc8b26b5aaa) | [before](https://github.com/user-attachments/assets/ba868ea6-67eb-45ed-a56f-16e97dbfe7f1) · [after](https://github.com/user-attachments/assets/22f598a1-ab9e-4669-9db0-4954ad9eca54) |
 
 ## Two things that cost an afternoon
 

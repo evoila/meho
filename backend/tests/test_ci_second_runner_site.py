@@ -1308,11 +1308,19 @@ def _open_runs(*run_ids: int | str, status: str = "in_progress") -> str:
 
 
 def _site_waiting_jobs(
-    count: int, *, label: str = _SITE_LABEL, status: str = "queued", other: int = 0
+    count: int,
+    *,
+    label: str = _SITE_LABEL,
+    status: str = "queued",
+    other: int = 0,
+    started: int = 1,
 ) -> str:
-    """``count`` jobs with ``label`` and ``status``, and ``other`` site jobs that started."""
+    """``count`` jobs with ``label`` and ``status``, ``started`` site jobs that run,
+    and ``other`` jobs that wait for our own pool."""
     jobs = [{"name": "Python unit shard 5/6", "status": status, "labels": [label]}] * count
-    jobs += [{"name": "Python unit shard 6/6", "status": "in_progress", "labels": [_SITE_LABEL]}]
+    jobs += [
+        {"name": "Python unit shard 6/6", "status": "in_progress", "labels": [_SITE_LABEL]}
+    ] * started
     jobs += [{"name": "Python unit shard 1/6", "status": "queued", "labels": [_HEAVY]}] * other
     return json.dumps({"jobs": jobs})
 
@@ -1331,17 +1339,19 @@ def _pick_script_value(name: str) -> str:
     return match.group(1)
 
 
-def test_pick_skips_a_site_where_more_than_three_jobs_wait(tmp_path: Path) -> None:
-    # Jobs that wait in both workflows add up: 3 in a run of ci.yml, 1 in a smoke run.
+def test_pick_skips_a_site_without_free_runners(tmp_path: Path) -> None:
+    # Jobs in both workflows add up: in a run of ci.yml 3 wait and 3 run, in a
+    # smoke run 1 waits and 1 runs. 8 jobs and shards 5-6 are more than 9 runners.
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _open_runs(7), _SMOKE_WORKFLOW: _open_runs(8, status="queued")},
-        {7: _site_waiting_jobs(3), 8: _site_waiting_jobs(1)},
+        {7: _site_waiting_jobs(3, started=3), 8: _site_waiting_jobs(1)},
     )
     assert value == ""
-    assert "at least 4 jobs already wait for a runner of the second site (limit 3)" in (
-        result.stdout
-    )
+    assert (
+        "today's pool: the second runner site has no free runner for this run: 4 jobs wait"
+        " there, 4 jobs run there, and the site has 9 runners"
+    ) in result.stdout
 
 
 def test_pick_uses_a_site_where_three_jobs_wait(tmp_path: Path) -> None:
@@ -1357,7 +1367,7 @@ def test_pick_uses_a_site_where_three_jobs_wait(tmp_path: Path) -> None:
 @pytest.mark.parametrize("status", ["queued", "waiting", "requested", "pending"])
 def test_pick_counts_every_waiting_status(tmp_path: Path, status: str) -> None:
     value, _ = _pick_with_queue(
-        tmp_path, {"ci.yml": _open_runs(7)}, {7: _site_waiting_jobs(4, status=status)}
+        tmp_path, {"ci.yml": _open_runs(7)}, {7: _site_waiting_jobs(7, status=status)}
     )
     assert value == ""
 
@@ -1405,10 +1415,10 @@ def test_pick_reads_a_second_page_of_ci_runs(tmp_path: Path) -> None:
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml.p1": first, "ci.yml.p2": _open_runs(7)},
-        {7: _site_waiting_jobs(4)},
+        {7: _site_waiting_jobs(7)},
     )
     assert value == ""
-    assert "at least 4 jobs already wait" in result.stdout
+    assert "has no free runner for this run: 7 jobs wait there" in result.stdout
 
 
 _FULL_PAGE = json.dumps({"workflow_runs": [{"id": 1, "status": "completed"}] * 100})
@@ -1505,8 +1515,17 @@ def test_pick_and_watchdog_name_the_same_site_and_workflows(site: str) -> None:
     assert _pick_script_value(f"{site}_label") == _script_value(f"{site}_label")
     smoke = _pick_script_value(f"{site}_smoke_workflow").strip('"')
     assert _script_value(f"{site}_workflows") == f"(ci.yml {smoke})"
-    assert _pick_script_value("max_waiting") == "3"
     assert _pick_script_value("max_open_runs") == "8"
+
+
+def test_pick_has_the_runners_of_each_site_and_their_variables() -> None:
+    assert _pick_script_value("site2_runners") == "9"
+    assert _pick_script_value("site3_runners") == "6"
+    assert _pick_script_value("site2_runners_variable") == '"MEHO_CI_SECOND_SITE_RUNNERS"'
+    assert _pick_script_value("site3_runners_variable") == '"MEHO_CI_THIRD_SITE_RUNNERS"'
+    env = _step("changes", "Pick the runner sites for unit shards 2-6")["env"]
+    for name in ("MEHO_CI_SECOND_SITE_RUNNERS", "MEHO_CI_THIRD_SITE_RUNNERS"):
+        assert env[name] == f"${{{{ vars.{name} }}}}"
 
 
 def _dated_runs(runs: dict[int, int]) -> str:
@@ -1546,11 +1565,17 @@ def test_pick_with_many_open_runs_reads_the_newest_eight(tmp_path: Path, order: 
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _dated_runs(runs)},
-        {run_id: _site_waiting_jobs(0 if run_id in _NEWEST_EIGHT else 4) for run_id in runs},
+        {
+            run_id: _site_waiting_jobs(0, started=0)
+            if run_id in _NEWEST_EIGHT
+            else _site_waiting_jobs(4)
+            for run_id in runs
+        },
     )
     assert value == "on"
     assert (
-        "and 0 jobs wait there; 16 runs that can use the site are open (pull request runs"
+        "and 0 jobs wait there, 0 jobs run there, and the site has 9 runners;"
+        " 16 runs that can use the site are open (pull request runs"
         " of ci.yml and smoke runs), the jobs of the newest 8 were read"
     ) in result.stdout
     assert set(_job_reads(tmp_path)) == _NEWEST_EIGHT
@@ -1561,15 +1586,15 @@ def test_pick_with_many_open_runs_keeps_today_s_pool_when_jobs_wait_in_the_newes
     tmp_path: Path,
 ) -> None:
     waiting_runs = {12, 14, 16, 18}
+    # Each run also has one job that runs at the site.
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _dated_runs(_SIXTEEN)},
         {run_id: _site_waiting_jobs(int(run_id in waiting_runs)) for run_id in _SIXTEEN},
     )
     assert value == ""
-    assert "at least 4 jobs already wait for a runner of the second site (limit 3)" in (
-        result.stdout
-    )
+    assert "the second runner site has no free runner for this run" in result.stdout
+    assert "the count stopped early" in result.stdout
     assert len(_job_reads(tmp_path)) <= 8
     assert set(_job_reads(tmp_path)) <= _NEWEST_EIGHT
 
@@ -1612,7 +1637,8 @@ def test_pick_with_many_open_runs_needs_the_time_of_every_run(
     assert _job_reads(tmp_path) == []
 
 
-@pytest.mark.parametrize(("waiting", "expected"), [(0, "on"), (3, "on"), (4, "")])
+# Each of the 5 runs has one job that runs at the site: 5 + 2 waiting + shards 5-6 = 9.
+@pytest.mark.parametrize(("waiting", "expected"), [(0, "on"), (2, "on"), (3, "")])
 def test_pick_with_five_open_runs_reads_them_all_as_before(
     tmp_path: Path, waiting: int, expected: str
 ) -> None:

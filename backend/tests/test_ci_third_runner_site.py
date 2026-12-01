@@ -214,12 +214,15 @@ def _open_runs(*run_ids: int | str | None, event: str = "pull_request") -> str:
     return json.dumps({"workflow_runs": runs})
 
 
-def _waiting(site2: int = 0, site3: int = 0, started: int = 0) -> str:
-    """Jobs that wait for each site, and jobs of the third site that started."""
+def _waiting(site2: int = 0, site3: int = 0, started: int = 0, started2: int = 0) -> str:
+    """Jobs that wait for each site, and jobs of the third and second site that started."""
     jobs = [{"name": "Python unit shard 5/6", "status": "queued", "labels": [_SITE2]}] * site2
     jobs += [{"name": "Python unit shard 4/6", "status": "queued", "labels": [_SITE3]}] * site3
     jobs += [{"name": "Python unit shard 4/6", "status": "in_progress", "labels": [_SITE3]}] * (
         started
+    )
+    jobs += [{"name": "Python unit shard 5/6", "status": "in_progress", "labels": [_SITE2]}] * (
+        started2
     )
     return json.dumps({"jobs": jobs})
 
@@ -335,7 +338,7 @@ def test_no_fresh_smoke_pass_of_the_third_site_keeps_today_s_pool(
 
 
 @pytest.mark.parametrize(("waiting", "expected"), [(3, "on"), (4, "")])
-def test_third_site_takes_at_most_three_waiting_jobs(
+def test_third_site_takes_shard_4_only_with_a_free_runner_for_it(
     tmp_path: Path, waiting: int, expected: str
 ) -> None:
     second, third, notices, _ = _pick(
@@ -345,17 +348,19 @@ def test_third_site_takes_at_most_three_waiting_jobs(
     )
     assert third == expected
     assert second == "on"
+    # 2 running jobs, the waiting jobs and shard 4 of this run, on 6 runners.
     if expected:
-        assert "and 3 jobs wait there" in notices[1]
+        assert "and 3 jobs wait there, 2 jobs run there, and the site has 6 runners" in notices[1]
     else:
         assert (
-            "at least 4 jobs already wait for a runner of the third site (limit 3)" in (notices[1])
-        )
+            "today's pool: the third runner site has no free runner for this run: 4 jobs wait"
+            " there, 2 jobs run there, and the site has 6 runners"
+        ) in notices[1]
 
 
 def test_jobs_at_the_second_site_do_not_count_for_the_third(tmp_path: Path) -> None:
     second, third, notices, _ = _pick(
-        tmp_path, site_runs={"ci.yml": _open_runs(7)}, site_jobs={"7": _waiting(site2=5)}
+        tmp_path, site_runs={"ci.yml": _open_runs(7)}, site_jobs={"7": _waiting(site2=8)}
     )
     assert (second, third) == ("", "on")
     assert "and 0 jobs wait there" in notices[1]
@@ -363,7 +368,7 @@ def test_jobs_at_the_second_site_do_not_count_for_the_third(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     ("jobs", "expected"),
-    [((5, 0), ("", "on")), ((0, 5), ("on", ""))],
+    [((8, 0), ("", "on")), ((0, 6), ("on", ""))],
     ids=["second-full", "third-full"],
 )
 def test_one_full_site_does_not_stop_the_other(
@@ -478,7 +483,10 @@ def test_a_run_on_two_pages_is_read_and_counted_once(tmp_path: Path) -> None:
     )
     assert _job_reads(calls) == [7]
     assert second == "on"
-    assert "and 2 jobs wait there; 1 runs that can use the site are open" in notices[0]
+    assert (
+        "and 2 jobs wait there, 0 jobs run there, and the site has 9 runners;"
+        " 1 runs that can use the site are open"
+    ) in notices[0]
 
 
 @pytest.mark.parametrize("run_id", ["", None, "7", 0, -3, 7.5], ids=lambda v: repr(v))
@@ -501,10 +509,10 @@ def test_a_count_that_stops_early_says_how_many_runs_were_read(tmp_path: Path) -
     second, third, notices, calls = _pick(
         tmp_path,
         site_runs={"ci.yml": _open_runs(7, 8)},
-        site_jobs={"7": _waiting(site2=4), "8": _waiting(site3=1)},
+        site_jobs={"7": _waiting(site2=8), "8": _waiting(site3=1)},
     )
     assert (second, third) == ("", "on")
-    assert "at least 4 jobs already wait" in notices[0]
+    assert "has no free runner for this run: 8 jobs wait there" in notices[0]
     assert "the count stopped early: read 1 of 2 open runs" in notices[0]
     assert "the jobs of the newest 2 were read" in notices[1]
     # The third site still needed run 8.
@@ -515,7 +523,7 @@ def test_the_count_stops_when_both_sites_are_full(tmp_path: Path) -> None:
     second, third, notices, calls = _pick(
         tmp_path,
         site_runs={"ci.yml": _open_runs(7, 8, 9)},
-        site_jobs={"7": _waiting(4, 4)},
+        site_jobs={"7": _waiting(8, 6)},
     )
     assert (second, third) == ("", "")
     assert _job_reads(calls) == [7]
@@ -559,9 +567,9 @@ def test_long_job_lists_that_need_more_reads_than_allowed_are_a_doubt(tmp_path: 
 
 
 def _eight_runs_two_old_ones_wait_for_the_second_site() -> tuple[str, dict[str, str]]:
-    """8 open pull request runs; 2 jobs wait for the second site in each of the 2 oldest."""
+    """8 open pull request runs; 4 jobs wait for the second site in each of the 2 oldest."""
     runs = _dated({run_id: 60 - run_id for run_id in range(11, 19)})
-    jobs = {"11": _waiting(site2=2), "12": _waiting(site2=2)}
+    jobs = {"11": _waiting(site2=4), "12": _waiting(site2=4)}
     return runs, jobs
 
 
@@ -583,7 +591,7 @@ def test_a_smoke_run_of_one_site_does_not_push_a_run_out_of_the_other_sites_coun
         tmp_path, MEHO_CI_THIRD_SITE=third_switch, site_runs=site_runs, site_jobs=jobs
     )
     assert second == ""
-    assert "(limit 3)" in notices[0] or "could not count" in notices[0]
+    assert "has no free runner" in notices[0] or "could not count" in notices[0]
     assert len(_job_reads(calls)) <= 8
 
 

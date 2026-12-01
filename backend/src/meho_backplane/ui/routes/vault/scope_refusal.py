@@ -15,6 +15,12 @@ operation (``path`` and ``payload.op_id``), when (``occurred_at``) and why
 path, no secret reference and no secret data: ``params_hash`` is the hash of
 empty params, so it cannot be compared against a guessed path either. One log
 line with the same fields goes with it.
+
+The row is written also when the operation is turned off for the tenant, or
+when the tenant's own connector rows do not hold it: the row then names the
+operation from the tenant's own row or the built-in row
+(:func:`_find_operation_row`). Only when no such row exists is the log line
+the only trace.
 """
 
 from __future__ import annotations
@@ -23,16 +29,49 @@ import uuid
 from typing import Any
 
 import structlog
+from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.db.models import AuditEventClass
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditEventClass, EndpointDescriptor
 from meho_backplane.operations._audit import audit_safe
-from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
+from meho_backplane.operations._lookup import (
+    installed_owner_clause,
+    lookup_descriptor,
+    parse_connector_id,
+)
 from meho_backplane.operations._validate import compute_audit_params_hash
 
 __all__ = ["record_scope_refusal"]
 
 log = structlog.get_logger(__name__)
+
+
+async def _find_operation_row(
+    *, tenant_id: uuid.UUID, product: str, version: str, impl_id: str, op_id: str
+) -> EndpointDescriptor | None:
+    """Return the operation's row for the audit row, in any on/off state.
+
+    Only the tenant's own row and the built-in row count; the tenant's own row
+    comes first. The row only names the operation on the audit row: nothing
+    runs from it.
+    """
+    async with get_sessionmaker()() as session:
+        result = await session.execute(
+            select(EndpointDescriptor)
+            .where(
+                (EndpointDescriptor.tenant_id == tenant_id)
+                | EndpointDescriptor.tenant_id.is_(None),
+                EndpointDescriptor.product == product,
+                EndpointDescriptor.version == version,
+                EndpointDescriptor.impl_id == impl_id,
+                EndpointDescriptor.op_id == op_id,
+                installed_owner_clause(),
+            )
+            .order_by(EndpointDescriptor.tenant_id.is_(None))
+            .limit(1)
+        )
+        return result.scalars().first()
 
 
 async def record_scope_refusal(
@@ -45,19 +84,16 @@ async def record_scope_refusal(
 
     *error_extras* is the ``extras`` of the scope message the page shows, so
     the row and the page name the same reason. Returns the row id, or
-    ``None`` when no row was written: the operation is not known for the
+    ``None`` when no row was written: no row of the operation exists for the
     tenant, the operation lookup failed, or the insert failed (both are
     logged and neither raises). The page shows the scope message either way.
     """
     product, version, impl_id = parse_connector_id(connector_id)
+    key = {"product": product, "version": version, "impl_id": impl_id, "op_id": op_id}
     try:
-        descriptor = await lookup_descriptor(
-            tenant_id=operator.tenant_id,
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            op_id=op_id,
-        )
+        descriptor = await lookup_descriptor(tenant_id=operator.tenant_id, **key)
+        if descriptor is None:
+            descriptor = await _find_operation_row(tenant_id=operator.tenant_id, **key)
     except Exception:
         # The refusal stands without the row: the log line below still runs
         # and the page still shows the scope message.

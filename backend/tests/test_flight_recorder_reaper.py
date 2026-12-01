@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, DispatchTrace, DispatchTraceSpan, Tenant
+from meho_backplane.flight_recorder import reaper
 from meho_backplane.flight_recorder.reaper import (
     FLIGHT_RECORDER_RETENTION_PATH,
     FLIGHT_RECORDER_SYSTEM_TENANT_ID,
@@ -220,3 +221,31 @@ async def test_reaper_empty_sweep_writes_no_summary_row() -> None:
             ).scalar_one()
         )
     assert summary_count == 0
+
+
+async def test_a_failed_shadow_clean_up_keeps_the_trace_sweep_and_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def broken(_cutoff: object) -> int:
+        raise RuntimeError("shadow clean-up failed")
+
+    monkeypatch.setattr(reaper, "delete_old_shadow_results", broken)
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        tenant_id = await _seed_tenant(session, slug="fr-reap-shadow-fails")
+        expired_audit = await _seed_dispatch_audit_row(session, tenant_id=tenant_id)
+        expired_trace = await _seed_trace(
+            session, tenant_id=tenant_id, audit_id=expired_audit, expires_in=timedelta(days=-1)
+        )
+
+    await _run_one_reap_tick()
+
+    async with sessionmaker() as session:
+        header_ids = set((await session.execute(select(DispatchTrace.id))).scalars().all())
+        summary = (
+            await session.execute(
+                select(AuditLog).where(AuditLog.path == FLIGHT_RECORDER_RETENTION_PATH)
+            )
+        ).scalar_one()
+    assert expired_trace not in header_ids
+    assert summary.payload["dropped_trace_headers"] == 1

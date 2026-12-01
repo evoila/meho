@@ -59,7 +59,9 @@ type AuthedClientOptions struct {
 	// HTTPClient is the http.Client both the bearer-injecting
 	// request editor and the oauth2 refresh exchange use. Pass nil
 	// for http.DefaultClient. Tests pass an httptest.Server's
-	// client.
+	// client. NewAuthedClient uses a copy with its own redirect
+	// rule: the Authorization header goes only to the scheme, host
+	// and port of the first request of a call (redirect.go).
 	HTTPClient *http.Client
 	// Store overrides the default TokenStore. Tests pass an
 	// in-memory store; production code passes nil so
@@ -111,23 +113,18 @@ func NewAuthedClient(ctx context.Context, backplaneURL string, opts AuthedClient
 		return nil, err
 	}
 
-	httpClient := opts.HTTPClient
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
+	// withSameAddressRedirects returns a copy, so the caller's
+	// http.Client (or http.DefaultClient, which is process-global)
+	// stays as it is. Every request of this client, also the ones
+	// built by hand on HTTPClient(), sends the token only to the
+	// address of the first request of the call.
+	httpClient := withSameAddressRedirects(opts.HTTPClient)
 	if opts.ResponseBodyLimit > 0 {
-		// Clone so capping the body cap doesn't mutate the
-		// caller-supplied http.Client (notably
-		// http.DefaultClient, which is process-global). The clone
-		// keeps Timeout / Jar / CheckRedirect intact and only
-		// swaps the Transport for a capped wrapper.
-		clone := *httpClient
-		base := clone.Transport
+		base := httpClient.Transport
 		if base == nil {
 			base = http.DefaultTransport
 		}
-		clone.Transport = &capRoundTripper{base: base, limit: opts.ResponseBodyLimit}
-		httpClient = &clone
+		httpClient.Transport = &capRoundTripper{base: base, limit: opts.ResponseBodyLimit}
 	}
 
 	discoverer := opts.RefreshDiscoverer
@@ -269,7 +266,9 @@ func IsTokenNotFound(err error) bool {
 // transport — same TLS config, same proxy settings, same timeouts
 // — as the generated client.
 //
-// The returned client carries no bearer-injecting RoundTripper;
+// The returned client follows a redirect with the Authorization
+// header only to the scheme, host and port of the first request
+// (withSameAddressRedirects). It carries no bearer-injecting RoundTripper;
 // callers are expected to set the Authorization header themselves
 // using the bearer returned from AccessToken (and to invoke Refresh
 // on a 401, mirroring GetHealth's one-shot-retry behaviour).

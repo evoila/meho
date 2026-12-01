@@ -214,6 +214,12 @@ DISK_OPS: tuple[HypervOp, ...] = (
         tags=("read-only", "disks", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate a VM's attached virtual disks (controller + "
@@ -263,6 +269,12 @@ DISK_OPS: tuple[HypervOp, ...] = (
         tags=("read-only", "disks", "vhd"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one VHD/VHDX file's format, size, parent, and "
@@ -308,6 +320,12 @@ DISK_OPS: tuple[HypervOp, ...] = (
         tags=("read-only", "disks", "vhd", "chain"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see a differencing disk's full parent chain to the base "

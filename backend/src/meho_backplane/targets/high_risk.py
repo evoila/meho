@@ -252,7 +252,7 @@ async def _marked_peer_at_same_address(session: AsyncSession, row: TargetORM) ->
             TargetORM.id != row.id,
             or_(
                 TargetORM.high_risk.is_(True),
-                func.lower(func.trim(TargetORM.product)).in_(_OWN_PRODUCTS),
+                *(func.lower(TargetORM.product).contains(name) for name in _OWN_PRODUCTS),
             ),
         )
     )

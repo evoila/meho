@@ -255,11 +255,12 @@ async def test_a_changed_target_moved_to_a_marked_host_gets_the_mark(client: Tes
     assert (await _stored("mover")).high_risk_source == "admin"
 
 
+@pytest.mark.parametrize("product", ["keycloak", " KeyCloak ", "keycloak\t", "\nkeycloak"])
 async def test_a_target_at_the_host_of_an_unmarked_meho_component_gets_the_mark(
-    client: TestClient,
+    client: TestClient, product: str
 ) -> None:
     await _insert_target(
-        name="old-login", product="keycloak", host="keycloak.test", extras={"managed_realm": "apps"}
+        name="old-login", product=product, host="keycloak.test", extras={"managed_realm": "apps"}
     )
 
     _create(client, name="login-host", product="linux", host="keycloak.test")

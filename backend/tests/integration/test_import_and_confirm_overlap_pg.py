@@ -14,12 +14,15 @@ database error, and the import must see the confirmation it waited for:
   of the group, so its audit row names the right person and value before;
 * reading who confirmed a group and clearing that mark is one step;
 * the grouping step reads the mark under the same lock before it gives the
-  group the pack's mark.
+  group the pack's mark;
+* the step that puts an operation into a group locks the groups first, so
+  it waits for an import that holds them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import Awaitable, Callable
@@ -41,9 +44,11 @@ from meho_backplane.operations.ingest.declared_attributes import DeclaredAttribu
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
     confirm_group,
+    lock_connector_groups,
     refresh_group_marks,
     unconfirm_group,
 )
+from meho_backplane.operations.ingest.llm_groups import run_llm_grouping
 from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.register_ingested import register_ingested_operations
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
@@ -530,3 +535,71 @@ async def test_two_imports_of_two_spec_files_both_finish(
         marks = dict(found.tuples().all())
     assert marks == {"items": "person-items", "things": "person-things"}
     assert await _import_audit_rows() == []
+
+
+class _StubLlm:
+    """Puts every operation it is asked about into the group ``items``."""
+
+    async def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        max_output_tokens: int,
+    ) -> str:
+        return json.dumps({_ADD: "items"})
+
+
+async def test_import_and_grouping_step_both_finish(
+    pg_engine: None,  # noqa: F811 — fixture
+) -> None:
+    """The import holds the group locks; the grouping step puts its operation into the group.
+
+    The grouping step waits for the import before it writes, so the import
+    can still write that operation, and both finish.
+    """
+    product = f"example-{uuid.uuid4().hex[:8]}"
+    group_id = await _seed(product, confirmed_by="person-a")
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.product == product, EndpointDescriptor.op_id == _ADD)
+            .values(group_id=None)
+        )
+        await session.commit()
+    _, unchanged_add = _operations(list_filter=False)
+    changed_add = unchanged_add.model_copy(
+        update={"parameter_schema": {"type": "object", "properties": {"q": {"type": "string"}}}}
+    )
+
+    async with get_sessionmaker()() as importer:
+        await lock_connector_groups(
+            importer, product=product, version=_VERSION, impl_id=_IMPL_ID, tenant_id=None
+        )
+        grouping = asyncio.create_task(
+            run_llm_grouping(
+                llm_client=_StubLlm(),
+                operator_sub="importer",
+                operator_tenant_id=_TENANT,
+                product=product,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+            )
+        )
+        try:
+            await _wait_until_a_request_waits_for_a_lock()
+            await _upsert(importer, product, changed_add)
+            await importer.commit()
+        finally:
+            result = await grouping
+
+    assert result.operations_assigned == 1
+    async with get_sessionmaker()() as session:
+        added = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == _ADD
+            )
+        )
+    assert added is not None
+    assert added.group_id == group_id
+    assert added.parameter_schema == changed_add.parameter_schema

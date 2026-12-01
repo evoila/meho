@@ -131,6 +131,7 @@ from meho_backplane.operations.ingest._llm_grouping_internals import (
     strip_code_fences,
 )
 from meho_backplane.operations.ingest.exceptions import LlmOutputInvalid
+from meho_backplane.operations.ingest.group_attributes import lock_connector_groups
 from meho_backplane.operations.ingest.group_truth import drop_unsupported_claims
 
 __all__ = [
@@ -526,6 +527,7 @@ def _apply_assignments_to_rows(
 
 
 async def _assign_and_apply(
+    session: AsyncSession,
     llm_client: LlmClient,
     *,
     triple: _ConnectorTriple,
@@ -535,7 +537,13 @@ async def _assign_and_apply(
     config: GroupingConfig,
     totals: _PhaseTotals,
 ) -> None:
-    """Run Pass 2 for *operations* against *groups* and apply the result."""
+    """Run Pass 2 for *operations* against *groups* and apply the result.
+
+    Before it gives an operation a group, it locks the groups of the
+    connector in the order an import locks them. So the grouping step
+    waits for an import that runs at the same moment, and the import
+    never waits for the grouping step.
+    """
     assignment_map = await _assign_ops_in_batches(
         llm_client,
         triple=triple,
@@ -543,6 +551,13 @@ async def _assign_and_apply(
         groups=groups,
         config=config,
         totals=totals,
+    )
+    await lock_connector_groups(
+        session,
+        product=triple.product,
+        version=triple.version,
+        impl_id=triple.impl_id,
+        tenant_id=triple.tenant_id,
     )
     _apply_assignments_to_rows(
         operations=operations,
@@ -692,6 +707,7 @@ async def _create_groups_and_assign(
     totals.groups_created += len(persisted_rows)
     totals.created_keys.update(row.group_key for row in persisted_rows)
     await _assign_and_apply(
+        session,
         llm_client,
         triple=triple,
         operations=operations,
@@ -889,6 +905,7 @@ async def _drive_two_pass_grouping(
         )
         offered = _project_persisted_groups(candidates)
         await _assign_and_apply(
+            session,
             llm_client,
             triple=triple,
             operations=unassigned_ops,

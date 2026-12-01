@@ -391,14 +391,16 @@ func (r *inOrderRunner) waitForStoredResult(ctx context.Context, id uuid.UUID, s
 // script gets the same check as a one-id approve: yes only from a
 // terminal, or the script's matching SHA-256. A script step is never
 // approved from the list row alone: when the read of the step gives no
-// request, the run stops there.
+// request, or a request with another id or an unknown status, the run
+// stops there. A step is a script when its list row or its read says so.
 func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestView, step *inOrderStep) (string, error) {
 	detail, err := fetchDetail(ctx, r.client, item.Id)
 	if err != nil {
 		return "", err
 	}
-	if detail == nil {
-		if _, isScript := scriptRequest(item); isScript {
+	_, listed := scriptRequest(item)
+	if detail == nil || detail.Id != item.Id || !knownStatus(detail.Status) {
+		if listed {
 			return scriptNotShown, nil
 		}
 		detail = item
@@ -409,7 +411,7 @@ func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestVi
 		level = "of unknown risk level"
 	}
 	showRequest(w, fmt.Sprintf("Step %d of %d is %s. Approving it runs it at once.", step.Step, r.total, output.SafeText(level)), detail)
-	if why, isScript := askListedScript(r.in, r.terminal, w, detail, fmt.Sprintf(
+	if why, isScript := askListedScript(r.in, r.terminal, w, detail, listed, fmt.Sprintf(
 		"Type yes, or the script's SHA-256, to approve step %d and go on. Anything else stops here: ", step.Step)); isScript {
 		return why, nil
 	}

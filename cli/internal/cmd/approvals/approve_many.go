@@ -81,9 +81,9 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		if err != nil {
 			return routeRequestError(cmd, backplaneURL, err, jsonOut)
 		}
-		if detail == nil {
+		if detail == nil || detail.Id != id || !knownStatus(detail.Status) {
 			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected("backplane returned 200 OK but no JSON body decoded against ApprovalRequestView"),
+				output.Unexpected(noRequestRead),
 				jsonOut)
 		}
 		switch {
@@ -126,7 +126,7 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 // the script's matching SHA-256. When MEHO did not send its script, it is
 // skipped.
 func askMany(in *bufio.Reader, terminal bool, w io.Writer, detail *api.ApprovalRequestView, n, total int) string {
-	if why, isScript := askListedScript(in, terminal, w, detail, fmt.Sprintf(
+	if why, isScript := askListedScript(in, terminal, w, detail, false, fmt.Sprintf(
 		"Type yes, or the script's SHA-256, to approve request %d of %d. Anything else skips it: ", n, total)); isScript {
 		return why
 	}

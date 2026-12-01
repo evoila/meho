@@ -83,18 +83,21 @@ func scriptRequest(d *api.ApprovalRequestView) (map[string]interface{}, bool) {
 
 // askListedScript asks about a script request on the several-ids and the
 // --in-order path, after showRequest printed the request and its script.
-// isScript is false for a request that does not run a script; the caller
-// then asks its own question. A script request whose script text MEHO did
-// not send is never approved here; it reads its one answer line and is
-// skipped.
-func askListedScript(in *bufio.Reader, terminal bool, w io.Writer, d *api.ApprovalRequestView, question string) (why string, isScript bool) {
+// listed is true when the list row already says the request runs a
+// script. isScript is false for a request that does not run a script; the
+// caller then asks its own question. A script request whose script text
+// MEHO did not send is never approved here; it is skipped. On a pipe it
+// reads its one answer line, so the next request gets its own. At a
+// terminal it reads nothing: the caller prints why it skips.
+func askListedScript(in *bufio.Reader, terminal bool, w io.Writer, d *api.ApprovalRequestView, listed bool, question string) (why string, isScript bool) {
 	preview, isScript := scriptRequest(d)
-	if !isScript {
+	if !isScript && !listed {
 		return "", false
 	}
 	if _, ok := preview["script"].(string); !ok {
-		// Read this request's answer line, so the next request gets its own.
-		_, _ = in.ReadString('\n')
+		if !terminal {
+			_, _ = in.ReadString('\n')
+		}
 		return scriptNotShown, true
 	}
 	return askScript(in, terminal, w, preview, question), true
@@ -127,6 +130,10 @@ func askScript(in *bufio.Reader, terminal bool, w io.Writer, preview map[string]
 	answer := strings.TrimSpace(line)
 	fmt.Fprintln(w)
 	sha := scriptSHA256(preview)
+	if !isSHA256(sha) {
+		// Only a real SHA-256 can be typed as the answer.
+		sha = ""
+	}
 	switch {
 	case sha != "" && strings.EqualFold(answer, sha):
 		return ""
@@ -142,6 +149,11 @@ func askScript(in *bufio.Reader, terminal bool, w io.Writer, preview map[string]
 	default:
 		return "Nothing was approved: you did not type yes or the script's SHA-256."
 	}
+}
+
+// isSHA256 reports whether s is a SHA-256 written as 64 hex characters.
+func isSHA256(s string) bool {
+	return len(s) == 64 && isHex(s)
 }
 
 func isHex(s string) bool {

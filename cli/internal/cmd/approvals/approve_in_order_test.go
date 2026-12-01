@@ -47,6 +47,8 @@ type groupRow struct {
 	// detailNoBody makes it answer 200 with no request in the body.
 	detailHT     int
 	detailNoBody bool
+	// detailBody, when set, is the raw JSON the detail route answers.
+	detailBody string
 	// results the detail route answers as result_state after the decide,
 	// one per read; the last one repeats. Plays the waiting requester
 	// whose run ends later (dispatch "already_resumed").
@@ -137,6 +139,11 @@ func runInOrderWithMock(t *testing.T, rows []groupRow, stdin string, jsonOut boo
 		routes["GET /api/v1/approvals/"+id] = func(w http.ResponseWriter, _ *http.Request) {
 			if row.detailHT != 0 {
 				w.WriteHeader(row.detailHT)
+				return
+			}
+			if row.detailBody != "" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(row.detailBody))
 				return
 			}
 			if row.detailNoBody {

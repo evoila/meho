@@ -4,6 +4,7 @@
 package approvals
 
 import (
+	"bufio"
 	"io"
 	"net/http"
 	"strings"
@@ -246,5 +247,90 @@ func TestInOrderStepWithoutAScriptWhoseReadGivesNoRequestStillAsks(t *testing.T)
 	}
 	if !strings.Contains(stderr, "Type yes to approve step 1 and go on") {
 		t.Errorf("stderr:\n%s", stderr)
+	}
+}
+
+// A read that is not the asked request counts as no read: a listed
+// script step then stops, and nothing is sent.
+func TestInOrderStopsAtAListedScriptStepWhoseReadIsNotThatRequest(t *testing.T) {
+	other := `{"id":"` + secondID + `","status":"pending","op_id":"other.op"}`
+	for name, body := range map[string]string{
+		"empty object":   `{}`,
+		"another id":     other,
+		"unknown status": `{"id":"` + inOrderID(1) + `","status":"odd","op_id":"other.op"}`,
+		"no script read": `{"id":"` + inOrderID(1) + `","status":"pending","op_id":"other.op"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTerminal(t, false)
+			rows := []groupRow{
+				{status: "pending", level: "dangerous", dispatch: "ok", script: true, scriptOp: true, detailBody: body},
+				{status: "pending", level: "caution", dispatch: "ok"},
+			}
+			rec, stdout, stderr, err := runInOrderWithMock(t, rows, "yes\nyes\n", false)
+			assertExitCode(t, err, 4)
+			if len(rec.decided) != 0 {
+				t.Fatalf("decided = %v; want nothing approved", rec.decided)
+			}
+			if !strings.Contains(stdout, scriptNotShown) {
+				t.Errorf("stdout does not say why it stopped:\n%s", stdout)
+			}
+			if strings.Contains(stderr, "to approve step 1") {
+				t.Errorf("asked about a script that was not shown:\n%s", stderr)
+			}
+		})
+	}
+}
+
+func TestSeveralIDsApproveStopsWhenTheReadIsNotThatRequest(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty object":   `{}`,
+		"another id":     `{"id":"` + secondID + `","status":"pending","op_id":"other.op"}`,
+		"unknown status": `{"id":"` + stubID + `","status":"odd","op_id":"other.op"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			override := map[string]mockHandler{"GET /api/v1/approvals/" + stubID: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}}
+			run := runManyWithRoutes(t, []api.ApprovalRequestView{shaScriptView(t), plainSecond(t)}, override,
+				[]string{stubID, secondID}, "yes\nyes\n", true)
+			if run.err == nil || len(run.decided) != 0 {
+				t.Fatalf("err = %v, decided = %v; want an error and nothing approved", run.err, run.decided)
+			}
+			if !strings.Contains(run.stderr, noRequestRead) {
+				t.Errorf("stderr does not say why:\n%s", run.stderr)
+			}
+		})
+	}
+}
+
+// A hash field that is not 64 hex characters cannot be typed as the answer.
+func TestScriptAnswerMatchesOnlyARealSHA256(t *testing.T) {
+	for _, field := range []string{"yes-please", "abc123", testScriptSHA + "0"} {
+		preview := map[string]interface{}{"script": "echo hi\n", "script_sha256": field}
+		why := askScript(bufio.NewReader(strings.NewReader(field+"\n")), false, io.Discard, preview, "? ")
+		if why == "" {
+			t.Errorf("hash field %q was approved by typing it", field)
+		}
+	}
+	preview := map[string]interface{}{"script": "echo hi\n", "script_sha256": testScriptSHA}
+	if why := askScript(bufio.NewReader(strings.NewReader(testScriptSHA+"\n")), false, io.Discard, preview, "? "); why != "" {
+		t.Errorf("a real SHA-256 was refused: %s", why)
+	}
+}
+
+// failingReader fails the test when anything reads from it.
+type failingReader struct{ t *testing.T }
+
+func (r failingReader) Read([]byte) (int, error) {
+	r.t.Error("a skipped script request read a line from the terminal")
+	return 0, io.EOF
+}
+
+func TestSkippedScriptRequestReadsNothingFromATerminal(t *testing.T) {
+	d := noScriptViews(t)["no preview"]
+	why, isScript := askListedScript(bufio.NewReader(failingReader{t}), true, io.Discard, &d, false, "? ")
+	if !isScript || why != scriptNotShown {
+		t.Errorf("why = %q, isScript = %v; want the request skipped", why, isScript)
 	}
 }

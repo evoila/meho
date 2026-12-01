@@ -5206,11 +5206,19 @@ approves nothing. On these two paths a script request whose script text
 MEHO did not send (no preview, a preview without the script, or a read of
 the step that gave no request) is never approved: the tool says "Nothing
 was approved: MEHO did not send the script of this request, so it could
-not be shown." and asks nothing (`askListedScript`). A refused or
-not-shown script skips that request (several ids) or stops the run
-(`--in-order`), with the reason. A failed read of a request stops the
-command on both paths, before anything is sent for it. A request without
-a script still takes a plain `yes`, also from a pipe.
+not be shown." and asks nothing (`askListedScript`). On a pipe it reads
+that request's answer line, so the next request gets its own; at a
+terminal it reads nothing. A refused or not-shown script skips that
+request (several ids) or stops the run (`--in-order`), with the reason.
+A failed read of a request stops the command on both paths, before
+anything is sent for it. A read counts only when it gives the asked id
+and a known status. With several ids any other read stops the command,
+as with one id. With `--in-order` it counts as no read, and a step whose
+list row runs a script then stops; whether a step runs a script is
+decided from its list row and from its read. A typed answer matches
+`script_sha256` only when that field is a real SHA-256 (64 hex
+characters). A request without a script still takes a plain `yes`, also
+from a pipe.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

@@ -57,6 +57,10 @@ const approveSignInHelp = "An approval needs proof that you are present: a fresh
 	"Without a browser it prints the sign-in link and stops; approve in " +
 	"the web interface instead. Reject needs no new sign-in."
 
+// noRequestRead says why approve stops when the read of a request does not
+// give that request.
+const noRequestRead = "MEHO did not answer with the request, so it was not shown and nothing was approved."
+
 // severalIDsHelp explains `meho approvals approve <id> <id> ...`.
 const severalIDsHelp = "With several ids, approve shows each request (what it " +
 	"does, the operation, the connector and its version, the target, the " +
@@ -68,24 +72,24 @@ const severalIDsHelp = "With several ids, approve shows each request (what it " 
 	"stops the command before anything is approved."
 
 // scriptStepHelp explains the question before an approve of a script.
-const scriptStepHelp = "With one id, when the request runs a script, approve first " +
-	"shows the script's size and SHA-256 and where to read the whole " +
-	"script (`meho approvals show <id>` and the approvals page of the " +
-	"console). Then it asks: Type yes, or the script's SHA-256, to " +
-	"approve. Anything else stops, and nothing is approved. On every " +
-	"approve path (one id, several ids and --in-order), a request runs " +
-	"a script when its operation is linux.script.run or its preview " +
-	"holds a script, and it gets the same rule: yes only from a " +
-	"terminal, or the matching SHA-256. With several ids and with " +
-	"--in-order, each script is shown and asked about on its own. A " +
-	"script request whose script MEHO did not send is not approved " +
-	"there: several ids skip it, and --in-order stops at it. From a " +
-	"terminal, yes approves. When input is not a terminal (a pipe), only " +
-	"the matching SHA-256 approves. When MEHO shows no SHA-256 (values " +
-	"that look like secrets were hidden, or MEHO could not check the " +
-	"script), only yes from a terminal approves. There is no flag that " +
-	"skips the question. Your own wrapper script can pass the SHA-256 of " +
-	"the copy you reviewed on standard input:\n\n" +
+const scriptStepHelp = "On every approve path, a request runs a script when " +
+	"its operation is linux.script.run or its preview holds a script. " +
+	"With one id, approve shows the script's size and SHA-256 and where " +
+	"to read the whole script (`meho approvals show <id>` and the " +
+	"approvals page of the console), asks \"Type yes, or the script's " +
+	"SHA-256, to approve\", and approves the script request only on yes " +
+	"from a terminal or on the matching SHA-256; anything else stops, " +
+	"and nothing is approved. With several ids and with --in-order, " +
+	"approve shows each script request with its whole script and asks " +
+	"about it on its own with the same rule, and it never approves a " +
+	"script request whose script MEHO did not send: several ids skip " +
+	"that request, and --in-order stops at it. When input is not a " +
+	"terminal (a pipe), only the matching SHA-256 approves. When MEHO " +
+	"shows no SHA-256 (values that look like secrets were hidden, or " +
+	"MEHO could not check the script), only yes from a terminal " +
+	"approves. There is no flag that skips the question. Your own " +
+	"wrapper script can pass the SHA-256 of the copy you reviewed on " +
+	"standard input:\n\n" +
 	"  printf '%s\\n' \"$REVIEWED_SHA256\" | meho approvals approve <id>\n\n" +
 	"MEHO approves only when the script matches that copy. The browser " +
 	"sign-in still asks you, so the step stays a person's step."
@@ -233,7 +237,7 @@ func runDecision(
 		}
 		if before == nil || before.Id != requestID || !knownStatus(before.Status) {
 			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected("MEHO did not answer with the request, so it was not shown and nothing was approved."),
+				output.Unexpected(noRequestRead),
 				jsonOut,
 			)
 		}

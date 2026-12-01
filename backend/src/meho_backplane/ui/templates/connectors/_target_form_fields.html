@@ -51,6 +51,13 @@
   {%- if errors and field in errors -%}{{ base }}{%- endif -%}
 {%- endmacro -%}
 
+{#- The field fragment of this form. The edit form names its target in the
+    path, so the fragment can fill in the stored settings. -#}
+{%- if mode == "edit" and target is defined -%}
+  {%- set fields_url = "/ui/connectors/target-form/edit/" ~ (target.name | urlencode) ~ "/fields" -%}
+{%- else -%}
+  {%- set fields_url = "/ui/connectors/target-form/create/fields" -%}
+{%- endif -%}
 <label class="flex flex-col gap-1">
   <span class="text-sm font-medium">Name</span>
   <input
@@ -79,7 +86,7 @@
     <select
       name="product"
       required
-      hx-get="/ui/connectors/target-fields"
+      hx-get="{{ fields_url }}"
       hx-trigger="change"
       hx-target="#target-declared-fields"
       hx-swap="innerHTML"

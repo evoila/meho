@@ -15392,8 +15392,16 @@ type UiConnectorsRegistryListUiConnectorsRegistryGetParams struct {
 	Kind    *UnderscoreKindFilter   `form:"kind,omitempty" json:"kind,omitempty"`
 }
 
-// UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams defines parameters for UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet.
-type UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams struct {
+// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams defines parameters for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet.
+type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams struct {
+	Product         *string `form:"product,omitempty" json:"product,omitempty"`
+	PreferredImplId *string `form:"preferred_impl_id,omitempty" json:"preferred_impl_id,omitempty"`
+	Port            *string `form:"port,omitempty" json:"port,omitempty"`
+	DeclaredPort    *string `form:"declared_port,omitempty" json:"declared_port,omitempty"`
+}
+
+// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams defines parameters for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet.
+type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams struct {
 	Product         *string `form:"product,omitempty" json:"product,omitempty"`
 	PreferredImplId *string `form:"preferred_impl_id,omitempty" json:"preferred_impl_id,omitempty"`
 	Port            *string `form:"port,omitempty" json:"port,omitempty"`
@@ -16102,8 +16110,11 @@ type UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsG
 // UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody defines body for UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost for application/json ContentType.
 type UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody = UISessionContext
 
-// UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody defines body for UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet for application/json ContentType.
-type UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody = UISessionContext
+// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody defines body for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet for application/json ContentType.
+type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody = UISessionContext
+
+// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody defines body for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet for application/json ContentType.
+type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody = UISessionContext
 
 // UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody defines body for UiConnectorsEditSubmitUiConnectorsNamePatch for application/x-www-form-urlencoded ContentType.
 type UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody = BodyUiConnectorsEditSubmitUiConnectorsNamePatch
@@ -19694,10 +19705,15 @@ type ClientInterface interface {
 
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBody request with any body
-	UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBody(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody request with any body
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, body UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody request with any body
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsDetailUiConnectorsNameGet request
 	UiConnectorsDetailUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26079,8 +26095,8 @@ func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConne
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBody(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequestWithBody(c.Server, params, contentType, body)
+func (c *Client) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -26091,8 +26107,32 @@ func (c *Client) UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBody(ctx
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, body UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequest(c.Server, params, body)
+func (c *Client) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody(c.Server, name, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequest(c.Server, name, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -49834,19 +49874,19 @@ func NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdRev
 	return req, nil
 }
 
-// NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequest calls the generic UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet builder with application/json body
-func NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequest(server string, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, body UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody) (*http.Request, error) {
+// NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest calls the generic UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet builder with application/json body
+func NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest(server string, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequestWithBody(server, params, "application/json", bodyReader)
+	return NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody(server, params, "application/json", bodyReader)
 }
 
-// NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequestWithBody generates requests for UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet with any type of body
-func NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequestWithBody(server string, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody generates requests for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet with any type of body
+func NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody(server string, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -49854,7 +49894,124 @@ func NewUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetRequestWithBody(serve
 		return nil, err
 	}
 
-	operationPath := fmt.Sprintf("/ui/connectors/target-fields")
+	operationPath := fmt.Sprintf("/ui/connectors/target-form/create/fields")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Product != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PreferredImplId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "preferred_impl_id", runtime.ParamLocationQuery, *params.PreferredImplId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Port != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "port", runtime.ParamLocationQuery, *params.Port); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.DeclaredPort != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "declared_port", runtime.ParamLocationQuery, *params.DeclaredPort); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequest calls the generic UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet builder with application/json body
+func NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequest(server string, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody(server, name, params, "application/json", bodyReader)
+}
+
+// NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody generates requests for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet with any type of body
+func NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody(server string, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/target-form/edit/%s/fields", pathParam0)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -58380,10 +58537,15 @@ type ClientWithResponsesInterface interface {
 
 	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error)
 
-	// UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBodyWithResponse request with any body
-	UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse, error)
+	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with any body
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
 
-	UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithResponse(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, body UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse, error)
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
+
+	// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse request with any body
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error)
+
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error)
 
 	// UiConnectorsDetailUiConnectorsNameGetWithResponse request
 	UiConnectorsDetailUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsNameGetResponse, error)
@@ -66747,14 +66909,14 @@ func (r UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdRev
 	return 0
 }
 
-type UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse struct {
+type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
-func (r UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse) Status() string {
+func (r UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -66762,7 +66924,29 @@ func (r UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse) Status() st
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse) StatusCode() int {
+func (r UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -74256,21 +74440,38 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupConfirmUiConnectors
 	return ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse(rsp)
 }
 
-// UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse
-func (c *ClientWithResponses) UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse, error) {
-	rsp, err := c.UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithBody(ctx, params, contentType, body, reqEditors...)
+// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse
+func (c *ClientWithResponses) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse(rsp)
+	return ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithResponse(ctx context.Context, params *UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetParams, body UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse, error) {
-	rsp, err := c.UiConnectorsTargetFieldsUiConnectorsTargetFieldsGet(ctx, params, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse(rsp)
+	return ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse(rsp)
+}
+
+// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse
+func (c *ClientWithResponses) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody(ctx, name, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx, name, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp)
 }
 
 // UiConnectorsDetailUiConnectorsNameGetWithResponse request returning *UiConnectorsDetailUiConnectorsNameGetResponse
@@ -86661,15 +86862,41 @@ func ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdR
 	return response, nil
 }
 
-// ParseUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse parses an HTTP response from a UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetWithResponse call
-func ParseUiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse(rsp *http.Response) (*UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse, error) {
+// ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse parses an HTTP response from a UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithResponse call
+func ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse(rsp *http.Response) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiConnectorsTargetFieldsUiConnectorsTargetFieldsGetResponse{
+	response := &UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse parses an HTTP response from a UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse call
+func ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp *http.Response) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

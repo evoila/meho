@@ -67,6 +67,18 @@ def _signature(cls: type[Connector]) -> tuple[object, object]:
     return (cls.default_port, cls.target_fields)
 
 
+def _versioned_id(cls: type[Connector]) -> str:
+    return f"{cls.impl_id}-{cls.version}"
+
+
+def _is_class(cls: type[Connector], impl_id: str | None) -> bool:
+    """True when *impl_id* names *cls*, in the bare or the versioned form.
+
+    The connector resolver accepts the same two forms.
+    """
+    return impl_id is not None and impl_id in {cls.impl_id, _versioned_id(cls)}
+
+
 def _fields_of(cls: type[Connector], product: str) -> tuple[TargetField, ...]:
     return tuple(
         f
@@ -86,7 +98,7 @@ async def load_declared(
     if not classes:
         return None
     needs_choice = len({_signature(c) for c in classes}) > 1
-    chosen = next((c for c in classes if needs_choice and c.impl_id == impl_id), classes[0])
+    chosen = next((c for c in classes if needs_choice and _is_class(c, impl_id)), classes[0])
     fields = _fields_of(chosen, wanted)
     if not (needs_choice or fields or chosen.summary or chosen.default_port):
         return None
@@ -145,11 +157,14 @@ def declared_view(
         "default_port": declared.chosen.default_port,
         "fields": fields,
         "impl_choices": (
-            [{"impl_id": c.impl_id, "version": c.version} for c in declared.classes]
+            [
+                {"value": _versioned_id(c), "impl_id": c.impl_id, "version": c.version}
+                for c in declared.classes
+            ]
             if declared.needs_choice
             else None
         ),
-        "chosen_impl_id": declared.chosen.impl_id,
+        "chosen_impl_id": _versioned_id(declared.chosen),
         "impl_error": errors.get("preferred_impl_id"),
     }
 
@@ -191,7 +206,7 @@ def check_declared(
             extras[f.key] = value
     impl: str | None = None
     if declared.needs_choice:
-        if impl_choice in {c.impl_id for c in declared.classes}:
+        if any(_is_class(c, impl_choice) for c in declared.classes):
             impl = impl_choice
         else:
             errors["preferred_impl_id"] = "Pick one of the listed connectors."
@@ -204,7 +219,9 @@ def port_after_product_change(
     """The port to show after the product (or class) changed.
 
     The declared port replaces an empty port and a port that was only the
-    earlier declared one. A port the person typed stays.
+    earlier declared one. A port the person typed stays: typing in the port
+    input clears ``declared_port`` in the browser, so a typed port never
+    counts as the earlier declared one.
     """
     text = (typed or "").strip()
     if text and text != (previous_default or "").strip():

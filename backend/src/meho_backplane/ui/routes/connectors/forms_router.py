@@ -16,8 +16,11 @@ Route inventory (all gated server-side to a tenant admin who is a person, via
 
 * ``GET   /ui/connectors/create``        -- HTMX-loaded create modal.
 * ``POST  /ui/connectors/create``        -- create submit handler.
-* ``GET   /ui/connectors/target-fields`` -- the extra settings and the default
-  port the connector of a product declares (HTMX, on a product change).
+* ``GET   /ui/connectors/target-form/create/fields`` and
+  ``GET   /ui/connectors/target-form/edit/{name}/fields`` -- the extra settings
+  and the default port the connector of a product declares (HTMX, on a product
+  or class change). Three or more parts after ``/ui/connectors/``, so no
+  target page path matches them.
 * ``GET   /ui/connectors/{name}/edit``   -- HTMX-loaded edit modal.
 * ``PATCH /ui/connectors/{name}``        -- edit submit handler.
 * ``GET   /ui/connectors/{name}/delete`` -- HTMX-loaded delete-confirm
@@ -35,12 +38,17 @@ target ``name`` by the detail handler.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_session
+from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.forms import (
     render_create_modal,
@@ -98,7 +106,54 @@ async def _posted_extras(request: Request) -> dict[str, str]:
     return extra_values_from({k: str(form.getlist(k)[-1]) for k in form})
 
 
-async def _target_fields_handler(
+_CREATE_FIELDS_PATH = "/ui/connectors/target-form/create/fields"
+
+
+def _edit_fields_path(name: str) -> str:
+    return f"/ui/connectors/target-form/edit/{quote(name)}/fields"
+
+
+async def _render_target_fields(
+    request: Request,
+    operator: Operator,
+    *,
+    fields_url: str,
+    product: str,
+    preferred_impl_id: str | None,
+    port: str | None,
+    declared_port: str | None,
+    stored: Mapping[str, Any] | None = None,
+) -> HTMLResponse:
+    """The fragment inside ``#target-declared-fields``.
+
+    It holds the summary, the choice of connector class, and the extra
+    settings. A typed value wins over a stored one. It also swaps the port
+    input out of band: an empty port, or a port that was only the earlier
+    declared one, becomes the new declared port. A product that declares
+    nothing gets an empty fragment.
+    """
+    declared = await load_declared(operator, product, preferred_impl_id)
+    context: dict[str, object] = {"declared": None, "fields_url": fields_url}
+    new_default = None
+    view: dict[str, Any] | None = None
+    if declared is not None:
+        values = extra_values_from(dict(request.query_params))
+        view = declared_view(declared, values=values, stored=stored)
+        context["declared"] = view
+        new_default = declared.chosen.default_port
+    if declared is not None or declared_port:
+        oob_port = port_after_product_change(port, declared_port, new_default)
+        context["oob_port"] = oob_port
+        if view is not None and oob_port != ("" if new_default is None else str(new_default)):
+            # The port stays the person's own, so the form gets no declared
+            # port that a later change could take for a port MEHO filled.
+            view["default_port"] = None
+    return get_templates().TemplateResponse(
+        request, "connectors/_target_fields_fragment.html", context
+    )
+
+
+async def _create_fields_handler(
     request: Request,
     product: str = Query(default="", max_length=_PRODUCT_MAX),
     preferred_impl_id: str | None = Query(default=None, max_length=_IMPL_MAX),
@@ -107,26 +162,46 @@ async def _target_fields_handler(
     session_ctx: UISessionContext = _require_session_dep,
     operator: Operator = _require_admin_dep,
 ) -> HTMLResponse:
-    """``GET /ui/connectors/target-fields`` -- what the product's connector declares.
-
-    Answers the fragment inside ``#target-declared-fields``: the summary, the
-    choice of connector class, and the extra settings. It also swaps the port
-    input out of band: an empty port, or a port that was only the earlier
-    declared one, becomes the new declared port. A product that declares
-    nothing gets an empty fragment.
-    """
+    """``GET /ui/connectors/target-form/create/fields`` -- the field fragment of the create form."""
     del session_ctx  # gate only.
-    declared = await load_declared(operator, product, preferred_impl_id)
-    context: dict[str, object] = {"declared": None}
-    new_default = None
-    if declared is not None:
-        values = extra_values_from(dict(request.query_params))
-        context["declared"] = declared_view(declared, values=values)
-        new_default = declared.chosen.default_port
-    if declared is not None or declared_port:
-        context["oob_port"] = port_after_product_change(port, declared_port, new_default)
-    return get_templates().TemplateResponse(
-        request, "connectors/_target_fields_fragment.html", context
+    return await _render_target_fields(
+        request,
+        operator,
+        fields_url=_CREATE_FIELDS_PATH,
+        product=product,
+        preferred_impl_id=preferred_impl_id,
+        port=port,
+        declared_port=declared_port,
+    )
+
+
+async def _edit_fields_handler(
+    request: Request,
+    name: str,
+    product: str = Query(default="", max_length=_PRODUCT_MAX),
+    preferred_impl_id: str | None = Query(default=None, max_length=_IMPL_MAX),
+    port: str | None = Query(default=None, max_length=_PORT_MAX),
+    declared_port: str | None = Query(default=None, max_length=_PORT_MAX),
+    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _require_admin_dep,
+    db_session: AsyncSession = _get_session_dep,
+) -> HTMLResponse:
+    """``GET /ui/connectors/target-form/edit/{name}/fields`` -- the edit form's fragment.
+
+    Reads the target in the tenant of the session, like the edit modal (404
+    for an unknown name or one of another tenant), and fills each declared
+    setting from the stored ``extras`` when no value was typed.
+    """
+    target = await resolve_target(db_session, session_ctx.tenant_id, name)
+    return await _render_target_fields(
+        request,
+        operator,
+        fields_url=_edit_fields_path(target.name),
+        product=product,
+        preferred_impl_id=preferred_impl_id,
+        port=port,
+        declared_port=declared_port,
+        stored=target.extras or {},
     )
 
 
@@ -305,10 +380,17 @@ def build_forms_router() -> APIRouter:
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/target-fields",
-        _target_fields_handler,
+        _CREATE_FIELDS_PATH,
+        _create_fields_handler,
         methods=["GET"],
-        name="ui_connectors_target_fields",
+        name="ui_connectors_create_fields",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/target-form/edit/{name}/fields",
+        _edit_fields_handler,
+        methods=["GET"],
+        name="ui_connectors_edit_fields",
         response_class=HTMLResponse,
     )
     router.add_api_route(

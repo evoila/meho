@@ -3145,13 +3145,20 @@ Client-side validation (HTML5 `required` / `minlength` / numeric
 feedback; the server-side Pydantic pass is authoritative.
 
 **What the connector declares (Task #6939).** When the person picks a
-product, the form loads `GET /ui/connectors/target-fields?product=...`
-into `#target-declared-fields` (tenant admin + person, like the other
-form routes). The fragment shows the connector's one-line `summary`, one
+product, the form loads its field fragment into `#target-declared-fields`
+(tenant admin + person, like the other form routes): the create form
+`GET /ui/connectors/target-form/create/fields?product=...`, the edit form
+`GET /ui/connectors/target-form/edit/<name>/fields?product=...`. The paths
+have three or more parts after `/ui/connectors/`, so no target page path
+matches them. A change of product or class sends only the product, the
+class, the port and the declared port; no free-text field goes into the
+URL. The fragment shows the connector's one-line `summary`, one
 input for each `target_fields` entry (label, help text, a "required"
 mark; a text, number, choice or boolean input by `kind`), and fills the
 port from `default_port`. The port is filled only when it is empty or was
-only the earlier declared port, so a port the person typed stays. Posted
+only the earlier declared port. Typing in the port input clears the hidden
+`declared_port`, so a port the person typed stays, also when it equals a
+declared port. Posted
 values arrive as `extra__<key>`. `forms_declared.py` reads the
 declarations (through the same class lookup as
 `GET /api/v1/connectors/target-form`), checks them (a missing required
@@ -3159,9 +3166,14 @@ value, a number that is not whole, a choice not in the list give a 422
 under that field, typed values kept) and merges them into `extras`
 through `create_target` / `update_target`. On edit, the stored `extras`
 fill the fields, and `extras` keys the connector does not declare stay.
+The edit fragment reads the target (in the tenant of the session) and
+fills each setting from the stored `extras` when nothing was typed, so a
+switch of product or class and back keeps the stored values.
 When the classes of a product declare different settings or ports, the
 form adds a "Connector" select and stores the choice as
-`preferred_impl_id`; the settings shown are those of the chosen class. A
+`preferred_impl_id`. Its option values are the versioned ids
+(`<impl_id>-<version>`); a stored bare `impl_id` is read too, the same two
+forms the connector resolver accepts; the settings shown are those of the chosen class. A
 product that declares nothing shows the form as before. The Keycloak
 realm keeps its own input; a declared `managed_realm` field is not shown
 for Keycloak.

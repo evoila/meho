@@ -37,6 +37,8 @@ from .test_ui_connectors_forms import (  # noqa: F401  (the autouse fixture)
     _seed_tenant,
 )
 
+_FIELDS = "/ui/connectors/target-form/create/fields"
+
 
 class _Base(Connector):
     version = "1.0"
@@ -118,7 +120,7 @@ def _create_data(**extra: str) -> dict[str, str]:
 def test_fragment_shows_summary_fields_and_required_mark() -> None:
     client, mock, _csrf = _admin()
     try:
-        response = client.get("/ui/connectors/target-fields", params={"product": "declprod"})
+        response = client.get(_FIELDS, params={"product": "declprod"})
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -138,12 +140,10 @@ def test_fragment_shows_summary_fields_and_required_mark() -> None:
 def test_fragment_fills_an_empty_port_and_keeps_a_typed_one() -> None:
     client, mock, _csrf = _admin()
     try:
-        empty = client.get("/ui/connectors/target-fields", params={"product": "declprod"})
-        typed = client.get(
-            "/ui/connectors/target-fields", params={"product": "declprod", "port": "9999"}
-        )
+        empty = client.get(_FIELDS, params={"product": "declprod"})
+        typed = client.get(_FIELDS, params={"product": "declprod", "port": "9999"})
         old_default = client.get(
-            "/ui/connectors/target-fields",
+            _FIELDS,
             params={"product": "declprod", "port": "1111", "declared_port": "1111"},
         )
     finally:
@@ -156,8 +156,8 @@ def test_fragment_fills_an_empty_port_and_keeps_a_typed_one() -> None:
 def test_fragment_for_a_product_with_no_declaration_is_empty() -> None:
     client, mock, _csrf = _admin()
     try:
-        response = client.get("/ui/connectors/target-fields", params={"product": _PRODUCT})
-        unknown = client.get("/ui/connectors/target-fields", params={"product": "nothing"})
+        response = client.get(_FIELDS, params={"product": _PRODUCT})
+        unknown = client.get(_FIELDS, params={"product": "nothing"})
     finally:
         mock.stop()
     assert response.status_code == 200 and response.text.strip() == ""
@@ -170,7 +170,7 @@ def test_fragment_needs_a_tenant_admin() -> None:
         tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
     )
     try:
-        response = client.get("/ui/connectors/target-fields", params={"product": "declprod"})
+        response = client.get(_FIELDS, params={"product": "declprod"})
     finally:
         mock.stop()
     assert response.status_code == 403
@@ -293,7 +293,7 @@ def test_two_classes_ask_which_one_and_store_preferred_impl_id() -> None:
     client, mock, csrf = _admin()
     try:
         fragment = client.get(
-            "/ui/connectors/target-fields",
+            _FIELDS,
             params={"product": "twoprod", "preferred_impl_id": "twoprod-b"},
         )
         missing = client.post(
@@ -340,3 +340,138 @@ def test_a_product_with_no_declaration_creates_as_before() -> None:
     row = _load_target(_TENANT_A, "t1")
     assert row is not None
     assert row.extras == {}
+
+
+def _create_twoprod(client: Any, csrf: str, impl: str, b_field: str = "kept") -> None:
+    response = client.post(
+        "/ui/connectors/create",
+        headers=_form_headers(csrf),
+        data=_create_data(product="twoprod", preferred_impl_id=impl, extra__b_field=b_field),
+    )
+    assert response.status_code == 204, response.text
+
+
+def _edit_data(impl: str, b_field: str) -> dict[str, str]:
+    return {
+        "product": "twoprod",
+        "host": "h.example.test",
+        "auth_model": "shared_service_account",
+        "preferred_impl_id": impl,
+        "extra__b_field": b_field,
+    }
+
+
+def _input_value(body: str, name: str) -> str:
+    rest = body.split(f'name="{name}"', 1)[1].split("/>", 1)[0]
+    return rest.split('value="', 1)[1].split('"', 1)[0]
+
+
+def test_class_select_sends_only_the_product_class_and_port() -> None:
+    client, mock, _csrf = _admin()
+    try:
+        fragment = client.get(_FIELDS, params={"product": "twoprod"})
+    finally:
+        mock.stop()
+    select = fragment.text.split('name="preferred_impl_id"', 1)[1].split(">", 1)[0]
+    include = select.split('hx-include="', 1)[1].split('"', 1)[0]
+    assert include.replace("&#39;", "'") == "[name='product'],[name='port'],[name='declared_port']"
+
+
+def test_edit_switch_away_and_back_keeps_the_stored_setting() -> None:
+    client, mock, csrf = _admin()
+    fields = "/ui/connectors/target-form/edit/t1/fields"
+    try:
+        _create_twoprod(client, csrf, "twoprod-b")
+        modal = client.get("/ui/connectors/t1/edit")
+        away = client.get(fields, params={"product": "twoprod", "preferred_impl_id": "twoprod-a"})
+        other = client.get(fields, params={"product": "declprod"})
+        back = client.get(fields, params={"product": "twoprod", "preferred_impl_id": "twoprod-b"})
+        typed = client.get(
+            fields,
+            params={
+                "product": "twoprod",
+                "preferred_impl_id": "twoprod-b",
+                "extra__b_field": "typed",
+            },
+        )
+        saved = client.patch(
+            "/ui/connectors/t1",
+            headers=_form_headers(csrf),
+            data=_edit_data("twoprod-b-1.0", _input_value(back.text, "extra__b_field")),
+        )
+        unknown = client.get(
+            "/ui/connectors/target-form/edit/nope/fields", params={"product": "twoprod"}
+        )
+    finally:
+        mock.stop()
+    assert f'hx-get="{fields}"' in modal.text
+    assert 'name="extra__b_field"' not in away.text
+    assert 'name="extra__b_field"' not in other.text
+    assert _input_value(back.text, "extra__b_field") == "kept"
+    assert _input_value(typed.text, "extra__b_field") == "typed"
+    assert saved.status_code == 204, saved.text
+    row = _load_target(_TENANT_A, "t1")
+    assert row is not None
+    assert row.extras == {"b_field": "kept"}
+    assert unknown.status_code == 404
+
+
+def test_a_stored_versioned_class_id_stays_selected_and_saved() -> None:
+    client, mock, csrf = _admin()
+    try:
+        _create_twoprod(client, csrf, "twoprod-b-1.0")
+        modal = client.get("/ui/connectors/t1/edit")
+        saved = client.patch(
+            "/ui/connectors/t1",
+            headers=_form_headers(csrf),
+            data=_edit_data("twoprod-b-1.0", "kept"),
+        )
+    finally:
+        mock.stop()
+    assert '<option value="twoprod-b-1.0" selected>' in " ".join(modal.text.split())
+    assert '<option value="twoprod-a-1.0" >' in " ".join(modal.text.split())
+    assert saved.status_code == 204, saved.text
+    row = _load_target(_TENANT_A, "t1")
+    assert row is not None
+    assert row.preferred_impl_id == "twoprod-b-1.0"
+
+
+def test_a_typed_port_equal_to_the_declared_port_stays() -> None:
+    client, mock, _csrf = _admin()
+    try:
+        modal = client.get("/ui/connectors/create")
+        # The person typed 1111 while class A (port 1111) was picked: typing
+        # cleared ``declared_port``, so the browser sends it empty.
+        switched = client.get(
+            _FIELDS,
+            params={
+                "product": "twoprod",
+                "preferred_impl_id": "twoprod-b",
+                "port": "1111",
+                "declared_port": "",
+            },
+        )
+    finally:
+        mock.stop()
+    port_input = modal.text.split('name="port"', 1)[1].split("/>", 1)[0]
+    assert "oninput=" in port_input and "declared_port" in port_input
+    port_field = switched.text.split('<label id="target-port-field"', 1)[1]
+    assert 'value="1111"' in port_field and 'value="2222"' not in port_field
+    # The kept port is the person's own, so no declared port goes back.
+    assert 'name="declared_port"' not in switched.text
+
+
+def test_a_target_named_like_the_form_path_opens_its_page() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A, name="target-fields", product="declprod", host="page.example.test"
+    )
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        page = client.get("/ui/connectors/target-fields")
+    finally:
+        mock.stop()
+    assert page.status_code == 200, page.text
+    assert "page.example.test" in page.text

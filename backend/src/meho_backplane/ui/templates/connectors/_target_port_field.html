@@ -8,6 +8,9 @@
 
   Context: ``port_value`` (string to show), ``port_oob`` (true for the swap),
   ``port_error`` (the message under the input, if any).
+
+  Typing in the input clears ``declared_port``: the port is then the person's
+  own, and a change of the product or class keeps it.
 -#}
   <label id="target-port-field" class="flex flex-col gap-1"{% if port_oob %} hx-swap-oob="outerHTML"{% endif %}>
     <span class="text-sm font-medium">Port <span class="text-subtle">(optional)</span></span>
@@ -20,6 +23,7 @@
       class="input input-bordered input-sm w-full {% if port_error is defined and port_error %}input-error{% endif %}"
       aria-label="Port"
       placeholder="1-65535"
+      oninput="this.form && this.form.querySelectorAll('[name=declared_port]').forEach(function (e) { e.value = ''; })"
     />
     {% if port_error is defined and port_error %}
       <span class="text-xs text-error" role="alert" data-error-for="port">{{ port_error }}</span>

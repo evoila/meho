@@ -6,10 +6,13 @@
   one-line summary, the choice of connector class (only when the classes of
   the product declare different settings), and one input for each extra
   setting. Rendered inside ``#target-declared-fields``, by
-  ``_target_form_fields.html`` or alone by ``GET /ui/connectors/target-fields``.
+  ``_target_form_fields.html`` or alone by the field fragment route
+  (``GET /ui/connectors/target-form/create/fields`` or
+  ``GET /ui/connectors/target-form/edit/<name>/fields``).
 
   Context:
     * ``declared``   -- dict built by ``forms_declared.declared_view``.
+    * ``fields_url`` -- the path of the field fragment of this form.
 -#}
 {% if declared.summary %}
   <p class="text-xs text-subtle" data-declared="summary">{{ declared.summary }}</p>
@@ -23,16 +26,16 @@
     <select
       name="preferred_impl_id"
       required
-      hx-get="/ui/connectors/target-fields"
+      hx-get="{{ fields_url }}"
       hx-trigger="change"
       hx-target="#target-declared-fields"
       hx-swap="innerHTML"
-      hx-include="closest form"
+      hx-include="[name='product'],[name='port'],[name='declared_port']"
       class="select select-bordered select-sm w-full {% if declared.impl_error %}select-error{% endif %}"
       aria-label="Connector"
     >
       {% for choice in declared.impl_choices %}
-        <option value="{{ choice.impl_id }}" {% if choice.impl_id == declared.chosen_impl_id %}selected{% endif %}>
+        <option value="{{ choice.value }}" {% if choice.value == declared.chosen_impl_id %}selected{% endif %}>
           {{ choice.impl_id }} ({{ choice.version }})
         </option>
       {% endfor %}

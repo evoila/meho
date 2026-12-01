@@ -47889,14 +47889,12 @@
               "type": "string"
             },
             "type": "array",
-            "nullable": true,
             "title": "Aliases"
           },
           "product": {
             "type": "string",
             "maxLength": 100,
             "minLength": 1,
-            "nullable": true,
             "title": "Product"
           },
           "version": {
@@ -47908,7 +47906,6 @@
           "host": {
             "type": "string",
             "maxLength": 512,
-            "nullable": true,
             "title": "Host"
           },
           "port": {
@@ -47929,17 +47926,14 @@
             "title": "Secret Ref"
           },
           "auth_model": {
-            "$ref": "#/components/schemas/AuthModel",
-            "nullable": true
+            "$ref": "#/components/schemas/AuthModel"
           },
           "vpn_required": {
             "type": "boolean",
-            "nullable": true,
             "title": "Vpn Required"
           },
           "verify_tls": {
             "type": "boolean",
-            "nullable": true,
             "title": "Verify Tls"
           },
           "tls_ca_pin": {
@@ -47972,14 +47966,12 @@
           "extras": {
             "additionalProperties": true,
             "type": "object",
-            "nullable": true,
             "title": "Extras",
             "description": "Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key."
           },
           "extras_changes": {
             "additionalProperties": true,
             "type": "object",
-            "nullable": true,
             "title": "Extras Changes"
           },
           "notes": {
@@ -48002,7 +47994,7 @@
         "additionalProperties": false,
         "type": "object",
         "title": "TargetUpdate",
-        "description": "PATCH /api/v1/targets/{name} body.\n\nAll fields are optional. The route handler applies only the fields\nthat are not ``None``; callers must send an explicit ``null`` JSON\nvalue to clear a nullable column (``fqdn``, ``secret_ref``,\n``notes``). ``name`` is absent \u2014 rename = delete + create.\n\n``product`` is patchable as of G0.14-T4 (#1145). The original\nG0.3 contract treated ``product`` as immutable after creation\non the theory that the operator should delete + re-create on a\ntypo, but the v0.6.0 dogfood pass (signal 6) showed the\ncombination of \"no DELETE route\" + \"no PATCH on product\" left a\nmisregistered target permanently broken \u2014 name and alias slots\noccupied, ``secret_ref`` pointing at a stranded Vault path. T4\ncloses the gap by adding DELETE *and* allowing PATCH on\n``product``. The route handler validates the new value against\nthe set of registered connector products and rejects unknown\nvalues with a structured 422 mirroring the ``/probe`` 501\nshape \u2014 so a typo at PATCH time produces the same actionable\ndiagnostic as the typo would at probe time, instead of\nsilently breaking the working target.\n\n``fingerprint`` is **not** accepted via PATCH \u2014 it is server-managed\nand rewritten by every successful probe. Sending ``fingerprint``\nraises 422 via ``extra='forbid'`` for the same reason\n:class:`TargetCreate` rejects it. ``preferred_impl_id`` is patchable.\n\n``version`` is patchable as of G0.15-T6 (#1215) \u2014 same fix-class as\nG0.14-T4 #1145's PATCH-on-``product``. An operator who probes the\ntarget manually (or has out-of-band knowledge of the product\nversion) can set it to flip the resolver from the wildcard fallback\nto the versioned connector. Clearing it (``{\"version\": null}``) is\nlegal and returns the target to the wildcard-fallback shape \u2014 the\ncolumn is nullable so this is not a constraint violation."
+        "description": "PATCH /api/v1/targets/{name} body.\n\nAll fields are optional. The route handler applies only the sent\nfields; callers must send an explicit ``null`` JSON value to clear a\nnullable column (``fqdn``, ``secret_ref``, ``notes``). A ``null`` for\na field whose column is NOT NULL (``aliases``, ``product``, ``host``,\n``auth_model``, ``vpn_required``, ``verify_tls``, ``extras``,\n``extras_changes``) is refused with 422, and the published schema\nleaves ``null`` out of the type of these fields. ``name`` is absent \u2014\nrename = delete + create.\n\n``product`` is patchable as of G0.14-T4 (#1145). The original\nG0.3 contract treated ``product`` as immutable after creation\non the theory that the operator should delete + re-create on a\ntypo, but the v0.6.0 dogfood pass (signal 6) showed the\ncombination of \"no DELETE route\" + \"no PATCH on product\" left a\nmisregistered target permanently broken \u2014 name and alias slots\noccupied, ``secret_ref`` pointing at a stranded Vault path. T4\ncloses the gap by adding DELETE *and* allowing PATCH on\n``product``. The route handler validates the new value against\nthe set of registered connector products and rejects unknown\nvalues with a structured 422 mirroring the ``/probe`` 501\nshape \u2014 so a typo at PATCH time produces the same actionable\ndiagnostic as the typo would at probe time, instead of\nsilently breaking the working target.\n\n``fingerprint`` is **not** accepted via PATCH \u2014 it is server-managed\nand rewritten by every successful probe. Sending ``fingerprint``\nraises 422 via ``extra='forbid'`` for the same reason\n:class:`TargetCreate` rejects it. ``preferred_impl_id`` is patchable.\n\n``version`` is patchable as of G0.15-T6 (#1215) \u2014 same fix-class as\nG0.14-T4 #1145's PATCH-on-``product``. An operator who probes the\ntarget manually (or has out-of-band knowledge of the product\nversion) can set it to flip the resolver from the wildcard fallback\nto the versioned connector. Clearing it (``{\"version\": null}``) is\nlegal and returns the target to the wildcard-fallback shape \u2014 the\ncolumn is nullable so this is not a constraint violation."
       },
       "TargetWriteResult": {
         "properties": {

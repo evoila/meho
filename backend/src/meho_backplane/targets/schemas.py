@@ -105,6 +105,17 @@ _HIGH_RISK_SOURCE_DESCRIPTION = (
 )
 
 
+def _null_refused(schema: dict[str, Any]) -> None:
+    """Publish a change field whose ``null`` is refused without ``null`` in its type.
+
+    ``None`` stays the marker of a field left out in Python, so the field
+    keeps the type ``X | None``; only its published schema loses the
+    ``null`` branch.
+    """
+    [kept] = [branch for branch in schema.pop("anyOf") if branch != {"type": "null"}]
+    schema.update(kept)
+
+
 def _screens_destination(info: ValidationInfo) -> bool:
     return not (info.context or {}).get(NO_DESTINATION_SCREEN)
 
@@ -573,10 +584,14 @@ class TargetCreate(BaseModel):
 class TargetUpdate(BaseModel):
     """PATCH /api/v1/targets/{name} body.
 
-    All fields are optional. The route handler applies only the fields
-    that are not ``None``; callers must send an explicit ``null`` JSON
-    value to clear a nullable column (``fqdn``, ``secret_ref``,
-    ``notes``). ``name`` is absent — rename = delete + create.
+    All fields are optional. The route handler applies only the sent
+    fields; callers must send an explicit ``null`` JSON value to clear a
+    nullable column (``fqdn``, ``secret_ref``, ``notes``). A ``null`` for
+    a field whose column is NOT NULL (``aliases``, ``product``, ``host``,
+    ``auth_model``, ``vpn_required``, ``verify_tls``, ``extras``,
+    ``extras_changes``) is refused with 422, and the published schema
+    leaves ``null`` out of the type of these fields. ``name`` is absent —
+    rename = delete + create.
 
     ``product`` is patchable as of G0.14-T4 (#1145). The original
     G0.3 contract treated ``product`` as immutable after creation
@@ -609,15 +624,20 @@ class TargetUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    aliases: list[str] | None = None
-    product: str | None = Field(default=None, min_length=1, max_length=100)
+    # A field whose column is NOT NULL refuses a sent ``null`` (422), and
+    # ``_null_refused`` leaves ``null`` out of its published type. ``product``
+    # is refused in the route (``_apply_product_patch``), the others here.
+    aliases: list[str] | None = Field(default=None, json_schema_extra=_null_refused)
+    product: str | None = Field(
+        default=None, min_length=1, max_length=100, json_schema_extra=_null_refused
+    )
     version: str | None = Field(default=None, max_length=100)
-    host: str | None = Field(default=None, max_length=512)
+    host: str | None = Field(default=None, max_length=512, json_schema_extra=_null_refused)
     port: int | None = Field(default=None, ge=1, le=65535)
     fqdn: str | None = None
     secret_ref: str | None = None
-    auth_model: AuthModel | None = None
-    vpn_required: bool | None = None
+    auth_model: AuthModel | None = Field(default=None, json_schema_extra=_null_refused)
+    vpn_required: bool | None = Field(default=None, json_schema_extra=_null_refused)
     # T1 (#1780). Patchable per-target TLS-verification flag. ``None`` is
     # the absent-marker ("client did not send this field", the standard
     # PATCH-field semantics every field here uses), so a PATCH that does
@@ -628,7 +648,7 @@ class TargetUpdate(BaseModel):
     # ``verify_tls`` is ``NOT NULL`` at the DB layer, so there is no
     # "clear to null" state -- the value is always one of ``True`` /
     # ``False`` once present.
-    verify_tls: bool | None = None
+    verify_tls: bool | None = Field(default=None, json_schema_extra=_null_refused)
     # T5 (#1784). Patchable per-target CA-trust pin (PEM). Standard
     # PATCH-field semantics: ``None`` is the absent-marker ("client did
     # not send this field"), so a PATCH that does not mention
@@ -665,12 +685,13 @@ class TargetUpdate(BaseModel):
             "null is refused: send {} to remove every key, or extras_changes "
             "with a null value to remove one key."
         ),
+        json_schema_extra=_null_refused,
     )
     # The merge form of ``extras``: a value sets or replaces that key and keeps
     # its JSON type, ``null`` removes the key, a key that is not named stays.
     # The merge runs when the change runs (``merge_extras_changes``). It cannot
     # be sent together with ``extras``.
-    extras_changes: dict[str, Any] | None = None
+    extras_changes: dict[str, Any] | None = Field(default=None, json_schema_extra=_null_refused)
     notes: str | None = None
     preferred_impl_id: str | None = Field(default=None, max_length=200)
     # #3272 / #3212 (F1). Patchable per-target capture override, **tri-state** --
@@ -686,6 +707,17 @@ class TargetUpdate(BaseModel):
     @classmethod
     def _validate_ca_pin(cls, value: str | None) -> str | None:
         return validate_ca_pin_pem(value)
+
+    @field_validator("aliases", "host", "auth_model", "vpn_required", "verify_tls")
+    @classmethod
+    def _refuse_null(cls, value: Any, info: ValidationInfo) -> Any:
+        # ``None`` here is a sent ``null``: a field left out is not checked.
+        if value is None:
+            raise FixedMessageError(
+                f"{info.field_name} may not be null: leave the field out to keep "
+                "the stored value; nothing was changed"
+            )
+        return value
 
     @field_validator("extras")
     @classmethod

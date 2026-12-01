@@ -103,6 +103,21 @@ with `reveal_secret`). So for anyone else in the tenant
 run check answers `unknown_run`. `GET /operations/runs` lists no results
 for anyone.
 
+A secret in a run result is read once (`operations/run_secret_result.py`,
+migration `0201`). For a run of an operation of a credential class
+(`credential_read`, `credential_mint`, `credential_write`,
+`credential_use`; from the op id or the stored class of any version),
+`operation_run.result` holds the answer without `result` and `handle`, with
+`extras.secret_value_withheld: true` and a plain note. The full answer goes,
+encrypted with `APPROVAL_HANDOFF_ENCRYPTION_KEY`, into the table
+`operation_run_secret_result`, written in the same commit as the run's end.
+`OperationRunService.read_result` is the one reader for the REST poll, the
+MCP run check and the console Run dialog: the first read by the person who
+started the run gets the full answer and deletes the row (row lock, so two
+reads at once get it once); every later read gets the stored answer with
+the mark. The row ends `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS` after the run
+ended. Without the key MEHO keeps no value, and the note says so.
+
 Async approve (`POST /approvals/{id}/approve`, `async: true`): the decision
 is recorded + audited synchronously (unchanged), then
 `submit_approval_resume` launches `resume_dispatch_after_approval` on the
@@ -147,6 +162,12 @@ discipline as the agent-run reaper) and drives each orphaned run to
 id, migration-`0034` audit correlation) in the same transaction. It never
 re-dispatches. Gated on `OPERATION_RUN_REAPER_ENABLED`; started/stopped in
 the `main.py` lifespan alongside the other background sweeps.
+
+Each tick of the reaper also deletes the rows of `operation_run_secret_result`
+whose time limit has passed. The first tick of each process start clears
+the stored answer values of finished runs of a credential class that were
+stored before migration `0201` (`withhold_stored_values`): it sets the mark
+and keeps the rows. A second sweep changes nothing.
 
 ## Dependencies
 

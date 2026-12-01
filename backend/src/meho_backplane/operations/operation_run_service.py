@@ -127,10 +127,10 @@ def run_result_visible_to(row: OperationRun, operator: Operator) -> bool:
     """Whether *operator* may read the stored result of the run in *row*.
 
     Only the person who started the run may read its result. For an
-    approval resume that is the person who approved it. A run result can
-    hold a secret (a new credential, or a value read with
-    ``reveal_secret``), so other people in the tenant see the run's state
-    but not its result.
+    approval resume that is the person who approved it. Other people in the
+    tenant see the run's state but not its result. The values of a run of a
+    credential class are not on the row at all: that person gets them once
+    (:meth:`OperationRunService.read_result`).
     """
     return row.identity_sub == operator.sub
 
@@ -419,12 +419,24 @@ class OperationRunService:
         best-effort cancel contract: the dispatch may have completed anyway,
         but its own synchronous audit row is the durable record of what
         executed, so discarding the envelope here loses nothing auditable.
+
+        The answer of a run of a credential class keeps its values only in
+        the one-time store (:mod:`~meho_backplane.operations.run_secret_result`).
         """
+        from meho_backplane.operations import run_secret_result
+
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             row = await run_lifecycle.get_run(session, run_id)
             if row is None:
                 return
+        secret = await run_secret_result.is_secret_run(row.tenant_id, row.connector_id, row.op_id)
+        async with sessionmaker() as session:
+            row = await run_lifecycle.get_run(session, run_id)
+            if row is None:
+                return
+            if secret:
+                result = run_secret_result.keep_once(session, row, result)
             try:
                 await run_lifecycle.succeed_run(session, row, result=result)
                 await session.commit()
@@ -503,6 +515,31 @@ class OperationRunService:
             if row is None or row.tenant_id != operator.tenant_id:
                 raise run_lifecycle.OperationRunNotFoundError(run_id)
             return row
+
+    async def read_result(self, operator: Operator, row: OperationRun) -> dict[str, Any] | None:
+        """Return the result of the run in *row* that *operator* may see.
+
+        ``None`` for anyone but the person who started the run
+        (:func:`run_result_visible_to`). For a run of a credential class the
+        stored result holds no values; the first read gets the full answer
+        from the one-time store and deletes it there
+        (:mod:`~meho_backplane.operations.run_secret_result`). Every later
+        read gets the stored result with its mark.
+        """
+        from meho_backplane.operations import run_secret_result
+
+        if not run_result_visible_to(row, operator):
+            return None
+        stored = row.result
+        if not isinstance(stored, dict):
+            return stored
+        extras = stored.get("extras")
+        if not isinstance(extras, dict) or not extras.get(run_secret_result.SECRET_VALUE_WITHHELD):
+            return stored
+        async with get_sessionmaker()() as session:
+            full = await run_secret_result.take_once(session, row)
+            await session.commit()
+        return full if full is not None else stored
 
     async def wait_until_done(
         self, operator: Operator, row: OperationRun, *, wait_seconds: float

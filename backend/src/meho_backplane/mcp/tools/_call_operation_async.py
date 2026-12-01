@@ -194,7 +194,8 @@ async def poll_call(
 
     extras = _run_extras(row)
     if row.status == OperationRunStatus.SUCCEEDED and isinstance(row.result, dict):
-        return _stored_result_with_run_details(row.result, extras)
+        result = await service.read_result(operator, row)
+        return _stored_result_with_run_details(result or row.result, extras)
 
     since = _aware(row.started_at) or _aware(row.created_at)
     until = _aware(row.ended_at) or datetime.now(UTC)

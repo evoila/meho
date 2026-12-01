@@ -55,7 +55,6 @@ from meho_backplane.operations.operation_run import (
 from meho_backplane.operations.operation_run_service import (
     MAX_RUN_WAIT_SECONDS,
     get_operation_run_service,
-    run_result_visible_to,
 )
 
 __all__ = ["router"]
@@ -124,10 +123,13 @@ class OperationRunSummaryResponse(BaseModel):
     ended_at: datetime | None
 
 
-def _status_response(row: OperationRun, operator: Operator) -> OperationRunStatusResponse:
+def _status_response(
+    row: OperationRun, result: dict[str, Any] | None
+) -> OperationRunStatusResponse:
     """Project an :class:`OperationRun` onto the full poll wire model.
 
-    The stored result is shown only to the person who started the run.
+    *result* is what ``OperationRunService.read_result`` gives the caller:
+    ``None`` for anyone but the person who started the run.
     """
     return OperationRunStatusResponse(
         run_id=row.id,
@@ -137,7 +139,7 @@ def _status_response(row: OperationRun, operator: Operator) -> OperationRunStatu
         op_id=row.op_id,
         target_name=row.target_name,
         approval_request_id=row.approval_request_id,
-        result=row.result if run_result_visible_to(row, operator) else None,
+        result=result,
         error=row.error,
         created_at=row.created_at,
         started_at=row.started_at,
@@ -228,7 +230,7 @@ async def get_operation_run_status(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="operation_run_not_found",
         ) from exc
-    return _status_response(row, operator)
+    return _status_response(row, await service.read_result(operator, row))
 
 
 @router.post("/runs/{handle}/cancel", response_model=OperationRunSummaryResponse)

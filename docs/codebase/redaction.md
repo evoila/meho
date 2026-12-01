@@ -246,13 +246,19 @@ one list of secret shapes. These places use it:
   whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
   the link rule (it has its own, which keeps the user), `kubeconfig`, and
   `pem_private_key_tail` (a command is shown whole, so a key in it starts with
-  its `BEGIN` line). It hides a BIND key secret (a script that writes a
-  `named.conf` or an rndc key file holds one) whole, inside a
-  `key "<name>" { ... }` block or after `cookie-secret`, before its word-by-word
-  rules run, so a `NAME=` inside the base64 value never leaves the head of the
-  key readable. A command such as `kubectl delete secret "name";` keeps the
-  name. The knowledge page check leaves out `kubeconfig`. The session
-  upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
+  its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
+  can hold a BIND key secret. The preview puts one marker in place of the
+  whole value in these two forms, before its word-by-word rules run:
+  * the value after `secret` in a `key "<name>" {` block that is still open at
+    the value. The preview walks back to the nearest `{` that no `}` closes,
+    so a `${NAME}` shell variable in the block, or a block written line by
+    line with several `echo` commands, still counts;
+  * the value after `cookie-secret`.
+
+  So a `NAME=` inside the base64 value never leaves the head of the key
+  readable. A command such as `kubectl delete secret "name";`, also after a
+  closed key block, keeps the name. The knowledge page check leaves out
+  `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
   `END` lines of a key over the parts of a file itself.
   All three leave out `command_line_secret`: the command preview has its own
   word-by-word rule for options, product pages show example commands, and the

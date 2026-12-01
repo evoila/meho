@@ -110,6 +110,21 @@ class _WaysConnector(_Base):
     credential_ways = _WAYS
 
 
+class _OptionalUserConnector(_Base):
+    product = "optuser"
+    impl_id = "optuser"
+    credential_ways = (
+        CredentialWay(
+            key="password",
+            label="Password",
+            fields=(
+                CredentialField(name="username", label="User name", hidden=False, required=False),
+                CredentialField(name="password", label="Password"),
+            ),
+        ),
+    )
+
+
 class _CliConnector(_Base):
     product = "cliprod"
     impl_id = "cliprod"
@@ -153,6 +168,7 @@ class _PairKeyConnector(_Base):
 def _register_connectors() -> None:
     for cls in (
         _WaysConnector,
+        _OptionalUserConnector,
         _CliConnector,
         _NoCredentialConnector,
         _FieldlessWayConnector,
@@ -398,6 +414,30 @@ def test_two_fields_mapped_to_one_stored_name_are_refused(
     assert 'data-error-for="_form"' in response.text
     assert "password, username go to one stored name, username" in response.text
     assert "svc-typed-name-7c1e" not in response.text
+    assert _SECRET_VALUE not in response.text
+    assert _puts(calls) == []
+    assert _approval_rows() == []
+
+
+def test_a_blank_optional_field_on_the_stored_name_of_another_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "opt-1", product="optuser", secret_field_map={"password": "username"})
+    calls = _patch_ops(monkeypatch)
+    client, mock, csrf = _client()
+    with mock:
+        response = client.post(
+            "/ui/connectors/opt-1/credential",
+            headers=_csrf_headers(csrf),
+            data={
+                "way": "password",
+                "field__password__username": "",
+                "field__password__password": _SECRET_VALUE,
+            },
+        )
+    assert response.status_code == 422, response.text
+    assert "password, username go to one stored name, username" in response.text
     assert _SECRET_VALUE not in response.text
     assert _puts(calls) == []
     assert _approval_rows() == []

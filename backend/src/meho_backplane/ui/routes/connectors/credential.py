@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.vault_creds import secret_field_map_of
+from meho_backplane.connectors.target_form import CredentialWay
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.targets.resolver import resolve_target
@@ -126,19 +127,20 @@ async def _render_card(
 
 
 def _stored_data(
-    target: TargetORM, submitted: dict[str, str]
+    target: TargetORM, way: CredentialWay, submitted: dict[str, str]
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Put each submitted field under its stored name; refuse two fields on one name.
 
     Each field goes under the name the target's field map points to, the name
-    the loader reads it from at the next sign-in. When two fields get the same
-    stored name, one value would overwrite the other, so the answer is an
-    error that names the fields and the stored name, never a value.
+    the loader reads it from at the next sign-in. When two fields of the way,
+    filled or blank, get the same stored name, the loader would read one value
+    for both, so the answer is an error that names the fields and the stored
+    name, never a value.
     """
     field_map = secret_field_map_of(target)
     by_stored: dict[str, list[str]] = {}
-    for name in submitted:
-        by_stored.setdefault(field_map.get(name, name), []).append(name)
+    for item in way.fields:
+        by_stored.setdefault(field_map.get(item.name, item.name), []).append(item.name)
     clashes = {stored: names for stored, names in by_stored.items() if len(names) > 1}
     if clashes:
         stored, names = next(iter(clashes.items()))
@@ -177,7 +179,7 @@ async def _store_credential(
             chosen_way=form.way.key if form.way else None,
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    data, clash = _stored_data(target, form.data)
+    data, clash = _stored_data(target, form.way, form.data)
     if clash:
         return await _render_card(
             request,

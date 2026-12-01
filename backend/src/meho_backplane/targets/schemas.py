@@ -658,7 +658,14 @@ class TargetUpdate(BaseModel):
     secret_field_map: dict[SecretFieldName, SecretFieldName | None] | None = Field(
         default=None, max_length=2 * SECRET_FIELD_MAP_MAX_ENTRIES
     )
-    extras: dict[str, Any] | None = None
+    extras: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Replaces the whole map of extra keys. Leave it out to keep the map. "
+            "null is refused: send {} to remove every key, or extras_changes "
+            "with a null value to remove one key."
+        ),
+    )
     # The merge form of ``extras``: a value sets or replaces that key and keeps
     # its JSON type, ``null`` removes the key, a key that is not named stays.
     # The merge runs when the change runs (``merge_extras_changes``). It cannot

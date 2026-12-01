@@ -182,6 +182,11 @@ def test_a_body_with_extras_null_is_refused() -> None:
         TargetUpdate(extras=None)
 
 
+def test_the_update_schema_says_extras_null_is_refused() -> None:
+    field = TargetUpdate.model_json_schema()["properties"]["extras"]
+    assert "null is refused" in field["description"]
+
+
 @pytest.mark.parametrize("model", [TargetCreate, SettingsTarget])
 def test_a_new_target_with_extras_null_is_refused(model: type[BaseModel]) -> None:
     with pytest.raises(ValidationError, match="valid dictionary"):

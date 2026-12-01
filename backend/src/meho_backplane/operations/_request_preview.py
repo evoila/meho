@@ -71,7 +71,6 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
-from meho_backplane.broadcast.events import classify_op
 from meho_backplane.connectors import resolve_connector_or_label
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.op_classes import SECRET_REQUEST_OP_CLASSES
@@ -124,6 +123,7 @@ from meho_backplane.operations._validate import (
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.license_reads import is_license_read
+from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.switch_params import schema_for_checks
@@ -270,7 +270,7 @@ def is_credential_builder_op(descriptor: EndpointDescriptor) -> bool:
     """
     return (
         get_settings().preview_typed_writes
-        and classify_op(descriptor.op_id) in _SENSITIVE_CLASSES
+        and descriptor_op_class(descriptor) in _SENSITIVE_CLASSES
         and has_preview_builder(descriptor.op_id)
     )
 
@@ -285,7 +285,7 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
 
     * ``safety_level='destructive'`` (#3198) -- unconditional: the
       governed-delete gate refuses to park without a bound preview hash.
-    * a credential-class op (``classify_op`` in the aggregate-only
+    * a credential-class op (the op class in the aggregate-only
       :data:`~meho_backplane.operations._preview._SENSITIVE_CLASSES`) with
       its own preview builder (#5074). The builder owns the secret
       discipline, and the preview never copies the params.
@@ -315,10 +315,10 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     if not get_settings().preview_typed_writes:
         return (
             (descriptor.requires_approval or plain_mark_counts_as_level(descriptor))
-            and classify_op(descriptor.op_id) not in _SENSITIVE_CLASSES
+            and descriptor_op_class(descriptor) not in _SENSITIVE_CLASSES
             and not preview_needs_switch(descriptor.op_id)
         )
-    if classify_op(descriptor.op_id) in _SENSITIVE_CLASSES:
+    if descriptor_op_class(descriptor) in _SENSITIVE_CLASSES:
         return has_preview_builder(descriptor.op_id)
     return descriptor.requires_approval or _is_mutating(descriptor)
 
@@ -771,6 +771,7 @@ def _redact_request_body(
     connector_id: str,
     operator: Operator,
     op_id: str,
+    op_class: str,
 ) -> Any:
     """Redact a would-be request body through the connector-boundary pipeline.
 
@@ -782,15 +783,16 @@ def _redact_request_body(
     no new raw-secret surface. A ``None`` body (no requestBody) round-trips
     to ``None`` without touching the engine.
 
-    For a call whose request carries a secret (``classify_op`` gives
-    ``credential_write`` or ``credential_use``) each
+    For a call whose request carries a secret (its class, *op_class*, read
+    from the row by :func:`descriptor_op_class`, is ``credential_write`` or
+    ``credential_use``) each
     value under a secret name is first replaced by the fixed mark
     (:func:`~meho_backplane.operations._preview._scrub_secret_param_keys`),
     the same name rule and the same mark the echo of a waiting call uses.
     """
     if body is None:
         return None
-    if classify_op(op_id) in SECRET_REQUEST_OP_CLASSES:
+    if op_class in SECRET_REQUEST_OP_CLASSES:
         body = _scrub_secret_param_keys(body)
     tenant = str(operator.tenant_id) if operator.tenant_id is not None else None
     redaction = apply_connector_boundary_redaction(
@@ -915,17 +917,22 @@ def _ok_ingested_envelope(
     policy verdict (#3973 / #4923) are added by :func:`preview_dispatch` on
     every envelope, not here.
     """
+    op_class = descriptor_op_class(descriptor)
     redacted_body = _redact_request_body(
-        request.body, connector_id=connector_id, operator=operator, op_id=op_id
+        request.body,
+        connector_id=connector_id,
+        operator=operator,
+        op_id=op_id,
+        op_class=op_class,
     )
     # A credential write or use shows its query inputs with the same mark as its
     # body. The keyed digest of the literal query and body keeps the hash
     # bound to each hidden value; it goes into the hash, not the answer.
-    credential_write = classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+    credential_write = op_class in SECRET_REQUEST_OP_CLASSES
     query = request.query
     if query and credential_write:
         query = _redact_request_body(
-            query, connector_id=connector_id, operator=operator, op_id=op_id
+            query, connector_id=connector_id, operator=operator, op_id=op_id, op_class=op_class
         )
     _log.info(
         "preview_dispatch",

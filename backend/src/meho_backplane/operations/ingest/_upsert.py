@@ -48,6 +48,7 @@ from meho_backplane.operations.ingest.group_attributes import (
 )
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
+from meho_backplane.operations.op_class_of import SECRET_CLASSES
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 _SPEC_TAG_PREFIX = "spec:"
@@ -370,13 +371,14 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.
-    A stored ``credential_read`` is never replaced by another class.
+    A stored secret class (``credential_read``, ``credential_write`` or
+    ``credential_mint``) is never replaced by another class.
 
     An imported operation has no ``hard_to_undo``: each re-import clears it.
     Its nine attributes are kept or cleared by :func:`_apply_attributes`.
     """
     existing.hard_to_undo = None
-    if ctx.proto.op_class is not None and existing.op_class != "credential_read":
+    if ctx.proto.op_class is not None and existing.op_class not in SECRET_CLASSES:
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):
         existing.safety_level = ctx.proto.safety_level

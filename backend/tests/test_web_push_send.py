@@ -197,6 +197,57 @@ async def push_service() -> AsyncIterator[_FakePushService]:
     await send_module.wait_for_sends_for_testing()
 
 
+class _WindowClock:
+    """The clock of the rate limit, set by the test (``window_clock``).
+
+    The rate limit reads ``time.monotonic`` and the summary waits with
+    ``asyncio.sleep``. Here the time stands still, and the summary's wait
+    ends only when the test calls :meth:`end_window`. So a burst falls into
+    one window on a slow machine as on a fast one.
+    """
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.waited: list[float] = []
+        self._ended = asyncio.Event()
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, delay: float) -> None:
+        await self._ended.wait()
+        self.waited.append(delay)
+        self.now += delay
+
+    async def end_window(self) -> None:
+        """Let every step of the burst be handled, then end the window."""
+        while steps := [
+            task
+            for task in send_module._TASKS
+            if not task.done() and task.get_name() != "web-push-summary"
+        ]:
+            await asyncio.wait(steps)
+        self._ended.set()
+
+
+class _AsyncioWithClock:
+    """The ``asyncio`` module for send.py, with the sleep of the clock."""
+
+    def __init__(self, clock: _WindowClock) -> None:
+        self.sleep = clock.sleep
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+
+@pytest.fixture
+def window_clock(monkeypatch: pytest.MonkeyPatch) -> _WindowClock:
+    clock = _WindowClock()
+    monkeypatch.setattr(send_module, "time", clock)
+    monkeypatch.setattr(send_module, "asyncio", _AsyncioWithClock(clock))
+    return clock
+
+
 #: The login facts a subscription keeps, by the kind of person.
 _LOGINS: dict[str, dict[str, Any]] = {
     "admin": {"tenant_role": "tenant_admin"},
@@ -580,17 +631,16 @@ async def test_another_error_keeps_the_browser(push_service: _FakePushService) -
 
 
 async def test_the_rate_limit_holds_and_ends_with_one_summary(
-    push_service: _FakePushService,
+    push_service: _FakePushService, window_clock: _WindowClock
 ) -> None:
     admin = _browser("admin")
     await _subscribe(admin, sub="admin", login="admin")
-    send_module.reset_for_testing(window=0.3)
 
-    started = time.monotonic()
     for _ in range(4):
         await approval_queue.record_approval_step_event(
             tenant_id=_TENANT, request=_request(), decision="pending", audit_id=uuid.uuid4()
         )
+    await window_clock.end_window()
     await send_module.wait_for_sends_for_testing()
 
     titles = [m["title"] for m in push_service.to(admin)]
@@ -598,15 +648,15 @@ async def test_the_rate_limit_holds_and_ends_with_one_summary(
     summary = push_service.to(admin)[1]
     assert summary["body"] == "3 more approval messages. Open the approvals page."
     assert summary["tag"] == "approval-summary"
-    assert time.monotonic() - started >= 0.3
+    # The summary waited for the whole window of the first message.
+    assert window_clock.waited == [send_module.RATE_LIMIT_SECONDS]
 
 
 async def test_a_burst_of_decisions_gives_one_decision_message(
-    push_service: _FakePushService,
+    push_service: _FakePushService, window_clock: _WindowClock
 ) -> None:
     admin = _browser("admin")
     await _subscribe(admin, sub="admin", login="admin")
-    send_module.reset_for_testing(window=0.3)
     requests = [_request() for _ in range(5)]
 
     # No reset in between: 5 new requests, then all 5 expire.
@@ -619,6 +669,7 @@ async def test_a_burst_of_decisions_gives_one_decision_message(
         await approval_queue.record_approval_step_event(
             tenant_id=_TENANT, request=request, decision="expired", audit_id=uuid.uuid4()
         )
+    await window_clock.end_window()
     await send_module.wait_for_sends_for_testing()
 
     messages = push_service.to(admin)
@@ -635,18 +686,18 @@ async def test_a_burst_of_decisions_gives_one_decision_message(
 
 
 async def test_a_burst_in_one_tenant_gives_no_summary_in_another(
-    push_service: _FakePushService,
+    push_service: _FakePushService, window_clock: _WindowClock
 ) -> None:
     """The same person, subscribed in two tenants: each tenant has its own limit."""
     in_a, in_b = _browser("tenant-a"), _browser("tenant-b")
     await _subscribe(in_a, sub="admin", login="admin")
     await _subscribe(in_b, sub="admin", login="admin", tenant_id=_OTHER_TENANT)
-    send_module.reset_for_testing(window=0.3)
 
     for _ in range(4):
         await approval_queue.record_approval_step_event(
             tenant_id=_TENANT, request=_request(), decision="pending", audit_id=uuid.uuid4()
         )
+    await window_clock.end_window()
     await send_module.wait_for_sends_for_testing()
 
     assert [m["title"] for m in push_service.to(in_a)] == [

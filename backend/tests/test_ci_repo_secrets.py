@@ -263,6 +263,7 @@ def test_ci_reads_the_secrets_in_each_job_that_uses_them() -> None:
         "python-unit-shard",
         "python-coverage",
         "python-integration-shard",
+        "python-integration-pr",
         "python-migration-tests",
         "python-timing-tests",
         "redaction-compare",

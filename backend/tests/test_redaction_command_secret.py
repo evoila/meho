@@ -317,6 +317,14 @@ _PATH_ENDS_IN_A_PROGRAM: Final[list[tuple[str, str]]] = [
     ),
     (f"curl example.test/mysql -u reader:{PW}", "curl example.test/mysql -u reader:"),
     (f"smbclient //files/login -U bob%{PW}", "smbclient //files/login -U bob%"),
+    (
+        f"curl --data -- https://example.test/login -u reader:{PW}",
+        "curl --data -- https://example.test/login -u reader:",
+    ),
+    (
+        f"kubectl exec pod/web -- curl --data -- https://example.test/login -u reader:{PW}",
+        "kubectl exec pod/web -- curl --data -- https://example.test/login -u reader:",
+    ),
 ]
 
 

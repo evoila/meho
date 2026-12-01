@@ -35,8 +35,9 @@ name of another command (``find mysql -print``), as the value of an option
 (``docker run --name mysql``) or as a container name (``docker exec
 mysql``). ``curl`` and ``smbclient`` run no other program, so a later
 word of their command is not a program (``curl https://h/login -u ...``).
-A tool right after ``--`` still starts a program, also after ``curl`` or
-``smbclient`` (``kubectl exec pod/curl -- mysql -p...``).
+A tool right after the ``--`` of a container tool still starts a program,
+also after a pod or container named ``curl`` or ``smbclient``
+(``kubectl exec pod/curl -- mysql -p...``).
 
 These stay: a port or a folder after ``-p`` (``ssh -p 22``, ``mkdir -p``),
 ``-pthread``, paging tokens (``--next-token``, ``NEXT_TOKEN``), option
@@ -157,8 +158,9 @@ _WRAPPER_WORDS: Final[dict[str, int]] = {"timeout": 1, "chroot": 1}
 #: or an image, not a program.
 _CONTAINER_TOOLS: Final = frozenset({"docker", "podman", "nerdctl", "kubectl", "oc", "crictl"})
 #: Tools that never run another program: a later word of their command is
-#: not a program (``curl https://h/login -u ...``). A tool right after
-#: ``--`` still starts a program, also after ``curl`` or ``smbclient``.
+#: not a program (``curl https://h/login -u ...``). A tool right after the
+#: ``--`` of a container tool still starts a program, also after a pod or
+#: container named ``curl`` or ``smbclient``.
 _RUNS_NO_PROGRAM: Final = frozenset({"curl", "smbclient"})
 #: Commands whose plain words are files, folders or names, not a program
 #: to run (``find mysql -print``).
@@ -232,6 +234,8 @@ class _Command:
     pending: str | None = None
     prev: str = ""
     prev2: str = ""
+    #: A container tool (kubectl, docker, ...) runs this command.
+    in_container_tool: bool = False
 
     def read(self, start: int, word: str) -> None:
         if self.pending is not None:
@@ -312,12 +316,17 @@ class _Command:
             return
         self.want, self.wrapper = False, ""
         self.last_program = name
+        inside = self.prev == "--"
+        self.in_container_tool = name in _CONTAINER_TOOLS or (self.in_container_tool and not inside)
         self.tool = name if _is_tool(name) else ""
 
     def _argument_word(self, start: int, word: str) -> None:
         name = _program_name(word)
         if (
-            (self.prev == "--" or self.last_program not in _RUNS_NO_PROGRAM)
+            (
+                (self.prev == "--" and self.in_container_tool)
+                or self.last_program not in _RUNS_NO_PROGRAM
+            )
             and (_is_tool(name) or name in _WRAPPERS or name == _SSHPASS)
             and self._runs_here(name)
         ):

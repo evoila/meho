@@ -118,7 +118,8 @@ HOST_CREATE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"{APPROVAL_NOTE} No host with this name may exist; check with "
                 "freeipa.host.show. FreeIPA checks that the name is in DNS; set force to true "
                 "when the IPA domain has no DNS service of its own and the name is not in DNS "
-                "yet. MEHO writes to Vault with the caller's own Vault login."
+                "yet. MEHO writes to Vault with the Vault login of whoever runs the approved "
+                "call, the approver or the asking agent; it needs create and update on the path."
             ),
             "output_shape": (
                 "{host, created, otp_ref, vault_version}. otp_ref says where the password is; "
@@ -128,11 +129,12 @@ HOST_CREATE_OPS: tuple[FreeipaTypedOp, ...] = (
             "next_step": (
                 "To join the machine: make it a linux-ssh target, then call linux.script.run "
                 "with the reviewed script backend/src/meho_backplane/connectors/freeipa/scripts/"
-                'join-client.sh, secret_env {"IPA_OTP": <otp_ref>}, the arguments <IPA server> '
-                "<domain> <realm> <host>, use_sudo true and the script's expected_sha256 "
-                "(docs/cross-repo/freeipa-onboarding.md). Then check with freeipa.host.show "
-                "and delete the Vault secret with vault.kv.delete. A DuplicateEntry error "
-                "means the host exists already."
+                'join-client.sh, secret_env {"IPA_OTP": <otp_ref>}, env IPA_SERVER, '
+                "IPA_DOMAIN, IPA_REALM and IPA_HOSTNAME (the approver sees them), use_sudo true "
+                "and the script's expected_sha256 (docs/cross-repo/freeipa-onboarding.md). Then "
+                "check with freeipa.host.show and delete the Vault secret with vault.kv.delete. "
+                "A DuplicateEntry error means the host exists already: check it with "
+                "freeipa.host.show before you delete anything."
             ),
         },
     ),

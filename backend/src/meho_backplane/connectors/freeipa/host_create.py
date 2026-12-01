@@ -191,8 +191,9 @@ async def host_create_impl(
 async def host_create_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     """The approval preview of ``freeipa.host.create``: host, ``force``, Vault path, note.
 
-    It reads only the parameters, the target's name and the caller's tenant,
-    so it needs no live connector. It declines without a target.
+    It reads only the parameters, the target's id and the requester's tenant
+    (an approved call runs in the same tenant), so it needs no live
+    connector. It declines without a target.
     """
     host = ctx.params.get("host")
     if ctx.target is None or not isinstance(host, str):

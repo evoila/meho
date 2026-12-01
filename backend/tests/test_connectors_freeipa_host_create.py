@@ -61,7 +61,12 @@ from meho_backplane.connectors.freeipa.host_create import (
     trace_body_without_password,
 )
 from meho_backplane.connectors.freeipa.rpc import API_VERSION
-from meho_backplane.connectors.linux.ops_write import _validate_secret_env
+from meho_backplane.connectors.linux.ops_write import (
+    _linux_script_run_preview,
+    _refuse_before_wait,
+    _validate_env,
+    _validate_secret_env,
+)
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -560,6 +565,8 @@ async def test_a_reference_secret_env_would_refuse_stops_the_call_before_any_cha
     assert calls == []
     assert vault.secrets.kv.v2.put_calls == []
     assert vault.auth.jwt.login_calls == []
+    assert result.extras["error_code"] == "vault_credentials_read_error"
+    assert result.extras["param"] == "otp_ref"
 
 
 def test_otp_ref_is_a_reference_that_secret_env_takes() -> None:
@@ -607,6 +614,22 @@ def _code_lines() -> list[str]:
     return _SCRIPT.read_text(encoding="utf-8").splitlines()
 
 
+_JOIN_ENV = {
+    "IPA_SERVER": "ipa.example.test",
+    "IPA_DOMAIN": "example.test",
+    "IPA_REALM": "EXAMPLE.TEST",
+    "IPA_HOSTNAME": HOST,
+}
+
+
+def _documented_env() -> dict[str, str]:
+    """The ``env`` object of the join call on the onboarding page."""
+    match = re.search(r'"env": (\{[^}]*\})', _ONBOARDING.read_text(encoding="utf-8"))
+    assert match is not None, "the onboarding page shows no env object"
+    env: dict[str, str] = json.loads(match.group(1))
+    return env
+
+
 def test_script_hash_and_path_are_the_ones_on_the_onboarding_page() -> None:
     page = _ONBOARDING.read_text(encoding="utf-8")
     hashes = set(re.findall(r'"expected_sha256": "([0-9a-f]{64})"', page))
@@ -618,8 +641,9 @@ def test_script_uses_the_password_in_three_places_only() -> None:
     lines = [line.strip() for line in _code_lines() if "IPA_OTP" in line]
     assert lines == [
         'if [ -z "${IPA_OTP:-}" ]; then',
-        'out=$(ipa-client-install --unattended --server "$1" --domain "$2" --realm "$3" '
-        '--hostname "$4" --password "$IPA_OTP" </dev/null 2>&1) || rc=$?',
+        'out=$(ipa-client-install --unattended --server "$IPA_SERVER" --domain "$IPA_DOMAIN" '
+        '--realm "$IPA_REALM" --hostname "$IPA_HOSTNAME" --password "$IPA_OTP" </dev/null '
+        "2>&1) || rc=$?",
         'out=${out//"$IPA_OTP"/<hidden>}',
     ]
 
@@ -632,7 +656,8 @@ def test_script_has_no_echo_printf_or_trace_that_could_print_the_password() -> N
         assert not re.search(r"\bset\s+[-+]\w*[xv]|xtrace|verbose|BASH_XTRACEFD", line), line
     prints = [line.strip() for line in lines if re.search(r"\b(echo|printf)\b", line)]
     assert prints == [
-        'echo "Usage: join-client.sh <IPA server> <domain> <realm> <host name>" >&2',
+        'echo "Give IPA_SERVER, IPA_DOMAIN, IPA_REALM and IPA_HOSTNAME in env, as the FreeIPA '
+        'onboarding page shows." >&2',
         'echo "The one-time password is empty. Give it with secret_env, as the FreeIPA '
         'onboarding page shows." >&2',
         "printf '%s\\n' \"$out\"",
@@ -643,27 +668,58 @@ def test_script_has_no_echo_printf_or_trace_that_could_print_the_password() -> N
     )
 
 
+@pytest.mark.asyncio
+async def test_documented_join_call_passes_the_linux_checks_and_the_card_shows_the_server() -> None:
+    env = _documented_env()
+    assert set(env) == set(_JOIN_ENV)
+    params = {
+        "script": _SCRIPT.read_text(encoding="utf-8"),
+        "script_ref": _SCRIPT_REF,
+        "expected_sha256": hashlib.sha256(_SCRIPT.read_bytes()).hexdigest(),
+        "env": env,
+        "secret_env": {"IPA_OTP": f"{otp_vault_path(make_operator(), Target(), HOST)}#otp"},
+        "use_sudo": True,
+    }
+    ctx = PreviewContext(
+        descriptor=EndpointDescriptor(op_id="linux.script.run"),
+        connector_instance=None,
+        operator=make_operator(),
+        target=Target(),
+        params=params,
+    )
+
+    assert await _refuse_before_wait(ctx) is None
+    _validate_secret_env(params["secret_env"], env_names=set(_validate_env(env)))
+    card = await _linux_script_run_preview(ctx)
+    assert card is not None
+    assert card["env"] == env
+    assert card["secret_env"] == params["secret_env"]
+    assert card["script_check"] == "matches"
+
+
+def _fake_installer(tmp_path: Path, body: str) -> dict[str, str]:
+    installer = tmp_path / "ipa-client-install"
+    installer.write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+    installer.chmod(0o755)
+    return {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
 def test_script_hides_the_password_in_the_installer_output_and_keeps_its_exit_code(
     tmp_path: Path,
 ) -> None:
-    installer = tmp_path / "ipa-client-install"
-    installer.write_text(
-        "#!/bin/sh\n"
+    path = _fake_installer(
+        tmp_path,
         "printf 'args: %s\\n' \"$*\"\n"
         'printf \'again: %s%s\\n\' "$IPA_OTP" "$IPA_OTP" >&2\n'
         "if read -r line; then printf 'read stdin: %s\\n' \"$line\"; fi\n"
         "exit 3\n",
-        encoding="utf-8",
     )
-    installer.chmod(0o755)
-    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "IPA_OTP": OTP}
-    args = ["ipa.example.test", "example.test", "EXAMPLE.TEST", HOST]
 
     done = subprocess.run(
-        ["bash", str(_SCRIPT), *args],
+        ["bash", str(_SCRIPT)],
         input="text on stdin\n",
-        env=env,
+        env={**path, **_JOIN_ENV, "IPA_OTP": OTP},
         capture_output=True,
         text=True,
         check=False,
@@ -679,23 +735,21 @@ def test_script_hides_the_password_in_the_installer_output_and_keeps_its_exit_co
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
-@pytest.mark.parametrize(
-    ("args", "otp"),
-    [(["a", "b", "c", "d"], ""), (["a", "b", "c"], OTP)],
-    ids=["empty-password", "three-arguments"],
-)
-def test_script_stops_before_the_installer_without_its_inputs(
-    tmp_path: Path, args: list[str], otp: str
+@pytest.mark.parametrize("empty", [*_JOIN_ENV, "IPA_OTP"])
+def test_script_stops_before_the_installer_when_a_value_is_empty(
+    tmp_path: Path, empty: str
 ) -> None:
     marker = tmp_path / "installer-ran"
-    installer = tmp_path / "ipa-client-install"
-    installer.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
-    installer.chmod(0o755)
-    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", "IPA_OTP": otp}
+    path = _fake_installer(tmp_path, f"touch {marker}\n")
 
     done = subprocess.run(
-        ["bash", str(_SCRIPT), *args], env=env, capture_output=True, text=True, check=False
+        ["bash", str(_SCRIPT)],
+        env={**path, **_JOIN_ENV, "IPA_OTP": OTP, empty: ""},
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
     assert done.returncode == 2
     assert not marker.exists()
+    assert OTP not in done.stdout + done.stderr

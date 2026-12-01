@@ -40,6 +40,13 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.pinned_transport import _PortPinnedAsyncBackend
 from meho_backplane.connectors.adapters import http as http_adapter
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.profile import (
+    AuthSpec,
+    ExecutionProfile,
+    FingerprintSpec,
+    PaginationSpec,
+)
+from meho_backplane.connectors.profiled import ProfiledRestConnector
 
 _TARGET_HOST = "target.example.test"
 _LOGIN_HOST = "login.example.test"
@@ -470,3 +477,53 @@ async def test_a_trust_store_that_cannot_load_closes_the_connection_to_the_other
         await stream.start_tls(ssl.create_default_context(), server_hostname=_LOGIN_HOST)
 
     assert [s.closes for s in inner.streams] == [1]
+
+
+async def test_a_profile_login_with_a_full_token_url_on_another_host_gets_nothing(
+    trusted_ca: _Ca, unknown_ca: _Ca, servers: list[asyncio.Server], tmp_path: Path
+) -> None:
+    login = await _start_server(_server_context(unknown_ca, _LOGIN_HOST, tmp_path), servers)
+    profile = ExecutionProfile(
+        product="other-host-tls-test",
+        version="1.0",
+        auth=AuthSpec(
+            scheme="oauth2_mint",
+            secret_fields=("client_id", "client_secret"),
+            token_url=f"https://{_LOGIN_HOST}:{login.port}/token",
+        ),
+        fingerprint=FingerprintSpec(path="/version", version_key="version"),
+        probe="delegate",
+        pagination=PaginationSpec(strategy="none", items_key="value"),
+    )
+
+    async def _loader(_target: object, _operator: Operator) -> dict[str, str]:
+        return {"client_id": "made-up", "client_secret": "made-up"}
+
+    target = _target(443, verify_tls=False)
+    target.auth_model = "shared_service_account"
+    conn = ProfiledRestConnector(profile=profile, credentials_loader=_loader)
+    try:
+        with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED"):
+            await conn.auth_headers(target, _operator())
+    finally:
+        await conn.aclose()
+
+    assert login.bodies == []
+
+
+class _NoDefaultPortConnector(_Connector):
+    def _base_url(self, target: Any) -> str:
+        return f"ftp://{target.host}"
+
+
+async def test_a_base_address_without_a_default_port_builds_no_client() -> None:
+    conn = _NoDefaultPortConnector()
+    target = _target(443, verify_tls=False)
+    try:
+        with pytest.raises(ValueError, match=r"other-host-tls.*no default port"):
+            conn._own_origin(target)
+        with pytest.raises(ValueError, match="no default port"):
+            await conn._http_client(target)
+        assert conn._clients == {}
+    finally:
+        await conn.aclose()

@@ -1495,16 +1495,20 @@ class HttpConnector(Connector):
         except (KeyError, ValueError, httpx.InvalidURL):
             return None
 
-    def _own_origin(self, target: Target) -> tuple[str, int] | None:
+    def _own_origin(self, target: Target) -> tuple[str, int]:
         """The ``(host, port)`` the target's TLS setting is for: those of :meth:`_base_url`.
 
         The host is in lower case, as httpx dials it. A sub-domain or another
-        port is another host.
+        port is another host. A base address whose scheme has no default port
+        and names no port raises :exc:`ValueError`, so no client is built.
         """
         url = httpx.URL(self._base_url(target))
         port = _effective_port(url)
         if port is None:
-            return None
+            raise ValueError(
+                f"target {getattr(target, 'name', None) or target.host!r}: its base address "
+                f"{url.scheme}://... has no default port, so MEHO cannot tell its own host"
+            )
         return url.raw_host.decode("ascii").lower(), port
 
     def _base_url(self, target: Target) -> str:

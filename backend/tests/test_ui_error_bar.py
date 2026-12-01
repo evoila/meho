@@ -341,11 +341,19 @@ def test_a_polling_card_is_silent_and_a_finished_one_is_not(
     )
 
 
-#: A page may answer a failed request itself only when it then cancels the
-#: event, so the operator is not told the same thing twice. The memory
-#: create form does: its banner names the status, sits beside the fields
-#: and keeps what was typed, which is more use than the shared bar.
+#: A page may answer a failed request itself, instead of leaving it to the
+#: shared bar. The memory create form does: its banner names the status,
+#: sits beside the fields and keeps what was typed, which is more use than
+#: the bar. It then holds the bar back by attribute.
 _ANSWERS_FOR_ITSELF = {"memory/_create_modal.html"}
+
+#: The three failures that mean the request did not reach the page at all.
+#: ``data-meho-error-bar="off"`` is blunt -- it silences the bar for every
+#: one of them -- so a page that opts out has to answer all three, or a
+#: kind it forgot is a kind nobody answers and the control goes dead again.
+#: (``swapError`` and ``onLoadError`` are not on the list: these forms post
+#: with ``hx-swap="none"``, so there is no swap to fail.)
+_MUST_ANSWER = ("response-error", "send-error", "timeout")
 
 #: Every spelling htmx accepts for an error handler in markup. The
 #: camelCase names are what a script listens for; the hyphenated ones are
@@ -414,6 +422,27 @@ def test_a_page_that_answers_for_itself_holds_the_bar_back_by_attribute(
     assert _OPT_OUT in form.group(0), (
         f"{name} shows its own message for a failed request without holding "
         "the shared bar back, so the operator is told twice"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(_ANSWERS_FOR_ITSELF))
+def test_a_page_that_opts_out_answers_every_kind_of_failure(name: str) -> None:
+    """A silenced bar plus an unhandled failure is a dead control again.
+
+    The attribute silences the bar for every error event, not only the one
+    the page happens to handle. A form that answers an HTTP error but not a
+    dropped connection leaves the operator clicking Create into nothing --
+    which is the failure this whole change exists to end, reintroduced in
+    one element.
+    """
+    form = re.search(
+        r"<form\b[^>]*" + re.escape(_OPT_OUT) + r"[^>]*>", _markup(_TEMPLATES / name), re.S
+    )
+    assert form, f"{name} no longer holds the bar back"
+    missing = [kind for kind in _MUST_ANSWER if f"hx-on::{kind}=" not in form.group(0)]
+    assert not missing, (
+        f"{name} silences the shared bar but answers none of {missing} itself, "
+        "so those failures now say nothing at all"
     )
 
 

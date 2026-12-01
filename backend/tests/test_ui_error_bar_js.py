@@ -65,6 +65,9 @@ const vm = require("vm");
 // start at index 1, not 2.
 const scriptPath = process.argv[1];
 const optedOut = process.argv[2] === "true";
+// The camelCase name htmx dispatches first, e.g. "htmx:sendError".
+const eventName = process.argv[3] || "htmx:responseError";
+const status = Number(process.argv[4] || "422");
 
 let nextId = 0;
 function makeEl(tag) {
@@ -157,17 +160,24 @@ body.appendChild(form);
 
 // What the form's own hx-on::response-error handler does: show its banner
 // and cancel -- on the hyphenated event, which is all an attribute can name.
+// What the form's own hx-on:: attributes do: it answers all three kinds
+// now, because the attribute silences the bar for all of them.
 let formMessages = 0;
-form.addEventListener("htmx:response-error", function (event) {
-  formMessages += 1;
-  event.preventDefault();
-});
+for (const name of ["htmx:response-error", "htmx:send-error", "htmx:timeout"]) {
+  form.addEventListener(name, function () { formMessages += 1; });
+}
 
 // htmx's triggerEvent, as vendored: camelCase first, hyphenated second,
 // and the second only when the first was not cancelled.
-const detail = { elt: form, target: form, xhr: { status: 422 } };
-const notCancelled = dispatch(form, "htmx:responseError", detail);
-if (notCancelled) { dispatch(form, "htmx:response-error", detail); }
+// htmx's triggerEvent: camelCase first, hyphenated second, the second
+// only when the first was not cancelled.
+function hyphenate(name) {
+  return name.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase();
+}
+const detail = { elt: form, target: form, xhr: { status: status } };
+const notCancelled = dispatch(form, eventName, detail);
+const second = hyphenate(eventName);
+if (notCancelled && second !== eventName) { dispatch(form, second, detail); }
 
 function countBars(node, found) {
   if (String(node.className).indexOf("meho-error-bar__message") !== -1) { found.push(node); }
@@ -181,11 +191,24 @@ process.stdout.write(
 """
 
 
-def _run(opted_out: bool) -> dict[str, int]:
+def _run(
+    opted_out: bool,
+    event: str = "htmx:responseError",
+    status: int = 422,
+) -> dict[str, int]:
     node = shutil.which("node")
     assert node, "node is required here"
     done = subprocess.run(
-        [node, "-e", _DRIVER, "--", str(error_bar_script_path()), str(opted_out).lower()],
+        [
+            node,
+            "-e",
+            _DRIVER,
+            "--",
+            str(error_bar_script_path()),
+            str(opted_out).lower(),
+            event,
+            str(status),
+        ],
         capture_output=True,
         text=True,
         timeout=60,
@@ -219,3 +242,27 @@ def test_without_the_attribute_the_operator_is_told_twice() -> None:
         "this is meant to reproduce the two-message failure; if the bar is "
         "silent here, the opt-out is no longer what keeps it quiet"
     )
+
+
+@requires_node
+def test_an_offline_submit_still_says_something() -> None:
+    """The failure an unconditional opt-out can quietly reintroduce.
+
+    A dropped connection raises ``htmx:sendError``, not
+    ``htmx:responseError``. The attribute silences the bar for both, so a
+    form that answered only the second left the operator clicking Create
+    into nothing -- the dead control this whole change exists to end.
+    """
+    counts = _run(opted_out=True, event="htmx:sendError", status=0)
+
+    assert counts["form"] == 1, "an offline submit says nothing at all"
+    assert counts["bar"] == 0, "the shared bar spoke over the form's own message"
+
+
+@requires_node
+def test_a_timeout_still_says_something() -> None:
+    """Same for a server that was reached and did not answer."""
+    counts = _run(opted_out=True, event="htmx:timeout", status=0)
+
+    assert counts["form"] == 1
+    assert counts["bar"] == 0

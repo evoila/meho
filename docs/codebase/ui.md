@@ -709,6 +709,21 @@ and the operator reads both messages. The attribute is read off the
 requesting element and needs no event, so the dispatch order cannot
 defeat it.
 
+**An opt-out is blunt, so a page that takes one owes an answer for every
+failure.** The attribute silences the bar for all of htmx's error events,
+not only the one the page happens to handle. The memory form answers
+three — `response-error`, `send-error` and `timeout` — because a kind it
+did not answer would be a kind nobody answers: the operator clicks Create
+while offline, nothing happens, and they click again. That is the dead
+control this whole change exists to end, reintroduced in one element, and
+it is invisible to every test that only reads markup. The three carry
+different text: a connection that never arrived is not a server that did
+not answer in time, and sending someone to check their network when the
+server is simply slow wastes their time.
+
+(`swapError` and `onLoadError` are not on that list: these forms post with
+`hx-swap="none"`, so there is no swap to fail.)
+
 The eight forms that swap their own 4xx body in with `hx-on::before-swap`
 are fine for a different reason: each sets `event.detail.isError = false`,
 which stops htmx firing the error event at all.
@@ -719,8 +734,9 @@ branch and nowhere else, checked by rendering both states of the real
 template; the timer-driven elements must carry it, and a third listener on
 the timer event fails rather than quietly raising bars; the two loud
 exceptions must still contain something driven by a click; a template that
-answers for itself must hold the bar back by attribute, and none may try
-to do it by cancelling; and a `before-swap` handler that swaps a 4xx body
+answers for itself must hold the bar back by attribute, must answer every
+kind of failure it thereby silences, and none may try to do it by
+cancelling; and a `before-swap` handler that swaps a 4xx body
 must clear `isError`.
 
 `tests/test_ui_error_bar_js.py` runs the real `meho-error-bar.js` under

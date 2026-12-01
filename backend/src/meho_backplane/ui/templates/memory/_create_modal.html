@@ -88,7 +88,16 @@
             needs no event at all. -#}
         data-meho-error-bar="off"
         hx-on::before-request="this.querySelector('[data-create-error]').classList.add('hidden')"
+        {#- All three ways a submit can fail without reaching the page, not
+            just the first. The attribute above silences the shared bar for
+            every one of them, so a kind this form does not answer is a kind
+            nobody answers -- the operator clicks Create, nothing happens,
+            and they click again. ``send-error`` is a connection that never
+            got there; ``timeout`` is one that got there and did not answer
+            in time. -#}
         hx-on::response-error="window.memoryCreateShowError(this, event)"
+        hx-on::send-error="window.memoryCreateShowError(this, event)"
+        hx-on::timeout="window.memoryCreateShowError(this, event)"
       >
         {#- Visible error banner for a failed create submit (#1754). The
             form posts with ``hx-swap="none"``, so a non-2xx response
@@ -266,8 +275,23 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     if (!banner || !message) return;
     var xhr = event && event.detail ? event.detail.xhr : null;
     var status = xhr ? xhr.status : 0;
+    // htmx dispatches each event under two names; the hyphenated one is
+    // what an hx-on:: attribute catches, so match on both.
+    var kind = event && event.type ? event.type.replace(/-([a-z])/g, function (_m, c) {
+      return c.toUpperCase();
+    }) : '';
     var text;
-    if (status === 403) {
+    if (kind === 'htmx:timeout') {
+      // The server was reached and did not answer. Saying it could not be
+      // reached would send the operator to check the wrong thing.
+      text =
+        'The server did not answer in time. No changes were saved. Try ' +
+        'Create again, or reload the page if it keeps happening.';
+    } else if (kind === 'htmx:sendError') {
+      text =
+        'Could not reach the server. Check your connection and try Create ' +
+        'again. No changes were saved.';
+    } else if (status === 403) {
       text =
         'Your session security token expired before the form was submitted. ' +
         'No changes were saved. Click Create again to retry, or reload the ' +

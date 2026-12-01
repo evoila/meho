@@ -3082,12 +3082,14 @@ shards 2-6" in the `changes` job (`scripts/ci/pick_second_site.sh`) writes
 - it is the first attempt of the run;
 - all six shards really run (not docs-only, a backend change, not a
   one-connector run, not a test map run);
-- the newest passed run of `second-site-smoke.yml` on `main` of this
-  repository started at most 45 minutes ago. Both repository names of that
-  run must be this repository; a missing name does not count;
+- the newest finished run of `second-site-smoke.yml` on `main` of this
+  repository passed and started at most 45 minutes ago. The pick reads the
+  newest finished run, passed or not: a failed or cancelled newest run keeps
+  the site off at once, also when an older run passed. Both repository
+  names of that run must be this repository; a missing name does not count;
 - the job "Smoke check of the second runner site" passed in that same run
-  attempt. A run where the switch job skipped the smoke job also counts as
-  passed on GitHub, but no runner of the site took a job in it;
+  attempt. A run where the smoke job did not run can also count as passed
+  on GitHub, but no runner of the site took a job in it;
 - the site has free runners for shards 5-6: the jobs that run at the site,
   the jobs that wait for it and shards 5-6 of this run are at most the
   number of runners of the site (see "Free runners" below). A job counts
@@ -3131,8 +3133,8 @@ give it shards 2, 3 and 4, and 4 give it shard 4 only.
 
 **How many reads one pick makes.** The job token may make 1,000 API reads
 per hour in this repository. So one pick has a fixed upper limit of 13
-reads for the second site: the list of smoke passes, the jobs of the newest
-pass, at most 2 pages of 100 pull request runs of `ci.yml`, open and
+reads for the second site: the list of finished smoke runs, the jobs of the
+newest run, at most 2 pages of 100 pull request runs of `ci.yml`, open and
 finished (`run_pages`), 1 page of smoke runs, and at most 8 job list pages.
 A job list of 100 or more jobs is read on a second page, and that page is
 one of the 8. A list that goes on after its last allowed page is a doubt,
@@ -3180,24 +3182,37 @@ The fan-in `Python (ruff + mypy + pytest)` needs both jobs to succeed when
 the site is on. When it is off, the second-site job must be skipped.
 
 **The smoke check.** `second-site-smoke.yml` runs by hand, and at minutes 7
-and 37 of each hour while the variable is exactly `on`. GitHub compares
-strings in an `if` without regard to case, so a small job on a GitHub-hosted
-runner checks the exact value in bash before the smoke job is queued on the
-site. It has no `pull_request` and no `pull_request_target` trigger.
+and 37 of each hour. The schedule also runs while the site is switched off,
+so a site that was down can show that it is back before a person switches
+it on again. It has no `pull_request` and no `pull_request_target` trigger.
 `scripts/ci/second_site_smoke.sh` fails unless the runner has
-`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, and pulls one test
-image. Each host is checked on a file that exists, and only a 2xx answer
-counts: an error answer from a proxy (for example 502) fails the check.
+`MEHO_CI_SITE=site2`, reaches the hosts a shard needs, can get php and the
+GBK locale data, and pulls one test image. Each host is checked on a file that
+exists, and only a 2xx answer counts: an error answer from a proxy (for
+example 502) fails the check.
 A public server can be slow for a moment, so each host and the image pull
 get up to three tries, with a pause of 10 seconds between them. Each failed
 try prints one line with its exit code or HTTP status, and a pass after a
 retry says so. Each pull is stopped after 40 seconds (and 5 more seconds
-to end it) and then counts as a failed try. In the worst case that still
-passes, the six hosts take 11 minutes (two tries of 30 seconds, two pauses
-and a third try of 30 seconds each) and the pulls take 155 seconds (three
-tries of 45 seconds and two pauses). That is 13 minutes 35 seconds, and the
-rest of the job's limit of 15 minutes is for the checkout and the addresses
-below (10 seconds each).
+to end it) and then counts as a failed try.
+
+Ubuntu packages (`--ubuntu-packages`): a unit shard needs php and the GBK
+locale data. The check passes in one of two ways, and the output says which:
+php, `localedef` and the files `locales/zh_CN`, `charmaps/GBK.gz` and
+`charmaps/GB18030.gz` under `/usr/share/i18n` are in the runner image (the
+same checks as the step "Install the GBK locale data" in `ci.yml`), or else
+Ubuntu's archive `http://archive.ubuntu.com/ubuntu/` gives a 2xx answer in
+up to three tries, as for the hosts above. Then a shard whose package cache
+misses can install them. When neither is true, the check fails. It only
+checks: it installs nothing and changes no apt file. The setting
+`MEHO_CI_I18N_DIR` gives another folder than `/usr/share/i18n`; the tests
+use it for their fake locale files.
+
+In the worst case that still passes, the five hosts and the archive take 11
+minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds
+each) and the pulls take 155 seconds (three tries of 45 seconds and two
+pauses). That is 13 minutes 35 seconds, and the rest of the job's limit of
+15 minutes is for the checkout and the addresses below (10 seconds each).
 Every address in the private pod env `MEHO_CI_DENY_PROBE_HOSTS` (a comma or
 a line break ends an entry) must end in a timeout with no connection made. A
 refused connection, a certificate error, a success, a name that never
@@ -3234,8 +3249,8 @@ that it passes. Then set the repository variable `MEHO_CI_SECOND_SITE` to
 `on`.
 
 **Switch off.** Set `MEHO_CI_SECOND_SITE` to any other value, or delete it.
-The next run uses today's pool for all six shards. A scheduled smoke run
-then starts no job on the second site.
+The next run uses today's pool for all six shards. The scheduled smoke runs
+go on, so their history shows when the site works again.
 
 **A re-run.** A re-run (attempt 2 or later) never uses the site. "Re-run all
 jobs" picks again, and the pick says today's pool. "Re-run failed jobs"
@@ -3285,8 +3300,8 @@ same reads.
 
 **How many reads.** When both sites are still in the running, the pick reads
 each open run's job list once and counts the waiting jobs of both labels
-from it. The third site adds 3 reads: its list of smoke passes, the jobs of
-its newest pass, and 1 page of its smoke runs. So one pick makes at most 16
+from it. The third site adds 3 reads: its list of finished smoke runs, the
+jobs of its newest run, and 1 page of its smoke runs. So one pick makes at most 16
 reads, and at 30 pull request runs per hour at most 480 reads per hour.
 The extra shards (below) need no read of their own.
 

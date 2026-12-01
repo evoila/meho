@@ -5115,11 +5115,16 @@ async def _check_install_floor(
         request._approver_floor = found.floor  # type: ignore[attr-defined]
 
 
-def _shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool) -> None:
-    """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on."""
+def _shadow_approval(
+    session: AsyncSession, operator: Operator, request: ApprovalRequest, *, today: bool
+) -> None:
+    """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on.
+
+    The result is stored only after *session* is closed.
+    """
     from meho_backplane.policy.shadow import shadow_approval
 
-    shadow_approval(operator, request, today=today)
+    shadow_approval(operator, request, today=today, after=session)
 
 
 async def _load_pending_for_approval(
@@ -5161,9 +5166,9 @@ async def _load_pending_for_approval(
         rule = _check_approver_group(operator, request)
         _check_approver_role_floor(operator, request)
     except (UnauthorizedApprovalError, SelfApprovalForbiddenError):
-        _shadow_approval(operator, request, today=False)
+        _shadow_approval(session, operator, request, today=False)
         raise
-    _shadow_approval(operator, request, today=True)
+    _shadow_approval(session, operator, request, today=True)
     await _check_install_floor(session, operator, request)
     _check_routed_approver(operator, request)
     if params is not None and not params_hash_matches(params, request.params_hash):

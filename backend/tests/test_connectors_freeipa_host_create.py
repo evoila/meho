@@ -169,7 +169,7 @@ def _added(password: Any = OTP) -> dict[str, Any]:
 
 
 def _vault_path(target: Target) -> str:
-    return f"tenants/{make_operator().tenant_id}/freeipa/{target.name}/join/{HOST}"
+    return f"tenants/{make_operator().tenant_id}/freeipa/{target.id}/join/{HOST}"
 
 
 async def _dispatch(
@@ -501,30 +501,70 @@ async def test_invalid_params_are_refused_before_any_call(
 # ---------------------------------------------------------------------------
 
 
+def test_vault_path_names_the_target_by_its_id_and_the_host_in_lower_case() -> None:
+    target = Target()
+    path = otp_vault_path(make_operator(), target, "Web01.Example.Test")
+    assert path == f"tenants/{make_operator().tenant_id}/freeipa/{target.id}/join/{HOST}"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("target_name", "segment"),
+    ("first_name", "second_name"), [("team-a", "-team-a-"), ("ipa#01", "ipa%01")]
+)
+async def test_two_targets_with_alike_names_never_share_a_password(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    first_name: str,
+    second_name: str,
+) -> None:
+    await register()
+    vault = install_fake_client(monkeypatch)
+    first, second = Target(), Target()
+    first.name, second.name = first_name, second_name
+    for target in (first, second):
+        result, _, _ = await _dispatch(
+            target, {"host": HOST}, {"host_add": _added()}, approved=True
+        )
+        assert result.status == "ok", result.error
+
+    paths = [call["path"] for call in vault.secrets.kv.v2.put_calls]
+    assert paths == [_vault_path(first), _vault_path(second)]
+    assert paths[0] != paths[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "value"),
     [
-        ("ipa01", "ipa01"),
-        ("ipa01.lab", "ipa01.lab"),
-        ("ipa#01%x\\y", "ipa-01-x-y"),
-        ("..", "target"),
-        ("-ipa-", "ipa"),
+        ("VAULT_KV_TENANT_SCOPE_PREFIX", "secret/teams/{tenant_id}/"),
+        ("CREDENTIAL_BACKEND", "gsm"),
     ],
 )
-def test_vault_path_keeps_only_safe_characters_of_the_target_name(
-    target_name: str, segment: str
+async def test_a_reference_secret_env_would_refuse_stops_the_call_before_any_change(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    value: str,
 ) -> None:
-    target = Target()
-    target.name = target_name
-    path = otp_vault_path(make_operator(), target, "Web01.Example.Test")
-    assert path == f"tenants/{make_operator().tenant_id}/freeipa/{segment}/join/{HOST}"
+    await register()
+    vault = install_fake_client(monkeypatch)
+    monkeypatch.setenv(setting, value)
+    get_settings.cache_clear()
+    result, calls, _ = await _dispatch(
+        Target(), {"host": HOST}, {"host_add": _added()}, approved=True
+    )
+
+    assert result.status == "error"
+    assert calls == []
+    assert vault.secrets.kv.v2.put_calls == []
+    assert vault.auth.jwt.login_calls == []
 
 
 def test_otp_ref_is_a_reference_that_secret_env_takes() -> None:
     operator = make_operator()
-    target = Target()
-    target.name = "ipa#01"
-    path = otp_vault_path(operator, target, HOST)
+    path = otp_vault_path(operator, Target(), HOST)
 
     assert _validate_secret_env({"IPA_OTP": f"{path}#otp"}, env_names=set()) == {
         "IPA_OTP": (path, "otp")

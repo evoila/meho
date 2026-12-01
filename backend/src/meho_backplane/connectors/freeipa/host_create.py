@@ -5,12 +5,17 @@
 
 The body runs ``host_add`` with ``random``. FreeIPA makes a one-time password
 and returns it in the field ``randompassword``. The body takes it out of the
-answer at once and writes it to Vault under the caller's own login: the
-``secret`` mount, the path of :func:`otp_vault_path`, the field ``otp``. The
-answer holds only where it is, in the form that ``secret_env`` of
-``linux.script.run`` takes (``<path>#otp``). The password never reaches the
-result, the audit row, a log line or an error.
+answer at once and writes it to Vault with the Vault login of whoever runs
+the approved call (the person who runs it from an approval surface, or the
+asking agent on its own resume): the ``secret`` mount, the path of
+:func:`otp_vault_path`, the field ``otp``. The answer holds only where it is,
+in the form that ``secret_env`` of ``linux.script.run`` takes
+(``<path>#otp``). The password never reaches the result, the audit row, a log
+line or an error.
 
+* Before ``host_add``, the path gets the same check that ``secret_env`` runs
+  when it reads it (``check_param_secret_ref``). When this install's Vault
+  settings would refuse the reference, the call stops with no change.
 * When ``host_add`` fails (for example, the host exists already), the call
   fails with FreeIPA's error, and nothing is written to Vault.
 * When the Vault write fails after the host was added, the answer says so:
@@ -30,13 +35,13 @@ answer holds only the path.
 
 from __future__ import annotations
 
-import asyncio
-import re
 from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.vault import vault_client_for_operator
+from meho_backplane.connectors._shared.vault_creds import check_param_secret_ref
 from meho_backplane.connectors.freeipa._write_common import description_option, result_dict
 from meho_backplane.connectors.freeipa.rpc import HOST_ADD_COMMAND, FreeipaCommandError
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
@@ -83,21 +88,17 @@ _NOT_STORED_NEXT_STEP: Final[str] = (
 _TRACE_MASK: Final[str] = "***REDACTED***"
 _TRACE_BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not mask it>"
 
-#: A run of characters that a target name may not keep in the Vault path.
-_NOT_IN_SEGMENT: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
-
 
 def otp_vault_path(operator: Operator, target: FreeipaTargetLike, host: str) -> str:
-    """``tenants/<tenant_id>/freeipa/<target>/join/<host>``, on the ``secret`` mount.
+    """``tenants/<tenant_id>/freeipa/<target id>/join/<host>``, on the ``secret`` mount.
 
-    The layout of the server token of ``rke2.token.rotate``. The target name
-    keeps only letters, digits, ``.``, ``_`` and ``-``, and no ``.`` or ``-``
-    at either end, so the path has no ``#``, ``%``, ``.`` or ``..`` part:
-    ``secret_env`` refuses such a path. The host name is in lower case, as
-    FreeIPA stores it; its parameter schema allows only a DNS name.
+    The layout of the server token of ``rke2.token.rotate``, with the IPA
+    target named by its id: two targets never share a path, also when their
+    names differ only in characters a path cannot hold. The host name is in
+    lower case, as FreeIPA stores it; its parameter schema allows only a DNS
+    name.
     """
-    segment = _NOT_IN_SEGMENT.sub("-", str(target.name)).strip(".-") or "target"
-    return f"tenants/{operator.tenant_id}/freeipa/{segment}/join/{host.lower()}"
+    return f"tenants/{operator.tenant_id}/freeipa/{target.id}/join/{host.lower()}"
 
 
 def _take_password(result: Any) -> str | None:
@@ -117,14 +118,16 @@ def _take_password(result: Any) -> str | None:
 async def _store_password(
     operator: Operator, path: str, password: str
 ) -> tuple[int | None, str | None]:
-    """Write the password to Vault under the caller's own login.
+    """Write the password to Vault with the login of *operator*, who runs the approved call.
 
-    Returns ``(version, None)``, or ``(None, <class name of the error>)``.
-    The error's text is dropped, never shown.
+    The write checks that the login is not blocked
+    (:func:`~meho_backplane.auth.send_check.to_thread_checked`). Returns
+    ``(version, None)``, or ``(None, <class name of the error>)``. The error's
+    text is dropped, never shown.
     """
     try:
         async with vault_client_for_operator(operator) as client:
-            written = await asyncio.to_thread(
+            written = await to_thread_checked(
                 client.secrets.kv.v2.create_or_update_secret,
                 path=path,
                 secret={OTP_FIELD: password},
@@ -145,6 +148,7 @@ async def host_create_impl(
     """``freeipa.host.create``: ``host_add`` with ``random``; the password goes to Vault."""
     host = str(params["host"]).lower()
     path = otp_vault_path(operator, target, host)
+    check_param_secret_ref(operator, path, param="otp_ref", mount=OTP_MOUNT)
     options = {
         "random": True,
         "force": bool(params.get("force", False)),

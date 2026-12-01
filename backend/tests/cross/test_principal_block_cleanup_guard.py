@@ -59,6 +59,7 @@ _HELPER_OF_RULE = {
 _VAULT_SENDERS = [
     "auth/vault.py",
     "connectors/_shared/vault_creds.py",
+    "connectors/freeipa/host_create.py",
     "connectors/harbor/ops_robot_vault.py",
     "connectors/pfsense/ops_openvpn_user.py",
     "connectors/rke2/ops_write.py",

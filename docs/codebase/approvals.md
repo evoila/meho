@@ -5213,9 +5213,13 @@ request (several ids) or stops the run (`--in-order`), with the reason.
 A failed read of a request stops the command on both paths, before
 anything is sent for it. A read counts only when it gives the asked id
 and a known status. With several ids any other read stops the command,
-as with one id. With `--in-order` it counts as no read, and a step whose
-list row runs a script then stops; whether a step runs a script is
-decided from its list row and from its read. A typed answer matches
+as with one id. With `--in-order` the rules are: when the read gives no
+request, the list row decides, and a step whose list row runs a script
+stops; when the read gives a request with another id or an unknown status,
+the step stops, nothing is asked and no decision is sent; when the read
+gives the step's own request, the step runs a script when its list row or
+its read says so, and the script text and SHA-256 that are shown and
+checked come only from the read. A typed answer matches
 `script_sha256` only when that field is a real SHA-256 (64 hex
 characters). A request without a script still takes a plain `yes`, also
 from a pipe.

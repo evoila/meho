@@ -250,16 +250,17 @@ func TestInOrderStepWithoutAScriptWhoseReadGivesNoRequestStillAsks(t *testing.T)
 	}
 }
 
-// A read that is not the asked request counts as no read: a listed
-// script step then stops, and nothing is sent.
+// A read that is not the asked request stops a listed script step, and
+// a read of the step without its script stops it too. Nothing is sent.
 func TestInOrderStopsAtAListedScriptStepWhoseReadIsNotThatRequest(t *testing.T) {
 	other := `{"id":"` + secondID + `","status":"pending","op_id":"other.op"}`
-	for name, body := range map[string]string{
-		"empty object":   `{}`,
-		"another id":     other,
-		"unknown status": `{"id":"` + inOrderID(1) + `","status":"odd","op_id":"other.op"}`,
-		"no script read": `{"id":"` + inOrderID(1) + `","status":"pending","op_id":"other.op"}`,
+	for name, tc := range map[string]struct{ body, why string }{
+		"empty object":   {`{}`, stepNotRead},
+		"another id":     {other, stepNotRead},
+		"unknown status": {`{"id":"` + inOrderID(1) + `","status":"odd","op_id":"other.op"}`, stepNotRead},
+		"no script read": {`{"id":"` + inOrderID(1) + `","status":"pending","op_id":"other.op"}`, scriptNotShown},
 	} {
+		body := tc.body
 		t.Run(name, func(t *testing.T) {
 			setTerminal(t, false)
 			rows := []groupRow{
@@ -271,11 +272,41 @@ func TestInOrderStopsAtAListedScriptStepWhoseReadIsNotThatRequest(t *testing.T) 
 			if len(rec.decided) != 0 {
 				t.Fatalf("decided = %v; want nothing approved", rec.decided)
 			}
-			if !strings.Contains(stdout, scriptNotShown) {
+			if !strings.Contains(stdout, tc.why) {
 				t.Errorf("stdout does not say why it stopped:\n%s", stdout)
 			}
 			if strings.Contains(stderr, "to approve step 1") {
 				t.Errorf("asked about a script that was not shown:\n%s", stderr)
+			}
+		})
+	}
+}
+
+// A read that gives another request, or a request with an unknown status,
+// stops the step also when its list row runs no script. The read may hold
+// a script.
+func TestInOrderStopsAtAStepWhoseReadIsNotThatRequest(t *testing.T) {
+	preview := `"proposed_effect":{"preview":{"script":"echo hi\n","script_sha256":"` + testScriptSHA + `"}}`
+	for name, body := range map[string]string{
+		"unknown status": `{"id":"` + inOrderID(1) + `","status":"odd","op_id":"other.op",` + preview + `}`,
+		"another id":     `{"id":"` + secondID + `","status":"pending","op_id":"other.op",` + preview + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTerminal(t, false)
+			rows := []groupRow{
+				{status: "pending", level: "caution", dispatch: "ok", detailBody: body},
+				{status: "pending", level: "caution", dispatch: "ok"},
+			}
+			rec, stdout, stderr, err := runInOrderWithMock(t, rows, "yes\nyes\n", false)
+			assertExitCode(t, err, 4)
+			if len(rec.decided) != 0 {
+				t.Fatalf("decided = %v; want no decision sent", rec.decided)
+			}
+			if !strings.Contains(stdout, stepNotRead) {
+				t.Errorf("stdout does not say why it stopped:\n%s", stdout)
+			}
+			if strings.Contains(stderr, "to approve step 1") {
+				t.Errorf("asked about a step that was not read:\n%s", stderr)
 			}
 		})
 	}

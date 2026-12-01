@@ -287,6 +287,10 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 	return stop
 }
 
+// stepNotRead is the stop text of a step whose read gave a request with
+// another id or an unknown status.
+const stepNotRead = "MEHO did not answer with this request, so it was not shown and no decision was sent for it."
+
 // stepWaitsStop is the stop text of a step whose run had a step that
 // asked for its own approval. Nothing failed. It says what happened, so
 // it stays true after that request is decided.
@@ -389,21 +393,24 @@ func (r *inOrderRunner) waitForStoredResult(ctx context.Context, id uuid.UUID, s
 // goes to stderr so --json output on stdout stays clean. It returns ""
 // when the person may approve, or why the run stops. A step that runs a
 // script gets the same check as a one-id approve: yes only from a
-// terminal, or the script's matching SHA-256. A script step is never
-// approved from the list row alone: when the read of the step gives no
-// request, or a request with another id or an unknown status, the run
-// stops there. A step is a script when its list row or its read says so.
+// terminal, or the script's matching SHA-256. When the read of the step
+// gives no request, the list row decides, and a listed script step stops.
+// When the read gives a request with another id or an unknown status, the
+// step stops. A step is a script when its list row or its read says so;
+// the script shown and checked comes only from the read.
 func (r *inOrderRunner) confirm(ctx context.Context, item *api.ApprovalRequestView, step *inOrderStep) (string, error) {
 	detail, err := fetchDetail(ctx, r.client, item.Id)
 	if err != nil {
 		return "", err
 	}
 	_, listed := scriptRequest(item)
-	if detail == nil || detail.Id != item.Id || !knownStatus(detail.Status) {
-		if listed {
-			return scriptNotShown, nil
-		}
+	switch {
+	case detail == nil && listed:
+		return scriptNotShown, nil
+	case detail == nil:
 		detail = item
+	case detail.Id != item.Id || !knownStatus(detail.Status):
+		return stepNotRead, nil
 	}
 	w := r.cmd.ErrOrStderr()
 	level := step.SafetyLevel

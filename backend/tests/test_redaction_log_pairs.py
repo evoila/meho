@@ -169,6 +169,56 @@ def test_key_that_ends_inside_one_inner_list_hides_the_lines_before_its_end() ->
     assert redacted["rows"] == [[_TAIL, _TAIL, _TAIL], ["plainA", "plainB", "plainC"]]  # type: ignore[index]
 
 
+_LABEL_THEN_VALUE: Final = [
+    pytest.param(["password:", "madeupvalue123"], "madeupvalue123", id="password"),
+    pytest.param(["api_key:", "madeupkey45678"], "madeupkey45678", id="api-key"),
+    pytest.param(
+        ["Authorization: Basic", "bWFkZXVwOnZhbHVlMTIz"], "bWFkZXVwOnZhbHVlMTIz", id="basic"
+    ),
+    pytest.param(
+        ["Authorization:", "Bearer madeupTokAAAA1111"], "madeupTokAAAA1111", id="auth-bearer"
+    ),
+    pytest.param(["Bearer", "madeupTokBBBB2222"], "madeupTokBBBB2222", id="bearer"),
+    pytest.param(
+        ["secret", '"bWFkZXVwc2VjcmV0MTIzNDU2Nzg=";'],
+        "bWFkZXVwc2VjcmV0MTIzNDU2Nzg=",
+        id="bind-secret",
+    ),
+    pytest.param(
+        ["key =", "AQBmadeupcephkeyvalue0123456789abcdAA=="],
+        "AQBmadeupcephkeyvalue0123456789abcdAA==",
+        id="ceph-key",
+    ),
+    pytest.param(
+        ["https://example.invalid/x?token=", "madeupurlval555"], "madeupurlval555", id="url-token"
+    ),
+    pytest.param(
+        ["apiVersion: v1", "kind: Config", "client-key-data: madeupKubeData88", ""],
+        "madeupKubeData88",
+        id="kubeconfig",
+    ),
+]
+
+
+@pytest.mark.parametrize(("cells", "value"), _LABEL_THEN_VALUE)
+@pytest.mark.parametrize("others", [1, 2])
+def test_label_and_value_in_neighbour_positions_are_hidden_as_on_a_list_of_texts(
+    cells: list[str], value: str, others: int
+) -> None:
+    filler = [[f"plain{row}{col}" for col in range(len(cells))] for row in range(others)]
+    payload = {"rows": [cells, *filler]}
+    alone = redact(cells, get_default_policy()).redacted
+    answer = apply_connector_boundary_redaction(
+        payload, connector_id=None, tenant=None, op=None
+    ).redacted
+    scrubbed, fired = scrub_content(payload)
+    assert fired
+    for out in (answer, scrubbed):
+        assert value not in json.dumps(out)
+        assert out["rows"][0] == alone
+        assert out["rows"][1:] == filler
+
+
 def test_report_only_mode_names_the_same_rows_as_enforce_mode() -> None:
     answer = _answer(_pairs(_key_lines(), newest_first=True))
     policy = get_default_policy()

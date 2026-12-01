@@ -400,7 +400,9 @@ def _apply_to_objects(
 
     The manifest of each rule keeps the walk order of the objects and
     their fields. With *rows* (a list of lists, positions as keys) the
-    two key rules also run over each inner list (:mod:`.key_rows`).
+    two key rules also run over each inner list (:mod:`.key_rows`), and
+    every other rule reads each inner list as one text, as for a list of
+    texts, so a label in one position and its value in the next are found.
     """
     out = [dict(item) for item in items]
     order = None if time_key is None else time_order(out, time_key)
@@ -413,6 +415,16 @@ def _apply_to_objects(
         )
         for index, item in enumerate(out):
             item_path = _join_path(path, str(index))
+            if rows and not key_block:
+                values = _walk_and_apply(
+                    list(item.values()),
+                    rules[start:stop],
+                    manifests[start:stop],
+                    path=item_path,
+                    time_key=time_key,
+                )
+                out[index] = dict(enumerate(values))  # type: ignore[arg-type]
+                continue
             for key, value in list(item.items()):
                 hit = joined.get((index, key))
                 if hit is not None:

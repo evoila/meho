@@ -72,7 +72,10 @@ once, however many rules the policy has. The engine returns:
   values. The manifest keeps its paths (`rows.3.message`) and its walk
   order.
   A list of two or more lists of one length is walked the same way,
-  with the positions as fields. So the `[time, line]` pairs of
+  with the positions as fields, for the two key rules. Every other
+  rule reads each inner list as one text, joined with line breaks, as
+  for a list of texts, so a label in one position and its value in the
+  next position are found (`["password:", "<value>"]`). So the `[time, line]` pairs of
   `loki.query` and `loki.query_range` (`data.result[].values`) give
   one text per position, and the line column is scanned as one text.
   Each stream of a Loki answer has its own `values` list, so a key in

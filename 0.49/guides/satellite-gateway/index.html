@@ -3546,8 +3546,7 @@ every file in the volume, and the runner stops (see
 Keycloak's "Signed JWT" client authenticator
 (<a href="https://www.keycloak.org/docs/latest/server_admin/index.html#_client-credentials">Keycloak: Confidential client credentials</a>).
 MEHO's live test of this login runs in CI against the Keycloak image
-<code>keycloak/keycloak:26.0</code>. It was proven on the Keycloak image
-<code>keycloak/keycloak:26.0</code> of the CI live test.</p>
+<code>keycloak/keycloak:26.0</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">MEHO_RUNNER_CENTRAL_URL</span><span class="o">=</span>https://meho.example.com<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_ID</span><span class="o">=</span>edge-dc-a<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_ENROLLMENT_CODE</span><span class="o">=</span>&lt;code-from-register&gt;<span class="w"> </span><span class="se">\</span>
@@ -3577,7 +3576,11 @@ result waiting in the spool carries the name of the runner that made it, and
 central refuses it under the new name.</p>
 <p><em>A fixed token.</em> Set <code>MEHO_RUNNER_TOKEN</code> to a bearer token of the runner's
 Keycloak client instead. The runner sends it as it is and does not renew
-it; give it a new one by hand when it ends.</p>
+it; give it a new one by hand when it ends. The runner uses the fixed token
+only when its <code>MEHO_RUNNER_KEY_DIR</code> holds no login record and no
+<code>MEHO_RUNNER_ENROLLMENT_CODE</code> is set. A saved login record wins over
+<code>MEHO_RUNNER_TOKEN</code>. To use a fixed token for a runner that used the key
+login, give it an empty key folder.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">MEHO_RUNNER_CENTRAL_URL</span><span class="o">=</span>https://meho.example.com<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_ID</span><span class="o">=</span>edge-dc-a<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_TOKEN</span><span class="o">=</span>&lt;token-of-runner:edge-dc-a&gt;<span class="w"> </span><span class="se">\</span>

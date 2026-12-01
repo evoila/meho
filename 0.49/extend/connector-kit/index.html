@@ -3843,6 +3843,15 @@ sends on a client it builds itself works as before: the rule above is the
 rule of MEHO's client. A request through <code>_get_json</code> or <code>_post_json</code> is
 part of an operation, never a login, also inside a
 <code>with kit.login_request():</code> block.</p>
+<p>The TLS setting of a target holds only for the target's own host and port.
+A login request to a path on the target, or to a full address with the
+target's host and port, uses the target's <code>verify_tls</code>, CA pin and TLS
+server name. An <code>https</code> request to any other host, for example a sign-in
+host, is sent with the normal certificate check of MEHO's trust store, the
+same check as for a target with <code>verify_tls</code> on and no CA pin. A
+sub-domain or another port counts as another host. This holds for
+<code>kit.send_login_request</code> and for a full address that you pass to
+<code>_get_json</code> or <code>_post_json</code>.</p>
 <p>Without <code>names_its_logins</code>, every request of your package keeps the rule
 of a read, so a login that is not named still follows a redirect on the
 same address. With it, such a login gets the change rule and can end on a

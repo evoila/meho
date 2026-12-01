@@ -3763,6 +3763,9 @@ refuses <code>product: vmware</code> with 422 <code>unknown_product</code>.</p>
   probe verb is its only writer.</li>
 <li><code>verify_tls: false</code> and <code>tls_ca_pin</code> are mutually exclusive (422):
   pin the CA <em>or</em> disable verification, never both.</li>
+<li><code>verify_tls</code>, <code>tls_ca_pin</code> and <code>tls_server_name</code> hold only for the
+  target's own host and port; an <code>https</code> request to another host is sent
+  with the normal certificate check of MEHO's trust store.</li>
 <li>Set <strong><code>tls_server_name</code></strong> whenever you reach an appliance by IP (or
   by an alias) while its certificate only carries the FQDN — without
   it, dispatch fails with <code>connector_tls_verify_failed</code>, carrying

@@ -3240,7 +3240,7 @@ our own pool. Measured on 30 November 2026: the third site about 40%
 slower, the second site 22 to 30% slower. So a shard there can pass every
 test and still run longer than the numbers made for our own pool.
 
-Three numbers follow the speed of a site. Each site job
+These numbers follow the speed of a site. Each site job
 (`python-unit-shard-second-site` and `python-unit-shard-third-site` in
 `ci.yml`) sets them in its own block:
 
@@ -3255,6 +3255,9 @@ Three numbers follow the speed of a site. Each site job
 - **The cap of the whole job** (`timeout-minutes`) is the cap of
   `python-unit-shard` (35 minutes) times the factor, rounded up (53
   minutes). Change it together with the factor.
+- **The wait for a test container.** `start_test_container` in
+  `backend/tests/_container_ready.py` waits for a container times the
+  factor (60 s and 120 s become 90 s and 180 s at 1.5).
 
 A later attempt of a site job (a re-run) runs on our own pool, so it has
 no factor: 180 s per test, a budget that fails the job, and a cap of 35
@@ -3957,7 +3960,11 @@ A job must not fail because a download failed once. The rules:
   An image build or a network for a container goes through
   `run_docker_step` from the same file. The helper waits until the
   container answers, and starts a fresh container once when it gives no
-  answer in time. A container that does not start ends the test with a
+  answer in time. A call to Docker that takes longer than the Docker
+  client's own limit (60 s, the error `ReadTimeout`) also gets this
+  second start: a busy disk on a slower runner site can make the first
+  start of a container that slow. When both tries fail, the message says
+  how long each try took. A container that does not start ends the test with a
   fixed message: the image name without its registry part, and the kind
   of error (a fixed word and the error's class name). The message never
   holds the text of the Docker daemon's error, because the logs and the

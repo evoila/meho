@@ -1981,62 +1981,13 @@ async def _run_branch_with_error_handling(
             started=started,
         )
     except httpx.ConnectError as conn_exc:
-        # #1782 (Initiative #1774 T3): a ConnectError carries no
-        # ``.response``, so it skips the HTTPStatusError arm above and used
-        # to flatten into the generic ``connector_error: ConnectError``
-        # below -- discarding the SSL cause, so an operator hitting a
-        # self-signed / internal-CA appliance saw only
-        # ``[SSL: CERTIFICATE_VERIFY_FAILED]`` with no guidance. When the
-        # ConnectError is a TLS-verify failure, emit the structured
-        # ``connector_tls_verify_failed`` instead (names the host + both
-        # remediations per docs/codebase/error-message-shape.md). The arm
-        # sits ahead of the generic ``except Exception`` so the structured
-        # shape wins; ``httpx.ConnectError`` (TransportError) and the
-        # earlier arms' exception types are disjoint, so no prior
-        # classification is perturbed.
-        #
-        # The connectors' shared ``HttpConnector._retryable`` already
-        # retried this ConnectError on idempotent verbs, so by here the
-        # retries are exhausted -- a TLS-verify failure is deterministic
-        # and never resolves on replay.
-        #
-        # Narrowing: a TLS-verify failure surfaces as a ConnectError whose
-        # ``__cause__`` is an ``ssl.SSLCertVerificationError`` (verified
-        # against httpx 0.28.1: the transport raises ConnectError ``from``
-        # the underlying ssl error). The ``CERTIFICATE_VERIFY_FAILED``
-        # substring is a belt-and-suspenders fallback for the case the
-        # cause chain is ever empty. A non-SSL ConnectError (DNS failure,
-        # connection refused, connect timeout) matches neither and MUST
-        # fall through to ``result_connector_error`` -- never mislabelled
-        # as a TLS fault.
+        # #1782: a TLS-verify failure gets ``connector_tls_verify_failed``
+        # (see :func:`_connect_error_result`); this arm sits ahead of the
+        # generic ``except Exception`` so the structured shape wins.
         duration_ms = _elapsed_ms(started)
-        is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
-            "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
+        conn_result = await _connect_error_result(
+            op_id, conn_exc, connector_instance, target, duration_ms
         )
-        other_host = (
-            other_host_of_failure(conn_exc, connector_instance, target)
-            if is_tls_verify_failure
-            else None
-        )
-        presented = (
-            await probe_presented_leaf(
-                getattr(target, "host", None) or "",
-                getattr(target, "port", None),
-                getattr(target, "tls_server_name", None),
-            )
-            if is_tls_verify_failure and other_host is None and getattr(target, "tls_ca_pin", None)
-            else None
-        )
-        if other_host is not None:
-            conn_result = result_other_host_tls_verify_failed(
-                op_id, conn_exc, other_host, duration_ms
-            )
-        elif is_tls_verify_failure:
-            conn_result = result_connector_tls_verify_failed(
-                op_id, conn_exc, target, duration_ms, presented
-            )
-        else:
-            conn_result = result_connector_error(op_id, conn_exc, duration_ms)
         return await _audit_error_and_return(
             conn_result,
             audit_id=audit_id,
@@ -2848,6 +2799,53 @@ async def _session_ended_not_resent(
     )
 
 
+async def _connect_error_result(
+    op_id: str,
+    conn_exc: httpx.ConnectError,
+    connector_instance: Connector | None,
+    target: Any,
+    duration_ms: float,
+) -> OperationResult:
+    """The answer for a ``ConnectError``, on the first try and after a new sign-in.
+
+    A failed certificate check on another host (for example the sign-in
+    host) names that host; one on the target's own host gives the target's
+    TLS advice. Any other ``ConnectError`` is ``connector_error``.
+    """
+    # The connectors' shared ``HttpConnector._retryable`` already
+    # retried this ConnectError on idempotent verbs, so by here the
+    # retries are exhausted -- a TLS-verify failure is deterministic
+    # and never resolves on replay.
+    #
+    # Narrowing: a TLS-verify failure surfaces as a ConnectError whose
+    # ``__cause__`` is an ``ssl.SSLCertVerificationError`` (verified
+    # against httpx 0.28.1: the transport raises ConnectError ``from``
+    # the underlying ssl error). The ``CERTIFICATE_VERIFY_FAILED``
+    # substring is a belt-and-suspenders fallback for the case the
+    # cause chain is ever empty. A non-SSL ConnectError (DNS failure,
+    # connection refused, connect timeout) matches neither and MUST
+    # fall through to ``result_connector_error`` -- never mislabelled
+    # as a TLS fault.
+    is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
+        "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
+    )
+    if not is_tls_verify_failure:
+        return result_connector_error(op_id, conn_exc, duration_ms)
+    other_host = other_host_of_failure(conn_exc, connector_instance, target)
+    if other_host is not None:
+        return result_other_host_tls_verify_failed(op_id, conn_exc, other_host, duration_ms)
+    presented = (
+        await probe_presented_leaf(
+            getattr(target, "host", None) or "",
+            getattr(target, "port", None),
+            getattr(target, "tls_server_name", None),
+        )
+        if getattr(target, "tls_ca_pin", None)
+        else None
+    )
+    return result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
+
+
 async def _retry_after_expired_session_answer(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
@@ -2945,6 +2943,10 @@ async def _retry_after_expired_session_answer(
             _elapsed_ms(started),
             relogin="attempted_failed",
         )
+    except httpx.ConnectError as retry_exc:
+        result = await _connect_error_result(
+            op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
+        )
     except Exception as retry_exc:
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
@@ -3001,9 +3003,10 @@ async def _retry_after_session_invalidation(
     not be caught by the sibling arms and would breach the never-raises
     contract. ``HTTPStatusError`` is classified through the same status map as
     the first failure (a second auth failure => ``connector_auth_failed``;
-    every other status => its usual shape); any other exception (a
-    second-attempt ``ConnectError``, a loader ``RuntimeError`` from the
-    re-login itself, ...) flattens to ``connector_error``.
+    every other status => its usual shape); a ``ConnectError`` gets the same
+    answer as on the first try (:func:`_connect_error_result`); any other
+    exception (a loader ``RuntimeError`` from the re-login itself, ...)
+    flattens to ``connector_error``.
 
     The hook gets the *rejected* request (#5033). A connector whose token is
     shared by several targets drops its cached token only when the rejected
@@ -3083,6 +3086,18 @@ async def _retry_after_session_invalidation(
             result_connector_auth_failed(
                 op_id, retry_exc, target, duration_ms, relogin="attempted_failed"
             ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except httpx.ConnectError as retry_exc:
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,

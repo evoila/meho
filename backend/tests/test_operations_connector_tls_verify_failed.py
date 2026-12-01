@@ -933,3 +933,89 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
         assert "verify_tls=false" in own.error
         assert "tls_ca_pin" in own.error
         assert probed == []
+
+
+class _SignInFailsAfterSessionEndConnector(_TlsVerifyFailConnector):
+    """The first call ends with :attr:`ended_status`; the new sign-in fails its TLS check.
+
+    The certificate failure is on the sign-in host, not on the target's own host.
+    """
+
+    impl_id = "vcfops-rest-relogin"
+    ended_status = 401
+
+    async def _request_json(
+        self,
+        target: Any,
+        method: str,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        self.calls = getattr(self, "calls", 0) + 1
+        if self.calls == 1:
+            request = httpx.Request(method, f"https://{target.host}{path}")
+            response = httpx.Response(self.ended_status, request=request)
+            raise httpx.HTTPStatusError("session ended", request=request, response=response)
+        exc = _make_tls_verify_connect_error()
+        exc.request = httpx.Request("POST", "https://login.example.test/token")
+        raise exc
+
+    async def invalidate_session(self, target: Any, *, rejected: Any = None) -> None:
+        return None
+
+    def is_session_expired(self, response: httpx.Response) -> bool:
+        return response.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended_status", [401, 403])
+async def test_new_sign_in_after_session_end_keeps_the_certificate_answer(
+    ended_status: int,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """401 runs the re-login path; 403 runs the "session ended" hook path."""
+    monkeypatch.setattr(_SignInFailsAfterSessionEndConnector, "ended_status", ended_status)
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-relogin",
+        cls=_SignInFailsAfterSessionEndConnector,
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-relogin",
+        op_id="GET:/version",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-relogin-9",
+        op_id="GET:/version",
+        target=_UnverifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_tls_verify_failed"
+    assert result.extras["host"] == "login.example.test"
+    assert result.error is not None
+    assert result.error.startswith("connector_tls_verify_failed:")
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as fresh:
+        rows = (
+            (await fresh.execute(select(AuditLog).where(AuditLog.path == "GET:/version")))
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    assert rows[0].payload["result_status"] == "error"

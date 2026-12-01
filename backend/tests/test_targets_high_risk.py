@@ -150,6 +150,7 @@ async def test_a_postgres_target_at_meho_database_host_is_marked(
         "postgresql+asyncpg://meho:pw@/meho?host=db1.example:5432&host=db.meho.example:5432",
         "postgresql+psycopg://meho:pw@/meho?host=db1.example,DB.meho.example&port=5432,5432",
         "postgresql+psycopg://meho:pw@/meho?host=%2Fvar%2Frun&hostaddr=db.meho.example",
+        "postgresql+asyncpg://meho:p#w@/meho?host=db1.example:5432&host=db.meho.example:5432",
     ],
 )
 def test_every_host_of_the_database_address_is_meho_database(database_url: str) -> None:

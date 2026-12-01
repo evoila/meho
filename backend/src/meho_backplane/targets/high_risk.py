@@ -38,6 +38,8 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.input_refusal import FixedMessageError
@@ -138,22 +140,43 @@ def _url_hosts(*urls: object) -> set[str]:
     return {address for address in found if address is not None}
 
 
+def _sqlalchemy_hosts(text: str) -> list[str]:
+    """The host and the ``host`` and ``hostaddr`` query values, as SQLAlchemy reads them.
+
+    Empty when SQLAlchemy cannot read the address.
+    """
+    try:
+        url = make_url(text)
+    except (ArgumentError, ValueError):
+        return []
+    items = [url.host or ""]
+    for key in _DATABASE_HOST_KEYS:
+        value = url.query.get(key)
+        values = (value,) if isinstance(value, str) else value or ()
+        for one in values:
+            items.extend(one.split(","))
+    return items
+
+
 def _database_hosts(url: object) -> set[str]:
     """Every host of a database address.
 
     The hosts of a host list (``@db1:5432,db2:5432/meho``) and every value
     of a ``host`` or ``hostaddr`` query parameter, one or more times, also
-    as a comma list. A socket path (it starts with ``/``) is no host.
+    as a comma list. A socket path (it starts with ``/``) is no host. The
+    hosts that SQLAlchemy reads from the address count too.
     """
     text = str(url or "").strip()
+    items = _sqlalchemy_hosts(text)
     try:
         parts = urlsplit(text)
     except ValueError:
-        return set()
-    items = parts.netloc.rpartition("@")[2].split(",")
-    for key, value in parse_qsl(parts.query):
-        if key.lower() in _DATABASE_HOST_KEYS:
-            items.extend(value.split(","))
+        parts = None
+    if parts is not None:
+        items.extend(parts.netloc.rpartition("@")[2].split(","))
+        for key, value in parse_qsl(parts.query):
+            if key.lower() in _DATABASE_HOST_KEYS:
+                items.extend(value.split(","))
     found = {normalise_address(unquote(item)) for item in items}
     return {address for address in found if address is not None and not address.startswith("/")}
 

@@ -7,8 +7,9 @@ The TLS settings of a target (``verify_tls``, ``tls_ca_pin``,
 ``tls_server_name``) hold only for the target's own host and port. MEHO
 checks every ``https`` request to another host or port, for example a
 sign-in host, with its own trust store. When that check fails, the answer
-names that host and port and the reason the TLS library gave. It does not
-read the certificate of the target's own host.
+names that host and port and one of MEHO's own reason sentences, chosen by
+the verify code of the TLS library. It holds no text of the TLS library.
+It does not read the certificate of the target's own host.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ import httpx
 from meho_backplane.auth.store_errors import hide_store_address
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS
-from meho_backplane.operations._errors import _sanitize_free_text
 
 __all__ = ["OtherOrigin", "other_host_of_failure", "result_other_host_tls_verify_failed"]
 
@@ -68,25 +68,45 @@ def other_host_of_failure(
     return OtherOrigin(host=host, port=port, same_host=host == own[0])
 
 
-def _verify_reason(exc: BaseException) -> str:
-    """The ``verify_message`` of the first certificate error in the exception chain.
+_REASONS: dict[int, str] = {
+    2: "the certificate is not signed by an issuer that MEHO trusts",
+    9: "the certificate is not valid yet",
+    10: "the certificate has expired",
+    18: "the certificate is self-signed and MEHO does not trust it",
+    19: "the certificate is self-signed and MEHO does not trust it",
+    20: "the certificate is not signed by an issuer that MEHO trusts",
+    21: "the certificate is not signed by an issuer that MEHO trusts",
+    23: "the certificate is revoked",
+    62: "the certificate is not valid for this host name or address",
+    64: "the certificate is not valid for this host name or address",
+}
+"""MEHO's reason sentence for each OpenSSL verify code (``X509_V_ERR_*``)."""
+
+
+def _verify_code(exc: BaseException) -> int | None:
+    """The ``verify_code`` of the first certificate error in the exception chain.
 
     The chain is ``httpx.ConnectError`` -> ``httpcore.ConnectError`` ->
     ``ssl.SSLCertVerificationError``. In a real handshake the last step is
     linked by ``__context__``, not by ``__cause__``, so both links are
-    followed. A trailing "." is taken off.
+    followed.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, ssl.SSLCertVerificationError):
-            message = getattr(current, "verify_message", None)
-            if isinstance(message, str) and message.strip():
-                return _sanitize_free_text(message.strip().rstrip("."))
-            break
+            code = getattr(current, "verify_code", None)
+            return code if isinstance(code, int) and not isinstance(code, bool) else None
         current = current.__cause__ or current.__context__
-    return "the certificate check failed"
+    return None
+
+
+def _verify_reason(code: int | None) -> str:
+    """MEHO's own sentence for the verify *code*; never text of the TLS library."""
+    if code is None:
+        return "the certificate check failed"
+    return _REASONS.get(code, f"the certificate check failed (OpenSSL verify code {code})")
 
 
 def _hide_store(address: str) -> str:
@@ -114,30 +134,39 @@ def result_other_host_tls_verify_failed(
     other: OtherOrigin,
     duration_ms: float,
 ) -> OperationResult:
-    """Build the answer for a failed certificate check on another host or port."""
+    """Build the answer for a failed certificate check on another host or port.
+
+    The host and port come only from *other*; the reason is one of MEHO's own
+    sentences. No text of the TLS library goes into the answer.
+    """
     where = _hide_store(other.address)
+    code = _verify_code(exc)
+    reason = _verify_reason(code)
     which = "another port of the target's host" if other.same_host else "not the target's own host"
     remediation = (
         f"Fix the certificate of {where}, or MEHO's trust store, so that the check passes."
     )
     summary = (
         f"connector_tls_verify_failed: the certificate of {where} did not pass "
-        f"MEHO's check: {_verify_reason(exc)}. {where} is {which}, so the TLS "
+        f"MEHO's check: {reason}. {where} is {which}, so the TLS "
         f"settings of the target do not apply there; MEHO checks it with its "
         f"own trust store. {remediation} See "
         f"docs/codebase/error-message-shape.md for the dispatch error convention."
     )
+    extras: dict[str, Any] = {
+        "error_code": "connector_tls_verify_failed",
+        "host": _shown_host(other.host),
+        "port": other.port,
+        "exception_class": type(exc).__name__,
+        "exception_message": f"certificate check failed on {where}: {reason}",
+        "remediation_secure": remediation,
+    }
+    if code is not None:
+        extras["verify_code"] = code
     return OperationResult(
         status="error",
         op_id=op_id,
         error=summary,
         duration_ms=duration_ms,
-        extras={
-            "error_code": "connector_tls_verify_failed",
-            "host": _shown_host(other.host),
-            "port": other.port,
-            "exception_class": type(exc).__name__,
-            "exception_message": _sanitize_free_text(str(exc)),
-            "remediation_secure": remediation,
-        },
+        extras=extras,
     )

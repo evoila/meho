@@ -35,10 +35,14 @@ structured ``extras`` payload.
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
+import json
 import ssl
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -46,6 +50,10 @@ from uuid import UUID
 import httpcore
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,7 +68,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_connector_tls_verify_failed
-from meho_backplane.operations._tls_other_host import _verify_reason
+from meho_backplane.operations._tls_other_host import _verify_code, _verify_reason
 from meho_backplane.settings import get_settings
 
 # ---------------------------------------------------------------------------
@@ -914,14 +922,14 @@ class _UnverifiedTarget(_FakeTarget):
         (
             20,
             "unable to get local issuer certificate",
-            "unable to get local issuer certificate",
+            "the certificate is not signed by an issuer that MEHO trusts",
         ),
         (
             62,
             "Hostname mismatch, certificate is not valid for 'login.example.test'.",
-            "Hostname mismatch, certificate is not valid for 'login.example.test'",
+            "the certificate is not valid for this host name or address",
         ),
-        (10, "certificate has expired", "certificate has expired"),
+        (10, "certificate has expired", "the certificate has expired"),
     ],
 )
 async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_remedy(
@@ -981,10 +989,15 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
         "exception_class",
         "exception_message",
         "remediation_secure",
+        "verify_code",
     }
     assert other.extras["error_code"] == "connector_tls_verify_failed"
     assert other.extras["host"] == "login.example.test"
     assert other.extras["port"] == 443
+    assert other.extras["verify_code"] == verify_code
+    assert other.extras["exception_message"] == (
+        f"certificate check failed on login.example.test:443: {reason}"
+    )
     assert probed == []
 
     monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://esx01.example.test/version")
@@ -1005,8 +1018,12 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
 @pytest.mark.parametrize(
     ("verify_code", "verify_message", "reason"),
     [
-        (20, "unable to get local issuer certificate", "unable to get local issuer certificate"),
-        (10, "certificate has expired", "certificate has expired"),
+        (
+            20,
+            "unable to get local issuer certificate",
+            "the certificate is not signed by an issuer that MEHO trusts",
+        ),
+        (10, "certificate has expired", "the certificate has expired"),
     ],
 )
 async def test_dispatch_failure_on_another_port_of_the_target_host_names_that_port(
@@ -1078,49 +1095,73 @@ async def _register_url_connector(session: AsyncSession, embedding: Any) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("store_addr", "failing_url", "store_host", "verify_code", "verify_message"),
+    ("store_addr", "failing_url", "store_hosts", "verify_code", "verify_message", "library_word"),
     [
         (
             "https://login.example.test",
             "https://login.example.test/token",
-            "login.example.test",
+            ("login.example.test",),
             62,
             "Hostname mismatch, certificate is not valid for 'login.example.test'.",
+            "Hostname mismatch",
         ),
         (
             "https://login.example.test:8200",
             "https://login.example.test:8200/token",
-            "login.example.test",
+            ("login.example.test",),
             10,
-            "certificate has expired",
+            "certificate has expired (zqxlibraryword)",
+            "zqxlibraryword",
         ),
         (
             "https://keeper:8200",
             "https://keeper:8200/v1/token",
-            "keeper",
+            ("keeper",),
             62,
             "Hostname mismatch, certificate is not valid for 'keeper'.",
+            "Hostname mismatch",
+        ),
+        (
+            "https://192.0.2.7:8200",
+            "https://192.0.2.7:8200/token",
+            ("192.0.2.7",),
+            64,
+            "IP address mismatch, certificate is not valid for '192.0.2.7'.",
+            "IP address mismatch",
         ),
         (
             "https://[fd00::5]:8200",
             "https://[fd00::5]:8200/token",
-            "fd00::5",
+            ("[fd00::5]", "fd00::5"),
+            64,
+            "IP address mismatch, certificate is not valid for 'fd00::5'.",
+            "IP address mismatch",
+        ),
+        (
+            "https://[fd00::5]:8200",
+            "https://[fd00::5]:8200/token",
+            ("[fd00::5]", "fd00::5"),
             20,
             "unable to get local issuer certificate",
+            "local issuer",
         ),
     ],
 )
 async def test_answer_for_another_host_hides_the_secret_store_address(
     store_addr: str,
     failing_url: str,
-    store_host: str,
+    store_hosts: tuple[str, ...],
     verify_code: int,
     verify_message: str,
+    library_word: str,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The sign-in host is the host of the secret store: the answer shows the store mark."""
+    """The sign-in host is the host of the secret store: the answer shows the store mark.
+
+    No text of the TLS library is in the answer or in the audit row.
+    """
     monkeypatch.setenv("VAULT_ADDR", store_addr)
     get_settings.cache_clear()
     await _register_url_connector(session, stub_embedding_service.encode_one.return_value)
@@ -1136,13 +1177,31 @@ async def test_answer_for_another_host_hides_the_secret_store_address(
         params={},
     )
 
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as fresh:
+        rows = (
+            (await fresh.execute(select(AuditLog).where(AuditLog.path == "GET:/version")))
+            .scalars()
+            .all()
+        )
+    assert len(rows) == 1
+    stored = json.dumps(rows[0].payload["error"])
+
     assert result.error is not None
     assert result.error.startswith("connector_tls_verify_failed: the certificate of <secret store")
-    assert store_host not in result.error
-    for key, value in result.extras.items():
-        assert store_host not in str(value), key
+    texts = {"error": result.error, "audit": stored}
+    texts.update({key: str(value) for key, value in result.extras.items()})
+    for name, text in texts.items():
+        for store_host in store_hosts:
+            assert store_host not in text, name
+        assert library_word not in text, name
+        assert verify_message.rstrip(".") not in text, name
     assert result.extras["host"] == "<secret store>"
+    assert result.extras["verify_code"] == verify_code
     assert "<secret store>" in result.extras["remediation_secure"]
+    assert result.extras["exception_message"].startswith(
+        "certificate check failed on <secret store>"
+    )
 
 
 class _VerifiedTarget(_FakeTarget):
@@ -1276,26 +1335,194 @@ def test_reason_finder_stops_on_a_loop_in_the_exception_chain() -> None:
     first.__cause__ = second
     second.__context__ = first
 
-    assert _verify_reason(first) == "the certificate check failed"
+    assert _verify_code(first) is None
+    assert _verify_reason(None) == "the certificate check failed"
+
+
+_NOT_TRUSTED = "the certificate is not signed by an issuer that MEHO trusts"
+_SELF_SIGNED = "the certificate is self-signed and MEHO does not trust it"
+_WRONG_NAME = "the certificate is not valid for this host name or address"
 
 
 @pytest.mark.parametrize(
-    ("verify_code", "verify_message", "reason"),
+    ("verify_code", "reason"),
     [
-        (20, "unable to get local issuer certificate", "unable to get local issuer certificate"),
-        (
-            62,
-            "Hostname mismatch, certificate is not valid for 'login.example.test'.",
-            "Hostname mismatch, certificate is not valid for 'login.example.test'",
-        ),
-        (10, "certificate has expired", "certificate has expired"),
+        (2, _NOT_TRUSTED),
+        (9, "the certificate is not valid yet"),
+        (10, "the certificate has expired"),
+        (18, _SELF_SIGNED),
+        (19, _SELF_SIGNED),
+        (20, _NOT_TRUSTED),
+        (21, _NOT_TRUSTED),
+        (23, "the certificate is revoked"),
+        (62, _WRONG_NAME),
+        (64, _WRONG_NAME),
+        (85, "the certificate check failed (OpenSSL verify code 85)"),
     ],
 )
-def test_reason_finder_reads_the_reason_of_a_real_handshake_chain(
-    verify_code: int, verify_message: str, reason: str
-) -> None:
+def test_each_verify_code_gets_its_own_sentence(verify_code: int, reason: str) -> None:
     exc = _make_handshake_shaped_connect_error(
-        verify_code, verify_message, "https://login.example.test/token"
+        verify_code, "zqxlibraryword", "https://login.example.test/token"
     )
 
-    assert _verify_reason(exc) == reason
+    assert _verify_code(exc) == verify_code
+    assert _verify_reason(verify_code) == reason
+    assert "zqxlibraryword" not in _verify_reason(verify_code)
+
+
+_LOGIN_HOST = "login.example.test"
+
+
+def _key() -> ec.EllipticCurvePrivateKey:
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def _make_test_ca(name: str) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
+    key = _key()
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def _make_leaf(
+    issuer: tuple[ec.EllipticCurvePrivateKey, x509.Certificate] | None,
+    *,
+    names: list[x509.GeneralName],
+    starts: timedelta = timedelta(minutes=-1),
+    ends: timedelta = timedelta(days=1),
+    key_ids: bool = True,
+) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
+    """A server certificate; *issuer* ``None`` makes it self-signed."""
+    key = _key()
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, _LOGIN_HOST)])
+    signer_key, issuer_name = (key, subject) if issuer is None else (issuer[0], issuer[1].subject)
+    now = datetime.now(UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now + starts)
+        .not_valid_after(now + ends)
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+    )
+    if key_ids:
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(signer_key.public_key()),
+            critical=False,
+        ).add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+    return key, builder.sign(signer_key, hashes.SHA256())
+
+
+def _pem(cert: x509.Certificate) -> bytes:
+    return cert.public_bytes(serialization.Encoding.PEM)
+
+
+async def _real_handshake_error(
+    leaf: tuple[ec.EllipticCurvePrivateKey, x509.Certificate],
+    trusted: x509.Certificate,
+    tmp_path: Path,
+    *,
+    sni_hostname: str | None,
+) -> httpx.ConnectError:
+    """The error of a real TLS handshake of httpx against a local server with *leaf*."""
+    chain = tmp_path / "server.pem"
+    chain.write_bytes(
+        _pem(leaf[1])
+        + leaf[0].private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(chain)
+    client_ctx = ssl.create_default_context(cadata=_pem(trusted).decode("ascii"))
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.close()
+
+    server = await asyncio.start_server(_handle, "127.0.0.1", 0, ssl=server_ctx)
+    port = server.sockets[0].getsockname()[1]
+    extensions = {} if sni_hostname is None else {"sni_hostname": sni_hostname}
+    try:
+        async with httpx.AsyncClient(verify=client_ctx) as client:
+            with pytest.raises(httpx.ConnectError) as caught:
+                await client.get(f"https://127.0.0.1:{port}/token", extensions=extensions)
+    finally:
+        server.close()
+        await server.wait_closed()
+    return caught.value
+
+
+_LOGIN_NAMES: list[x509.GeneralName] = [x509.DNSName(_LOGIN_HOST)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "verify_code", "reason"),
+    [
+        ("expired", 10, "the certificate has expired"),
+        ("not-yet-valid", 9, "the certificate is not valid yet"),
+        ("wrong-name", 62, _WRONG_NAME),
+        ("wrong-ip", 64, _WRONG_NAME),
+        ("unknown-issuer", 20, _NOT_TRUSTED),
+        ("self-signed", 18, _SELF_SIGNED),
+        ("no-key-ids", 85, "the certificate check failed (OpenSSL verify code 85)"),
+    ],
+)
+async def test_reason_finder_reads_the_reason_of_a_real_handshake_chain(
+    case: str, verify_code: int, reason: str, tmp_path: Path
+) -> None:
+    ca = _make_test_ca("meho-test-trusted-ca")
+    sni: str | None = _LOGIN_HOST
+    if case == "expired":
+        leaf = _make_leaf(
+            ca, names=_LOGIN_NAMES, starts=-timedelta(days=2), ends=-timedelta(days=1)
+        )
+    elif case == "not-yet-valid":
+        leaf = _make_leaf(ca, names=_LOGIN_NAMES, starts=timedelta(days=1), ends=timedelta(days=2))
+    elif case == "wrong-name":
+        leaf = _make_leaf(ca, names=[x509.DNSName("other.example.test")])
+    elif case == "wrong-ip":
+        leaf = _make_leaf(ca, names=[x509.IPAddress(ipaddress.ip_address("127.0.0.2"))])
+        sni = None
+    elif case == "unknown-issuer":
+        leaf = _make_leaf(_make_test_ca("meho-test-unknown-ca"), names=_LOGIN_NAMES)
+    elif case == "self-signed":
+        leaf = _make_leaf(None, names=_LOGIN_NAMES)
+    else:
+        leaf = _make_leaf(ca, names=_LOGIN_NAMES, key_ids=False)
+
+    exc = await _real_handshake_error(leaf, ca[1], tmp_path, sni_hostname=sni)
+
+    assert _verify_code(exc) == verify_code
+    assert _verify_reason(_verify_code(exc)) == reason

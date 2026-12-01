@@ -42,6 +42,7 @@ from meho_backplane.runner.settings import (
     RunnerSettings,
     get_runner_settings,
 )
+from tests.conftest import MehoLogs
 
 _TOKEN_URL = "https://login.test/realms/meho/protocol/openid-connect/token"
 _ISSUER = "https://login.test/realms/meho"
@@ -240,9 +241,9 @@ async def test_after_revoke_no_new_token_comes_and_calls_fail(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_no_key_material_or_token_reaches_a_log_line(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+    tmp_path: Path, meho_logs: MehoLogs
 ) -> None:
-    caplog.set_level(logging.DEBUG)
+    meho_logs.caplog.set_level(logging.DEBUG)
     central = _Central()
     provider = await open_signed_jwt_login(
         _settings(tmp_path, enrollment_code="secret-code-value"), transport=central.transport()
@@ -250,8 +251,7 @@ async def test_no_key_material_or_token_reaches_a_log_line(
     assert provider is not None
     await provider.get_token()
     pem_body = (tmp_path / KEY_FILE_NAME).read_text().splitlines()[1]
-    out, err = capfd.readouterr()
-    seen = caplog.text + out + err
+    seen = meho_logs.text()
     for secret in (pem_body, "secret-code-value", "token-1", "PRIVATE KEY"):
         assert secret not in seen
 

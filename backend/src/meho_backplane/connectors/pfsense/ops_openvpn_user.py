@@ -1519,6 +1519,12 @@ OPENVPN_USER_OPS: tuple[PfSenseOp, ...] = (
                 ),
             }
         ),
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     PfSenseOp(
         op_id="pfsense.openvpn.user.delete",
@@ -1572,6 +1578,12 @@ OPENVPN_USER_OPS: tuple[PfSenseOp, ...] = (
                 "next_step": "Check the result with ``pfsense.user.list``.",
             }
         ),
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

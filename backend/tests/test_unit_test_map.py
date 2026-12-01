@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +26,7 @@ from typing import Any, cast
 import pytest
 import yaml
 
+from tests import _test_map_reads as test_map_reads
 from tests import _unit_connector_select as connector_select
 from tests import _unit_test_map as test_map
 
@@ -104,8 +108,13 @@ def _map(made_at: datetime = NOW) -> dict[str, Any]:
     return test_map.build_map(CONTEXTS, [_shard(ITEMS)], "abc1234def", made_at)
 
 
-def _shard(test_ids: list[str], name: str = "pytest-coverage-junit-1.xml") -> test_map.Shard:
-    return test_map.Shard(name, test_ids, [])
+def _shard(
+    test_ids: list[str],
+    name: str = "pytest-coverage-junit-1.xml",
+    workers: dict[str, list[str]] | None = None,
+) -> test_map.Shard:
+    """A shard; without ``workers``, one worker ``gw0`` ran every test."""
+    return test_map.Shard(name, test_ids, [], {"gw0": test_ids} if workers is None else workers)
 
 
 @pytest.fixture
@@ -151,14 +160,49 @@ def test_build_map_refuses_a_shard_that_did_not_save_its_coverage() -> None:
         path: names - {"tests.test_service.TestService.test_run", "tests.test_unrelated.test_u"}
         for path, names in CONTEXTS.items()
     }
-    with pytest.raises(ValueError, match=r"junit-2\.xml: none of its 2 tests is in the coverage"):
+    with pytest.raises(
+        ValueError, match=r"junit-2\.xml: none of the 2 tests of worker gw0 is in the coverage"
+    ):
         test_map.build_map(lost, [first, second], "abc", NOW)
-    with pytest.raises(ValueError, match=r"junit-1\.xml: none of its 1 tests is in the coverage"):
+    with pytest.raises(
+        ValueError, match=r"junit-1\.xml: none of the 1 tests of worker gw0 is in the coverage"
+    ):
         test_map.build_map(CONTEXTS, [_shard([ITEMS[0]]), second], "abc", NOW)
 
 
+def test_build_map_refuses_a_shard_when_one_of_three_workers_saved_no_coverage() -> None:
+    """Each xdist worker writes its own data file; one missing file loses its tests only."""
+    workers = {
+        "gw0": [ITEMS[2], ITEMS[3]],
+        "gw1": [ITEMS[5], ITEMS[6]],
+        "gw2": [ITEMS[7], ITEMS[8]],
+    }
+    shard = _shard([test for tests in workers.values() for test in tests], workers=workers)
+    assert test_map.build_map(CONTEXTS, [shard], "abc", NOW)["total_tests"] == 6
+
+    gw1_lost = {
+        path: names - {"tests.test_service.TestService.test_run"}
+        for path, names in CONTEXTS.items()
+    }
+    with pytest.raises(
+        ValueError,
+        match=r"junit-1\.xml: none of the 1 tests of worker gw1 is in the coverage data,"
+        r" so that worker did not save its coverage",
+    ):
+        test_map.build_map(gw1_lost, [shard], "abc", NOW)
+
+
+def test_build_map_refuses_a_test_without_its_worker_and_an_empty_shard() -> None:
+    no_worker = _shard([ITEMS[2], ITEMS[5]], workers={"gw0": [ITEMS[2]], "": [ITEMS[5]]})
+    with pytest.raises(ValueError, match=r"test_run\[x\] names no xdist worker"):
+        test_map.build_map(CONTEXTS, [no_worker], "abc", NOW)
+
+    with pytest.raises(ValueError, match=r"junit-1\.xml: the junit file has no tests"):
+        test_map.build_map(CONTEXTS, [_shard([], workers={})], "abc", NOW)
+
+
 def test_build_map_refuses_a_shard_whose_worker_crashed() -> None:
-    crashed = test_map.Shard("pytest-coverage-junit-3.xml", ITEMS, [ITEMS[2]])
+    crashed = test_map.Shard("pytest-coverage-junit-3.xml", ITEMS, [ITEMS[2]], {"gw0": ITEMS})
 
     with pytest.raises(
         ValueError, match=r"junit-3.xml: a worker crashed while running .*core\[a\]"
@@ -182,11 +226,33 @@ def test_read_junit_sees_a_crashed_worker(tmp_path: Path) -> None:
 
     shard = test_map.read_junit(junit, tmp_path)
 
+    ids = ["tests/test_core.py::test_core[a]", "tests/test_core.py::test_core[b]"]
     assert shard == test_map.Shard(
-        "pytest-coverage-junit-2.xml",
-        ["tests/test_core.py::test_core[a]", "tests/test_core.py::test_core[b]"],
-        ["tests/test_core.py::test_core[b]"],
+        "pytest-coverage-junit-2.xml", ids, ["tests/test_core.py::test_core[b]"], {"": ids}
     )
+
+
+def test_read_junit_groups_the_tests_by_their_xdist_worker(tmp_path: Path) -> None:
+    _write_tree(tmp_path, {"tests/__init__.py": "", "tests/test_core.py": ""})
+    junit = tmp_path / "pytest-coverage-junit-1.xml"
+    junit.write_text(
+        "<testsuites><testsuite>"
+        + "".join(
+            f'<testcase classname="tests.test_core" name="test_core[{case}]"><properties>'
+            f'<property name="xdist_worker" value="{worker}"/></properties></testcase>'
+            for case, worker in (("a", "gw0"), ("b", "gw1"), ("c", "gw0"))
+        )
+        + "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+
+    shard = test_map.read_junit(junit, tmp_path)
+
+    assert shard.crashed == []
+    assert shard.workers == {
+        "gw0": ["tests/test_core.py::test_core[a]", "tests/test_core.py::test_core[c]"],
+        "gw1": ["tests/test_core.py::test_core[b]"],
+    }
 
 
 def test_junit_test_ids_from_a_real_pytest_run(tmp_path: Path) -> None:
@@ -248,6 +314,10 @@ def test_coverage_contexts_reads_test_names(tmp_path: Path) -> None:
     }
 
 
+# The junit property the coverage workers write (tests/conftest.py).
+_GW0 = '<properties><property name="xdist_worker" value="gw0"/></properties>'
+
+
 def test_build_command_writes_the_map(tmp_path: Path) -> None:
     from coverage import CoverageData
 
@@ -258,8 +328,10 @@ def test_build_command_writes_the_map(tmp_path: Path) -> None:
     data.write()
     junit = tmp_path / "junit.xml"
     junit.write_text(
-        '<testsuites><testsuite><testcase classname="tests.test_core" name="test_core[a]"/>'
-        '<testcase classname="tests.test_core" name="test_core[b]"/></testsuite></testsuites>',
+        "<testsuites><testsuite>"
+        f'<testcase classname="tests.test_core" name="test_core[a]">{_GW0}</testcase>'
+        f'<testcase classname="tests.test_core" name="test_core[b]">{_GW0}</testcase>'
+        "</testsuite></testsuites>",
         encoding="utf-8",
     )
     out = tmp_path / "unit-test-map.json"
@@ -300,8 +372,8 @@ def test_build_command_makes_no_map_when_a_shard_delivered_only_its_junit_file(
     data.write()
     for shard, file in ((1, "test_core"), (2, "test_b")):
         (tmp_path / f"pytest-coverage-junit-{shard}.xml").write_text(
-            f'<testsuites><testsuite><testcase classname="tests.{file}" name="{file}"/>'
-            "</testsuite></testsuites>",
+            f'<testsuites><testsuite><testcase classname="tests.{file}" name="{file}">'
+            f"{_GW0}</testcase></testsuite></testsuites>",
             encoding="utf-8",
         )
     out = tmp_path / "unit-test-map.json"
@@ -311,7 +383,10 @@ def test_build_command_makes_no_map_when_a_shard_delivered_only_its_junit_file(
 
     assert test_map._main([*args, *junit]) == 1
     assert not out.exists()
-    assert "no test map: pytest-coverage-junit-2.xml: none of its 1 tests" in capfd.readouterr().err
+    assert (
+        "no test map: pytest-coverage-junit-2.xml: none of the 1 tests of worker gw0"
+        in capfd.readouterr().err
+    )
 
     assert test_map._main([*args, junit[0]]) == 0
     assert out.exists()
@@ -371,16 +446,9 @@ def test_migration_means_the_full_suite(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "path",
-    [
-        f"{SRC}/templates/page.html",
-        "backend/pyproject.toml",
-        "backend/uv.lock",
-        ".github/workflows/ci.yml",
-        "cli/internal/api/client.gen.go",
-    ],
+    "path", ["backend/scripts/tool.py", "scripts/ci/tool.py", "backend/connector-kit/kit/x.py"]
 )
-def test_file_the_map_cannot_judge_means_the_full_suite(repo: Path, path: str) -> None:
+def test_python_file_outside_the_source_means_the_full_suite(repo: Path, path: str) -> None:
     picked = _pick(repo, [f"{SRC}/core.py", path])
 
     assert picked.tests == []
@@ -389,12 +457,447 @@ def test_file_the_map_cannot_judge_means_the_full_suite(repo: Path, path: str) -
 
 @pytest.mark.parametrize(
     "path",
-    ["backend/tests/conftest.py", "backend/tests/_helpers.py", "backend/tests/data/x.json"],
+    [
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "backend/.python-version",
+        "backend/alembic.ini",
+        "backend/connector-kit/pyproject.toml",
+    ],
 )
+def test_python_setup_means_the_full_suite_also_with_a_record(repo: Path, path: str) -> None:
+    _save_map(repo, _map_with_reads({path: ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, [f"{SRC}/core.py", path])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: the Python setup changed ({path})"
+
+
+@pytest.mark.parametrize("path", ["backend/tests/conftest.py", "backend/tests/_helpers.py"])
 def test_test_helper_means_the_full_suite(repo: Path, path: str) -> None:
     picked = _pick(repo, [path])
 
-    assert picked.line == f"full suite: a test helper or test data changed ({path})"
+    assert picked.line == f"full suite: a test helper changed ({path})"
+
+
+# --- pick: files that are not Python (the record of read files) ----------------
+
+TEMPLATE = f"{SRC}/templates/page.html"
+DURATIONS = "backend/tests/_unit_shard_durations.json"
+RECORD_HEAD = "test map from 2026-11-02 (commit abc1234)"
+
+
+def _map_with_reads(reads: dict[str, list[str]]) -> dict[str, Any]:
+    """The fake map, with one record of read files from the one worker of the shard."""
+    record = {"junit": "pytest-coverage-junit-1.xml", "worker": "gw0", "reads": reads}
+    return test_map.build_map(CONTEXTS, [_shard(ITEMS)], "abc1234def", NOW, [record])
+
+
+def _save_map(repo: Path, result: dict[str, Any]) -> None:
+    (repo / "map.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", [DURATIONS, "backend/tests/_integration_shard_durations.json"])
+def test_timing_file_alone_picks_nothing(repo: Path, path: str) -> None:
+    """Rule 1: a timing file never forces the full suite. The other files decide."""
+    alone = _pick(repo, [path])
+    assert alone.tests == [CONTRACT]
+    assert alone.line == f"{RECORD_HEAD}: 1 of 10 tests"
+
+    with_source = _pick(repo, [path, f"{SRC}/core.py"])
+    assert with_source.tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_template_with_a_record_picks_the_tests_that_read_it(repo: Path) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                TEMPLATE: ["tests/test_service.py::TestService::test_run"],
+                f"{SRC}/templates/other.html": ["tests/test_core.py::test_core"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == [CONTRACT, "tests/test_service.py::TestService::test_run"]
+    assert picked.line == f"{RECORD_HEAD}: 3 of 10 tests"
+
+
+def test_template_with_no_record_means_the_full_suite(repo: Path) -> None:
+    _save_map(
+        repo, _map_with_reads({f"{SRC}/templates/other.html": ["tests/test_core.py::test_core"]})
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: the test map has no record of {TEMPLATE}"
+
+
+def test_map_without_a_record_of_read_files_means_the_full_suite(repo: Path) -> None:
+    """A map of an older night, or one whose record was not complete."""
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == (
+        f"full suite: the test map has no record of the files tests read ({TEMPLATE})"
+    )
+
+
+def test_data_file_with_a_record_picks_the_tests_and_test_files_that_read_it(
+    repo: Path,
+) -> None:
+    """A snapshot under backend/tests/ is data, not a test helper."""
+    snapshot = "backend/tests/snapshots/table.yaml"
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                snapshot: [
+                    "tests/test_core.py::test_core",
+                    # Read while pytest collected the file (a parametrize list).
+                    "tests/test_unrelated.py",
+                    # Integration tests run in another job: left out of the map.
+                    "tests/integration/test_int.py::test_i",
+                    "tests/integration/test_int.py",
+                ]
+            }
+        ),
+    )
+
+    picked = _pick(repo, [snapshot])
+
+    assert picked.tests == [CONTRACT, "tests/test_unrelated.py", "tests/test_core.py::test_core"]
+    assert picked.line == f"{RECORD_HEAD}: 5 of 10 tests"
+
+
+def test_file_read_outside_a_test_means_the_full_suite(repo: Path) -> None:
+    """Other code read it outside a test (at import): the record cannot say who needs it."""
+    data = f"{SRC}/policies/default.yaml"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py::test_core", ""]}))
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: {data} is read outside a test"
+
+
+@pytest.mark.parametrize(
+    ("key", "names"),
+    [
+        # A conftest.py fixture listed a folder above the file for many tests.
+        ("backend/src/", "backend/src/"),
+        (f"{SRC}/templates/", f"{SRC}/templates/"),
+        # A helper started a program on a folder above the file.
+        ("backend/src/**", "backend/src/**"),
+    ],
+)
+def test_folder_with_an_unknown_reader_means_the_full_suite(
+    repo: Path, key: str, names: str
+) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {TEMPLATE: ["tests/test_core.py::test_core"], key: ["", "tests/test_a.py"]}
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: {names} is read outside a test ({TEMPLATE})"
+
+
+def test_test_that_started_a_program_is_in_every_pick_of_a_file_that_is_not_python(
+    repo: Path,
+) -> None:
+    """A program can open the file by itself: the record cannot see that read."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                # test_core opens the JSON file; test_api runs a script that opens it too.
+                "backend/data.json": ["tests/test_core.py::test_core"],
+                test_map.PROGRAMS: ["tests/test_api.py::test_api", "tests/test_unrelated.py"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, ["backend/data.json"])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_unrelated.py",
+        "tests/test_api.py::test_api",
+        "tests/test_core.py::test_core",
+    ]
+    # A Python source file is judged by coverage, which sees the program's code.
+    assert _pick(repo, [f"{SRC}/core.py"]).tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_programs_key_is_the_same_in_the_recorder_and_the_picker() -> None:
+    assert test_map.PROGRAMS == test_map_reads.PROGRAMS
+
+
+def test_listed_folder_and_program_folder_add_their_tests(repo: Path) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                TEMPLATE: ["tests/test_core.py::test_core"],
+                # A test listed the folder of the template (Path.glob).
+                f"{SRC}/templates/": ["tests/test_unrelated.py::test_u"],
+                # A test started a program on a folder above it.
+                "backend/src/**": ["tests/test_api.py::test_api"],
+                # Neither the folder of the template nor above it.
+                f"{SRC}/templates/sub/": ["tests/test_service.py::TestService::test_run"],
+                "deploy/**": ["tests/test_schemas_direct.py::test_s"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_api.py::test_api",
+        "tests/test_core.py::test_core",
+        "tests/test_unrelated.py::test_u",
+    ]
+
+
+def test_file_outside_backend_with_a_record_picks_the_tests_that_read_it(repo: Path) -> None:
+    """Rule 2: a Go file of the CLI is judged by the record."""
+    go_file = "cli/internal/cmd/sessions/secretcheck.go"
+    _save_map(repo, _map_with_reads({go_file: ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, [go_file])
+
+    assert picked.tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_workflow_means_the_full_suite_also_with_a_record(repo: Path) -> None:
+    """A workflow runs the tests: a change of its pytest command can change every test."""
+    workflow = ".github/workflows/ci.yml"
+    _save_map(repo, _map_with_reads({workflow: ["tests/test_unrelated.py::test_u"]}))
+
+    picked = _pick(repo, [f"{SRC}/core.py", workflow])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: a workflow changed ({workflow})"
+
+
+def test_cli_file_with_no_record_picks_only_the_tests_that_listed_its_folder(
+    repo: Path,
+) -> None:
+    """No unit test starts a program in cli/, so no record means no test read it."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                "cli/internal/cmd/x.go": ["tests/test_core.py::test_core"],
+                "cli/internal/cmd/": ["tests/test_unrelated.py::test_u"],
+            }
+        ),
+    )
+
+    new_in_listed_folder = _pick(repo, ["cli/internal/cmd/new.go"])
+    assert new_in_listed_folder.tests == [CONTRACT, "tests/test_unrelated.py::test_u"]
+
+
+def test_cli_file_in_a_new_folder_picks_the_tests_that_listed_a_folder_above_it(
+    repo: Path,
+) -> None:
+    """A test that walks all of cli/ lists cli/: a file in a new folder below can change it."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                "cli/": ["tests/test_core.py::test_core"],
+                "cli/internal/cmd/": ["tests/test_unrelated.py::test_u"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, ["cli/internal/cmd/newcmd/sub/cmd.go"])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_core.py::test_core",
+        "tests/test_unrelated.py::test_u",
+    ]
+
+
+def test_cli_file_with_no_record_of_it_or_a_folder_above_it_means_the_full_suite(
+    repo: Path,
+) -> None:
+    _save_map(repo, _map_with_reads({"cli/internal/cmd/x.go": ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, ["cli/new/sub/file.go"])
+
+    assert picked.tests == []
+    assert picked.line == (
+        "full suite: the test map has no record of cli/new/sub/file.go or a folder above it"
+    )
+
+
+def test_file_outside_cli_with_no_record_means_the_full_suite(repo: Path) -> None:
+    _save_map(repo, _map_with_reads({"deploy/values.yaml": ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, ["deploy/other.yaml"])
+
+    assert picked.line == "full suite: the test map has no record of deploy/other.yaml"
+
+
+def test_build_map_merges_the_records_of_all_workers() -> None:
+    shard = _shard(
+        ITEMS,
+        workers={"gw0": ITEMS[:5], "gw1": ITEMS[5:]},
+    )
+    records = [
+        {
+            "junit": shard.name,
+            "worker": "gw0",
+            "reads": {TEMPLATE: ["tests/test_core.py::test_core"]},
+        },
+        {
+            "junit": shard.name,
+            "worker": "gw1",
+            "reads": {
+                TEMPLATE: ["tests/test_unrelated.py::test_u", "tests/test_api.py", ""],
+                "cli/": ["tests/test_unrelated.py::test_u"],
+            },
+        },
+    ]
+
+    result = test_map.build_map(CONTEXTS, [shard], "abc", NOW, records)
+
+    tests = [test for test, _count in result["tests"]]
+    core = tests.index("tests/test_core.py::test_core")
+    unrelated = tests.index("tests/test_unrelated.py::test_u")
+    assert result["reads"] == {
+        "cli/": [unrelated],
+        TEMPLATE: [*sorted([core, unrelated]), "tests/test_api.py", ""],
+    }
+    assert "reads_missing" not in result
+
+
+def test_build_map_keeps_no_record_when_a_worker_wrote_none() -> None:
+    """A worker crashed after it saved its coverage: its reads are not known."""
+    shard = _shard(ITEMS, workers={"gw0": ITEMS[:5], "gw1": ITEMS[5:]})
+    record = {"junit": shard.name, "worker": "gw0", "reads": {TEMPLATE: []}}
+
+    result = test_map.build_map(CONTEXTS, [shard], "abc", NOW, [record])
+
+    assert "reads" not in result
+    assert result["reads_missing"] == (
+        "pytest-coverage-junit-1.xml: worker gw1 wrote no record of the files its tests read"
+    )
+    assert result["files"], "the map of the Python files is still made"
+
+
+def test_build_command_reads_the_records(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    from coverage import CoverageData
+
+    _write_tree(tmp_path, {"tests/__init__.py": "", "tests/test_core.py": ""})
+    data = CoverageData(str(tmp_path / ".coverage"))
+    data.set_context("tests.test_core.test_core")
+    data.add_lines({"src/meho_backplane/core.py": [1]})
+    data.write()
+    junit = tmp_path / "pytest-coverage-junit-1.xml"
+    junit.write_text(
+        f'<testsuites><testsuite><testcase classname="tests.test_core" name="test_core">'
+        f"{_GW0}</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    reads = tmp_path / "test-map-reads"
+    reads.mkdir()
+    (reads / "reads.host.1.ab.json").write_text(
+        json.dumps(
+            {
+                "junit": junit.name,
+                "worker": "gw0",
+                "reads": {TEMPLATE: ["tests/test_core.py::test_core"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "unit-test-map.json"
+    args = ["build", "--data", str(tmp_path / ".coverage"), "--commit", "abc", "--out", str(out)]
+    args += ["--backend-root", str(tmp_path), "--reads", str(reads), str(junit)]
+
+    assert test_map._main(args) == 0
+
+    assert json.loads(out.read_text(encoding="utf-8"))["reads"] == {TEMPLATE: [0]}
+    assert "record of read files: 1 files and folders" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '{"junit": "pytest-coverage-junit-1.xml", "reads":',
+        "{}",
+        '{"junit": "pytest-coverage-junit-1.xml", "worker": "gw0",'
+        ' "reads": {"backend/data.json": null}}',
+        '{"junit": "pytest-coverage-junit-1.xml", "worker": "gw0",'
+        ' "reads": {"backend/data.json": ["tests/test_core.py", 3]}}',
+    ],
+)
+def test_build_command_keeps_the_map_when_a_record_is_broken(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], repo: Path, broken: str
+) -> None:
+    """A cut-off record, or one whose readers are not lists of strings, counts as no record.
+
+    The map of the Python files is made; a template or data file means the full suite.
+    """
+    from coverage import CoverageData
+
+    _write_tree(tmp_path, {"tests/__init__.py": "", "tests/test_core.py": ""})
+    data = CoverageData(str(tmp_path / ".coverage"))
+    data.set_context("tests.test_core.test_core")
+    data.add_lines({"src/meho_backplane/core.py": [1]})
+    data.write()
+    junit = tmp_path / "pytest-coverage-junit-1.xml"
+    junit.write_text(
+        f'<testsuites><testsuite><testcase classname="tests.test_core" name="test_core">'
+        f"{_GW0}</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    reads = tmp_path / "test-map-reads"
+    reads.mkdir()
+    (reads / "reads.a.json").write_text(
+        json.dumps(
+            {
+                "junit": junit.name,
+                "worker": "gw0",
+                "reads": {TEMPLATE: ["tests/test_core.py::test_core"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (reads / "reads.b.json").write_text(broken, encoding="utf-8")
+    out = tmp_path / "unit-test-map.json"
+    args = ["build", "--data", str(tmp_path / ".coverage"), "--commit", "abc", "--out", str(out)]
+    args += ["--backend-root", str(tmp_path), "--reads", str(reads), str(junit)]
+
+    assert test_map._main(args) == 0
+
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert "reads" not in result
+    assert result["reads_missing"] == "the record reads.b.json is broken or cut off"
+    assert result["files"] == {"backend/src/meho_backplane/core.py": [0]}
+    assert "no record of read files: the record reads.b.json" in capfd.readouterr().out
+    result["made_at"] = "2026-11-02T00:00:00Z"
+    _save_map(repo, result)
+    assert _pick(repo, [TEMPLATE]).line == (
+        f"full suite: the test map has no record of the files tests read ({TEMPLATE})"
+    )
+    assert _pick(repo, ["backend/data.json"]).line == (
+        "full suite: the test map has no record of the files tests read (backend/data.json)"
+    )
 
 
 def test_new_source_file_that_nothing_imports_means_the_full_suite(repo: Path) -> None:
@@ -765,6 +1268,70 @@ def test_test_of_a_deleted_test_file_is_dropped(repo: Path) -> None:
     assert picked.tests == [CONTRACT]
 
 
+def _move(repo: Path, old: str, new: str) -> None:
+    (repo / "backend" / new).parent.mkdir(parents=True, exist_ok=True)
+    (repo / "backend" / old).rename(repo / "backend" / new)
+
+
+def test_moved_test_file_keeps_its_tests_on_the_new_path(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT, "tests/cross/test_core.py::test_core"]
+    assert picked.line == "test map from 2026-11-02 (commit abc1234): 4 of 10 tests"
+
+
+def test_data_file_whose_reading_test_file_moved_picks_it_on_the_new_path(repo: Path) -> None:
+    """The record of read files names the whole test file: it follows the move too."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
+def test_moved_test_file_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _write_tree(repo, {"backend/tests/other/test_core.py": "def test_core():\n    pass\n"})
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT]
+
+
+def test_reader_in_the_record_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    """The reader whose name is twice is dropped; the one moved once still follows."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py", "tests/test_unrelated.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _move(repo, "tests/test_unrelated.py", "tests/cross/test_unrelated.py")
+    _write_tree(repo, {"backend/tests/other/test_unrelated.py": "def test_u():\n    pass\n"})
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
+def test_test_file_moved_to_another_suite_is_dropped(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/integration/test_core.py")
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT]
+
+
+def test_unit_test_file_names_are_unique() -> None:
+    """The picker follows a moved test file by its name, so each name is used once."""
+    names: dict[str, list[str]] = {}
+    for rel in test_map.unit_test_files(BACKEND_DIR):
+        names.setdefault(Path(rel).name, []).append(rel)
+
+    assert {name: paths for name, paths in names.items() if len(paths) > 1} == {}
+
+
 def test_too_many_tests_means_the_full_suite(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_map, "MAX_TESTS", 4)
 
@@ -779,6 +1346,50 @@ def test_old_map_means_the_full_suite(repo: Path) -> None:
     picked = _pick(repo, [f"{SRC}/core.py"], NOW + timedelta(days=7, minutes=1))
 
     assert picked.line == "full suite: the test map is older than 7 days (made 2026-11-02)"
+
+
+def test_map_older_than_two_days_gives_a_warning(repo: Path) -> None:
+    fresh = _pick(repo, [f"{SRC}/core.py"], NOW + timedelta(days=2))
+    assert fresh.tests
+    assert fresh.warning == ""
+
+    old = _pick(repo, [f"{SRC}/core.py"], NOW + timedelta(days=2, minutes=1))
+    assert old.tests, "the map is still used"
+    assert old.warning == (
+        "the test map is older than 2 days (made 2026-11-02):"
+        " the nightly run made no new map since then"
+    )
+    full = _pick(repo, ["backend/alembic/versions/0002_y.py"], NOW + timedelta(days=3))
+    assert full.line.startswith("full suite: a migration changed")
+    assert full.warning == old.warning, "also a full run says that the map is old"
+
+
+def test_too_old_map_gives_only_the_full_suite_line(repo: Path) -> None:
+    picked = _pick(repo, [f"{SRC}/core.py"], NOW + timedelta(days=8))
+
+    assert picked.line.startswith("full suite: the test map is older than 7 days")
+    assert picked.warning == ""
+
+
+def test_pick_command_writes_the_warning_of_an_old_map(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(test_map, "datetime", _FrozenDatetime)
+    warning = repo / "warning.txt"
+    args = [
+        "pick", "--map", str(repo / "map.json"), "--out", str(repo / "selection.txt"),
+        "--warning-out", str(warning), "--repo-root", str(repo),
+    ]  # fmt: skip
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SRC}/core.py\n"))
+    assert test_map._main(args) == 0
+    assert not warning.exists(), "the map of the frozen day is one hour old"
+
+    (repo / "map.json").write_text(json.dumps(_map(NOW - timedelta(days=3))), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SRC}/core.py\n"))
+    assert test_map._main(args) == 0
+    assert warning.read_text(encoding="utf-8").startswith("the test map is older than 2 days")
+    assert capfd.readouterr().out.count("\n") == 2, "stdout keeps one line per run"
 
 
 def test_no_map_or_another_format_means_the_full_suite(repo: Path) -> None:
@@ -883,14 +1494,17 @@ def _run_map_step(
     event: str,
     changed: dict[str, str],
     artifacts: list[dict[str, Any]] | None = None,
+    *,
+    map_age: timedelta = timedelta(0),
 ) -> tuple[str, str, Path, list[str]]:
     """Run the real step ``map`` of the ``changes`` job.
 
     A fake ``gh`` lists ``artifacts`` (default: one from a run of this repo
     on main) and applies the step's own ``--jq`` filter with the real ``jq``.
-    Any download gives the zip of the fake map. Returns the step's stdout,
-    the value of ``test_map``, the folder of the picked list and the ``gh``
-    calls.
+    Any download gives the zip of the fake map, made ``map_age`` ago.
+    Returns the step's stdout, the value of ``test_map``, the folder of the
+    picked list and the ``gh`` calls. All outputs are in
+    :func:`_map_outputs`.
     """
     repo = tmp_path / "repo"
     _write_tree(repo, TREE)
@@ -907,7 +1521,7 @@ def _run_map_step(
 
     archive = tmp_path / "map.zip"
     with zipfile.ZipFile(archive, "w") as zipped:
-        zipped.writestr(test_map.MAP_FILE, json.dumps(_map(datetime.now(UTC))))
+        zipped.writestr(test_map.MAP_FILE, json.dumps(_map(datetime.now(UTC) - map_age)))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     calls = tmp_path / "gh-calls"
@@ -953,8 +1567,60 @@ def _run_map_step(
     outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
     gh_calls = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
     if event != "pull_request":
-        assert not gh_calls, "no artifact lookup outside a pull request"
+        assert not gh_calls, "no artifact lookup when the map is not needed"
     return run.stdout, outputs["test_map"], runner_temp / "unit-test-map", gh_calls
+
+
+def _map_outputs(tmp_path: Path) -> dict[str, str]:
+    """The outputs that the last :func:`_run_map_step` wrote."""
+    text = (tmp_path / "github_output").read_text(encoding="utf-8")
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+def _run_report_step(tmp_path: Path, **env: str) -> tuple[str, str]:
+    """Run the real step ``report`` of the ``changes`` job; return stdout and summary.
+
+    ``env`` sets the step's inputs. The default is a pull request of a
+    branch of this repo with a backend change that needs the unit shards,
+    with no output of the step ``map`` and no upload.
+    """
+    script = tmp_path / "report.sh"
+    script.write_text(_step("changes", step_id="report")["run"], encoding="utf-8")
+    summary = tmp_path / "report_summary"
+    summary.write_text("", encoding="utf-8")
+    inputs = {
+        "JOB_STATUS": "success",
+        "SAME_REPO": "true",
+        "DOCS_ONLY": "false",
+        "BACKEND_PYTHON": "true",
+        "SINGLE_CONNECTOR": "",
+        "TEST_MAP": "",
+        "MAP_LINE": "",
+        "OLD_MAP": "",
+        "UPLOAD": "",
+        **env,
+    }
+    run = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-e", str(script)],
+        env={"PATH": "/usr/bin:/bin", "GITHUB_STEP_SUMMARY": str(summary), **inputs},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    return run.stdout, summary.read_text(encoding="utf-8")
+
+
+def _report_after_map(tmp_path: Path, upload: str = "success") -> tuple[str, str]:
+    """Run the step ``report`` with the outputs of the last :func:`_run_map_step`."""
+    outputs = _map_outputs(tmp_path)
+    return _run_report_step(
+        tmp_path,
+        TEST_MAP=outputs["test_map"],
+        MAP_LINE=outputs["line"],
+        OLD_MAP=outputs["old_map"],
+        UPLOAD=upload if outputs["test_map"] == "true" else "skipped",
+    )
 
 
 needs_git = pytest.mark.skipif(
@@ -973,18 +1639,46 @@ def test_ci_pull_request_with_a_schema_change_runs_the_picked_tests(tmp_path: Pa
     assert "tests/test_schemas_direct.py" in picked
     assert "tests/test_api.py" in picked
     assert set(connector_select.CONTRACT_TESTS) <= set(picked)
-    assert "test map from " in stdout
-    assert stdout.count("\n") == 2, "one line, plus the same line as a notice"
+    assert stdout.startswith("test map from ")
+    assert stdout.count("\n") == 1, "one line"
+    assert _map_outputs(tmp_path)["old_map"] == ""
+
+    report, summary = _report_after_map(tmp_path)
+    assert report == f"::notice title=Unit tests::{stdout}"
+    assert summary == f"Unit tests: {stdout}"
+
+
+@needs_git
+def test_ci_failed_upload_of_the_picked_tests_reports_the_full_suite(tmp_path: Path) -> None:
+    """The job output test_map is false then; the line says the same, as a warning."""
+    _run_map_step(tmp_path, "pull_request", {f"{SRC}/schemas.py": "class S:\n    x = 1\n"})
+
+    for outcome in ("failure", "cancelled"):
+        report, summary = _report_after_map(tmp_path, upload=outcome)
+
+        line = f"full suite: could not store the picked tests (upload: {outcome})"
+        assert report == f"::warning title=Unit tests::{line}\n"
+        assert summary == f"Unit tests: {line}\n"
+
+    changes = _jobs()["changes"]
+    steps = [step.get("id") for step in changes["steps"]]
+    # The line is written after the upload.
+    assert steps.index("upload-selection") < steps.index("report")
+    output = changes["outputs"]["test_map"]
+    assert "steps.upload-selection.outcome == 'success'" in output
 
 
 @needs_git
 def test_ci_pull_request_with_a_migration_runs_the_full_suite(tmp_path: Path) -> None:
-    stdout, selected, _folder, _calls = _run_map_step(
+    _stdout, selected, _folder, _calls = _run_map_step(
         tmp_path, "pull_request", {"backend/alembic/versions/0002_y.py": "x = 1\n"}
     )
 
     assert selected == "false"
-    assert "full suite: a migration changed (backend/alembic/versions/0002_y.py)" in stdout
+    report, summary = _report_after_map(tmp_path)
+    line = "full suite: a migration changed (backend/alembic/versions/0002_y.py)"
+    assert report == f"::warning title=Unit tests::{line}\n", "a full run is a warning"
+    assert summary == f"Unit tests: {line}\n"
 
 
 @needs_git
@@ -1015,7 +1709,7 @@ def test_ci_map_comes_only_from_a_run_of_this_repo_on_main(tmp_path: Path) -> No
 
 @needs_git
 def test_ci_no_map_from_a_run_of_this_repo_on_main_means_the_full_suite(tmp_path: Path) -> None:
-    stdout, selected, _folder, calls = _run_map_step(
+    _stdout, selected, _folder, calls = _run_map_step(
         tmp_path,
         "pull_request",
         {f"{SRC}/schemas.py": "class S:\n    x = 1\n"},
@@ -1023,22 +1717,155 @@ def test_ci_no_map_from_a_run_of_this_repo_on_main_means_the_full_suite(tmp_path
     )
 
     assert selected == "false"
-    assert "full suite: no test map from a nightly run of this repo on main" in stdout
+    report, summary = _report_after_map(tmp_path)
+    line = "full suite: no test map from a nightly run of this repo on main"
+    assert report == f"::warning title=Unit tests::{line}\n"
+    assert summary == f"Unit tests: {line}\n"
     assert not any(call.endswith("/zip") for call in calls)
 
 
-def test_ci_map_step_runs_only_on_a_pull_request_that_needs_the_shards() -> None:
-    condition = _step("changes", step_id="map")["if"]
-    assert "github.event_name == 'pull_request'" in condition
-    assert "steps.detect.outputs.docs_only == 'false'" in condition
-    assert "steps.detect.outputs.backend_python == 'true'" in condition
-    assert "steps.detect.outputs.single_connector == ''" in condition
+@needs_git
+def test_ci_map_older_than_two_days_gives_the_full_suite_with_a_warning(tmp_path: Path) -> None:
+    _stdout, selected, folder, _calls = _run_map_step(
+        tmp_path,
+        "pull_request",
+        {f"{SRC}/schemas.py": "class S:\n    x = 1\n"},
+        map_age=timedelta(days=3),
+    )
 
+    assert selected == "false", "a map older than 2 days picks no tests"
+    assert not (folder / "selection.txt").exists(), "nothing to upload"
+    report, summary = _report_after_map(tmp_path)
+    assert "::warning title=Unit tests::full suite: the test map is too old to pick tests\n" in (
+        report
+    )
+    warning = "::warning title=Old unit test map::the test map is older than 2 days (made "
+    assert warning in report
+    lines = summary.splitlines()
+    assert lines[0] == "Unit tests: full suite: the test map is too old to pick tests"
+    assert lines[1].startswith("Old unit test map: the test map is older than 2 days")
+    assert lines[1].endswith("the nightly run made no new map since then")
+
+    # The job output and so the unit shard matrix: all six shards.
     changes = _jobs()["changes"]
+    assert "steps.map.outputs.test_map == 'true'" in changes["outputs"]["test_map"]
+    shard = _jobs()["python-unit-shard"]
+    assert "'[1, 2, 3, 4, 5, 6]'" in shard["strategy"]["matrix"]["shard"]
+
+
+@needs_git
+def test_ci_old_map_and_a_full_run_give_two_warnings(tmp_path: Path) -> None:
+    _stdout, selected, _folder, _calls = _run_map_step(
+        tmp_path,
+        "pull_request",
+        {"backend/alembic/versions/0002_y.py": "x = 1\n"},
+        map_age=timedelta(days=3),
+    )
+
+    assert selected == "false"
+    report, _summary = _report_after_map(tmp_path)
+    assert "::warning title=Unit tests::full suite: a migration changed" in report
+    assert "::warning title=Old unit test map::" in report
+
+
+@pytest.mark.parametrize(
+    ("inputs", "level", "line"),
+    [
+        ({"DOCS_ONLY": "true"}, "warning", "no unit tests: only docs changed"),
+        (
+            {"DOCS_ONLY": "true", "SAME_REPO": "false"},
+            "warning",
+            "no unit tests: only docs changed",
+        ),
+        (
+            {"SAME_REPO": "false"},
+            "warning",
+            "no unit tests: the pull request comes from a fork,"
+            " and the unit test jobs run only for branches of this repo",
+        ),
+        (
+            {"SAME_REPO": "false", "BACKEND_PYTHON": "false"},
+            "warning",
+            "no unit tests: the pull request comes from a fork,"
+            " and the unit test jobs run only for branches of this repo",
+        ),
+        (
+            {"BACKEND_PYTHON": "false"},
+            "warning",
+            'no unit shards: no backend change, so only the job "Python tests that read'
+            ' files outside backend" runs',
+        ),
+        (
+            {"SINGLE_CONNECTOR": "acme"},
+            "warning",
+            "no test map needed: the tests of connector acme run",
+        ),
+        ({}, "warning", "full suite: the test map step gave no result"),
+        (
+            # The checkout failed: the step detect gave no outputs.
+            {"JOB_STATUS": "failure", "DOCS_ONLY": "", "BACKEND_PYTHON": ""},
+            "warning",
+            "no unit tests: an earlier step of this job did not pass (job: failure),"
+            " so the unit test jobs are skipped",
+        ),
+        (
+            {"JOB_STATUS": "failure", "TEST_MAP": "true", "UPLOAD": "success"},
+            "warning",
+            "no unit tests: an earlier step of this job did not pass (job: failure),"
+            " so the unit test jobs are skipped",
+        ),
+        (
+            {"JOB_STATUS": "cancelled", "DOCS_ONLY": "true"},
+            "warning",
+            "no unit tests: an earlier step of this job did not pass (job: cancelled),"
+            " so the unit test jobs are skipped",
+        ),
+    ],
+    ids=[
+        "docs",
+        "fork-docs",
+        "fork",
+        "fork-no-backend",
+        "no-backend",
+        "connector",
+        "no-map-step",
+        "failed-step",
+        "failed-step-after-map",
+        "cancelled",
+    ],
+)
+def test_ci_report_names_the_job_that_runs_or_why_none_runs(
+    tmp_path: Path, inputs: dict[str, str], level: str, line: str
+) -> None:
+    report, summary = _run_report_step(tmp_path, **inputs)
+
+    assert report == f"::{level} title=Unit tests::{line}\n"
+    assert summary == f"Unit tests: {line}\n"
+
+
+def test_ci_report_step_matches_the_jobs_that_run() -> None:
+    """The cases of the step ``report`` follow the ``if:`` of the jobs it names."""
+    jobs = _jobs()
+    same_repo = "github.event.pull_request.head.repo.full_name == github.repository"
+    for job in ("python-unit-shard", "python-outside-backend"):
+        assert same_repo in jobs[job]["if"], f"{job} skips a pull request from a fork"
+    assert "needs.changes.outputs.backend_python == 'false'" in jobs["python-outside-backend"]["if"]
+
+    report = _step("changes", step_id="report")
+    assert report["if"] == "always() && github.event_name == 'pull_request'"
+    assert report["env"]["JOB_STATUS"] == "${{ job.status }}"
+    assert report["env"]["SAME_REPO"] == f"${{{{ {same_repo} }}}}"
+    assert report["env"]["UPLOAD"] == "${{ steps.upload-selection.outcome }}"
+    assert report["env"]["DOCS_ONLY"] == "${{ steps.detect.outputs.docs_only }}"
+    assert report["env"]["BACKEND_PYTHON"] == "${{ steps.detect.outputs.backend_python }}"
+    assert report["env"]["SINGLE_CONNECTOR"] == "${{ steps.detect.outputs.single_connector }}"
+
+    pick = _step("changes", step_id="map")
+    assert same_repo in pick["if"]
+    assert "steps.detect.outputs.single_connector == ''" in pick["if"]
+
+    changes = jobs["changes"]
     assert changes["permissions"] == {"contents": "read", "actions": "read"}
-    output = changes["outputs"]["test_map"]
-    assert "steps.map.outputs.test_map == 'true'" in output
-    assert "steps.upload-selection.outcome == 'success'" in output
     upload = _step("changes", step_id="upload-selection")
     assert upload["with"]["name"] == "unit-test-selection"
 
@@ -1075,14 +1902,348 @@ def test_ci_nightly_run_makes_the_map() -> None:
     assert pytest_step["env"]["COVERAGE_CORE"] == "ctrace", "sysmon cannot record test names"
     assert pytest_step["timeout-minutes"] == 45
     assert '--junitxml="pytest-coverage-junit-${SHARD}.xml"' in pytest_step["run"]
+    assert pytest_step["env"]["MEHO_TEST_MAP_READS_DIR"] == "test-map-reads"
     upload = _step("python-coverage", name="Upload shard coverage data (parallel files)")
     assert "backend/pytest-coverage-junit-*.xml" in upload["with"]["path"]
+    assert "backend/test-map-reads/*.json" in upload["with"]["path"]
 
     build = _step("python-coverage-combine", step_id="test-map")
     assert "github.event_name == 'schedule'" in build["if"]
     assert "pull_request" not in build["if"], "a labelled pull request never makes a map"
     assert "tests/_unit_test_map.py build" in build["run"]
+    assert "--reads test-map-reads" in build["run"]
     store = _step("python-coverage-combine", name="Upload the unit test map")
     assert store["with"]["name"] == "unit-test-map"
     assert store["with"]["path"] == f"backend/{test_map.MAP_FILE}"
     assert store["with"]["retention-days"] > test_map.MAX_AGE_DAYS
+
+
+# --- the record of read files (tests/_test_map_reads.py) ------------------------
+
+# Unit test files that start a program and name a cli/ path, read by hand:
+# each program runs on a copy in a temp folder, or gets the path in its
+# arguments (which the record sees). Add a file here only after the same check.
+_CLI_PROGRAM_FILES_CHECKED = {
+    "tests/test_ci_backend_python_skip.py",
+    "tests/test_ci_check_contract_compat.py",
+    "tests/test_ci_check_release_body_paths.py",
+    "tests/test_unit_test_map.py",
+}
+_STARTS_PROGRAM = re.compile(
+    r"\bsubprocess\b|create_subprocess_(exec|shell)|\bos\.(system|exec|spawn)|\bpexpect\b"
+)
+_NAMES_CLI = re.compile(r"""["'/]cli["'/]""")
+
+
+def test_no_unit_test_starts_a_program_in_cli() -> None:
+    """The proof for NO_PROGRAM_FOLDERS: the record sees every read of a cli/ file.
+
+    A unit test reads a file in its own process (the record sees it) or in a
+    program it starts (the record sees only the paths in the arguments).
+    """
+    assert test_map.NO_PROGRAM_FOLDERS == ("cli/",)
+    found = set()
+    for path in sorted((BACKEND_DIR / "tests").rglob("*.py")):
+        rel = path.relative_to(BACKEND_DIR).as_posix()
+        if rel.startswith(test_map.OTHER_SUITES):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if _STARTS_PROGRAM.search(source) and _NAMES_CLI.search(source):
+            found.add(rel)
+    assert found == _CLI_PROGRAM_FILES_CHECKED, (
+        "Check these files by hand: does a program they start read files under cli/? "
+        f"New: {sorted(found - _CLI_PROGRAM_FILES_CHECKED)}, "
+        f"gone: {sorted(_CLI_PROGRAM_FILES_CHECKED - found)}"
+    )
+
+
+@pytest.fixture
+def recorder(tmp_path: Path) -> test_map_reads.Recorder:
+    root = tmp_path / "repo"
+    _write_tree(
+        root,
+        {
+            "backend/src/pkg/templates/page.html": "<p>{{ x }}</p>",
+            "backend/src/pkg/data.json": "{}",
+            "backend/src/pkg/mod.py": "",
+            "backend/tests/snapshots/a.yaml": "a: 1",
+            "backend/.venv/lib/x.txt": "",
+            "deploy/chart/values.yaml": "",
+            "cli/api/openapi.json": "{}",
+            ".git/HEAD": "",
+        },
+    )
+    return test_map_reads.Recorder(root, tmp_path / "out", "pytest-coverage-junit-1.xml", "gw0")
+
+
+def _open(recorder: test_map_reads.Recorder, path: Path) -> None:
+    recorder.audit("open", (str(path), "r", 0))
+
+
+def _run_as(recorder: test_map_reads.Recorder, owner_file: str, action: Callable[[], Any]) -> None:
+    """Run ``action`` from code that looks like it is in ``owner_file`` (a repo path)."""
+    code = compile("action()\n", str(Path(recorder.root) / owner_file), "exec")
+    exec(code, {"action": action})
+
+
+def test_recorder_links_an_open_file_to_the_running_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    root = Path(recorder.root)
+    recorder.current = "tests/test_a.py::test_b"
+
+    def reads() -> None:
+        _open(recorder, root / "backend/src/pkg/data.json")
+        _open(recorder, root / "cli/api/openapi.json")
+        # Left out: Python, the virtual environment, git data, files outside the repo.
+        _open(recorder, root / "backend/src/pkg/mod.py")
+        _open(recorder, root / "backend/.venv/lib/x.txt")
+        _open(recorder, root / ".git/HEAD")
+        _open(recorder, root.parent / "elsewhere.txt")
+        recorder.audit("open", (3, "r", 0))  # A file descriptor, not a path.
+        recorder.audit("import", ("json",))  # Another event.
+
+    _run_as(recorder, "backend/tests/test_a.py", reads)
+
+    assert dict(recorder.reads) == {
+        "backend/src/pkg/data.json": {"tests/test_a.py"},
+        "cli/api/openapi.json": {"tests/test_a.py"},
+    }
+
+
+def test_recorder_links_a_read_by_other_code_to_nobody(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """Only the test file's own code links a read to it: a fixture elsewhere can read once.
+
+    A session fixture in conftest.py reads a policy for two tests; the second test
+    uses the cached policy and opens nothing. A link to the first test alone would
+    skip the second one, so the read belongs to nobody and means the full suite.
+    """
+    root = Path(recorder.root)
+    policy = root / "backend/tests/snapshots/a.yaml"
+    data = root / "backend/src/pkg/data.json"
+
+    recorder.current = "tests/test_a.py::test_first"
+    _run_as(recorder, "backend/tests/conftest.py", lambda: _open(recorder, policy))
+    _run_as(recorder, "backend/src/pkg/mod.py", lambda: _open(recorder, data))
+    # A helper imported from another test file is not the running test's own code.
+    _run_as(recorder, "backend/tests/test_other.py", lambda: _open(recorder, data))
+    # Nor is a script outside backend/ that the test calls.
+    _run_as(recorder, "scripts/ci/tool.py", lambda: _open(recorder, data))
+    recorder.current = "tests/test_a.py::test_second"  # Uses the cached policy: no open.
+    _run_as(recorder, "backend/tests/test_a.py", lambda: _open(recorder, data))
+
+    assert dict(recorder.reads) == {
+        "backend/tests/snapshots/a.yaml": {""},
+        "backend/src/pkg/data.json": {"", "tests/test_a.py"},
+    }
+
+
+def test_recorder_skips_its_own_folder_but_not_a_folder_with_a_longer_name(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    root = Path(recorder.root)
+    own = test_map_reads.Recorder(
+        root, root / "backend/test-map-reads", "pytest-coverage-junit-1.xml", "gw0"
+    )
+    _write_tree(root, {"backend/test-map-reads/r.json": "", "backend/test-map-reads-x/r.json": ""})
+    own.current = "tests/test_a.py::test_b"
+
+    def reads() -> None:
+        _open(own, root / "backend/test-map-reads/r.json")
+        _open(own, root / "backend/test-map-reads-x/r.json")
+
+    _run_as(own, "backend/tests/test_a.py", reads)
+
+    assert dict(own.reads) == {"backend/test-map-reads-x/r.json": {"tests/test_a.py"}}
+
+
+def test_recorder_names_the_test_file_or_nobody_outside_a_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """Outside a test, the innermost frame under backend/ says who read the file."""
+    root = Path(recorder.root)
+    snapshot = root / "backend/tests/snapshots/a.yaml"
+    data = root / "backend/src/pkg/data.json"
+    for owner_file, target in (
+        ("backend/tests/test_x.py", snapshot),
+        ("backend/src/pkg/mod.py", data),
+    ):
+        code = compile("read(target)\n", str(root / owner_file), "exec")
+        exec(code, {"read": lambda p: _open(recorder, p), "target": target})
+
+    assert dict(recorder.reads) == {
+        "backend/tests/snapshots/a.yaml": {"tests/test_x.py"},
+        "backend/src/pkg/data.json": {""},
+    }
+
+
+def test_recorder_records_listed_folders_and_the_paths_of_programs(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    root = Path(recorder.root)
+    recorder.current = "tests/test_a.py::test_b"
+
+    def reads() -> None:
+        recorder.audit("os.scandir", (str(root / "backend/src/pkg/templates"),))
+        recorder.audit(
+            "subprocess.Popen",
+            (
+                "helm",
+                ["helm", "template", "chart", "--values=chart/values.yaml"],
+                str(root / "deploy"),
+                None,
+            ),
+        )
+        # A program in backend/ or the repository root could read anything: not recorded.
+        recorder.audit("subprocess.Popen", ("make", ["make"], str(root / "backend"), None))
+        recorder.audit("subprocess.Popen", ("git", "git status", str(root), None))
+
+    _run_as(recorder, "backend/tests/test_a.py", reads)
+
+    assert dict(recorder.reads) == {
+        "backend/src/pkg/templates/": {"tests/test_a.py"},
+        "deploy/**": {"tests/test_a.py"},
+        "deploy/chart/**": {"tests/test_a.py"},
+        "deploy/chart/values.yaml": {"tests/test_a.py"},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_recorder_records_a_listing_and_a_program_by_other_code_as_unknown(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """A conftest.py lists a folder and a helper starts a program, while one test runs.
+
+    Other tests can use what they found, so the folder and the paths get the
+    unknown reader. The running test started the program, so it is a starter.
+    """
+    root = Path(recorder.root)
+    _write_tree(root, {"backend/tests/data/x.json": "{}", "deploy/chart/values.yaml": ""})
+    recorder.current = "tests/test_a.py::test_b"
+
+    _run_as(
+        recorder,
+        "backend/tests/conftest.py",
+        lambda: recorder.audit("os.listdir", (str(root / "backend/tests/data"),)),
+    )
+    _run_as(
+        recorder,
+        "backend/tests/_helper.py",
+        lambda: recorder.audit(
+            "subprocess.Popen",
+            ("tool", ["tool", "chart/values.yaml", "chart"], str(root / "deploy"), None),
+        ),
+    )
+
+    assert dict(recorder.reads) == {
+        "backend/tests/data/": {""},
+        "deploy/**": {""},
+        "deploy/chart/**": {""},
+        "deploy/chart/values.yaml": {""},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_recorder_names_who_starts_a_program_outside_a_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """At import, a test file's own program start names that file; other code names nobody."""
+
+    def start() -> None:
+        recorder.audit("subprocess.Popen", ("/sbin/ldconfig", ["/sbin/ldconfig", "-p"], None, None))
+
+    _run_as(recorder, "backend/tests/test_x.py", start)
+    _run_as(recorder, "backend/src/pkg/mod.py", start)
+
+    assert dict(recorder.reads) == {test_map_reads.PROGRAMS: {"tests/test_x.py"}}
+
+
+def test_recorder_records_a_template_jinja_takes_from_its_cache(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import jinja2
+
+    monkeypatch.setattr(jinja2.Environment, "get_template", jinja2.Environment.get_template)
+    monkeypatch.setattr(jinja2.Environment, "select_template", jinja2.Environment.select_template)
+    recorder.patch_jinja()
+    root = Path(recorder.root)
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(root / "backend/src/pkg/templates"), autoescape=True
+    )
+
+    def open_and_record(filename: str, *args: Any, **kwargs: Any) -> Any:
+        _open(recorder, Path(filename))  # What the audit hook sees for Jinja's own open.
+        return open(filename, *args, **kwargs)
+
+    monkeypatch.setattr(jinja2.loaders, "open", open_and_record, raising=False)
+
+    def lookups() -> None:
+        recorder.current = "tests/test_a.py::test_first"
+        env.get_template("page.html").render(x=1)
+        recorder.current = "tests/test_a.py::test_second"
+        env.get_template("page.html").render(x=2)  # From the cache: no open.
+        env.select_template(["missing.html", "page.html"]).render(x=3)
+
+    # The source looks the template up: the lookup still belongs to the running test.
+    _run_as(recorder, "backend/src/pkg/mod.py", lookups)
+
+    assert dict(recorder.reads) == {
+        "backend/src/pkg/templates/page.html": {
+            "tests/test_a.py::test_first",
+            "tests/test_a.py::test_second",
+        }
+    }
+
+
+def test_recorder_writes_one_record_per_process_that_ran_a_test(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The records go into public CI data: the file name holds a random id, no host name."""
+    monkeypatch.setattr(socket, "gethostname", lambda: "build-host-7")
+    recorder.pytest_sessionfinish()
+    assert not recorder.out_dir.exists(), "the xdist controller runs no test and writes nothing"
+
+    recorder.ran_tests = 1
+    recorder.reads["cli/api/openapi.json"].update({"tests/test_a.py::test_b", ""})
+    recorder.pytest_sessionfinish()
+
+    [written] = recorder.out_dir.glob("reads.*.json")
+    assert re.fullmatch(r"reads\.[0-9a-f]{16}\.json", written.name), written.name
+    assert "build-host-7" not in written.name
+    assert json.loads(written.read_text(encoding="utf-8")) == {
+        "junit": "pytest-coverage-junit-1.xml",
+        "worker": "gw0",
+        "reads": {"cli/api/openapi.json": ["", "tests/test_a.py::test_b"]},
+    }
+
+
+def test_recorder_audit_hook_sees_real_opens(tmp_path: Path) -> None:
+    """In a fresh Python, with the hook on: open() and Path.read_text() are recorded."""
+    root = tmp_path / "repo"
+    _write_tree(root, {"backend/data.json": "{}", "backend/more.yaml": ""})
+    # The reads come from the code of the running test's own file.
+    test_code = (
+        f"open({str(root / 'backend/data.json')!r}).close()\n"
+        f"Path({str(root / 'backend/more.yaml')!r}).read_text()\n"
+    )
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests import _test_map_reads as r\n"
+        f"rec = r.Recorder(Path({str(root)!r}), Path({str(tmp_path / 'out')!r}), 'j.xml', 'gw0')\n"
+        "sys.addaudithook(rec.audit)\n"
+        "rec.current = 'tests/test_a.py::test_b'\n"
+        f"code = {test_code!r}\n"
+        f"exec(compile(code, {str(root / 'backend/tests/test_a.py')!r}, 'exec'))\n"
+        "rec.ran_tests = 1\n"
+        "rec.pytest_sessionfinish()\n"
+    )
+    subprocess.run([sys.executable, "-c", script], cwd=BACKEND_DIR, check=True)
+
+    [written] = (tmp_path / "out").glob("reads.*.json")
+    assert json.loads(written.read_text(encoding="utf-8"))["reads"] == {
+        "backend/data.json": ["tests/test_a.py"],
+        "backend/more.yaml": ["tests/test_a.py"],
+    }

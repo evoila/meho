@@ -486,7 +486,7 @@ def test_settings_memory_expiry_enabled_can_be_disabled(
     setting -- when False, no task handle is created. The settings-layer
     assertion is the cheapest test for the wiring; the lifespan-shape
     assertion (no task handle visible) is covered by the integration
-    suite via :func:`tests.test_app_starts` once the lifespan is
+    suite via :func:`tests.cross.test_app_starts` once the lifespan is
     exercised end-to-end with the env var off.
     """
     monkeypatch.setenv("MEMORY_EXPIRY_ENABLED", "false")

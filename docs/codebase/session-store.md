@@ -196,10 +196,10 @@ Lines transcript) is parsed, and every string in it is checked, so a
 replacement never breaks the JSON. Other lines are checked as text.
 
 - **Known secrets are replaced** with `[REDACTED:<pattern>]`. The patterns
-  come from the redaction engine (`docs/codebase/redaction.md`): private
-  keys, kubeconfigs, `Authorization` headers, bearer tokens, JWTs, URL
-  secrets, password hashes, Ceph keys, BIND keys and `password=...` style
-  pairs. Host names, IP addresses and UUIDs stay: they are not secrets.
+  are the one list of secret shapes (`docs/codebase/redaction.md`): private
+  keys, kubeconfigs, `Authorization` headers, bearer tokens, JWTs, vendor
+  access tokens (`ghp_...`, `AKIA...`), URL secrets, password hashes, Ceph
+  keys, BIND keys and `password=...` style pairs. Host names, IP addresses and UUIDs stay: they are not secrets.
 - **A private key over many lines is removed whole.** In plain text, the
   `BEGIN` line of a private key becomes one marker, and every line up to
   the `END` line goes. A key can start in one upload and end in the next.
@@ -322,8 +322,16 @@ the outbox.
    the check is not sure (not UTF-8, a secret-like name with a value, a
    private key with no `END` line), the session is held back and `push`
    names the file and the reason, never the value. Go's `regexp` has no
-   look-around, so a leading character is matched and kept instead. It
-   also finds GitHub tokens and AWS access keys. Secrets in links
+   look-around, so a leading character is matched and kept instead. Vendor
+   access tokens are found with `vendorTokenShapes`, a copy of the server's
+   list that a backend test compares with it. The two patterns of the CLI
+   of v0.48.0 (`github_token`, `aws_access_key`) run first, word for word
+   and with their names, so the lines of an open session that the earlier
+   CLI sent keep their bytes and the next push adds only the new lines. The
+   other vendor token forms get `[REDACTED:vendor_token]`. A value after a
+   secret-like label keeps the label marker `[REDACTED:api_key]`, because
+   the vendor token rule runs after the label rule, as in the server's
+   check. Secrets in links
    (`urlsecret.go`) and BIND key secrets (`bindsecret.go`) are found by
    code, ported from the server's `url_secret.py` and `bind_secret.py`.
    The check reads one line at a time, so it then reads all text lines

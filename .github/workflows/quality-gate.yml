@@ -33,7 +33,7 @@ on:
     types: [completed]
 
 concurrency:
-  group: quality-gate-${{ github.event.workflow_run.head_branch }}
+  group: quality-gate-${{ github.event.workflow_run.head_branch }}-${{ github.event.workflow_run.event }}
   cancel-in-progress: true
 
 # Workflow-level floor: read-only. The sonarcloud job below declares its
@@ -168,7 +168,7 @@ jobs:
           fi
 
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@4d1dc0c91ee400dcf8a6dddf2f705ac36542e304  # v8.4.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16  # v8.5.1
         with:
           # Stamp each analysis with the analysed commit so SonarCloud's
           # history is navigable (the project version was "not provided").

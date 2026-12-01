@@ -42,14 +42,18 @@ async def check_api_client_dials(api_client: Any) -> None:
     """Check the API server address of *api_client* and every host it will dial.
 
     Raises ``TargetDestinationBlockedError`` when the API server address is
-    blocked or its name does not resolve. Test doubles that carry no real
+    blocked or its name does not resolve (a name listed verbatim on the
+    allowlist passes this early check, for a proxy). Test doubles that carry no real
     configuration or aiohttp connector are left as they are.
     """
     server = getattr(getattr(api_client, "configuration", None), "host", None)
     if isinstance(server, str):
         hostname = urlsplit(server).hostname
         if hostname:
-            await screen_dial_addresses_async(hostname)
+            # A listed name that does not resolve here passes this early check:
+            # behind a proxy the proxy looks it up. Without a proxy the
+            # connector's own check refuses it before it dials.
+            await screen_dial_addresses_async(hostname, name_for_proxy=True)
     session = getattr(getattr(api_client, "rest_client", None), "pool_manager", None)
     connector = getattr(session, "connector", None)
     if isinstance(connector, aiohttp.TCPConnector):

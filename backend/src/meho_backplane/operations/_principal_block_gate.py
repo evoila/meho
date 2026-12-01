@@ -120,15 +120,22 @@ def _blocked(op_id: str, *, earlier_sent: bool = False) -> OperationResult:
 
 
 async def refuse_if_principal_blocked(
-    op_id: str, sub: str, tenant_id: uuid.UUID | None, *, earlier_sent: bool = False
+    op_id: str,
+    sub: str,
+    tenant_id: uuid.UUID | None,
+    *,
+    earlier_sent: bool = False,
+    agent_name: str | None = None,
 ) -> OperationResult | None:
-    """Return a refusal when *sub* is blocked, else ``None``.
+    """Return a refusal when *sub* or the agent name *agent_name* is blocked, else ``None``.
 
     *earlier_sent* is true when an earlier step of the same operation was
-    sent, also in the run before an approval.
+    sent, also in the run before an approval. *agent_name* is
+    :func:`~meho_backplane.auth.principal_block_agents.agent_name_of_token`
+    of the operator, when the caller has the operator.
     """
     try:
-        blocked = await is_principal_blocked(sub, tenant_id)
+        blocked = await is_principal_blocked(sub, tenant_id, agent_name=agent_name)
     except PrincipalBlockUnavailableError:
         return _unavailable(op_id, earlier_sent=earlier_sent)
     return _blocked(op_id, earlier_sent=earlier_sent) if blocked else None

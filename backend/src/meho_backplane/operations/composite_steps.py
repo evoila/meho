@@ -22,8 +22,7 @@ step. This module makes sure no step that already ran is sent again.
 An entry is matched on the connector, the op id, the target and the params
 hash, in the order of the first run. A result is kept only when it is JSON,
 the step's operation does not read, write or make a credential (its class,
-:func:`~meho_backplane.broadcast.events.classify_op`, or an operation whose
-answer hides its values), and it holds no secret-named value (also no number
+or an operation whose answer hides its values), and it holds no secret-named value (also no number
 under a secret name); otherwise the entry stays ``started``. A replayed result is a copy, so a
 handler that changes it does not change what a later wait stores.
 
@@ -60,7 +59,8 @@ from typing import Any
 import structlog
 from pydantic_core import PydanticSerializationError, to_jsonable_python
 
-from meho_backplane.broadcast.events import classify_op
+from meho_backplane.broadcast.events import resolve_op_class
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations._secret_values import hides_secret_values
 from meho_backplane.operations._validate import compute_params_hash, params_hash_matches
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
@@ -72,12 +72,14 @@ __all__ = [
     "STEP_STARTED",
     "StepJournal",
     "child_read_sent_again",
+    "child_step_entry",
     "composite_resume_steps",
     "composite_step_journal",
     "current_step_journal",
     "earlier_run_sent_a_request",
     "is_credential_read",
     "mark_child_cleared_by_person",
+    "note_child_op_class",
     "step_target_key",
 ]
 
@@ -96,19 +98,19 @@ STEP_RUN_AGAIN = "run_again"
 #: The statuses of a step that a resume does not stop at.
 _FINISHED = frozenset({STEP_DONE, STEP_DONE_NO_RESULT, STEP_RUN_AGAIN})
 
-#: Classes of an operation that writes or makes a credential. MEHO never
-#: stores its result: it may hold a secret under any field name.
-_CREDENTIAL_CHANGE_CLASSES = frozenset({"credential_mint", "credential_write"})
-
 #: The credential reads a resume may send again: each one only reads, and
 #: changes and stores nothing on any system. A credential read that is not
 #: here is never sent again.
 _READS_SAFE_TO_SEND_AGAIN = frozenset({"vault.kv.read", "vault.kv.list", "vault.kv.compare"})
 
 
-def is_credential_read(op_id: str) -> bool:
-    """True when *op_id* reads a credential: its class, or an answer that hides its values."""
-    return classify_op(op_id) == "credential_read" or hides_secret_values(op_id)
+def is_credential_read(op_id: str, op_class: str | None = None) -> bool:
+    """True when *op_id* reads a credential: its class, or an answer that hides its values.
+
+    *op_class* is the class of the step's row, kept on its journal entry
+    (:func:`note_child_op_class`); with none, the op id gives the class.
+    """
+    return resolve_op_class(op_id, op_class) == "credential_read" or hides_secret_values(op_id)
 
 
 def _may_send_again(op_id: str) -> bool:
@@ -116,9 +118,17 @@ def _may_send_again(op_id: str) -> bool:
     return op_id in _READS_SAFE_TO_SEND_AGAIN and is_credential_read(op_id)
 
 
-def _is_credential_change(op_id: str) -> bool:
-    """True when *op_id* writes or makes a credential."""
-    return classify_op(op_id) in _CREDENTIAL_CHANGE_CLASSES
+def _is_credential_change(op_id: str, op_class: str | None) -> bool:
+    """True when *op_id* writes, makes or uses a credential.
+
+    *op_class* is the class of the step's row (see :func:`is_credential_read`).
+
+    A credential read is in :data:`CREDENTIAL_OP_CLASSES` too, but
+    :meth:`StepJournal.finish` returns for it before it asks this. MEHO never
+    stores the result of such a step: it may hold a secret under any field
+    name.
+    """
+    return resolve_op_class(op_id, op_class) in CREDENTIAL_OP_CLASSES
 
 
 def step_target_key(target: Any) -> str | None:
@@ -221,7 +231,7 @@ class StepJournal:
 
         * A step that reads a credential keeps its status (``run_again`` or
           ``started``); *value* is not kept.
-        * A step that writes or makes a credential becomes ``done_no_result``
+        * A step that writes, makes or uses a credential becomes ``done_no_result``
           when *ended_well*; *value* is not kept, whatever its field names.
           When it did not end well it stays ``started``.
         * Any other step becomes ``done`` with *value*. A value that is not
@@ -232,9 +242,10 @@ class StepJournal:
         instead of sending it again.
         """
         op_id = entry["op_id"]
-        if entry.get("status") == STEP_RUN_AGAIN or is_credential_read(op_id):
+        op_class = entry.get("op_class")
+        if entry.get("status") == STEP_RUN_AGAIN or is_credential_read(op_id, op_class):
             return
-        if _is_credential_change(op_id):
+        if _is_credential_change(op_id, op_class):
             if ended_well:
                 entry["status"] = STEP_DONE_NO_RESULT
             _log.info(
@@ -266,6 +277,20 @@ class StepJournal:
             if last.get("op_id") == op_id and last.get("status") == STEP_RUN_AGAIN:
                 last["status"] = STEP_STARTED
 
+    @staticmethod
+    def note_op_class(entry: dict[str, Any], op_id: str, op_class: str) -> None:
+        """Keep *op_class*, the class of the row that runs, on *entry* of step *op_id*."""
+        if entry.get("op_id") == op_id and entry.get("status") == STEP_STARTED:
+            entry["op_class"] = op_class
+
+    def op_class_of(self, op_id: str) -> str | None:
+        """The class kept on the first stored entry of *op_id*, or ``None``."""
+        for entry in (*self.entries, *self.replay):
+            if entry.get("op_id") == op_id:
+                stored = entry.get("op_class")
+                return stored if isinstance(stored, str) else None
+        return None
+
     def first_unfinished(self) -> str | None:
         """The op id of the first stored step with no stored end, or ``None``."""
         for entry in (*self.entries, *self.replay):
@@ -294,6 +319,9 @@ _step_journal_var: ContextVar[StepJournal | None] = ContextVar(
 _resume_steps_var: ContextVar[_ResumeSteps | None] = ContextVar(
     "composite_resume_steps", default=None
 )
+_child_entry_var: ContextVar[tuple[StepJournal, dict[str, Any]] | None] = ContextVar(
+    "composite_child_step_entry", default=None
+)
 
 
 def current_step_journal() -> StepJournal | None:
@@ -310,6 +338,39 @@ def mark_child_cleared_by_person(op_id: str) -> None:
     journal = current_step_journal()
     if journal is not None:
         journal.mark_cleared_by_person(op_id)
+
+
+@contextmanager
+def child_step_entry(journal: StepJournal, entry: dict[str, Any]) -> Iterator[None]:
+    """Bind *entry*, the journal entry of one ``dispatch_child`` step, while that step runs.
+
+    Steps can run at the same time (``asyncio.gather``). Each one binds its
+    own entry, so :func:`note_child_op_class` writes to the entry of the
+    same call, not to the entry that was started last.
+    """
+    token = _child_entry_var.set((journal, entry))
+    try:
+        yield
+    finally:
+        _child_entry_var.reset(token)
+
+
+def note_child_op_class(op_id: str, op_class: str) -> None:
+    """Keep the class of the row a ``dispatch_child`` step *op_id* runs.
+
+    Called by the dispatcher with the class of the row it picked
+    (:func:`~meho_backplane.operations.op_class_of.descriptor_op_class`). A
+    class stored on an ingested row (``credential_mint``, for example) then
+    decides what the entry keeps, as the class of the op id does. The class
+    goes on the entry :func:`child_step_entry` bound for this step, and only
+    while the composite whose journal holds it is the one running.
+    """
+    bound = _child_entry_var.get()
+    if bound is None:
+        return
+    journal, entry = bound
+    if journal is current_step_journal():
+        journal.note_op_class(entry, op_id, op_class)
 
 
 def child_read_sent_again(op_id: str) -> bool:

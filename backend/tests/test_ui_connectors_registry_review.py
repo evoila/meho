@@ -41,12 +41,13 @@ Harness mirrors :mod:`backend.tests.test_ui_connectors_registry_list`
 (a real Keycloak-minted token so ``resolve_role_probe`` /
 ``resolve_operator_or_403`` re-verify the role; rows seeded into the
 autouse SQLite engine via ``OperationGroup`` / ``EndpointDescriptor`` --
-the same resolvable triple the enable-reads REST suite uses).
+the same resolvable triple the registry list tests use).
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -65,11 +66,14 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import (
+    AuditLog,
     EndpointDescriptor,
     OperationGroup,
     Tenant,
     TenantOperationSetting,
 )
+from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.change_reason import REASON_HOLDS_SECRET
 from meho_backplane.operations.ingest import ensure_connector_class_registered
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
@@ -86,7 +90,8 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.connectors import build_router as build_connectors_router
-from meho_backplane.ui.templating import reset_templating_for_testing
+from meho_backplane.ui.routes.connectors.review_drawer import REVIEW_EDIT_REFUSED_HEADER
+from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
 from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
@@ -94,6 +99,8 @@ from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._route_tree_helpers import iter_routes
+from tests._secret_reason import assert_no_trace, made_up_key
+from tests.conftest import MehoLogs
 
 _BACKPLANE_URL = "https://meho.test"
 
@@ -102,7 +109,7 @@ _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 _OP_OPERATOR = "op-operator"
 _OP_ADMIN = "op-admin"
 
-#: The hand-rolled connector triple the enable-reads REST suite uses; it
+#: The hand-rolled connector triple of the registry tests; it
 #: resolves to ``VmwareRestConnector`` (priority 1) so enabling stays
 #: advisory-free -- the round-trip + RBAC + lazy tests use it.
 _PRODUCT = "harbor"
@@ -254,6 +261,7 @@ def _seed_connector(
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -680,6 +688,55 @@ def test_op_edit_platform_admin_turns_approval_off_with_reason() -> None:
     assert "reason" in without_reason.text
     assert with_reason.status_code == 200, with_reason.text
     assert _read_op_governance() == ("caution", False, False)
+
+    async def _last_edit_reason() -> Any:
+        async with get_sessionmaker()() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AuditLog).where(AuditLog.path == "meho_connector_edit_op")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return sorted(rows, key=lambda r: r.occurred_at)[-1].payload["reason"]
+
+    assert asyncio.run(_last_edit_reason()) == "read-only in practice"
+
+
+def test_op_edit_refuses_a_reason_that_looks_like_a_secret(meho_logs: MehoLogs) -> None:
+    """A reason that looks like a secret is refused and nothing is stored."""
+    key = made_up_key()
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+        platform_admin=True,
+    )
+    url = f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}"
+    try:
+        with meho_logs.caplog.at_level("DEBUG"):
+            refused = client.patch(
+                url,
+                data={"requires_approval": "false", "reason": key},
+                headers=_edit_headers(csrf),
+            )
+    finally:
+        mock.stop()
+
+    assert refused.status_code == 400, refused.text
+    assert REASON_HOLDS_SECRET in refused.text
+    assert _read_op_governance() == ("caution", True, False)
+
+    async def _stored() -> list[Any]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(AuditLog))).scalars().all()
+            return [r.payload for r in rows]
+
+    assert_no_trace(key, refused.text, asyncio.run(_stored()), meho_logs.text())
 
 
 @pytest.mark.parametrize(
@@ -1311,3 +1368,413 @@ def test_classify_page_dry_run_then_request(monkeypatch: pytest.MonkeyPatch) -> 
     assert _approval_request_count() == 0
     assert "data-classify-error" in bad.text
     assert "key=value" in bad.text
+
+
+# ---------------------------------------------------------------------------
+# #7327: the attributes of the group's imported operations
+# ---------------------------------------------------------------------------
+
+
+def _read_attributes(
+    tenant_id: uuid.UUID | None = _TENANT_A,
+) -> tuple[str | None, str | None]:
+    """Return ``(effect of _OP_ID, attributes_confirmed_by of its group)``."""
+
+    async def _do() -> tuple[str | None, str | None]:
+        async with get_sessionmaker()() as session:
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(
+                        EndpointDescriptor.tenant_id.is_(None)
+                        if tenant_id is None
+                        else EndpointDescriptor.tenant_id == tenant_id,
+                        EndpointDescriptor.op_id == _OP_ID,
+                    )
+                )
+            ).scalar_one()
+            group = await session.get(OperationGroup, row.group_id)
+            assert group is not None
+            return row.effect, group.attributes_confirmed_by
+
+    return asyncio.run(_do())
+
+
+def _confirm_click(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fresh: bool,
+    role: TenantRole = TenantRole.TENANT_ADMIN,
+    group_key: str = "resources",
+    platform_admin: bool | None = None,
+) -> Any:
+    import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
+
+    async def _sign_in(_operator: Any) -> object | None:
+        return object() if fresh else None
+
+    monkeypatch.setattr(attrs_mod, "console_run_auth", _sign_in)
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=role,
+        platform_admin=platform_admin,
+    )
+    try:
+        return client.post(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/{group_key}/confirm-attributes",
+            headers=_edit_headers(csrf),
+        )
+    finally:
+        mock.stop()
+
+
+def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-not-confirmed" in response.text
+    assert (
+        "Not confirmed. With the new risk rules, a call of these operations waits for an Admin."
+        in response.text
+    )
+    assert "Suggested: read" in response.text
+    assert 'data-action="confirm-attributes"' in response.text
+
+
+def test_confirm_as_suggested_with_a_fresh_sign_in_stores_the_attributes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True)
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-confirmed" in response.text
+    assert _OP_ADMIN in response.text
+    assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def test_confirm_without_a_fresh_sign_in_asks_to_sign_in_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=False)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Sign in again" in response.text
+    assert 'data-action="sign-in-to-confirm"' in response.text
+    assert _read_attributes() == (None, None)
+
+
+def test_confirm_with_a_group_key_outside_latin_1_asks_to_sign_in_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=False, group_key="r\u2713")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Sign in again" in response.text
+    assert _read_attributes() == (None, None)
+
+
+def test_platform_admin_with_the_reader_role_confirms_an_install_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None)
+
+    response = _confirm_click(
+        monkeypatch, fresh=True, role=TenantRole.READ_ONLY, platform_admin=True
+    )
+
+    assert response.status_code == 200, response.text
+    assert "data-attributes-confirmed" in response.text
+    assert _read_attributes(None) == ("read", _OP_ADMIN)
+
+
+def _get_review(path: str, *, role: TenantRole, platform_admin: bool | None) -> Any:
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=role,
+        platform_admin=platform_admin,
+    )
+    try:
+        return client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review{path}",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+
+def test_platform_admin_with_the_reader_role_opens_the_install_drawer_and_confirms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None)
+
+    drawer = _get_review("", role=TenantRole.READ_ONLY, platform_admin=True)
+    body = _get_review("/groups/resources", role=TenantRole.READ_ONLY, platform_admin=True)
+    confirmed = _confirm_click(
+        monkeypatch, fresh=True, role=TenantRole.READ_ONLY, platform_admin=True
+    )
+
+    assert drawer.status_code == 200, drawer.text
+    assert body.status_code == 200, body.text
+    assert 'data-action="confirm-attributes"' in body.text
+    assert confirmed.status_code == 200, confirmed.text
+    assert _read_attributes(None) == ("read", _OP_ADMIN)
+
+
+@pytest.mark.parametrize(
+    ("install", "platform_admin"),
+    [(True, None), (False, True)],
+    ids=["install-import-reader", "tenant-import-platform-admin-reader"],
+)
+def test_review_drawer_refuses_a_reader_outside_an_install_import_platform_admin(
+    install: bool, platform_admin: bool | None
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=None if install else _TENANT_A)
+
+    drawer = _get_review("", role=TenantRole.READ_ONLY, platform_admin=platform_admin)
+
+    assert drawer.status_code == 403
+
+
+def test_confirm_click_by_an_operator_on_a_tenant_import_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True, role=TenantRole.OPERATOR)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Admin role" in response.text
+    assert _read_attributes() == (None, None)
+
+
+# ---------------------------------------------------------------------------
+# Console fixes: group open, op ids with dots, refused edit in the row
+# ---------------------------------------------------------------------------
+
+
+def _start_tags(body: str, tag: str) -> list[str]:
+    """Return every ``<tag ...>`` start tag in *body*."""
+    return re.findall(rf"<{tag}\b[^>]*>", body)
+
+
+def test_group_details_carries_the_lazy_load_trigger() -> None:
+    """Each group's ``<details>`` itself carries the lazy-load request.
+
+    The browser sends ``toggle`` to the ``<details>`` element only; a child
+    never gets it. So ``hx-get`` + ``hx-trigger="toggle once"`` must sit on
+    the ``<details>``, with the inner body as the target.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.get(f"/ui/connectors/registry/{_CONNECTOR_ID}/review")
+    finally:
+        mock.stop()
+
+    assert response.status_code == 200, response.text
+    details = _start_tags(response.text, "details")
+    assert len(details) == 2
+    for group_key in ("resources", "clusters"):
+        (tag,) = [tag for tag in details if f'data-group-key="{group_key}"' in tag]
+        assert f'hx-get="/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/{group_key}"' in tag
+        assert 'hx-trigger="toggle once"' in tag
+        assert 'hx-target="find [data-group-body]"' in tag
+        assert 'hx-swap="innerHTML"' in tag
+    bodies = [tag for tag in _start_tags(response.text, "div") if "data-group-body" in tag]
+    assert len(bodies) == 2
+    assert all("hx-get" not in tag and "hx-trigger" not in tag for tag in bodies)
+
+
+def test_edit_forms_find_their_row_for_an_op_id_with_dots() -> None:
+    """An op id with dots never goes into an ``hx-target`` selector.
+
+    ``#review-op-row-vault.kv.read`` reads as one id and two CSS classes, so
+    htmx would find no element and send nothing. The forms target the
+    closest row instead.
+    """
+    op_id = "vault.kv.read"
+    template = get_templates().env.get_template("connectors/_review_op_row.html")
+    body = template.render(
+        connector_id="vault-1.x",
+        op={
+            "op_id": op_id,
+            "summary": "Read a secret",
+            "custom_description": None,
+            "safety_level": "caution",
+            "classified_safety_level": "safe",
+            "requires_approval": True,
+            "is_enabled": True,
+            "tenant_enabled": None,
+            "category": None,
+        },
+        is_tenant_admin=True,
+        csrf_token="token",
+    )
+
+    targets = re.findall(r'hx-target="([^"]*)"', body)
+    assert len(targets) == 4
+    assert all(target == "closest [data-review-op-row]" for target in targets)
+    assert all(op_id not in target for target in targets)
+    forms = _start_tags(body, "form")
+    assert len(forms) == 4
+    assert all("data-review-op-edit" in form for form in forms)
+    assert "data-review-op-row" in body
+    assert "data-review-op-error" in body
+
+
+def test_refused_edit_panel_is_marked_for_the_row_swap() -> None:
+    """A refused edit keeps its 403 and names itself for the drawer's swap rule.
+
+    htmx does not swap a 4xx answer by itself. The answer carries the
+    ``Meho-Review-Edit-Refused`` header, and ``review-op-edit-refused.js``
+    (loaded on the registry page) swaps only such an answer into the row's
+    error slot.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
+
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        refused = client.patch(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
+            data={"requires_approval": "false", "reason": "read-only in practice"},
+            headers=_edit_headers(csrf),
+        )
+        invalid = client.patch(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/operations/{_OP_ID}",
+            data={"safety_level": "nonsense"},
+            headers=_edit_headers(csrf),
+        )
+        page = client.get("/ui/connectors/registry")
+        script = client.get("/ui/static/src/app/review-op-edit-refused.js")
+    finally:
+        mock.stop()
+
+    assert refused.status_code == 403, refused.text
+    assert refused.headers["content-type"].startswith("text/html")
+    assert "Edit rejected" in refused.text
+    assert "data-registry-error" in refused.text
+    assert refused.headers[REVIEW_EDIT_REFUSED_HEADER] == "1"
+    assert invalid.status_code == 400, invalid.text
+    assert "Edit rejected" in invalid.text
+    assert invalid.headers[REVIEW_EDIT_REFUSED_HEADER] == "1"
+    assert _read_op_governance() == ("caution", True, False)
+
+    assert page.status_code == 200, page.text
+    assert '<script src="/ui/static/src/app/review-op-edit-refused.js" defer></script>' in page.text
+    assert script.status_code == 200
+    source = script.text
+    assert f'"{REVIEW_EDIT_REFUSED_HEADER}"' in source
+    assert '"data-review-op-edit"' in source
+    assert '"data-review-op-error"' in source
+    assert "htmx:beforeSwap" in source
+
+
+def test_empty_error_slot_takes_no_room() -> None:
+    """The row's error slot hides itself while it is empty.
+
+    The row is a flex column with a gap, so an empty child would add one
+    more gap under every row. ``empty:hidden`` only matches when nothing,
+    not even white space, sits between the start tag and the end tag.
+    """
+    template = get_templates().env.get_template("connectors/_review_op_row.html")
+    body = template.render(
+        connector_id="vault-1.x",
+        op={
+            "op_id": "vault.kv.read",
+            "summary": "Read a secret",
+            "custom_description": None,
+            "safety_level": "caution",
+            "classified_safety_level": "safe",
+            "requires_approval": True,
+            "is_enabled": True,
+            "tenant_enabled": None,
+            "category": None,
+        },
+        is_tenant_admin=False,
+        csrf_token="token",
+    )
+
+    match = re.search(r"(<div\b[^>]*\bdata-review-op-error\b[^>]*>)(</div>)?", body)
+    assert match is not None
+    start_tag, end_tag = match.groups()
+    assert re.search(r'class="[^"]*\bempty:hidden\b', start_tag)
+    assert end_tag == "</div>"
+
+
+@pytest.mark.parametrize("path", ["", "/groups/resources", "/groups/unknown"])
+def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_panel(
+    path: str,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=(("resources", "Resources", "staged"),))
+    _seed_connector(tenant_id=None, groups=(("resources", "Resources", "staged"),))
+
+    response = _get_review(path, role=TenantRole.READ_ONLY, platform_admin=True)
+
+    assert response.status_code == 403
+    assert "ambiguous" not in response.text.lower()
+    assert "data-registry-error" not in response.text
+
+
+@pytest.mark.parametrize("path", ["", "/groups/resources"])
+def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_not_found_panel(
+    path: str,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.READ_ONLY,
+        platform_admin=True,
+    )
+    try:
+        response = client.get(
+            f"/ui/connectors/registry/ghost-connector-0.0/review{path}",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert response.status_code == 403
+    assert "data-registry-error" not in response.text

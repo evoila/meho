@@ -43,7 +43,7 @@
 # (scripts/ci), with fake commands and no network.
 #
 # The custom policy check script (scripts/acceptance/custom-policy-check.sh)
-# is a trigger too: job test runs shellcheck on it, and job
+# and its docs page are triggers too: job test runs shellcheck on it, and job
 # custom-policy-check runs its tests against recorded answers and stand-in
 # curl and meho programs. They contact no install and use no secret.
 #
@@ -69,6 +69,7 @@ on:
       - 'scripts/tests/test_custom_policy_check.py'
       - 'scripts/tests/test_custom_policy_check_live.py'
       - 'scripts/tests/custom_policy_check_fixture.py'
+      - 'docs/acceptance/custom-policy-check.md'
   workflow_dispatch:
 
 permissions:
@@ -194,9 +195,9 @@ jobs:
           fi
 
       - name: Install nftables, iproute2 and apt-utils for the tests
-        # Same `sudo -n apt-get` pattern as the php-cli step in ci.yml. A
-        # failed index refresh is a warning: the install below fails on its
-        # own when the Ubuntu indexes are missing. nft and ip are in
+        # scripts/ci/apt_install.sh tries again when the package mirror
+        # fails. A failed index refresh is a warning there: the install fails
+        # on its own when the Ubuntu indexes are missing. nft and ip are in
         # /usr/sbin, which the PATH of a non-root runner user may not hold.
         # The service test of test_firewall_nft.py adds a dummy network card
         # and a route with ip.
@@ -213,10 +214,7 @@ jobs:
             packages+=(apt-utils)
           fi
           if ((${#packages[@]} > 0)); then
-            if ! sudo -n DEBIAN_FRONTEND=noninteractive apt-get update -y; then
-              echo "::warning::apt-get update could not refresh every package index; installing ${packages[*]} from the indexes that did download"
-            fi
-            sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+            scripts/ci/apt_install.sh "${packages[@]}"
           fi
           case ":${PATH}:" in
             *:/usr/sbin:*) ;;

@@ -13,7 +13,7 @@ see ``.github/workflows/docs-site.yml``), so an mkdocs hook importing
 ``meho_backplane`` would drag the full backend dependency tree into
 every docs build and tag deploy. Instead this script regenerates the
 page inside the backend env, and the freshness gate in
-:mod:`tests.test_maturity_surface_drift` fails the unit lane whenever
+:mod:`tests.cross.test_maturity_surface_drift` fails the unit lane whenever
 the committed page and the registry disagree — the same
 committed-derived-artifact shape as ``cli/api/openapi.json`` and its
 ``cli-api-snapshot-freshness`` CI job.
@@ -123,7 +123,7 @@ def render_maturity_index() -> str:
         "  (FEATURE_MATURITY). Regenerate from backend/ with:",
         "      uv run python scripts/generate_maturity_index.py",
         "  The freshness gate in",
-        "  backend/tests/test_maturity_surface_drift.py fails CI when",
+        "  backend/tests/cross/test_maturity_surface_drift.py fails CI when",
         "  this page and the registry disagree.",
         "-->",
         "",

@@ -608,7 +608,9 @@ spec:
           # (Issue #2393). First boot runs the full typed-op catalog
           # registration plus the fastembed model preload before the app binds
           # :8000. On an empty database every operation also gets its
-          # embedding: about 5 min at the 1-CPU limit (#4102), and since #5019
+          # embedding: at the 1-CPU limit about 1 min for the plain image and
+          # about 5 min with the VMware connector packages (an estimate from
+          # v0.43.0, which had about as many operations; #4102). Since #5019
           # a stopped start keeps none of it. Without this probe the kubelet
           # starts liveness-checking mid-registration and CrashLoopBackOffs a
           # slow-but-healthy pod. The default budget is
@@ -861,6 +863,13 @@ data:
   # literals. See `deploy/charts/meho/values.yaml`
   # (`config.targetSsrfAllowlist`) and `docs/codebase/target-ssrf-guard.md`.
   MEHO_TARGET_SSRF_ALLOWLIST: "198.51.100.0/24,203.0.113.0/24,knowledge.meho.svc.cluster.local,automation.example.test"
+  # #6869: the ranges a host name in MEHO_TARGET_SSRF_ALLOWLIST never
+  # admits, on top of loopback, 0.0.0.0/8 and link-local: normally the pod
+  # range and the service range of the cluster. Read per request by
+  # ssrf_guard.py (`TARGET_SSRF_PROTECTED_RANGES_ENV`) — NOT via
+  # settings.py. Rendered unconditionally: the default "" protects only the
+  # fixed ranges. See `config.targetSsrfProtectedRanges` in values.yaml.
+  MEHO_TARGET_SSRF_PROTECTED_RANGES: ""
   # Initiative #2405 net.* diagnostics probe allowlist — the INVERTED
   # sibling of the SSRF guard above: allow-only-what-is-listed, so the
   # default `""` denies every probe (the connector is inert until an

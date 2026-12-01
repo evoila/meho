@@ -1208,7 +1208,7 @@ Every other result has an `outcome` field:
     `list_operation_groups` in `operations/meta_tools.py`. Tests:
     `tests/test_search_typed_first.py`, and
     `test_include_raw_follows_the_typed_first_switch` in
-    `tests/test_mcp_surface_conformance.py` and
+    `tests/cross/test_mcp_surface_conformance.py` and
     `tests/test_agent_toolset_operations.py`.
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
@@ -1258,7 +1258,7 @@ Every other result has an `outcome` field:
     `tests/test_group_listing_operations.py` (with the size check over
     every connector MEHO registers at start-up), and
     `test_group_operations_follow_their_switch` in
-    `tests/test_mcp_surface_conformance.py`.
+    `tests/cross/test_mcp_surface_conformance.py`.
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
     test install (see the pull request of #4713).
@@ -1300,7 +1300,7 @@ with `readOnlyHint: true` without asking.
   every call, whatever a tool declares.
 
 Code: `mcp/registry.py` (`ToolAnnotations`, `READ_ONLY`,
-`ToolDefinition.to_wire`). Tests: `tests/test_mcp_surface_conformance.py`
+`ToolDefinition.to_wire`). Tests: `tests/cross/test_mcp_surface_conformance.py`
 (`READ_ONLY_HINT_TOOLS`, the exact set on the wire) and
 `tests/test_mcp_registry.py` (the wire shape).
 
@@ -1600,7 +1600,7 @@ table can never silently drift from the code:
 * `tests/test_mcp_surface_filter.py` (#3154) pins the working / operator
   partition as frozensets off `all_tools_for` (registry state) and
   proves it is exhaustive + disjoint.
-* `tests/test_mcp_surface_conformance.py` (#3157) pins the exact
+* `tests/cross/test_mcp_surface_conformance.py` (#3157) pins the exact
   **sorted** `tools/list` wire listing per claim shape — driven through
   `handle_tools_list` and the real `POST /mcp` route — so a
   reclassification or an un-pinned addition fails CI at the listing path
@@ -1646,7 +1646,7 @@ add-on-family gate.
 
 | Tool | Role | Extra gate | What it does |
 |---|---|---|---|
-| `add_to_knowledge` | operator, or a `read_only` person who can decide approvals (`approver_may_call`) | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
+| `add_to_knowledge` | operator | — | Write a distilled entry to the tenant knowledge base. With `KB_SIMILAR_CHECK` on (off by default), a new slug with similar entries is not written; the answer lists them (`create_anyway` writes anyway, `dry_run` writes nothing). With it off, the tool has no text about this and no `create_anyway` input. On a tenant that keeps its lessons in its own wiki, `wiki` says if the lesson also goes there. |
 | `add_to_memory` | operator | — | Save a scoped memory entry (user / tenant / target). |
 | `ask_docs` | operator | `meho-docs` | Synthesized, cited answer over a vendor-document collection. |
 | `call_operation` | operator | — | Invoke a resolved connector operation against a target. |
@@ -1721,7 +1721,7 @@ session (on top of the Role + Extra-gate columns).
 | `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_enable` | tenant_admin | — | Enable every group of a connector. |
-| `meho_connector_enable_reads` | tenant_admin | — | Bulk-enable a connector's read-class operations. |
+| `meho_connector_enable_reads` | tenant_admin | — | Refused on every call: MEHO no longer switches on reads by the HTTP verb (confirm the group with `meho connector confirm-group`). |
 | `meho_connector_ingest` | tenant_admin | — | Ingest one or more OpenAPI specs into a connector. |
 | `meho_connector_ingest_status` | operator | — | Poll an async connector-ingest job's status. |
 | `meho_connector_review` | operator | — | Get a connector's full review payload (groups + per-op flags). |
@@ -2021,7 +2021,9 @@ with `tenant_admin` approves it. People who change a target at once use
 `tenant_admin`, so a person with the `operator` role is refused on every
 path, also through `call_operation`. The target is named by `target_id`,
 never by name, so an approved call changes the target the approver saw;
-the preview names that target and the fields the call sends. Only the
+the preview names that target and the fields the call sends. The input
+`extras_changes` sets or removes single keys of `extras` and keeps the
+others (see `docs/codebase/targets.md`). Only the
 sent fields change, and an explicit `null` clears a nullable field. Its
 `inputSchema` is the operation's `parameter_schema` (one object), and its
 `outputSchema` is the parked-shape union, like `meho_targets_register`.
@@ -2161,7 +2163,7 @@ with the switch off and on, for a small model and for Claude, then one
 live run on the sandbox MEHO: preview a call that waits and one that runs,
 and check `policy_rule` and `approvers` against `meho policy explain`.
 
-`tests/test_mcp_surface_conformance.py` checks both states of each switch.
+`tests/cross/test_mcp_surface_conformance.py` checks both states of each switch.
 `preview_operation` follows two switches, so its listing is the registered
 one only when `TEAM_KNOWLEDGE_RECALL` is on and `CUSTOM_POLICY` or
 `POLICY_ENGINE_SHADOW` is on.
@@ -2198,6 +2200,30 @@ A seventh switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_
 gets the waiting request writes its own audit row, and the answer's
 `audit_id` is that row, not the first call's. No tool and no input changes.
 See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
+
+An eighth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+default). It decides only the answer of a change (PUT, POST, PATCH,
+DELETE) that ends on a redirect MEHO does not follow, and the error of a
+login that ends on such a redirect. With it off, the answer is the generic
+`connector_error` answer for that status, and a login gives its own error.
+With it on, the `error` text says what the HTTP code means (307 / 308: the
+target asks for the call at another address; 303: the target directs
+MEHO to another resource, and the operator checks whether the change ran;
+301 / 302: MEHO could not find out), and after a 301, 302 or
+303 an operation that may change the target also gets `execution_outcome`,
+`retry` and `remediation`. A login that ends on such a redirect gets a
+fixed sentence: the login got a redirect, MEHO did not follow it, with the
+HTTP status. In both modes, the `error` text and `extras.exception_message`
+of a refused change redirect name each address only by its host name. A 307
+or 308 with no `Location` gives the plain refusal of a redirect that MEHO
+does not follow, in both modes, and asks for no approval, because there is
+no address to approve. Which redirects a request follows is the same in
+both modes.
+The audit row of a 301, 302 or 303 after a change has
+`execution_outcome: uncertain` in both modes. No tool and no input changes.
+The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
+default" tracks the measurement. See the `HttpConnector` row in
+[backend.md](backend.md).
 
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
@@ -2335,26 +2361,48 @@ The read checks no agent grant.
 A strict model gateway refuses a tool schema that holds `null` inside an
 `enum`, and then refuses the whole tool list. 16 fields in 11 tools are
 written as `{"type": ["string", "null"], "enum": [..., null]}`. There is no
-switch. The copy of an input schema and of an output schema that `tools/list`
-sends never has `null` in an `enum`. One output field has the form: `delivery`
-of `call_operation`.
+switch. For every registered tool, the copy of the input schema and of the
+output schema that `tools/list` sends has no `null` in an `enum`. The registry
+tests stop a tool whose sent copy would have one. One output field has the
+form: `delivery` of `call_operation`.
 
 - `_wire_safe_input_schema` in `mcp/registry.py` walks the whole schema
   (`properties`, `items`, `$defs`, and so on) and drops `None` from each
-  `enum`. Nothing else changes: a `type` list such as `["string", "null"]`
+  `enum` outside the parts of an input schema that stay as they are (the next
+  bullet names them). Nothing else changes: a `type` list such as `["string", "null"]`
   stays. Values under `default`, `const` and `examples` are data and stay as
   they are. The members of an `enum` are data too: only a direct `null` member
   goes, and an object among the members stays as it is. An `enum` of only
   `null` becomes `const: null`, so the sent schema does not accept more than
-  the server does. An `enum` without `null`, also an empty one, stays. No
+  the server does. When it sits next to a `const` that is not `null`, that
+  `const` stays and the `enum` becomes empty, so no value passes, the same as
+  in the full schema. An `enum` without `null`, also an empty one, stays. No
   registered tool has these special forms.
+- In an input schema some parts stay as they are, because there a smaller
+  `enum` could make the sent schema accept a value that the server refuses:
+  the schema under `not`, `if` and `oneOf`, under `contains` next to
+  `maxContains`, and each schema these point to with `$ref` (also through
+  another `$ref`). The whole schema stays as it is in three cases: such a
+  `$ref` is not a plain local path; its path steps into a list with an index
+  not written the plain way (only ASCII digits with no leading zero, sign or
+  space count as an index); or a schema object below the top has an `$id`.
+  The rewrite never fails on the form of an index. A `$ref`
+  or `$id` key does not count in two places only: inside the value of
+  `default`, `const`, `enum`, `examples` or `example`, and as a key under
+  `properties`, `patternProperties`, `$defs`, `definitions`,
+  `dependentSchemas`, `dependentRequired`, `dependencies` or `$vocabulary`
+  (there a key is a name). Every other `$ref` or `$id` key counts. The
+  registry test shows any tool whose sent schema still has `null` in an
+  `enum`.
 - `_wire_safe_output_schema` does the same walk for `outputSchema`, with one
   difference. MEHO answers `null` for `delivery`, and a client may check the
   answer against the sent schema (the MCP Python SDK does). So `null` is not
   just dropped. The rule `{"enum": [..., null]}` becomes
   `{"anyOf": [{"enum": [...]}, {"type": "null"}]}`, and the other keywords stay.
-  An `anyOf` that the schema already has stays inside an `allOf`. The full
-  `outputSchema` on the tool does not change.
+  An `anyOf` that the schema already has stays inside an `allOf`. This keeps
+  the meaning, so the walk also rewrites the `enum` under `not`, `if`,
+  `oneOf` and `contains`: the parts that stay as they are apply to the input
+  schema only. The full `outputSchema` on the tool does not change.
 - The server checks each call against `inputSchema`, not the wire copy. A
   call that sends `null` for such a field still passes, and the handler
   treats it like a missing field.
@@ -2543,7 +2591,7 @@ Tests:
   24,000 bytes; `query_topology` is at most 6,000 bytes.
 - `tests/test_mcp_structured_content.py`: with the switch on, `tools/list`
   has no output schema and `tools/call` returns no `structuredContent`.
-- `tests/test_mcp_surface_conformance.py` runs every test in both states.
+- `tests/cross/test_mcp_surface_conformance.py` runs every test in both states.
 - `tests/test_mcp_tool_profiles.py`: a profile shows the short texts only
   with the switch on.
 - `tests/test_mcp_short_tool_texts_session.py`: `?texts=short` gives one
@@ -2625,6 +2673,60 @@ tools (`op_class == "read"`) just before the `inputSchema` check:
 * Write tools, the REST API, and the CLI are not changed.
 * The audit row's `params_hash` is still computed over the arguments
   the client sent.
+
+## Calls sent at the same moment at the start of a session (#6829)
+
+An agent client can send several `tools/call` requests at the same moment
+as the first calls of a new session. Each one is a plain HTTP request:
+MEHO keeps no state per session, so the calls do not wait for each other.
+Each call must get an answer or a JSON-RPC error. It must never end with a
+closed connection and no answer.
+
+Two tests keep this true. They start the app under uvicorn on `127.0.0.1`,
+with the test login override, so a closed connection can really show up:
+
+* `backend/tests/test_mcp_parallel_first_calls.py` sends 1, 2, 5 and 20
+  calls at once as the first calls of a session. It tries a new connection
+  for each call and a pool of kept-open connections, and three pauses before
+  the first calls (none, a short random one, and one just around the idle
+  limit of a kept-open connection). It counts answers, JSON-RPC errors, HTTP
+  errors and closed connections. Only a JSON-RPC response with the id of the
+  request counts as an answer or an error. CI runs a small size. The big run is
+  `MEHO_MCP_PARALLEL_FULL=1 uv run pytest -s tests/test_mcp_parallel_first_calls.py`.
+* `backend/tests/test_mcp_parallel_first_calls_cases.py` checks the odd
+  cases: a call refused by policy, a call that waits for approval, a call
+  that returns a result handle, and a client that closes during one call
+  while another call still runs.
+
+The test found one cause. uvicorn closes an idle kept-open connection
+after 5 seconds, and a client that keeps connections for 5 seconds idle
+(httpx does) can send a new call just as the server closes it. The client
+then sees "Connection closed". The image now starts uvicorn with
+`--timeout-keep-alive 75`, so the client closes first. The test reads that
+value from the start command (`CMD`) in `backend/Dockerfile`.
+
+When the server stops a call before it sent the answer, it writes one log
+line, `mcp_call_ended_without_answer`. It holds the session id cut to its
+first 8 characters (also in the `mcp_session_id` field, which holds the full
+id on other lines), the JSON-RPC method, the tool name (for `tools/call`),
+and the reason: `cancelled`, or `caller_gone` when the client had already
+left. A cancel is raised again after the line. The line is written by
+`_watch_call` in `mcp/server.py`. It watches from the moment the JSON-RPC
+request is parsed until the answer is sent. So it also covers the refusals
+before the handler (protocol version, session id, no tenant chosen) and the
+steps after it (for example the audit row of a new session). Right before the
+answer is sent, the route gives the event loop up to five turns
+(`let_watcher_see_disconnect` in `operations/caller_gone.py`). If the watcher
+has still not seen a disconnect, the route asks the server once more with
+`request.is_disconnected()`. So the line is written for a close that the
+server marked before the answer is sent, also when it was marked on the last
+turn. This matters because the server writes nothing to a client that has
+gone, and after the send it reports a disconnect for every answer. Two closes
+get no line: a close that the server has not marked yet when the answer is
+sent, and a close that lands while the send waits to write. The session id is read
+from the header before the watcher starts. So the older
+`caller_gone_during_request` line still carries the full `mcp_session_id`,
+as before; on `/mcp` it now covers the same time.
 
 ## Request-size bounds
 

@@ -2,7 +2,9 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  The settings file page: upload a file, read the preview, apply it.
+  The settings file page: export the file, upload a file, read the preview,
+  apply it, and see the history. On a new install it is also the first
+  login's landing page, with two choices (``first_run``).
 
   * The upload form posts the file (multipart) to ``/ui/settings/preview``
     and swaps the preview into ``#settings-result``.
@@ -16,7 +18,9 @@
   CSRF: the section's ``hx-headers`` echoes ``X-CSRF-Token``; the forms
   inside it, also the swapped-in apply form, inherit it.
 
-  Context: ``csrf_token``, ``active_surface``, ``is_platform_admin``.
+  Context: ``csrf_token``, ``active_surface``, ``is_platform_admin``,
+  ``first_run``, ``may_fill_in_form``, ``revisions``, and
+  ``export_mistakes`` after a refused export.
 -#}
 {% extends "base.html" %}
 
@@ -41,6 +45,45 @@
       {% endif %}
     </p>
   </header>
+
+  {% if first_run %}
+    <div id="settings-first-run" class="card bg-base-100 border-base-300 border shadow-sm" data-settings-first-run>
+      <div class="card-body space-y-3">
+        <h2 class="card-title text-base">Set up this MEHO</h2>
+        <p class="text-sm">Nothing is set up yet. Choose how to start:</p>
+        <div class="flex flex-wrap gap-2">
+          {% if may_fill_in_form %}
+            <a href="/ui/connectors" class="btn btn-sm" data-action="first-run-form">Fill in the form</a>
+          {% endif %}
+          <a href="#settings-upload-form" class="btn btn-sm btn-primary" data-action="first-run-import">Import a settings file</a>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+
+  {% if export_mistakes %}
+    <div class="alert alert-error" role="alert" data-settings-export-refused>
+      <div>
+        <p>MEHO did not export the file:</p>
+        <ul class="list-disc pl-5">
+          {% for sentence in export_mistakes %}<li>{{ sentence }}</li>{% endfor %}
+        </ul>
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="card bg-base-100 border-base-300 border shadow-sm">
+    <div class="card-body flex-row flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="card-title text-base">Export</h2>
+        <p class="text-sm text-muted">
+          Download the current settings as <code class="font-mono">meho-settings.yaml</code>.
+          The file is the same as the one of <code class="font-mono">meho settings export</code>.
+        </p>
+      </div>
+      <a href="/ui/settings/export" class="btn btn-sm" data-action="settings-export">Export</a>
+    </div>
+  </div>
 
   <form
     id="settings-upload-form"
@@ -74,6 +117,8 @@
   </form>
 
   <div id="settings-result" aria-live="polite"></div>
+
+  {% include "settings/_history.html" %}
 </section>
 {% endblock %}
 

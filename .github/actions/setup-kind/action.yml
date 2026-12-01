@@ -36,12 +36,7 @@ runs:
         if [[ ${#missing[@]} -eq 0 ]]; then
           exit 0
         fi
-        sudo=()
-        if command -v sudo >/dev/null 2>&1; then
-          sudo=(sudo -n)
-        fi
-        "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get update -q
-        "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+        "${GITHUB_ACTION_PATH}/../../../scripts/ci/apt_install.sh" "${missing[@]}"
 
     - name: Install yq
       shell: bash

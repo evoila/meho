@@ -399,5 +399,11 @@ DIAG_OPS: tuple[PfSenseOp, ...] = (
         safety_level="caution",
         requires_approval=True,
         llm_instructions=_PING_LLM_INSTRUCTIONS,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

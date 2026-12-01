@@ -12,9 +12,8 @@ separate from the agent-surface meta-tools
 * ``meho_connector_edit_group`` — edit one group. **tenant_admin**.
 * ``meho_connector_edit_op`` — edit one op override. **tenant_admin**.
 * ``meho_connector_enable`` — flip the connector to enabled. **tenant_admin**.
-* ``meho_connector_enable_reads`` — bulk-enable every read-class
-  (GET/HEAD) ingested op; writes stay default-deny (G0.25-T7 #1749).
-  **tenant_admin**.
+* ``meho_connector_enable_reads`` — refused on every call: it switches
+  nothing on and writes one refused audit row. **tenant_admin**.
 * ``meho_connector_disable`` — flip the connector to disabled. **tenant_admin**.
 * ``meho_connector_delete`` — delete the connector's rows + auto-shim
   registration (G0.25-T2 #1700). **tenant_admin**.
@@ -126,6 +125,7 @@ from meho_backplane.mcp.tools._connector_classification import (
     drop_classification_fields,
     request_from_tool,
 )
+from meho_backplane.mcp.tools._connector_policy_edit import request_policy_edit_from_tool
 from meho_backplane.mcp.tools._connector_product_filter import (
     LISTED_PRODUCTS_KEY,
     PRODUCT_FILTER_KEY,
@@ -164,6 +164,7 @@ from meho_backplane.operations.ingest import (
     ReviewService,
     list_ingested_connectors,
 )
+from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
@@ -696,6 +697,11 @@ async def _edit_op_handler(
     on the clean path; never blocks the write (``ok`` stays
     ``True``). Surfacing it here keeps MCP↔REST parity, the same
     discipline the ingest error envelopes follow (#1534 / #1610).
+
+    With ``CUSTOM_POLICY`` on, a call that sets ``safety_level`` or
+    ``requires_approval`` waits for an admin's click in the web console
+    (:func:`~meho_backplane.mcp.tools._connector_policy_edit.request_policy_edit_from_tool`);
+    it still refuses a looser edit before anything waits.
     """
     connector_id: str = arguments["connector_id"]
     op_id: str = arguments["op_id"]
@@ -708,6 +714,9 @@ async def _edit_op_handler(
     )
     if requested is not None:
         return requested
+    waiting = await request_policy_edit_from_tool(operator, arguments, _EDIT_OP_FIELDS)
+    if waiting is not None:
+        return waiting
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
     patch: dict[str, Any] = {key: arguments[key] for key in _EDIT_OP_FIELDS if key in arguments}
     service = ReviewService(operator)
@@ -777,53 +786,21 @@ async def _enable_reads_handler(
     operator: Operator,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Bulk-enable every read-class (GET/HEAD) ingested op (G0.25-T7 #1749).
+    """Refuse "switch on all reads by verb" (-32602 ``reads_by_verb_retired``).
 
-    Delegates to :meth:`ReviewService.enable_reads` — the same service
-    path ``POST /api/v1/connectors/{connector_id}/enable-reads`` drives.
-    ``ops_enabled`` echoes the count of ops flipped (``0`` on the
-    idempotent re-run). The ``tenant_id`` argument follows the #1699
-    contract this module's mutators share: omitted / null → the
-    built-in / global scope; an explicit UUID → that tenant's curated
-    rows. Mutating a built-in row (whether addressed by null or reached
-    via the tenant-preferring fall-back) additionally requires
-    platform_admin — a tenant_admin without it is refused with a
-    structured -32602 builtin_connector_write_forbidden (#3616 parity).
+    Delegates to :meth:`ReviewService.enable_reads`, the same refusal
+    ``POST /api/v1/connectors/{connector_id}/enable-reads`` gives. It writes
+    one refused audit row and switches nothing on. ``tenant_id`` and
+    ``prefer`` are accepted and not used.
     """
     connector_id: str = arguments["connector_id"]
-    tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
-    prefer = _coerce_prefer(arguments.get("prefer"))
-    service = ReviewService(operator)
     try:
-        ops_enabled = await service.enable_reads(
-            connector_id,
-            tenant_id=tenant_id,
-            prefer=prefer,
-        )
-    except BuiltinConnectorWriteForbiddenError as exc:
-        # Built-in row + tenant_admin without platform_admin → -32602
-        # builtin_connector_write_forbidden (#3616 parity), not the
-        # dispatcher's bare -32603 class-name leak.
-        raise_invalid_params_for_builtin_write_forbidden(exc)
-    except AmbiguousConnectorScopeError as exc:
-        # Same ambiguous-scope mapping as _review_handler: structured
-        # -32602 with the candidate scopes instead of a bare -32603
-        # (#1801 / this is #1910). enable_reads shares the resolver with
-        # the review read path, so it can raise the same error.
-        raise_invalid_params_for_ambiguous_scope(exc)
-    except LegacyTenantConnectorCopyError as exc:
-        # #4889: an old tenant copy under a former product name maps to a
-        # structured -32602 (REST: 409) that names the copy and the way out.
-        raise_invalid_params_for_legacy_tenant_copy(exc)
-    except ConnectorNotFoundError as exc:
-        # Unknown / cross-tenant label → -32602 connector_not_found
-        # (#2481), not the dispatcher's bare -32603 class-name leak.
-        raise_invalid_params_for_connector_not_found(exc)
-    return {
-        "connector_id": connector_id,
-        "ops_enabled": ops_enabled,
-        "ok": True,
-    }
+        await ReviewService(operator).enable_reads(connector_id)
+    except ReadsByVerbRetiredError as exc:
+        raise McpInvalidParamsError(
+            f"meho_connector_enable_reads: reads_by_verb_retired: {exc}",
+            data={"error_code": "reads_by_verb_retired", "connector_id": connector_id},
+        ) from exc
 
 
 async def _disable_handler(
@@ -1186,32 +1163,9 @@ register_mcp_tool(
         surface=ToolSurface.OPERATOR,
         feature="typed_connector_reads",
         description=(
-            "Bulk-enable every read-class operation of a connector in "
-            "one pass (tenant_admin only). Flips is_enabled=true on "
-            "every ingested op whose HTTP method is GET or HEAD, "
-            "leaving every write-shaped verb (POST / PUT / PATCH / "
-            "DELETE) and every typed/composite op default-deny. Use to "
-            "stand up broad governed READ coverage on a large ingested "
-            "surface (e.g. a 3000-endpoint vCenter spec) without "
-            "editing each op individually — writes stay behind per-op "
-            "review / composite curation by design (the governance "
-            "boundary). Returns ops_enabled, the count flipped. "
-            "Idempotent: re-running once the reads are enabled flips "
-            "nothing and writes no audit row (ops_enabled=0). Pair with "
-            "meho_connector_review to inspect the surface first. Reach "
-            "for meho_connector_enable instead when you want the full "
-            "per-group state transition — this verb does NOT move any "
-            "group's review_status, so a connector can stay staged at "
-            "the group level while its reads become dispatchable. "
-            "Writes one meho_connector_enable_reads audit row when at "
-            "least one op flips. Omit tenant_id (or pass null) for "
-            "built-in / global connectors; pass the operator's own "
-            "tenant UUID for tenant-curated rows. When a connector_id "
-            "maps to BOTH a tenant-curated row and a built-in row the "
-            "call fails with a structured ambiguous-scope error listing "
-            "the candidates; pass prefer='tenant' or prefer='builtin' to "
-            "apply to one directly (the built-in scope stays "
-            "tenant_admin-gated)."
+            "Refused on every call: MEHO no longer switches on reads by the "
+            "HTTP verb. Do not use this tool to switch on operations: each "
+            "call only writes one refused audit row and switches nothing on."
         ),
         inputSchema={
             "type": "object",

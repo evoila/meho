@@ -8,7 +8,9 @@
   approved import keeps the stored part.
 * ``apply_policy`` plans with the switch value it is given: the run after
   the approval refuses a file with ``limits`` while the switch is off.
-* The six refused keys, in any form, are refused with one sentence.
+* The five refused keys, in any form, are refused with one sentence; with
+  ``CUSTOM_POLICY`` on, ``risk_levels`` gets the sentence of
+  :mod:`meho_backplane.policy.risk_levels` instead.
 * A file that holds the key ``limits`` is refused whatever its value, where
   ``limits`` is not allowed; nothing waits.
 * The refusal is the same sentence whether the environment sets
@@ -45,8 +47,10 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.policy.agent_rules import AGENTS_IN_INSTALL_FILE
 from meho_backplane.policy.document import file_sha256
-from meho_backplane.policy.limits import LIMITS_NEED_CUSTOM_POLICY, personal_agent_limit
+from meho_backplane.policy.limits import personal_agent_limit
+from meho_backplane.policy.risk_levels import RISK_LEVELS_NOT_IN_THIS_VERSION
 from meho_backplane.policy.service import apply_policy, build_plan
 from meho_backplane.policy.validate import check_document
 from meho_backplane.settings import get_settings
@@ -74,6 +78,12 @@ _FILE_P2 = _FILE_P + "  - {match: {op: limapi.*}, always_wait: true}\n"
 _TENANT_SENTENCE = (
     "`limits` belongs to the install's policy file. Only a platform admin sets the "
     "outer limit; a tenant's file stays inside it."
+)
+
+
+#: The answer to ``risk_levels: {example-name: example-value-7}`` with the switch on.
+_RISK_LEVELS_NOT_A_LIST = (
+    f"Line 2: `risk_levels` is not the list of risk-level edits. {RISK_LEVELS_NOT_IN_THIS_VERSION}"
 )
 
 
@@ -205,7 +215,7 @@ async def _store_with_the_switch_on(content: str) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
-async def test_with_the_switch_off_a_stored_limit_is_ignored_on_every_path(
+async def test_with_the_switch_off_a_stored_limit_is_exported_and_an_import_without_it_removes_it(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await _setup(embedding)
@@ -223,23 +233,23 @@ async def test_with_the_switch_off_a_stored_limit_is_ignored_on_every_path(
         same = _post(client, "import", token, _FILE_P, scope="install", preview="true")
         changed = _post(client, "import", token, _FILE_P2, scope="install")
     assert exported.status_code == 200
-    assert "limits" not in exported.text
+    assert "limits:\n  personal_agent_up_to: dangerous\n" in exported.text
     assert "limapi-1.x" in exported.text
-    for preview in (again.json(), same.json()):
-        assert preview["ok"] is True, preview
-        assert preview["no_change"] is True
-        assert "limits" not in preview["diff"]
+    assert again.json()["no_change"] is True, again.text
+    assert same.json()["no_change"] is False, same.text
+    assert same.json()["diff"]["limits"]["removed"] == [
+        {"key": "personal_agent_up_to", "value": "dangerous"}
+    ]
     assert changed.status_code == 202, changed.text
 
     result = await _approve(uuid.UUID(changed.json()["approval_request_id"]))
     assert result.status == "ok", result
-    assert not any(k.startswith("limits_") for k in result.result["summary"])
+    assert result.result["summary"]["limits_removed"] == 1
     stored = await _stored_install()
     assert stored is not None
-    assert stored["limits"] == {"personal_agent_up_to": "dangerous"}
+    assert "limits" not in stored
     assert {"match": {"op": "limapi.*"}, "always_wait": True} in stored["classifications"]
-    assert personal_agent_limit(stored) == "safe"
-    assert personal_agent_limit(stored, custom_policy=True) == "dangerous"
+    assert personal_agent_limit(stored, custom_policy=True) == "safe"
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +259,7 @@ async def test_with_the_switch_off_a_stored_limit_is_ignored_on_every_path(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
-async def test_the_approved_run_refuses_limits_with_the_switch_off(embedding: AsyncMock) -> None:
+async def test_the_approved_run_stores_limits_with_the_switch_off(embedding: AsyncMock) -> None:
     await _setup(embedding)
     async with get_sessionmaker()() as session:
         plan = await build_plan(session, scope="install", tenant_id=None, content=_FILE_P.encode())
@@ -269,16 +279,17 @@ async def test_the_approved_run_refuses_limits_with_the_switch_off(embedding: As
     (request,) = await _requests()
 
     run = await _approve(request.id)
-    assert run.status != "ok", run
-    assert LIMITS_NEED_CUSTOM_POLICY in str(run.error) + str(run.extras)
-    assert await _stored_install() is None
+    assert run.status == "ok", run
+    stored = await _stored_install()
+    assert stored is not None
+    assert stored["limits"] == {"personal_agent_up_to": "dangerous"}
 
 
 # ---------------------------------------------------------------------------
-# The six refused keys
+# The five refused keys
 # ---------------------------------------------------------------------------
 
-_SIX = ["agents", "approvers", "role_bindings", "risk_levels", "custom_roles", "baseline"]
+_FIVE = ["approvers", "role_bindings", "risk_levels", "custom_roles", "baseline"]
 _FORMS = ["{example-name: example-value-7}", "[example-value-7]", "example-value-7", "null"]
 
 
@@ -289,7 +300,7 @@ def test_each_refused_key_in_each_form_is_one_sentence(client: TestClient, scope
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         token = _token(key, platform_admin=scope == "install")
-        for name in _SIX:
+        for name in _FIVE:
             for form in _FORMS:
                 content = f"policy: v1\n{name}: {form}\n"
                 for path, extra in (("validate", {}), ("import", {"preview": "true"})):
@@ -299,11 +310,11 @@ def test_each_refused_key_in_each_form_is_one_sentence(client: TestClient, scope
                     assert resp.json()["mistakes"] == [_not_read(name)]
                     assert "example-value-7" not in resp.text
                     answers += 1
-    assert answers == 6 * 4 * 2
+    assert answers == 5 * 4 * 2
 
 
 # ---------------------------------------------------------------------------
-# The key ``limits`` is refused whatever its value
+# A tenant's key ``limits`` is refused whatever its value
 # ---------------------------------------------------------------------------
 
 _EMPTY_FORMS = ["limits: {}", "limits: null", "limits:", "limits: {personal_agent_up_to: null}"]
@@ -311,11 +322,8 @@ _EMPTY_FORMS = ["limits: {}", "limits: null", "limits:", "limits: {personal_agen
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch")
-@pytest.mark.parametrize(
-    ("scope", "sentence"),
-    [("tenant", _TENANT_SENTENCE), ("install", LIMITS_NEED_CUSTOM_POLICY)],
-)
-async def test_an_empty_limits_part_is_refused_and_nothing_waits(
+@pytest.mark.parametrize(("scope", "sentence"), [("tenant", _TENANT_SENTENCE)])
+async def test_an_empty_limits_part_of_a_tenant_is_refused_and_nothing_waits(
     client: TestClient, embedding: AsyncMock, scope: str, sentence: str
 ) -> None:
     await _setup(embedding)
@@ -369,17 +377,18 @@ async def test_a_limits_part_of_the_wrong_type_is_refused(
 
 
 # ---------------------------------------------------------------------------
-# The six refused keys are one sentence with the switch on and off; ``limits`` follows it
+# The five refused keys are one sentence with the switch on and off; ``limits`` is accepted
 # ---------------------------------------------------------------------------
 
 _SEVEN_FILES = {
     "limits": "limits: {personal_agent_up_to: caution}",
-    **{name: f"{name}: {{example-name: example-value-7}}" for name in _SIX},
+    "agents": "agents: [example-value-7]",
+    **{name: f"{name}: {{example-name: example-value-7}}" for name in _FIVE},
 }
 
 
 @pytest.mark.parametrize("environment", [None, "true"])
-def test_the_six_keys_are_refused_whatever_the_environment_and_limits_follows_it(
+def test_the_five_keys_are_refused_whatever_the_environment_and_limits_is_accepted(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, environment: str | None
 ) -> None:
     if environment is None:
@@ -395,11 +404,13 @@ def test_the_six_keys_are_refused_whatever_the_environment_and_limits_follows_it
             content = f"policy: v1\n{line}\n"
             for path, extra in (("validate", {}), ("import", {"preview": "true"})):
                 resp = _post(client, path, install, content, scope="install", **extra)
-                if name == "limits" and environment == "true":
+                if name == "limits":
                     assert resp.json()["ok"] is True, resp.text
                     assert resp.json()["mistakes"] == []
-                elif name == "limits":
-                    assert resp.json()["mistakes"] == [LIMITS_NEED_CUSTOM_POLICY]
+                elif name == "agents":
+                    assert resp.json()["mistakes"] == [AGENTS_IN_INSTALL_FILE]
+                elif name == "risk_levels" and environment == "true":
+                    assert resp.json()["mistakes"] == [_RISK_LEVELS_NOT_A_LIST]
                 else:
                     assert resp.json()["mistakes"] == [_not_read(name)]
         tenant = _post(client, "validate", _token(key), f"policy: v1\n{_SEVEN_FILES['limits']}\n")
@@ -408,9 +419,9 @@ def test_the_six_keys_are_refused_whatever_the_environment_and_limits_follows_it
 
 
 @pytest.mark.asyncio
-async def test_only_the_caller_opens_limits_in_the_install_file() -> None:
+async def test_the_install_file_holds_limits_with_any_state_of_the_switch() -> None:
     async with get_sessionmaker()() as session:
-        for name in _SIX:
+        for name in _FIVE:
             plan = await build_plan(
                 session,
                 scope="install",
@@ -418,7 +429,9 @@ async def test_only_the_caller_opens_limits_in_the_install_file() -> None:
                 content=f"policy: v1\n{_SEVEN_FILES[name]}\n".encode(),
                 custom_policy=True,
             )
-            assert plan.mistakes == [_not_read(name)]
+            # With the switch on, the import reads `risk_levels` (policy/risk_levels.py).
+            expected = _RISK_LEVELS_NOT_A_LIST if name == "risk_levels" else _not_read(name)
+            assert plan.mistakes == [expected]
         content = f"policy: v1\n{_SEVEN_FILES['limits']}\n".encode()
         plan = await build_plan(
             session, scope="install", tenant_id=None, content=content, custom_policy=True
@@ -426,12 +439,4 @@ async def test_only_the_caller_opens_limits_in_the_install_file() -> None:
     assert plan.mistakes == []
     document = plan.document
     assert document is not None
-    assert check_document(document, scope="install", install_document=document, ops=[]) == [
-        LIMITS_NEED_CUSTOM_POLICY
-    ]
-    assert (
-        check_document(
-            document, scope="install", install_document=document, ops=[], custom_policy=True
-        )
-        == []
-    )
+    assert check_document(document, scope="install", install_document=document, ops=[]) == []

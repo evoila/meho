@@ -78,6 +78,10 @@ from meho_backplane.connectors.adapters.ssh import (
     fingerprint_error_extras,
     run_capped,
 )
+from meho_backplane.connectors.adapters.ssh_target_form import (
+    SSH_DEFAULT_PORT,
+    ssh_credential_ways,
+)
 from meho_backplane.connectors.bind9.ops import BIND9_OPS
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
@@ -271,6 +275,14 @@ class Bind9Connector(SshConnector):
     version = "9.x"
     impl_id = "bind9-ssh"
     supported_version_range = ">=9.18,<9.21"
+    default_port = SSH_DEFAULT_PORT
+    target_fields = ()
+    credential_ways = ssh_credential_ways(
+        user_help="The user to log in as. MEHO uses root when you leave it out.", sudo_password=True
+    )
+    # No test read: bind9.about and bind9.zone.list do not fail the call
+    # when their command fails, so they cannot tell a failed login apart.
+    test_operation = None
 
     # ~18 lines of executable body wrapped in ~65 lines of docstring
     # encoding the safe-sudo invariant; iter-1 `p1` praised the
@@ -953,6 +965,12 @@ class Bind9Connector(SshConnector):
                 requires_approval=op.requires_approval,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(
@@ -999,6 +1017,7 @@ class Bind9Connector(SshConnector):
         from meho_backplane.db.models import EndpointDescriptor
         from meho_backplane.operations._errors import (
             result_connector_error,
+            result_if_left_out,
             result_invalid_params,
             result_unknown_op,
         )
@@ -1006,6 +1025,7 @@ class Bind9Connector(SshConnector):
             import_handler,
             is_unbound_method,
         )
+        from meho_backplane.operations._left_out import left_out_row_clause
         from meho_backplane.operations._lookup import count_known_ops
         from meho_backplane.operations._validate import validate_params
 
@@ -1024,11 +1044,21 @@ class Bind9Connector(SshConnector):
                     EndpointDescriptor.impl_id == self.impl_id,
                     EndpointDescriptor.op_id == op_id,
                     EndpointDescriptor.is_enabled.is_(True),
+                    left_out_row_clause(),
                 )
             )
             descriptor = result.scalar_one_or_none()
 
         if descriptor is None:
+            left_out = result_if_left_out(
+                product=self.product,
+                version=self.version,
+                impl_id=self.impl_id,
+                op_id=op_id,
+                duration_ms=_elapsed(),
+            )
+            if left_out is not None:
+                return left_out
             known_op_count = await count_known_ops(
                 tenant_id=None,  # operator-less chassis path: global rows only
                 product=self.product,

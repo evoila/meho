@@ -210,6 +210,12 @@ ZONE_SETTINGS_OPS: tuple[WindowsDnsOp, ...] = (
         tags=("read-only", "zone", "settings"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check a zone's settings, for example after a build or before "
@@ -283,6 +289,12 @@ ZONE_SETTINGS_OPS: tuple[WindowsDnsOp, ...] = (
         tags=("write", "zone", "settings"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

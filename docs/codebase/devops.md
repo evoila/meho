@@ -2173,6 +2173,14 @@ Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
   number without the helper. The files that still do it are listed
   there with their count, and the counts may only go down.
   Only the integration tests are left on that list.
+- `fastest_times(runs, good_enough)`: for a test that times code that
+  runs for well under a second, such as the speed tests of the redaction
+  rules. A busy runner can pause the test during one run, and that one
+  time is then far too long. The helper times each run up to three times
+  and keeps the fastest time of each. It stops as soon as `good_enough`
+  accepts the times, so quick code is timed once. A test that compares
+  two times (twice the text takes about twice the time) times both texts
+  this way.
 
 The nightly coverage job (`python-coverage`) sets `MEHO_TIME_LIMIT_FACTOR`
 to 3 at every run, because coverage makes the code slower. The unit

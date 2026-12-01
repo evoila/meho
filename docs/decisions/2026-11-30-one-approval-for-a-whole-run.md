@@ -214,6 +214,14 @@ Each Task updates [run-approvals.md](../codebase/run-approvals.md) for the part 
 
 - Approval chains (more than one person approves, one after another) come in release 0.51. Until then, a plan that no single person may approve is refused (case 15).
 - The feature is on by default for every tenant. This is the owner's choice. A tenant can switch it off in its policy.
+- How do we make sure that a standing grant never lets a call skip the check against the plan?
+- How do we check that the approver has the rights for the highest risk level in the whole plan, also for the steps that wait for their own approval?
+- How does the person see and approve a value that MEHO learns only during the run, for example the id of a new machine?
+- How do we make sure that a step that fails after its own approval ends the plan too?
+- How does a retry match its own step, by name and place in the plan, and not another step with the same call?
+- How do we make sure that a read after a long stop does not clear the need for a new approval?
+- How does a read of a secret by a service login reach the check against the plan?
+- Which test lists both kinds of approval, a plan and an ordinary approval, together in one list?
 
 ## Related work
 

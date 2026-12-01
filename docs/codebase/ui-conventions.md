@@ -45,15 +45,34 @@ value into a template. Use the theme. If the colour you need does not
 exist, that is a decision for the team, not something to route around in
 one page.
 
-**4. The two evoila themes, light and dark, from meho-ui.** The console
-follows the computer's light or dark setting: `base.html` sets
-`data-theme="evoila-system"` through the shared page frame's `theme`
-block, and the five pages with their own `<html>` tag set it too. It is
-CSS only (an `@media (prefers-color-scheme: dark)` rule in meho-ui), so no
-script runs and a page never flashes the wrong theme. There is no theme
-switch yet; it comes with the shared top bar.
+**4. The two evoila themes, light and dark, from meho-ui, and a switch.**
+Every page is rendered with `data-theme="evoila-system"`: `base.html`
+sets it through the shared page frame's `theme` block, and the pages with
+their own `<html>` tag (session ended, the two tenant pages, the broadcast
+wall, the web error page and the offline page) set it too. That theme
+follows the computer's light or dark setting with CSS alone (an
+`@media (prefers-color-scheme: dark)` rule in meho-ui).
+
+A person can pick Light, Dark or Same as my computer in the top bar's
+user menu (`top_bar(..., theme_switch=True)` in `base.html`). meho-ui's
+`meho-theme.js` saves the choice in the browser and sets
+`data-theme="evoila"` or `"evoila-dark"` on `<html>` before the page
+draws. The console serves it from the installed package at
+`/ui/static/shell/js/` and loads it as the first line of
+`_head_assets.html`, ahead of every stylesheet, and the offline page loads
+it itself.
 
 - Define no theme here. The DaisyUI colours come from meho-ui.
+- Do not defer the theme script and do not move it below a stylesheet: a
+  person who picked Dark would see a white flash on every page load. A
+  new standalone page includes `_head_assets.html` and so gets it.
+  `tests/test_ui_brand_theme.py` checks both.
+- Never render `evoila` or `evoila-dark` from the server. The rendered
+  theme is always `evoila-system`; only the script applies a person's
+  choice.
+- Anything drawn by a script (the topology graph's canvas) must redraw
+  when the theme changes: on the computer's setting changing, and on
+  `data-theme` changing on `<html>` when someone uses the switch.
 - Never write a colour that works in only one of the two themes. Use the
   theme variables (`bg-base-100`, `text-base-content`, …), which have both.
 - The console's own colours (the topology graph, `--meho-graph-*` in

@@ -307,6 +307,7 @@ from meho_backplane.ui.paths import (
     brand_fonts_dir,
     ensure_static_dist_dir,
     shell_css_dir,
+    shell_js_dir,
     static_root_dir,
 )
 from meho_backplane.ui.routes import build_router as build_ui_router
@@ -1620,7 +1621,10 @@ app.include_router(mcp_router)
 #   stylesheet it ships resolves against this mount with no rewriting.
 #
 #   The shell mount serves the shared top bar's precompiled stylesheet
-#   (``meho-topbar.css``) out of the same package.
+#   (``meho-topbar.css``) out of the same package, and the shell JS mount
+#   its theme script (``meho-theme.js``). The JS mount is registered first:
+#   a request under ``/ui/static/shell/js`` would otherwise land in the
+#   shorter ``/ui/static/shell`` mount, which has no such file, and 404.
 #
 #   Mounted BEFORE the two routers for the same reason as ``/ui/static``:
 #   the session middleware exempts the ``/ui/static/`` prefix, so an
@@ -1634,6 +1638,11 @@ app.mount(
     "/ui/static/fonts",
     RevalidateStaticFiles(directory=str(brand_fonts_dir()), check_dir=False),
     name="ui_brand_fonts",
+)
+app.mount(
+    "/ui/static/shell/js",
+    RevalidateStaticFiles(directory=str(shell_js_dir()), check_dir=False),
+    name="ui_shell_js",
 )
 app.mount(
     "/ui/static/shell",

@@ -324,12 +324,22 @@
 
     highlightPathNodes(cy, pathNodeIds);
 
-    // The console follows the computer's light or dark setting. When it
-    // changes while the page is open, the CSS variables change at once;
-    // the canvas does not repaint by itself, so rebuild the style.
+    // The theme can change while the page is open in two ways: the
+    // computer's light or dark setting changes (the console follows it by
+    // default), or the person picks Light, Dark or Same as my computer in
+    // the top bar's user menu, which sets data-theme on <html>.
+    // Either way the CSS variables change at once, but the canvas does not
+    // repaint by itself, so rebuild the style.
+    function restyle() {
+      cy.style(buildStyle().concat(buildOverlayStyle()));
+    }
     if (window.matchMedia) {
-      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
-        cy.style(buildStyle().concat(buildOverlayStyle()));
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", restyle);
+    }
+    if (window.MutationObserver) {
+      new MutationObserver(restyle).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
       });
     }
 

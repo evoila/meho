@@ -1695,7 +1695,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "kubernetes-asyncio", specifier = ">=36.1.0,<37" },
     { name = "markdown-it-py", extras = ["linkify"], specifier = ">=4.2.0" },
-    { name = "meho-ui", specifier = ">=0.10.0" },
+    { name = "meho-ui", specifier = ">=0.11.0" },
     { name = "msgspec", specifier = ">=0.20.0" },
     { name = "openapi-spec-validator", specifier = ">=0.9.0" },
     { name = "packaging", specifier = ">=26.3" },
@@ -1750,10 +1750,10 @@ source = { editable = "connector-kit" }
 
 [[package]]
 name = "meho-ui"
-version = "0.10.0"
+version = "0.11.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e8/ae/fd83706e0e207d78f72dac31e12a5e1ef002693d9f3bdaf4e83a5edec7ac/meho_ui-0.10.0-py3-none-any.whl", hash = "sha256:61f7eba2b33f6afb32d044d84dd4aac2080caa24967230ee0295e22a2bf51b37", size = 209188, upload-time = "2026-11-24T14:43:51.773Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/fc/69adda843ce1de54ce3d79c3804bff33d06992437be855dd0df3d5281c57/meho_ui-0.11.0-py3-none-any.whl", hash = "sha256:147b91fb61c4e9c687e28dcafdabf432aaa97ecf49f2e2bec0bb4bd05d2c35b3", size = 214529, upload-time = "2026-12-01T07:57:18.367Z" },
 ]
 
 [[package]]

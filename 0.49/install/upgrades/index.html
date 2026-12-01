@@ -4397,6 +4397,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A new approval request of a hand-written operation stores the class <code>read</code> or <code>write</code> (the class of its run), not <code>other</code>, so an audit filter on the class finds it under the new class. A connector floor may now set the class <code>credential_write</code> or <code>credential_mint</code> on an imported operation; no floor that ships with MEHO sets them.</td>
+<td>If you filter approval requests or audit rows by class, add <code>read</code> and <code>write</code> to the filter for hand-written operations.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td><code>meho approvals approve &lt;id&gt;</code> for a request that runs a script now shows the script's SHA-256 and asks first. From a pipe it approves only when the matching SHA-256 is given. Several ids and <code>--in-order</code> follow the same rule, and an id given twice is refused.</td>
 <td>Change any script that approves such a request: pass the reviewed SHA-256 on standard input, or approve in a terminal or on the console.</td>
 </tr>

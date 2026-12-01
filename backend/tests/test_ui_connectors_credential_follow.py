@@ -220,7 +220,12 @@ def test_a_rejected_request_says_so_and_stops_asking(monkeypatch: pytest.MonkeyP
             "uncertain",
             "MEHO does not know if the approved write stored the credential",
         ),
-        ("expired", None, "expired", "ran out of time"),
+        (
+            "expired",
+            None,
+            "expired",
+            "The request ran out of time before the write ran, so the credential is not stored.",
+        ),
         ("withdrawn", None, "withdrawn", "was taken back"),
     ],
 )
@@ -238,6 +243,23 @@ def test_an_ended_request_stops_asking(
     assert response.status_code == 200, response.text
     assert f'data-credential-result="{state}"' in response.text
     assert sentence in response.text
+    assert "data-credential-poll" not in response.text
+
+
+def test_an_approved_request_that_expired_before_its_write_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    request_id = _seed_request(status="expired", approved_by=_OP_ADMIN)
+    response = _get(f"{_CARD}?approval={request_id}&seen=waiting", monkeypatch)
+    assert response.status_code == 200, response.text
+    assert 'data-credential-result="expired"' in response.text
+    assert (
+        "The request ran out of time before the write ran, so the credential is not stored."
+        in response.text
+    )
+    assert "before anyone approved it" not in response.text
     assert "data-credential-poll" not in response.text
 
 

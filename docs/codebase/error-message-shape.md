@@ -316,6 +316,17 @@ One module builds every refusal of an input: `input_refusal.py`.
   (`placed_path`, or `refusal_text(exc, sent=...)`). The target operations
   use it for their model check and for their check before a call can wait,
   because that check runs again when an approved call starts.
+- The dispatcher's params schema check runs again when an approved call
+  starts, and its `validation_errors` are then stored. There
+  (`validate_params(..., stored=True)`) the `path` and an undeclared
+  property in `expected` name each sent map key by its place
+  (`$.extras.<key 2>`, `undeclared property: <key 2>`). Only a top-level
+  name that the schema declares keeps its text. The answer to a new call,
+  which is not stored, keeps the cut key.
+- The target operations name the field and the kind for a `target_id`
+  that is not a UUID (`target_id: the value is not a UUID (uuid_parsing)`)
+  and for a machine login's credential path that is not the new target's
+  own path (`secret_ref_not_own`). These texts reach the audit row.
 - A message stays only for a kind on a list that a person wrote
   (`_KINDS_WITH_SAFE_MESSAGE`): kinds whose message the library builds from
   the schema alone. Every other kind gets the fixed text

@@ -48,7 +48,11 @@ def _handler_source() -> str:
     Taken from the template rather than copied into the test, so the test
     cannot drift from the code it is about.
     """
-    for block in re.findall(r"<script>(.*?)</script>", _TEMPLATE.read_text("utf-8"), re.S):
+    for block in re.findall(
+        r"<script\b[^>]*>(.*?)</script\s*>",
+        _TEMPLATE.read_text("utf-8"),
+        re.S | re.I,
+    ):
         if "memoryCreateShowError" in block:
             assert not re.search(r"\{\{|\{%|\{#", block), (
                 "the handler block gained Jinja; it can no longer be run as written"

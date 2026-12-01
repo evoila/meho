@@ -210,21 +210,7 @@ func newLoginCmd() *cobra.Command {
 				return fmt.Errorf("token obtained but storage failed: %w", err)
 			}
 
-			// Persist the backplane URL to the unauthenticated config
-			// file so future subcommands (meho status, future ops)
-			// can recover it without asking the operator to retype
-			// it. The config file carries no secrets — only the URL
-			// — so a write failure is surfaced as a warning, not a
-			// hard error: the token is already safely stored, and
-			// the operator can supply --backplane explicitly on the
-			// next invocation.
-			printBackplaneChange(humanOut, backplaneURL)
-			if err := auth.UpdateConfig(func(prev auth.Config, _ error) (auth.Config, error) {
-				return configAfterLogin(prev, backplaneURL, caPath), nil
-			}); err != nil {
-				fmt.Fprintf(errOut,
-					"warning: failed to persist backplane URL to config file: %v\n", err)
-			}
+			saveLoginConfig(humanOut, errOut, backplaneURL, caPath)
 
 			fmt.Fprintf(humanOut, "Logged in to %s; token stored in %s.\n", backplaneURL, store.Describe())
 			if profile := auth.ProfileFrom(parentCtx); profile != auth.DefaultProfile {
@@ -572,20 +558,49 @@ func printAccessToken(w io.Writer, tok string) {
 	fmt.Fprintln(w, tok)
 }
 
-// printBackplaneChange prints one line when this login replaces the
-// saved backplane URL with another one. All profiles share that URL,
-// so a login for one profile changes it for every profile, and the
-// tenant chosen for the old backplane is dropped.
-func printBackplaneChange(w io.Writer, backplaneURL string) {
-	prev, err := auth.LoadConfig()
-	if err != nil || prev.BackplaneURL == "" || sameBackplane(prev.BackplaneURL, backplaneURL) {
+// saveLoginConfig stores the backplane URL in the config file, so
+// later commands can find it without the person typing it again. The
+// token is already stored at this point, so a failure is a warning, not
+// an error: the next command can name the backplane with --backplane.
+// That holds also when the lock of the file is not free in time.
+//
+// Only a missing file counts as an empty config. On any other read
+// error the file stays as it is, so the settings in it are kept.
+//
+// The line about a changed backplane comes from the config read under
+// the lock, and it is printed only after the write worked. So a second
+// login at the same time cannot make it wrong.
+func saveLoginConfig(humanOut, errOut io.Writer, backplaneURL, caFile string) {
+	var line string
+	err := auth.UpdateConfig(func(prev auth.Config, loadErr error) (auth.Config, error) {
+		if loadErr != nil && !errors.Is(loadErr, auth.ErrConfigNotFound) {
+			return auth.Config{}, loadErr
+		}
+		line = backplaneChangeLine(prev, backplaneURL)
+		return configAfterLogin(prev, backplaneURL, caFile), nil
+	})
+	if err != nil {
+		fmt.Fprintf(errOut, "warning: failed to persist backplane URL to config file: %v\n", err)
 		return
+	}
+	if line != "" {
+		fmt.Fprintln(humanOut, line)
+	}
+}
+
+// backplaneChangeLine is the line a login prints when it replaces the
+// saved backplane URL prev.BackplaneURL with another one, or "". All
+// profiles share that URL, so a login for one profile changes it for
+// every profile, and the tenant chosen for the old backplane is dropped.
+func backplaneChangeLine(prev auth.Config, backplaneURL string) string {
+	if prev.BackplaneURL == "" || sameBackplane(prev.BackplaneURL, backplaneURL) {
+		return ""
 	}
 	line := fmt.Sprintf("The saved backplane URL changes from %s to %s, for all profiles.", prev.BackplaneURL, backplaneURL)
 	if prev.Tenant != nil {
 		line += " The chosen tenant is cleared."
 	}
-	fmt.Fprintln(w, line)
+	return line
 }
 
 // configAfterLogin is the config `meho login` writes: the backplane
@@ -593,7 +608,7 @@ func printBackplaneChange(w io.Writer, backplaneURL string) {
 // login keeps the tenant chosen with `meho tenants use`, because the
 // token still lists all of the person's tenants (#5241), and keeps the
 // CA file unless caFile names a new one. prev is the config on disk; a
-// zero Config when it is missing or cannot be read.
+// zero Config when there is no config file yet.
 func configAfterLogin(prev auth.Config, backplaneURL, caFile string) auth.Config {
 	cfg := auth.Config{BackplaneURL: backplaneURL, CAFile: caFile}
 	if !sameBackplane(prev.BackplaneURL, backplaneURL) {

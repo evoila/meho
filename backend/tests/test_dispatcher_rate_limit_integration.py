@@ -77,7 +77,7 @@ def stub_dispatch_seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, AsyncMock]
         safety_level="caution",
     )
     monkeypatch.setattr(dispatcher, "lookup_descriptor", AsyncMock(return_value=descriptor))
-    monkeypatch.setattr(dispatcher, "validate_params", lambda schema, params: [])
+    monkeypatch.setattr(dispatcher, "validate_params", lambda schema, params, **_: [])
     monkeypatch.setattr(
         dispatcher,
         "get_settings",

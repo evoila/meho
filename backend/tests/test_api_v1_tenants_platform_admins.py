@@ -69,6 +69,7 @@ _HEALTH_FIELDS = {
     "server_time",
     "surface_summary",
     "vault",
+    "yolo_mode",
 }
 _APPROVALS_FIELDS = {
     "custody",

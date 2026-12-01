@@ -347,6 +347,8 @@ def params_hash_matches(params: dict[str, Any], stored: str) -> bool:
 def validate_params(
     parameter_schema: dict[str, Any],
     params: dict[str, Any],
+    *,
+    stored: bool = False,
 ) -> list[dict[str, Any]]:
     """Validate *params* against *parameter_schema* via JSON Schema 2020-12.
 
@@ -359,6 +361,10 @@ def validate_params(
     ``message`` quotes it, so it is not used. The list is not capped
     here; :func:`~meho_backplane.operations._errors.result_invalid_params`
     caps what reaches the envelope.
+
+    With *stored* (the entries are stored, as for a call that runs after an
+    approval), each map key the caller sent is named by its place
+    (``<key 2>``), except a top-level name the schema declares.
 
     Empty / missing schemas validate everything as ok -- typed ops
     registered without a parameter_schema (or with ``{}``) accept any
@@ -379,7 +385,15 @@ def validate_params(
     out: list[dict[str, Any]] = []
     try:
         validator = Draft202012Validator(parameter_schema)
-        out.extend(describe_violation(err) for err in validator.iter_errors(params))
+        if stored:
+            declared = parameter_schema.get("properties")
+            fields = frozenset(declared) if isinstance(declared, dict) else frozenset()
+            out.extend(
+                describe_violation(err, sent=params, fields=fields)
+                for err in validator.iter_errors(params)
+            )
+        else:
+            out.extend(describe_violation(err) for err in validator.iter_errors(params))
     except Unresolvable as exc:
         pointer = str(exc.ref)
         missing_ref = f"#{pointer}" if pointer.startswith("/") else pointer

@@ -57,6 +57,8 @@ async def _meho_status_handler(
 ) -> dict[str, Any]:
     """Return the chassis ``/api/v1/health`` payload wire-identical.
 
+    One exception: ``yolo_mode`` is in the answer only while test mode is on.
+
     The MCP dispatcher already validated ``arguments`` against the
     tool's ``inputSchema`` (``{additionalProperties: false}``) before
     reaching this handler, so the body unconditionally builds the
@@ -65,7 +67,12 @@ async def _meho_status_handler(
     wraps in the MCP ``content`` array.
     """
     response = await build_health_response(operator)
-    return response.model_dump(mode="json")
+    payload = response.model_dump(mode="json")
+    # Test mode (YOLO_MODE) shows here only while it is on, so with it off
+    # the agent reads the same answer as before.
+    if payload.get("yolo_mode") != "on":
+        payload.pop("yolo_mode", None)
+    return payload
 
 
 register_mcp_tool(

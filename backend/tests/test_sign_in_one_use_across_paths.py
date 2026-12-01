@@ -30,6 +30,7 @@ from meho_backplane.auth import principal_block
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import reset_block_cache
+from meho_backplane.auth.sign_in_use import _use_of
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
@@ -457,3 +458,14 @@ async def test_a_reused_sign_in_adds_no_login_field_of_its_own_and_no_error_text
     reused_events = [e for e in logs if e["event"] == "principal_unblock_sign_in_reused"]
     assert reused_events == [{"event": "principal_unblock_sign_in_reused", "log_level": "warning"}]
     assert _PERSON not in repr(logs)
+
+
+@pytest.mark.parametrize(("decision", "counts"), [("rejected", False), ("approved", True)])
+def test_a_reject_is_not_a_use_of_the_sign_in(decision: str, counts: bool) -> None:
+    """A rejected decision row is no use, also when it holds ``approval_auth``."""
+    key = "sign-in-key"
+    payload = {"decision": decision, "approval_auth": {"sign_in_key": key, "single_use": False}}
+
+    use = _use_of("approval.decision", payload, key)
+
+    assert (use is not None) is counts

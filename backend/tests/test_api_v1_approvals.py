@@ -1056,7 +1056,8 @@ def test_delegated_reject_is_shown_on_get(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A valid delegated reject lands, and GET /{id} shows the delegation."""
-    monkeypatch.setenv("APPROVAL_ALLOW_DELEGATED_DECISION", "true")
+    monkeypatch.setenv("YOLO_MODE", "true")
+    monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
     get_settings.cache_clear()
     request_id = _seed_pending_request()
     key = make_rsa_keypair("kid-op")
@@ -1117,7 +1118,7 @@ def test_delegated_decision_on_production_returns_403(
     assert response.status_code == 403, response.text
     detail = response.json()["detail"]
     assert detail.startswith("delegated_decision_forbidden:"), detail
-    assert "APPROVAL_ALLOW_DELEGATED_DECISION" in detail, detail
+    assert "YOLO_MODE" in detail, detail
     assert _request_status(request_id) == "pending"
 
 

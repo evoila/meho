@@ -9,7 +9,8 @@ few seconds (``GET /ui/connectors/{name}/credential?approval=<id>&seen=<state>``
 the approvals page does (:func:`live_runs_for`), and names one state:
 
 * ``waiting``   -- nobody decided yet. The card keeps asking.
-* ``running``   -- approved, and the write did not end yet. The card keeps asking.
+* ``approved``  -- approved, and the write has not started yet. The card keeps asking.
+* ``running``   -- approved, and the write runs now. The card keeps asking.
 * ``stored``    -- the approved write ran. The card shows the new version.
 * ``failed``    -- the approved write ran and failed.
 * ``uncertain`` -- MEHO does not know if the approved write changed the secret.
@@ -38,7 +39,7 @@ __all__ = ["POLL_STATES", "CardFollow", "follow_approval"]
 _OP_PUT: Final[str] = "vault.kv.put"
 
 #: The states in which the card keeps asking.
-POLL_STATES: Final[frozenset[str]] = frozenset({"waiting", "running"})
+POLL_STATES: Final[frozenset[str]] = frozenset({"waiting", "approved", "running"})
 
 _ENDED_WITHOUT_RUN: Final[dict[str, str]] = {
     ApprovalRequestStatus.REJECTED.value: "rejected",
@@ -72,7 +73,9 @@ def _state_of_run(live: dict[str, object] | None) -> str:
         return "stored"
     if result_state in _UNCERTAIN_RUN_STATES:
         return "uncertain"
-    if live.get("polling") or result_state == "not_started":
+    if result_state == "not_started":
+        return "approved"
+    if live.get("polling"):
         return "running"
     return "failed"
 

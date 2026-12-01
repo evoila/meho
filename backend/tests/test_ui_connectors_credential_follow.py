@@ -296,6 +296,22 @@ def test_a_background_write_that_ended_without_a_result_says_meho_does_not_know(
     assert "every 5s" not in response.text
 
 
+def test_an_approved_write_that_has_not_started_says_it_waits_to_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1")
+    request_id = _seed_request(status="approved", approved_by=_OP_ADMIN)
+    response = _get(f"{_CARD}?approval={request_id}&seen=waiting", monkeypatch)
+    assert response.status_code == 200, response.text
+    assert 'data-credential-result="approved"' in response.text
+    assert 'data-credential-poll="approved"' in response.text
+    assert "The request was approved. The write has not started." in response.text
+    assert "MEHO is storing the credential" not in response.text
+    again = _get(f"{_CARD}?approval={request_id}&seen=approved", monkeypatch)
+    assert again.status_code == 204
+
+
 def test_only_a_write_to_the_cards_own_path_shows_its_outcome(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

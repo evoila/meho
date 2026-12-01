@@ -34,17 +34,20 @@ from meho_backplane.redaction.patterns import (
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 from meho_backplane.redaction.resolver import get_default_policy
-from tests._time_limits import fastest_times, wallclock_limit
+from tests._time_limits import coverage_time_limit, fastest_times, wallclock_limit
 
 
-def _fastest_redaction(text: str, policy: RedactionPolicy) -> tuple[RedactionResult, float]:
+def _fastest_redaction(
+    text: str, policy: RedactionPolicy, limit: float
+) -> tuple[RedactionResult, float]:
     """Redact ``text`` and return the result with the fastest time of up to three runs.
 
-    One pause of a busy runner does not fail a speed test this way.
+    The runs stop once one is faster than ``limit``. One pause of a busy
+    runner does not fail a speed test this way.
     """
     results: list[RedactionResult] = []
     [seconds] = fastest_times(
-        [lambda: results.append(redact(text, policy))], lambda t: t[0] < wallclock_limit(1.0)
+        [lambda: results.append(redact(text, policy))], lambda t: t[0] < limit
     )
     return results[-1], seconds
 
@@ -217,8 +220,8 @@ def test_bind_key_secret_comments_without_a_value_finish_fast(comment_run: str) 
     """
     policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
     payload = "secret " + comment_run + " no value here"
-    result, elapsed = _fastest_redaction(payload, policy)
-    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
+    result, elapsed = _fastest_redaction(payload, policy, coverage_time_limit(1.0))
+    assert elapsed < coverage_time_limit(1.0), f"redaction took {elapsed:.2f}s"
     assert result.redacted == payload
 
 
@@ -366,8 +369,8 @@ def test_bind_key_secret_unquoted_value_right_before_a_hash_comment(
 def test_bind_key_secret_stays_fast_on_long_text(payload: str) -> None:
     """Long text full of ``secret`` words and comments is redacted quickly."""
     policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
-    _, elapsed = _fastest_redaction(payload, policy)
-    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
+    _, elapsed = _fastest_redaction(payload, policy, coverage_time_limit(1.0))
+    assert elapsed < coverage_time_limit(1.0), f"redaction took {elapsed:.2f}s"
 
 
 @pytest.mark.parametrize(
@@ -536,8 +539,8 @@ def test_bind_key_secret_redacts_two_keys_on_one_line() -> None:
 def test_bind_key_secret_unclosed_comments_and_quotes_stay_fast(payload: str) -> None:
     """A comment or quote that never closes is looked for once, not once per mark."""
     policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
-    _, elapsed = _fastest_redaction(payload, policy)
-    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
+    _, elapsed = _fastest_redaction(payload, policy, coverage_time_limit(1.0))
+    assert elapsed < coverage_time_limit(1.0), f"redaction took {elapsed:.2f}s"
 
 
 def test_get_pattern_returns_compiled_regex() -> None:
@@ -1218,7 +1221,7 @@ def test_pem_private_key_tail_stays_fast_on_long_text() -> None:
     row = "madeupbody\n" + _key_line("END", "RSA ") + "\n"
     text = row * (1_000_000 // len(row))
     policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
-    result, elapsed = _fastest_redaction(text, policy)
+    result, elapsed = _fastest_redaction(text, policy, wallclock_limit(1.0))
     assert result.redacted == _KEY_TAIL_HIDDEN + "\n"
     assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
 
@@ -1437,7 +1440,7 @@ def test_pem_private_key_rules_stay_fast_with_many_open_labels() -> None:
     text = "".join(_key_line("BEGIN", f"L{index} ") + "\n" for index in range(count))
     text += (_key_line("END", "Z ") + "\n") * count
     policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
-    result, elapsed = _fastest_redaction(text, policy)
+    result, elapsed = _fastest_redaction(text, policy, wallclock_limit(1.0))
     assert result.redacted == _KEY_TAIL_HIDDEN
     assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
 

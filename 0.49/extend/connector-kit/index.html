@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -3879,7 +3879,10 @@ For a client your package builds itself:</p>
   reports every other way to build an <code>httpx</code> client: <code>httpx.AsyncClient</code>
   or <code>httpx.Client</code> under any import name, a class that inherits from one of
   them, the request functions such as <code>httpx.get</code>, and a transport that
-  retries by itself.</li>
+  retries by itself. It follows a name into the other files of the package,
+  through a second name (<code>h = httpx</code>), and through <code>getattr</code>,
+  <code>importlib.import_module</code> and <code>__import__</code>. When the name in such a call
+  is not a fixed text, the test reports the call.</li>
 <li><strong>A blocking library.</strong> A file that must use the blocking <code>httpx.Client</code>
   goes into <code>EXCEPTIONS</code> in that test, with one line that says where it calls
   <code>await kit.check_before_send()</code>. The test prints the list. An entry leaves
@@ -4226,7 +4229,7 @@ kit version.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>

@@ -274,12 +274,17 @@ Before you start:
 
 - MEHO's IPA user has the privilege `Host Administrators` (see "Rights for
   the writes").
-- The person who runs step 1 has a Vault login that may create secrets
-  under `secret/data/tenants/<tenant_id>/freeipa/`. With the default
+- MEHO writes the password with the Vault login of whoever runs the
+  approved call of step 1: the person who approves it in the console, with
+  the CLI or through the API, or the asking agent when it runs its own
+  approved call. That login needs `create` and `update` on
+  `secret/data/tenants/<tenant_id>/freeipa/`. `update` matters when a host
+  with the same name was made before, for example a rebuilt machine: the
+  soft delete of step 4 keeps the secret's record. With the default
   per-tenant policies
   ([`connector-vault-tenant-policy.md`](connector-vault-tenant-policy.md)),
-  a tenant admin may; an operator may only read. Without this right, step 1
-  adds the host but cannot store its password. The answer then has
+  a tenant admin has both; an operator may only read. Without these rights,
+  step 1 adds the host but cannot store its password. The answer then has
   `otp_ref: null` and `vault_error`: delete the host and try again.
 - The new machine has the IPA client package (`ipa-client` on RHEL) and can
   reach the IPA server.
@@ -299,12 +304,24 @@ it. The answer after the approval:
 {
   "host": "web01.example.test",
   "created": true,
-  "otp_ref": "tenants/<tenant_id>/freeipa/ipa01/join/web01.example.test#otp",
+  "otp_ref": "tenants/<tenant_id>/freeipa/<IPA target id>/join/web01.example.test#otp",
   "vault_version": 1
 }
 ```
 
-`otp_ref` says where the password is. It is never the password.
+`otp_ref` says where the password is. It is never the password. The path
+names the IPA target by its id, so two targets never share a path.
+
+The answer goes to whoever runs the approved call. When another person
+approved and ran it, your own stored result has no answer: MEHO keeps no
+copy of the answer of a call that makes a credential. Then:
+
+1. Take the Vault path from the approval card (`vault_path`). `otp_ref` is
+   that path followed by `#otp`.
+2. Check that the password was stored: `vault.kv.versions` with that
+   `path`. `current_version` is the `vault_version` you need in step 4.
+   When Vault has no secret there, the write failed: delete the host and
+   start again.
 
 ### Step 2: make the new machine a Linux target
 
@@ -327,16 +344,17 @@ jq -n \
   '{
     "script": $script,
     "script_ref": "backend/src/meho_backplane/connectors/freeipa/scripts/join-client.sh",
-    "expected_sha256": "696ce99b84f532b2e5f3d194141f55598ce109a2c3b969f6633db9d36709b650",
-    "arguments": "ipa01.example.test example.test EXAMPLE.TEST web01.example.test",
+    "expected_sha256": "ecbc035e907d05f0263f6bd338c7fb2a313fd2c9c0c4d9dc57c1a797366b4d7e",
+    "env": {"IPA_SERVER": "ipa01.example.test", "IPA_DOMAIN": "example.test", "IPA_REALM": "EXAMPLE.TEST", "IPA_HOSTNAME": "web01.example.test"},
     "secret_env": {"IPA_OTP": $otp_ref},
     "use_sudo": true
   }' > join-params.json
 meho operation call linux-ssh-1.x linux.script.run --target web01 --params @join-params.json
 ```
 
-- `arguments`, in this order: the IPA server, the domain, the realm, and
-  the new machine's host name.
+- `env` holds the IPA server, the domain, the realm, and the new machine's
+  host name. The approval card shows these values, so the person who
+  approves sees which IPA server gets the password.
 - `secret_env` gives the password to the script as `IPA_OTP`. MEHO reads it
   from Vault only when the approved call runs, and sends it to the script
   over standard input. It is never in the parameters, the approval card or
@@ -346,9 +364,10 @@ meho operation call linux-ssh-1.x linux.script.run --target web01 --params @join
 
 What the script does:
 
-1. It stops with exit code 2 when an argument or the password is missing.
+1. It stops with exit code 2 when one of the four values or the password
+   is missing or empty.
 2. It runs `ipa-client-install --unattended` with the password and the four
-   arguments.
+   values.
 3. It replaces the password with `<hidden>` in the installer's output, and
    only then prints the output.
 4. It ends with the installer's exit code: 0 joined, 3 the machine is
@@ -381,11 +400,13 @@ its process list and in its log.
 | `ACIError` on a write | the user's roles do not allow this change | add the privilege from "Rights for the writes" |
 | `NotDone` on a write | FreeIPA did not make all of the change | the message names each member or condition and FreeIPA's reason, for example `no such entry` |
 | `EmptyModlist` on `freeipa.pwpolicy.set` | the policy has these values already | nothing to do |
-| `DuplicateEntry` on `freeipa.host.create` | the host exists already | use it, or delete it with `freeipa.host.delete` first |
+| `DuplicateEntry` on `freeipa.host.create` | the host exists already | check it with `freeipa.host.show` first. When `has_keytab` is true, a machine is joined with it: do not delete it. Otherwise delete it with `freeipa.host.delete` and run step 1 again |
 | `DNSNotARecordError` on `freeipa.host.create` | the name is not in DNS | add it to DNS, or set `force` when the IPA domain has no DNS service of its own |
-| `otp_ref: null` and `vault_error` in the answer of `freeipa.host.create` | the host was added, but Vault refused to store its password | delete the host with `freeipa.host.delete`, give the caller's Vault login the right to create the secret, and try again |
+| `vault_credentials_read_error` on `freeipa.host.create`, and no host was added | this install's Vault settings (another `VAULT_KV_TENANT_SCOPE_PREFIX`, or `CREDENTIAL_BACKEND=gsm`) would make `secret_env` refuse the path, so MEHO stops before any change | the join flow needs the default tenant layout in Vault |
+| `otp_ref: null` and `vault_error` in the answer of `freeipa.host.create` | the host was added, but Vault refused to store its password | delete the host with `freeipa.host.delete`, give the Vault login that runs the approved call `create` and `update` on the path, and try again |
+| the join script ends with 2 | one of the four `env` values or the password is missing or empty | give all of them, as in step 3 |
 | the join script ends with 3 | the machine is joined already | nothing to do, or leave the domain first (`ipa-client-install --uninstall`) |
-| the join script ends with 1 | the installer failed; its output says why, for example that a one-time password was used already | read the output; for a used password, run `freeipa.host.delete` and step 1 again |
+| the join script ends with 1 | the installer failed; its output says why, for example that a one-time password was used already | read the output. Check the host with `freeipa.host.show`: when `has_keytab` is true, a machine is joined with it, so do not delete it. Otherwise run `freeipa.host.delete` and step 1 again |
 | `MutuallyExclusiveError` when you add members to a rule | the rule is for every user, host, service or command (category `all`), like `allow_all` | use another rule |
 
 ## References

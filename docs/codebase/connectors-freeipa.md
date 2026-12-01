@@ -203,22 +203,38 @@ in `op_classes.py`.
 - **The password.** FreeIPA makes the one-time password and returns it in
   `randompassword` of the new entry. The body removes `randompassword` and
   `userpassword` from the answer at once and writes the password to Vault
-  under the caller's own Vault login (`vault_client_for_operator`,
-  `create_or_update_secret`), as `rke2.token.rotate` does:
+  (`vault_client_for_operator`, `create_or_update_secret`), as
+  `rke2.token.rotate` does:
 
   | | |
   | --- | --- |
   | Mount | `secret` |
-  | Path | `tenants/<tenant_id>/freeipa/<IPA target>/join/<host>` |
+  | Path | `tenants/<tenant_id>/freeipa/<IPA target id>/join/<host>` |
   | Field | `otp` |
 
-  The target name keeps only letters, digits, `.`, `_` and `-`; every other
-  run of characters becomes `-`, and `.` and `-` at either end are dropped.
-  The host name is in lower case, as FreeIPA stores it. Its schema allows
-  only a DNS name, so the path has no `#`, `%`, `.` or `..` part, which
+  The target is named by its id, so two targets never share a path. The
+  host name is in lower case, as FreeIPA stores it. Its schema allows only a
+  DNS name, so the path has no `#`, `%`, `.` or `..` part, which
   `secret_env` would refuse.
+- **Whose Vault login writes.** The write uses the Vault login of whoever
+  runs the approved call: the person who runs it from an approval surface
+  (console, CLI or API), or the asking agent on its own resume
+  (`docs/codebase/approvals.md`). That login needs `create` and `update` on
+  the path; `update` matters when a secret was at the path before, for
+  example after the soft delete of an earlier join. The write runs through
+  `to_thread_checked`, so a login that was blocked while the call ran cannot
+  send it.
+- **Before `host_add`**, the path gets the check that `secret_env` runs when
+  it reads it (`check_param_secret_ref`). When this install's Vault settings
+  would refuse it (another `VAULT_KV_TENANT_SCOPE_PREFIX`, or
+  `CREDENTIAL_BACKEND=gsm`), the call stops with
+  `vault_credentials_read_error`, and nothing changes in FreeIPA or Vault.
 - **The answer.** `otp_ref` is `<path>#otp`: the form `secret_env` of
-  `linux.script.run` takes. It is never the password.
+  `linux.script.run` takes. It is never the password. It goes to whoever
+  runs the approved call. The stored result of the approval request keeps no
+  answer of a `credential_mint` call, so a requester whose call another
+  person ran takes the path from the approval card (`vault_path`) and checks
+  it with `vault.kv.versions`.
 - **When `host_add` fails** (for example `DuplicateEntry`: the host exists
   already, or `DNSNotARecordError`: the name is not in DNS and `force` is
   false), the call fails with FreeIPA's error, and MEHO does not log in to
@@ -238,8 +254,8 @@ in `op_classes.py`.
 - **The approval card** shows `{host, force, vault_mount, vault_path,
   note}`, plus `description` when it is given. The note says: "The password
   goes to Vault. The answer holds only its path." The preview reads only the
-  parameters, the target's name and the caller's tenant, so it needs no live
-  connector.
+  parameters, the target's id and the requester's tenant (an approved call
+  runs in the same tenant), so it needs no live connector.
 
 The join. A person runs the reviewed script
 `connectors/freeipa/scripts/join-client.sh` on the new machine with one
@@ -248,14 +264,18 @@ approved `linux.script.run`:
 1. `secret_env` `{"IPA_OTP": "<otp_ref>"}`: MEHO reads the password from
    Vault at run time and sends it to the script over standard input, never
    on MEHO's command line, the approval card or the audit row.
-2. `arguments`: the IPA server, the domain, the realm and the host name.
+2. `env`: `IPA_SERVER`, `IPA_DOMAIN`, `IPA_REALM` and `IPA_HOSTNAME`. The
+   `linux.script.run` card shows every `env` value to a person, so the
+   approver sees which IPA server gets the password. (`arguments` would
+   show only their size.)
 3. `use_sudo: true`, `script_ref` (the script's path in this repository)
    and `expected_sha256` (its SHA-256). The card then shows that the script
    matches the reviewed copy. The hash is on the onboarding page.
 
-The script stops with exit code 2 when an argument or the password is
-missing. Otherwise it runs `ipa-client-install --unattended --password
-"$IPA_OTP" --server … --domain … --realm … --hostname …` with no standard
+The script stops with exit code 2 when one of the four values or the
+password is missing or empty. Otherwise it runs `ipa-client-install
+--unattended --password "$IPA_OTP" --server … --domain … --realm …
+--hostname …` with no standard
 input, keeps its output, replaces the password in it with `<hidden>` (a bash
 replacement, so the value is on no other command line), prints it, and ends
 with the installer's exit code (0 joined, 3 already joined). The password is
@@ -463,10 +483,13 @@ The other writes show the generic echo of their parameters.
   `freeipa.host.create` (op class, credential kind, facts); the approval
   card; the password goes to Vault at the tenant path and is in neither the
   result, the logs, the audit row nor the trace, also when the Vault write
-  fails; a FreeIPA error writes nothing to Vault; `otp_ref` is a reference
-  `secret_env` takes; the trace mask; and the join script (its hash on the
-  onboarding page, the three places that use the password, no print of it,
-  and a run with a fake installer).
+  fails; a FreeIPA error writes nothing to Vault; two targets with alike
+  names get two paths; a path that `secret_env` would refuse stops the call
+  before any change; `otp_ref` is a reference `secret_env` takes; the trace
+  mask; and the join script (its hash on the onboarding page, the three
+  places that use the password, no print of it, the documented call passes
+  the `linux.script.run` checks and its card shows the IPA server, and runs
+  with a fake installer, also with each value empty).
 - `backend/tests/test_connectors_freeipa_access_writes.py`: the same for the
   sudo, access rule and password policy writes, plus the external names of
   a sudo rule, the `allow_all` preview with and without other enabled
@@ -492,8 +515,13 @@ The other writes show the generic echo of their parameters.
 - There is no operation that makes a new one-time password for a host that
   exists already (`host_mod --random`).
 - The Vault path of the join password uses the default tenant layout
-  `tenants/<tenant_id>/`, like `rke2.token.rotate`. With another
-  `VAULT_KV_TENANT_SCOPE_PREFIX`, `secret_env` refuses the path.
+  `tenants/<tenant_id>/`, like `rke2.token.rotate`. On an install with
+  another `VAULT_KV_TENANT_SCOPE_PREFIX`, or with `CREDENTIAL_BACKEND=gsm`,
+  `freeipa.host.create` stops before any change (see "Before `host_add`").
+- The text of the `hosts` group does not name `freeipa.host.create` yet: a
+  change to text the AI already reads waits for a switch
+  (`docs/codebase/backend.md`). The operation's own summary and
+  description say what it does.
 - There are no writes that remove a member from a group or a role, enable a
   disabled user again, or change a user's other attributes.
 - There are no writes that remove a member from a sudo rule or an access

@@ -730,8 +730,7 @@ def test_confirm_update_without_extras_keeps_the_stored_extras(extras_line: str)
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_target(tenant_id=_TENANT_A, name="alpha", extras={"site": "a"})
     yaml_text = (
-        "targets:\n  - name: alpha\n    product: fakeprod\n    host: new.example.test"
-        + extras_line
+        "targets:\n  - name: alpha\n    product: fakeprod\n    host: new.example.test" + extras_line
     )
     entry: dict[str, Any] = {"name": "alpha", "product": _PRODUCT, "host": "new.example.test"}
     if extras_line:

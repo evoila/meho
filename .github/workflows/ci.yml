@@ -14,7 +14,8 @@
 #     python-unit-lane  : fan-in carrying the branch-protection required
 #                         context `Python (ruff + mypy + pytest)`
 #   go-lint-test      : golangci-lint + go build + go test on cli/
-#   go-test-windows   : the Go tests of cli/internal/privatefile on Windows
+#   go-test-windows   : on Windows, the Go tests of cli/internal/privatefile
+#                       and the four lock tests of cli/internal/auth
 #   helm-lint-template: helm lint + helm template + kubeconform on deploy/charts/meho/
 #
 # Each job runs on its own runner in parallel; total wall clock for a green PR
@@ -2410,7 +2411,7 @@ jobs:
     # docs and import no product code: the list in
     # backend/tests/_light_tests.py. The six unit shards leave them out on a
     # full run (the step "Pytest (unit shard N/6)"), and this job runs them
-    # instead. The guard test tests/test_light_tests.py keeps the list
+    # instead. The guard test tests/cross/test_light_tests.py keeps the list
     # correct and checks that the six shards plus this list hold every unit
     # test file exactly once.
     #
@@ -2846,7 +2847,7 @@ jobs:
         run: >-
           uv run pytest -o tmp_path_retention_policy=failed
           --timeout=300 --timeout-method=signal
-          tests/example_widget tests/test_operation_contracts.py
+          tests/example_widget tests/cross/test_operation_contracts.py
 
       - name: Build the sample's wheel and run the overlay wheel checks
         run: |
@@ -4893,8 +4894,9 @@ jobs:
     name: Go tests on Windows (private files)
     # The CLI ships for Windows, and there it sets the rights of a private
     # file with a Windows security descriptor. This job runs the tests of
-    # cli/internal/privatefile on a Windows runner. The other Go tests do
-    # not build on Windows yet.
+    # cli/internal/privatefile on a Windows runner. It also runs the four
+    # lock tests of cli/internal/auth (the login file and the config file),
+    # and only those tests of that package.
     # Only on a pull request: on any other event the job skips by its own
     # `if:`, which counts as success. The first step reads the diff; with no
     # change under cli/ (and none in this file) the test steps skip. Any
@@ -4944,6 +4946,11 @@ jobs:
         if: steps.cli.outputs.changed == 'true'
         working-directory: cli
         run: go test -count=1 -v ./internal/privatefile/
+
+      - name: Go test (lock tests of the login and config files)
+        if: steps.cli.outputs.changed == 'true'
+        working-directory: cli
+        run: go test -count=1 -v -run 'TestTwoSavesAtTheSameTimeKeepBothLogins|TestSaveThatCannotGetTheLockStopsAndChangesNothing|TestTwoConfigChangesAtTheSameTimeKeepBoth|TestConfigChangeThatCannotGetTheLockStopsAndChangesNothing' ./internal/auth/
 
   cli-api-snapshot-freshness:
     name: CLI API snapshot freshness

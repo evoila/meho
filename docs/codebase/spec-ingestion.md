@@ -655,7 +655,7 @@ finds the field, and returns a copy of the operation with
     (`note_child_op_class`). A step whose row stores `credential_mint` or
     `credential_write` keeps no value, and a stored `credential_read` step
     is a credential read when a resumed run stops at it (`composite.py`).
-- **A guard keeps it that way.** `tests/test_op_class_readers.py` reads the
+- **A guard keeps it that way.** `tests/cross/test_op_class_readers.py` reads the
   source and fails when code calls `classify_op(op_id)` or
   `resolve_op_class(op_id)` on an op id alone. Its list of allowed files
   holds only places that read the stored class first, or that have no row
@@ -835,7 +835,7 @@ target for MEHO.
   (`operations/built_in_check_upgrade.py`). A disabled row, a stricter
   level or other values set by hand stay as they are.
 - **The contract check.** Rule 13 (`caller_address`) of
-  `tests/test_operation_contracts.py` fails for a parameter that looks
+  `tests/cross/test_operation_contracts.py` fails for a parameter that looks
   like an address but has no marker. A field looks like an address by
   its name (for example `url`, `host`, `fqdn`, `server`, `remote`,
   `peer`, `endpoint`, or a name that ends in `_url`, `_host` or
@@ -1536,7 +1536,12 @@ the operation.
   for an install import (whatever their role in the current tenant, also a
   Reader), and only a person: a machine login gets
   `403 human_principal_required`. The console shows "Confirm as
-  suggested" to a tenant admin and a platform admin.
+  suggested" to a tenant admin and a platform admin. The console review
+  drawer opens for an Operator or an Admin of the tenant, and for a
+  platform admin on an install import. When MEHO cannot read the
+  connector (the "ambiguous" or "not found" panel), it shows the panel
+  only to an Operator or an Admin of the tenant; any other person, also a
+  platform admin with the Reader role, gets `403 operator_required`.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1581,9 +1586,49 @@ change keeps its stored attributes. Any other existing row gets empty
 attributes (or the overlay's, when the overlay names it), and its group
 loses its "confirmed" mark at once. After the grouping step, a group is
 not confirmed when it holds an imported operation with empty attributes,
-or an operation added after the group was confirmed (a new operation that
-joined the group, also one the overlay declares). An overlay that names
-every imported row of the group confirms it again.
+an operation that joined the group in this import (it had no group before
+the grouping step, also when it is older than the confirmation or the
+overlay declares it), or an operation added after the group was
+confirmed. An overlay that names every imported row of the group confirms
+it again.
+
+**A person's answers stay theirs.** A group names a person only for
+answers that this person gave. When a new import brings an overlay entry
+that changes a stored answer of an unchanged row in a group a person
+confirmed, the row gets the overlay's value, and the group loses the
+person's mark in the same transaction. The group then waits for a new
+confirmation, or counts as confirmed by the pack when the overlay names
+every imported row of it. MEHO picks this over keeping the stricter of the
+two answers: the overlay is the pack's declaration, and a mix of two
+answers would be an answer that nobody gave. An overlay entry with the
+same answers as the person leaves the mark as it is, and so does a change
+in a group the same pack confirmed. An overlay that names every row of
+the group gives the group the pack's mark in place of the person's.
+
+Each import that clears a person's mark on a group, or replaces it with
+the pack's mark, writes one audit row
+`meho_connector_import_changed_confirmed_answers` for that group, class
+`config_change`, under the operator who ran the import. Its payload names
+the connector, the group, the person whose mark was cleared
+(`cleared_confirmed_by`), `mark_cleared: true`, and the changes as
+`{op_id, fact, value_before, value_after}`. Two steps write it:
+
+- The step that writes the rows (`clear_marks_of_changed_answers`, called
+  by `register_ingested_operations`) handles a changed answer from the
+  overlay, a changed operation, or both in one import. It reads the marks
+  of the connector's groups before it writes the first row
+  (`person_marks`) and again after the last row, so a mark a person set
+  while the import ran counts too. When a changed operation clears its
+  group's mark, `unconfirm_group` returns who held it, and this step uses
+  that name like a mark it read. A changed operation with no overlay
+  entry lists its cleared answers with `value_after: null`. An import
+  that would clear a person's mark with no operator stops with
+  `ImportNeedsOperatorError` and writes nothing.
+- The grouping step (`refresh_group_marks`, called after the grouping)
+  handles an operation that joined the group, and a full overlay that
+  gives the group the pack's mark. The operations that joined are the
+  ones that had no group before the grouping; each is listed with its
+  stored answers as `value_after` and `value_before: null`.
 
 ### What survives a start for a typed operation (#5321)
 
@@ -2193,7 +2238,7 @@ two shapes:
   dispatcher will derive.
 
 Regression test:
-`tests/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
+`tests/cross/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
 asserts the contract over a seeded DB that includes a stale-rename
 row and a class-side-only opless connector.
 
@@ -2299,9 +2344,9 @@ coverage:
 `tests/test_operations_register_ingested.py::test_aligned_product_ingest_persists_supplied_product`,
 `::test_divergent_product_ingest_trips_registration_hard_fail` (the
 backstop), the boundary 422 in
-`tests/test_api_v1_connectors_ingest.py::test_ingest_divergent_product_rejected_with_422`,
+`tests/cross/test_api_v1_connectors_ingest.py::test_ingest_divergent_product_rejected_with_422`,
 and the verb round-trip in
-`tests/test_operations_ingest_catalog.py::test_registered_next_step_verb_round_trips_to_dispatchable_ingest`.
+`tests/cross/test_operations_ingest_catalog.py::test_registered_next_step_verb_round_trips_to_dispatchable_ingest`.
 
 #### Version integrity at the ingest boundary — epoch rejection + reaper (#2977)
 
@@ -2371,7 +2416,7 @@ lasting guard. The consumer moves to a stable impl_id, as `net-probe`
 does.
 
 Regression coverage:
-`tests/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
+`tests/cross/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
 and `::test_ingest_request_probe_epoch_impl_id_boundary`
 (plus the REST 422 and schema cases, and
 `::test_probe_epoch_guard_spares_every_registered_impl_id` — a live fence
@@ -2500,7 +2545,7 @@ log line is emitted so the observability trail flags the degraded
 path.
 
 Regression tests:
-`tests/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
+`tests/cross/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
 (catalog-hit / `supported` branch, tested with the Harbor row),
 `::test_list_registered_row_spec_only_catalog_entry_points_at_spec`
 (catalog-hit / `spec-only` branch, tested with the meho-automation
@@ -2632,7 +2677,7 @@ namespaces are isolated). All surfaces document the shared contract
 description, the MCP tool description, and the registered-row
 `next_step` rationale); the cross-surface parity is pinned by
 `test_omitted_tenant_id_resolves_global_on_both_surfaces`
-in `tests/test_api_v1_connectors_ingest.py`. The two human
+in `tests/cross/test_api_v1_connectors_ingest.py`. The two human
 on-ramps expose the scope affordance since #2209: the CLI verb's
 `--tenant-id` flag (omit = global; parsed locally so a typo'd UUID
 fails before the request) and the `/ui/connectors/registry` ingest

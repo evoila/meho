@@ -385,7 +385,7 @@ _SAFE_CALLS = {
     "spec_source_for_log",
     "_protocol_header_for_log",
 }
-_SRC = pathlib.Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 # (file, event, keyword) of a log field whose value is not a raw address of a caller or vendor.
 _ALLOWED = {

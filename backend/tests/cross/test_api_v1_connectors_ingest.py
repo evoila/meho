@@ -91,15 +91,14 @@ from meho_backplane.operations.ingest import (
     ensure_connector_class_registered,
 )
 from meho_backplane.settings import get_settings
+from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
+from tests._oidc_jwt_helpers import ISSUER as _ISSUER
+from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
+from tests._oidc_jwt_helpers import mint_token as _mint_token
+from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._time_limits import coverage_time_limit
-
-from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
-from ._oidc_jwt_helpers import ISSUER as _ISSUER
-from ._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
-from ._oidc_jwt_helpers import mint_token as _mint_token
-from ._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
-from ._oidc_jwt_helpers import public_jwks as _public_jwks
-from .fixtures.catalog import (
+from tests.fixtures.catalog import (
     FIXTURE_PROFILE_RESOURCE,
     FIXTURE_SPEC_RESOURCE,
     catalog_with_fixture_files,
@@ -192,7 +191,7 @@ _SPEC_HOST = "specs.example.test"
 _SPEC_BASE = f"https://{_SPEC_HOST}"
 
 # On-disk OpenAPI fixtures served through the respx HTTPS mock.
-_OPENAPI_FIXTURES = Path(__file__).parent / "fixtures" / "openapi"
+_OPENAPI_FIXTURES = Path(__file__).parents[1] / "fixtures" / "openapi"
 
 # All test hostnames that must resolve to a public IP via the mock.
 _INGEST_TEST_HOSTS = frozenset(
@@ -5377,7 +5376,7 @@ def _build_large_openapi_fixture(spec_path: Any, *, op_count: int) -> int:
         '  version: "9.0.0.0"\n',
         "  description: |\n",
         "    Stress fixture for G0.16-T1 (#1303).\n",
-        "    See backend/tests/test_api_v1_connectors_ingest.py for the\n",
+        "    See backend/tests/cross/test_api_v1_connectors_ingest.py for the\n",
         "    non-blocking-budget assertion this fixture lands.\n",
         "paths:\n",
     ]

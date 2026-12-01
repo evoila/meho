@@ -117,11 +117,55 @@ func SaveConfig(cfg Config) error {
 	return SaveConfigAt(path, cfg)
 }
 
-// SaveConfigAt is the path-explicit sibling.
+// SaveConfigAt is the path-explicit sibling. It holds the lock of the
+// file while it writes.
 func SaveConfigAt(path string, cfg Config) error {
+	return withConfigLock(path, func() error { return writeConfig(path, cfg) })
+}
+
+// UpdateConfig changes the config file under its lock. See
+// UpdateConfigAt.
+func UpdateConfig(change func(prev Config, loadErr error) (Config, error)) error {
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	return UpdateConfigAt(path, change)
+}
+
+// UpdateConfigAt reads the config at path, passes it to change, and
+// writes what change returns. It holds the lock of the file from the
+// read to the write, so two meho commands that change the config at the
+// same time both keep their change. change gets the error of the read:
+// ErrConfigNotFound for a missing file, with a zero Config. When change
+// returns an error, the file stays as it is and UpdateConfigAt returns
+// that error.
+func UpdateConfigAt(path string, change func(prev Config, loadErr error) (Config, error)) error {
+	return withConfigLock(path, func() error {
+		cfg, err := change(LoadConfigAt(path))
+		if err != nil {
+			return err
+		}
+		return writeConfig(path, cfg)
+	})
+}
+
+// withConfigLock makes the folder of path and runs fn while it holds
+// the lock of the config file.
+func withConfigLock(path string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("meho: create config dir: %w", err)
 	}
+	unlock, err := privatefile.Lock(path, lockWait)
+	if err != nil {
+		return fmt.Errorf("meho: lock config: %w", err)
+	}
+	defer unlock()
+	return fn()
+}
+
+// writeConfig writes cfg to path. The caller holds the lock of the file.
+func writeConfig(path string, cfg Config) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("meho: marshal config: %w", err)

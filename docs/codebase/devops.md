@@ -2151,7 +2151,7 @@ changed by a maintainer, never by a pull request.
 | `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
 | `python-migration-tests` (`Python (database migrations)`) | `backend/tests/migrations/` | `pytest` over the migration suite, with a pgvector testcontainer. **Required check.** Runs in the merge queue and in the nightly run. On a pull request it runs only when the `changes` job gives `migrations=true`, else it skips and reports success. See [Migration test path rule](#migration-test-path-rule). |
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |
-| `go-test-windows` (`Go tests on Windows (private files)`) | `cli/internal/privatefile/` | `go test` of that one package on a `windows-latest` runner, so the Windows rights of private files are tested on Windows. Runs only on a pull request, and its test steps run only when the pull request changes a file under `cli/` (or `ci.yml`); any doubt runs them. On every other event it skips by its own `if:`, which counts as success, so it can be a required check. |
+| `go-test-windows` (`Go tests on Windows (private files)`) | `cli/internal/privatefile/` and `cli/internal/auth/` | `go test` of `cli/internal/privatefile` and of only the four lock tests of `cli/internal/auth` (the login file and the config file) on a `windows-latest` runner, so the Windows rights of private files are tested on Windows. Runs only on a pull request, and its test steps run only when the pull request changes a file under `cli/` (or `ci.yml`); any doubt runs them. On every other event it skips by its own `if:`, which counts as success, so it can be a required check. |
 | `helm-lint-template` (`Helm (lint + template + kubeconform)`) | `deploy/charts/meho/` | `helm lint` -> `helm template` -> `kubeconform --strict --kubernetes-version 1.28.0` |
 
 Time limits in tests come in two kinds (`backend/tests/_time_limits.py`):
@@ -2744,7 +2744,7 @@ runs them on a light runner, and the six unit shards leave them out.
   the fan-in `python-unit-lane` fails unless the light job reports
   `success`: a failed, cancelled or skipped light job fails the required
   check.
-- **Tests.** `backend/tests/test_light_tests.py` checks that the list and
+- **Tests.** `backend/tests/cross/test_light_tests.py` checks that the list and
   the scan agree, that the six shards plus the light set hold every unit
   test file exactly once, and that the list step and the shard filter fail
   closed. `backend/tests/test_ci_backend_python_skip.py` runs the fan-in
@@ -2781,7 +2781,8 @@ the six shards, so every test still runs before a change lands on `main`.
   <name>`. That picks: the test files that use the connector, or any
   connector that uses it (found by scanning imports and
   `meho_backplane.connectors.<name>` names, also through test helper
-  modules); and the fixed list `CONTRACT_TESTS` in the same file
+  modules); and the fixed list `CONTRACT_TESTS` in the same file, whose
+  files are in `backend/tests/cross/`
   (registry, catalog, operation contract, flight recorder, reference docs,
   MCP tool list and app start tests, plus the tests that scan the source of
   every connector or all docs: read-back hints, broadcast and audit calls,
@@ -2797,7 +2798,9 @@ the six shards, so every test still runs before a change lands on `main`.
   unit test walks a folder tree (`rglob`, `os.walk`) and is neither in
   `CONTRACT_TESTS` nor in its short list of tests that walk something else.
   So a new test that scans every connector cannot be left out of the
-  short run by mistake.
+  short run by mistake. It also checks the test folders with
+  `folder_problems` (see "Where tests go" in
+  [how-code-is-organised.md](how-code-is-organised.md)).
 
 ### Test map run (#5642)
 
@@ -2928,9 +2931,13 @@ run, not a broken `main`.
   the shards run. On 2026-11-02 the count was certain for 1,078 of the
   1,235 unit test files: right for 1,074, and higher than pytest collects
   for 4 files whose parametrized fixture only some tests use.
-- **Old test ids.** The map can be a few days old. A test id whose file is
-  gone is dropped. A test id that its file no longer defines picks the
-  whole file, so pytest never gets an id it cannot find.
+- **Old test ids.** The map can be a few days old. A test file can have
+  moved to another folder: when its old path is gone and exactly one unit
+  test file has the same name, its test ids use the new path. Each unit
+  test file name is used once (`tests/test_unit_test_map.py` checks that).
+  Otherwise a test id whose file is gone is dropped. A test id that its
+  file no longer defines picks the whole file, so pytest never gets an id
+  it cannot find.
 - **Old map.** A map older than 2 days (`STALE_DAYS`) means all the
   shards too: the nightly run made no new map since then (#7103). The tool
   still picks with such a map and keeps its 7-day limit; the step `map`

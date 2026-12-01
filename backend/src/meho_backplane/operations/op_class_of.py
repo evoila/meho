@@ -16,7 +16,7 @@ The class comes from two sources, in this order:
 2. The op id, through :func:`~meho_backplane.broadcast.events.classify_op`.
 
 Every code place that needs the class calls a function here. A test
-(``tests/test_op_class_readers.py``) fails when new code calls ``classify_op``
+(``tests/cross/test_op_class_readers.py``) fails when new code calls ``classify_op``
 on an op id alone, in a place that could have the row.
 
 A stored class never replaces a credential or audit class that the op id

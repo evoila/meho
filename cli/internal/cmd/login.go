@@ -219,7 +219,9 @@ func newLoginCmd() *cobra.Command {
 			// the operator can supply --backplane explicitly on the
 			// next invocation.
 			printBackplaneChange(humanOut, backplaneURL)
-			if err := auth.SaveConfig(configAfterLogin(backplaneURL, caPath)); err != nil {
+			if err := auth.UpdateConfig(func(prev auth.Config, _ error) (auth.Config, error) {
+				return configAfterLogin(prev, backplaneURL, caPath), nil
+			}); err != nil {
 				fmt.Fprintf(errOut,
 					"warning: failed to persist backplane URL to config file: %v\n", err)
 			}
@@ -590,11 +592,11 @@ func printBackplaneChange(w io.Writer, backplaneURL string) {
 // URL, plus what the person chose earlier for the same backplane. A new
 // login keeps the tenant chosen with `meho tenants use`, because the
 // token still lists all of the person's tenants (#5241), and keeps the
-// CA file unless caFile names a new one.
-func configAfterLogin(backplaneURL, caFile string) auth.Config {
+// CA file unless caFile names a new one. prev is the config on disk; a
+// zero Config when it is missing or cannot be read.
+func configAfterLogin(prev auth.Config, backplaneURL, caFile string) auth.Config {
 	cfg := auth.Config{BackplaneURL: backplaneURL, CAFile: caFile}
-	prev, err := auth.LoadConfig()
-	if err != nil || !sameBackplane(prev.BackplaneURL, backplaneURL) {
+	if !sameBackplane(prev.BackplaneURL, backplaneURL) {
 		return cfg
 	}
 	cfg.Tenant = prev.Tenant

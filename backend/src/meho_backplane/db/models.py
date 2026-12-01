@@ -482,7 +482,7 @@ class AuditLog(Base):
     """One durable accountability record, written synchronously.
 
     Every writer declares its :class:`AuditEventClass` on ``event_class``
-    (see ``tests/test_audit_event_class.py`` for the writer inventory).
+    (see ``tests/cross/test_audit_event_class.py`` for the writer inventory).
     The :class:`~meho_backplane.audit.AuditMiddleware` writes one row per
     authenticated request (class ``legacy_request``) until
     ``AUDIT_WRAPPER_ROWS_RETIRED`` is on (#3757); the dispatcher,

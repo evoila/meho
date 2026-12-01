@@ -2586,7 +2586,7 @@ it may approve the list only when `may_self_approve` is true; nobody
 known: only an admin; a change of rights: never a person behind it. The
 policy evaluator (`policy/approve.py`) gets the same facts on
 `ApprovalAsk` (`people_behind`, `requester_unknown`), so shadow mode
-reports no difference. `tests/test_people_behind_doors_guard.py` lists
+reports no difference. `tests/cross/test_people_behind_doors_guard.py` lists
 every door and fails when a new function writes an approval without the
 check.
 
@@ -4197,7 +4197,7 @@ no network calls. The builders live next to their connectors:
 `vmware_rest/composites/_guest_file_read_preview.py` and
 `secret/handoff_preview.py`.
 
-**CI keeps it that way.** `tests/test_credential_write_preview_conformance.py`
+**CI keeps it that way.** `tests/cross/test_credential_write_preview_conformance.py`
 runs every typed-op registrar. It takes each registered op that
 classifies `credential_write` and can wait for approval (`requires_approval`,
 or a `safety_level` above `safe`), and fails when the op has no builder.
@@ -4619,7 +4619,7 @@ fail-closed. That refusal is **runtime-only**, though: a posture sweep that
 promotes an op to `destructive` without adding its builder ships an
 un-parkable op that is green in CI and only breaks on first use. #3312 adds
 the registry-driven CI conformance sweep
-(`tests/test_destructive_builder_conformance.py`) that enumerates every
+(`tests/cross/test_destructive_builder_conformance.py`) that enumerates every
 registered `destructive` descriptor (every connector, both source kinds) and
 fails the build if any lacks a registered proposed-effect builder — moving
 the failure from first-use to CI. The console modal
@@ -6757,7 +6757,7 @@ operation id and then connector id. It is the built-in default only: no
 install override, no tenant policy row, no connector package outside this
 repository, no operation made from an API file at run time.
 
-- **The test.** `backend/tests/test_approval_table_snapshot.py` registers all
+- **The test.** `backend/tests/cross/test_approval_table_snapshot.py` registers all
   typed operations (as `test_credential_calls_always_wait.py` does), builds
   the table with `backend/tests/approval_table.py` and compares it with the
   file. On a difference it names the new, removed and changed rows, and in
@@ -6767,7 +6767,7 @@ repository, no operation made from an API file at run time.
   `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, so local grant rules never reach
   the file. The short test run of a one-connector pull request runs it too.
 - **Write the file again.** From `backend/`:
-  `MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed tests/test_approval_table_snapshot.py`.
+  `MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed tests/cross/test_approval_table_snapshot.py`.
   Only the value `1` writes. Commit the file.
 - **The CI job.** The step "Judge the approval table against the base
   branch" of the job "Secret hiding compared with the base branch" runs

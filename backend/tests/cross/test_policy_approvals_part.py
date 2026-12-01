@@ -44,7 +44,7 @@ from meho_backplane.policy.service import (
 from meho_backplane.policy.validate import KnownOp, check_document
 from meho_backplane.settings import get_settings
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 _KNOWN = [
     KnownOp(

@@ -12526,10 +12526,14 @@ type TargetSummaryHighRiskSource string
 
 // TargetUpdate PATCH /api/v1/targets/{name} body.
 //
-// All fields are optional. The route handler applies only the fields
-// that are not “None“; callers must send an explicit “null“ JSON
-// value to clear a nullable column (“fqdn“, “secret_ref“,
-// “notes“). “name“ is absent — rename = delete + create.
+// All fields are optional. The route handler applies only the sent
+// fields; callers must send an explicit “null“ JSON value to clear a
+// nullable column (“fqdn“, “secret_ref“, “notes“). A “null“ for
+// a field whose column is NOT NULL (“aliases“, “product“, “host“,
+// “auth_model“, “vpn_required“, “verify_tls“, “extras“,
+// “extras_changes“) is refused with 422, and the published schema
+// leaves “null“ out of the type of these fields. “name“ is absent —
+// rename = delete + create.
 //
 // “product“ is patchable as of G0.14-T4 (#1145). The original
 // G0.3 contract treated “product“ as immutable after creation
@@ -12559,26 +12563,28 @@ type TargetSummaryHighRiskSource string
 // legal and returns the target to the wildcard-fallback shape — the
 // column is nullable so this is not a constraint violation.
 type TargetUpdate struct {
-	Aliases *[]string `json:"aliases"`
+	Aliases *[]string `json:"aliases,omitempty"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
-	Extras                *map[string]interface{} `json:"extras"`
-	ExtrasChanges         *map[string]interface{} `json:"extras_changes"`
+	AuthModel *AuthModel `json:"auth_model,omitempty"`
+
+	// Extras Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key.
+	Extras                *map[string]interface{} `json:"extras,omitempty"`
+	ExtrasChanges         *map[string]interface{} `json:"extras_changes,omitempty"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  *string                 `json:"host"`
+	Host                  *string                 `json:"host,omitempty"`
 	Notes                 *string                 `json:"notes"`
 	Port                  *int                    `json:"port"`
 	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               *string                 `json:"product"`
+	Product               *string                 `json:"product,omitempty"`
 	SecretFieldMap        *map[string]*string     `json:"secret_field_map"`
 	SecretRef             *string                 `json:"secret_ref"`
 	TlsCaPin              *string                 `json:"tls_ca_pin"`
 	TlsServerName         *string                 `json:"tls_server_name"`
-	VerifyTls             *bool                   `json:"verify_tls"`
+	VerifyTls             *bool                   `json:"verify_tls,omitempty"`
 	Version               *string                 `json:"version"`
-	VpnRequired           *bool                   `json:"vpn_required"`
+	VpnRequired           *bool                   `json:"vpn_required,omitempty"`
 }
 
 // TargetWriteResult The answer of a target create or update: the target, plus warnings.

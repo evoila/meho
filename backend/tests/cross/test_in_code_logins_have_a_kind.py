@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-SRC: Final[Path] = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+SRC: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 #: The places that build a login from a checked token, not in the code.
 TOKEN_CHECK_MODULES: Final[frozenset[str]] = frozenset({"auth/jwt.py", "ui/auth/refresh.py"})

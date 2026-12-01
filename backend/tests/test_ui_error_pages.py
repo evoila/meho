@@ -570,6 +570,64 @@ def test_the_permission_is_named_in_full_not_truncated() -> None:
     assert capability in response.text
 
 
+def test_the_bound_clears_the_longest_collection_key() -> None:
+    """The longest key the citation route accepts still names its permission.
+
+    The page bounds what it renders, and the bound has to clear the
+    longest sentence a route can ask for -- otherwise the refusal goes
+    generic for exactly the longest keys, where a reader is least likely
+    to have the permission name to hand.
+
+    Both halves of that arithmetic are read from where they are defined,
+    so raising the route's key limit without raising the page's bound
+    fails here rather than quietly blanking the permission again.
+    """
+    from meho_backplane.docs_search.collection_access import collection_capability_key
+    from meho_backplane.ui.routes.corpus.chunk_detail import _COLLECTION_KEY_MAX
+
+    capability = collection_capability_key("c" * _COLLECTION_KEY_MAX)
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+
+    @app.get("/ui/corpus/cited-longest")
+    async def cited() -> None:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "not_entitled", "required_capability": capability},
+        )
+
+    with TestClient(app) as client:
+        response = client.get("/ui/corpus/cited-longest", headers=_NAVIGATION)
+
+    assert response.status_code == 403
+    assert capability in response.text
+
+
+def test_a_capability_past_the_bound_leaves_the_page_generic() -> None:
+    """Past the bound the page says nothing rather than half a name.
+
+    A truncated permission name is worse than none: a reader copies what
+    is shown and asks to be granted something that does not exist.
+    """
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    capability = "meho-docs:" + "c" * 400
+
+    @app.get("/ui/corpus/cited-absurd")
+    async def cited() -> None:
+        raise HTTPException(
+            status_code=403,
+            detail={"error": "not_entitled", "required_capability": capability},
+        )
+
+    with TestClient(app) as client:
+        response = client.get("/ui/corpus/cited-absurd", headers=_NAVIGATION)
+
+    assert response.status_code == 403
+    assert "c" * 400 not in response.text
+    assert 'data-field="error-reason"' not in response.text
+
+
 def test_a_short_name_from_the_address_stays_off_the_page() -> None:
     """``xy`` slipped the old length floor and reached the page."""
     app = FastAPI()

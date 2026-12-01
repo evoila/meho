@@ -622,9 +622,25 @@ citations 403 carries `required_capability`, and the sentence on the
 page is built from it. Its own `message` names the capability last, so
 a long collection key and a UUID account id pushed it past the page's
 length cap — and a reader who cannot see which permission to ask for
-has been told nothing. Building from the field means no cap can reach
-it. A capability longer than any real one yields the generic page
-rather than an unbounded string.
+has been told nothing.
+
+**One bound, and it has to clear the longest real name.** What the page
+renders is bounded by `_REASON_MAX`, the capability sentence included.
+The bound is not a round number picked for comfort: the per-collection
+entitlement is `meho-docs:<collection_key>`, the citation route accepts
+a key of up to 128 characters, and the sentence around it adds 40 — 178
+in all, which `_REASON_MAX=200` clears. A second, smaller cap on the
+*name* used to sit beside it, and at 120 it withheld the permission for
+every key of 111 characters or upwards: the generic refusal came back
+at exactly the lengths where a reader is least likely to have the name
+to hand. `test_the_bound_clears_the_longest_collection_key` reads both
+halves of that arithmetic from where they are defined, so raising the
+route's key limit without raising the page's bound fails a test rather
+than blanking the permission again.
+
+Past the bound the page says nothing rather than half a name: a
+truncated permission is worse than none, because a reader copies what
+is shown and asks to be granted something that does not exist.
 
 The capability is not itself checked against the address, and for this
 route that is right: the collection is looked up before the 403, so the

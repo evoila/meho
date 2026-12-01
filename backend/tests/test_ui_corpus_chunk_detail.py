@@ -792,6 +792,10 @@ def test_a_navigated_not_entitled_page_names_the_whole_capability() -> None:
     The earlier test for this used a stand-in route with the same detail
     shape, which could not show whether the real one still reaches the
     handler.
+
+    The key is the longest this route accepts -- a shorter one passed
+    while a bound set below the route's own limit still blanked the
+    permission for the lengths just under it.
     """
     from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -799,8 +803,9 @@ def test_a_navigated_not_entitled_page_names_the_whole_capability() -> None:
         web_http_exception_handler,
         web_server_error_handler,
     )
+    from meho_backplane.ui.routes.corpus.chunk_detail import _COLLECTION_KEY_MAX
 
-    long_key = "c" * 32
+    long_key = "c" * _COLLECTION_KEY_MAX
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_collection(collection_key=long_key)
     session_id = _seed_session_sync(tenant_id=_TENANT_A)

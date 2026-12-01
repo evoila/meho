@@ -130,13 +130,18 @@ def is_web_path(path: str) -> bool:
 #: Longest reason rendered on the page. A route composing something far
 #: larger is not writing for a reader, and an unbounded string on an
 #: error page is how an address ends up quoted back at full length.
+#:
+#: It bounds the capability sentence too, and so has to clear the longest
+#: one a route can ask for. The per-collection entitlement is
+#: ``meho-docs:<collection_key>``, the citation route accepts a key of up
+#: to 128 characters, and the sentence around it adds 40: 178 in all.
+#: A separate, smaller cap on the *name* used to sit here, and it
+#: withheld the permission for every key of 111 characters or upwards --
+#: the lengths where a reader least has the name to hand and most needs
+#: to be told it. ``test_the_bound_clears_the_longest_collection_key``
+#: pins this to the route's own limit, so raising that limit without
+#: raising this one fails a test rather than blanking the page again.
 _REASON_MAX: Final[int] = 200
-
-
-#: Longest capability name rendered in full. A real one is well under
-#: this; a longer "capability" is the address wearing a costume, so the
-#: page falls back to saying nothing rather than quoting it.
-_CAPABILITY_MAX: Final[int] = 120
 
 #: What counts as one word when comparing a reason with the address.
 #:
@@ -215,10 +220,11 @@ def _reason(exc: Exception, code: int, request: Request) -> str | None:
     if isinstance(detail, dict):
         capability = detail.get("required_capability")
         if isinstance(capability, str) and capability.strip():
-            name = capability.strip()
-            if len(name) > _CAPABILITY_MAX:
-                return None
-            return f"This account is missing the {name} permission."
+            sentence = f"This account is missing the {capability.strip()} permission."
+            # Bounded like any other reason, and never truncated: half a
+            # permission name is worse than none, because a reader would
+            # copy what is shown and ask to be granted the wrong thing.
+            return sentence if len(sentence) <= _REASON_MAX else None
         message = detail.get("message")
         text = message.strip() if isinstance(message, str) else ""
     elif isinstance(detail, str):

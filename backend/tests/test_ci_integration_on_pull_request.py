@@ -230,6 +230,15 @@ def test_a_fork_pull_request_never_starts_the_job() -> None:
     assert _job_is_safe(job, {"pull_request", "merge_group"})
 
 
+def test_the_job_name_is_fixed_so_a_skipped_job_reads_well() -> None:
+    # GitHub does not fill in an expression in the name of a skipped matrix
+    # job, so a skipped job would show the raw expression. A fixed name gets
+    # the leg added by GitHub when the job runs.
+    name = str(_jobs()[_JOB]["name"])
+    assert name == "Python integration tests of this pull request"
+    assert "${{" not in name
+
+
 def test_the_job_runs_on_the_heavy_pool_of_the_pull_request_unit_shards() -> None:
     unit = str(_jobs()["python-unit-shard"]["runs-on"])
     assert _jobs()[_JOB]["runs-on"] == "meho-runners-ci-heavy"

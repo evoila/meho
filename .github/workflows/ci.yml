@@ -3090,7 +3090,7 @@ jobs:
           echo "integration_pr_legs='${integration_legs}' (empty = no integration test picked); python-integration-pr: ${integration_pr}"
           if [ -n "${integration_legs}" ]; then
             if [ "${integration_pr}" != "success" ]; then
-              echo "::error title=Python unit lane red::the integration tests of this pull request did not pass (python-integration-pr: ${integration_pr}). Open the job 'Python integration tests of the changed files' or 'Python integration shard N/4 for this pull request' above."
+              echo "::error title=Python unit lane red::the integration tests of this pull request did not pass (python-integration-pr: ${integration_pr}). Open the jobs 'Python integration tests of this pull request' above."
               exit 1
             fi
             echo "Integration tests of this pull request passed (${integration_legs})."
@@ -4368,7 +4368,9 @@ jobs:
           if-no-files-found: warn
 
   python-integration-pr:
-    name: ${{ matrix.leg == 'files' && 'Python integration tests of the changed files' || format('Python integration shard {0}/4 for this pull request', matrix.leg) }}
+    # A fixed name: GitHub adds the leg to it ("... (files)", "... (2)"), and
+    # a skipped job shows this name instead of a raw expression.
+    name: Python integration tests of this pull request
     # A pull request that adds or changes an integration test file runs that
     # file here, before the merge queue. The step "Pick the integration tests
     # of this pull request" in `changes` (backend/tests/_integration_pr_select.py)

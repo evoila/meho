@@ -136,3 +136,27 @@ def test_growing_session_is_stored_with_no_key_text(sizes: list[int]) -> None:
     assert b"madeup" not in stored
     assert b"PRIVATE KEY" not in stored
     assert stored.endswith(_expand(_PARTS[sizes[-1] - 1][-1:]))
+
+
+def _prepare(upload: bytes, stored: dict[str, dict[str, Any]]) -> Any:
+    earlier = [stored] if stored else []
+    return prepare_upload(
+        write_archive({_PATH: upload}), **_LIMITS, stored=stored, earlier=earlier, final=False
+    )
+
+
+def test_session_sent_by_the_older_tool_with_a_key_block_gets_a_conflict() -> None:
+    # The older laptop check dropped the whole END line of a key block. The
+    # laptop now keeps the text after it (the row "text around the BEGIN and
+    # the END line"), so the part sent before changes. The upgrade row
+    # docs/upgrade-rows/v0.50.0/sessions-push-key-blocks.md says: start a new session.
+    older = _expand(["cat key.pem {HIDDEN}"])
+    newer = _expand([*_row("text around the BEGIN and the END line")["want"], "next"])
+    first = _prepare(older, {})
+    assert first.conflicts == []
+    stored = {path: state.as_json() for path, state in first.states.items()}
+    assert _prepare(newer, stored).conflicts == [_PATH]
+    fresh = _prepare(newer, {})
+    assert fresh.conflicts == []
+    assert fresh.archive is not None
+    assert read_archive(fresh.archive.data, **_LIMITS)[_PATH] == newer

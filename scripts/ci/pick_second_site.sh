@@ -237,7 +237,7 @@ check_site() {
     return 1
   fi
   if (( age > max_age_seconds )); then
-    answer "${site}" "" "today's pool: the newest smoke pass is ${age} s old (limit ${max_age_seconds} s)"
+    answer "${site}" "" "today's pool: the newest finished run is ${age} s old (limit ${max_age_seconds} s)"
     return 1
   fi
 
@@ -246,13 +246,13 @@ check_site() {
   # Only a passed smoke job in that same attempt proves that a runner of the
   # site took a job.
   if ! jobs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs?per_page=100" 2>/dev/null)"; then
-    answer "${site}" "" "today's pool: could not read the jobs of the newest smoke pass"
+    answer "${site}" "" "today's pool: could not read the jobs of the newest finished run"
     return 1
   fi
   if ! jq -e --arg name "$(value "${site}" smoke_job)" \
     'any(.jobs[]; .name == $name and .conclusion == "success")' \
     <<<"${jobs}" >/dev/null 2>&1; then
-    answer "${site}" "" "today's pool: the smoke job did not pass in the newest smoke pass"
+    answer "${site}" "" "today's pool: the smoke job did not pass in the newest finished run"
     return 1
   fi
   printf -v "${site}_age" '%s' "${age}"

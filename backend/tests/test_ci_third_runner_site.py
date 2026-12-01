@@ -111,8 +111,8 @@ def _pick(
 ) -> tuple[str, str, list[str], list[str]]:
     """Run the picker with both switches on, unless ``overrides`` says else.
 
-    ``smoke`` answers the list of smoke passes of a smoke workflow, and
-    ``passes`` the jobs of a smoke pass by its run id. By default each site
+    ``smoke`` answers the list of finished smoke runs of a smoke workflow,
+    and ``passes`` the jobs of a finished run by its run id. By default each site
     has a pass 10 minutes ago whose smoke job passed. ``site_runs`` answers
     the run list of a workflow that uses a site (a key ``<file>.p<page>``
     answers only that page), and ``site_jobs`` the job list of a run by its
@@ -312,7 +312,7 @@ def test_shared_rules_keep_today_s_pool(
         ({}, {4343: _smoke_job(_SMOKE3_JOB, "skipped")}, "the smoke job did not pass"),
         ({}, {4343: _smoke_job(_SMOKE2_JOB)}, "the smoke job did not pass"),
         ({_SMOKE3: "FAIL"}, {}, "could not read the smoke runs"),
-        ({}, {4343: "FAIL"}, "could not read the jobs of the newest smoke pass"),
+        ({}, {4343: "FAIL"}, "could not read the jobs of the newest finished run"),
         ({_SMOKE3: "not json"}, {}, "no finished smoke run"),
         ({_SMOKE3: '{"workflow_runs": "x"}'}, {}, "no finished smoke run"),
     ],
@@ -416,7 +416,8 @@ def test_each_open_run_is_read_once_for_both_sites(tmp_path: Path) -> None:
         call.split("/actions/workflows/")[1].split("/")[0] for call in calls if "created=" in call
     ]
     assert run_lists == ["ci.yml", _SMOKE2, _SMOKE3]
-    # 2 smoke passes, 2 job lists of them, 3 run lists and 4 job lists.
+    # 2 lists of finished smoke runs, 2 job lists of their newest runs,
+    # 3 run lists and 4 job lists.
     assert len(calls) == 11
 
 
@@ -440,8 +441,8 @@ def _dated(runs: dict[int, int]) -> str:
 def test_one_pick_reads_at_most_sixteen_times(tmp_path: Path) -> None:
     """13 reads for the second site, and 3 more for the third.
 
-    The third site adds its list of smoke passes, the jobs of its newest
-    pass and one page of its smoke runs. The open smoke runs are older than
+    The third site adds its list of finished smoke runs, the jobs of its
+    newest run and one page of its smoke runs. The open smoke runs are older than
     the 8 newest pull request runs, so both sites need the same 8 job lists,
     and each is read once.
     """

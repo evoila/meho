@@ -954,7 +954,7 @@ def _pick(
 ) -> tuple[str, subprocess.CompletedProcess[str]]:
     """Run the picker.
 
-    ``runs`` and ``jobs`` answer the reads of the smoke pass. ``site_runs``
+    ``runs`` and ``jobs`` answer the reads of the newest finished smoke run. ``site_runs``
     answers the run list of a workflow file that uses the site, and
     ``site_jobs`` the jobs of a run by its id. Both are raw ``gh`` answers,
     ``FAIL`` makes ``gh`` fail, and by default a list is empty. A key
@@ -1635,7 +1635,7 @@ def test_pick_with_many_open_runs_keeps_today_s_pool_when_jobs_wait_in_the_newes
 def test_pick_reads_at_most_thirteen_times(tmp_path: Path) -> None:
     """The fixed upper limit of one pick.
 
-    1 list of smoke passes, 1 job list of the newest pass, 2 pages of ci.yml
+    1 list of finished smoke runs, 1 job list of the newest run, 2 pages of ci.yml
     runs, 1 page of smoke runs, and 8 job lists.
     """
     first = json.dumps(

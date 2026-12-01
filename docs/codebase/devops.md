@@ -3196,7 +3196,9 @@ same checks as the step "Install the GBK locale data" in `ci.yml`), or else
 Ubuntu's archive `http://archive.ubuntu.com/ubuntu/` gives a 2xx answer in
 up to three tries, as for the hosts above. Then a shard whose package cache
 misses can install them. When neither is true, the check fails. It only
-checks: it installs nothing and changes no apt file.
+checks: it installs nothing and changes no apt file. The setting
+`MEHO_CI_I18N_DIR` gives another folder than `/usr/share/i18n`; the tests
+use it for their fake locale files.
 
 In the worst case that still passes, the five hosts and the archive take 11
 minutes (two tries of 30 seconds, two pauses and a third try of 30 seconds

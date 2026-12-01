@@ -143,6 +143,26 @@ async def test_a_postgres_target_at_meho_database_host_is_marked(
     assert (await _stored("other-db")).high_risk is False
 
 
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "postgresql+asyncpg://meho:pw@db1.example:5432,db.meho.example:5432/meho",
+        "postgresql+asyncpg://meho:pw@/meho?host=db1.example:5432&host=db.meho.example:5432",
+        "postgresql+psycopg://meho:pw@/meho?host=db1.example,DB.meho.example&port=5432,5432",
+        "postgresql+psycopg://meho:pw@/meho?host=%2Fvar%2Frun&hostaddr=db.meho.example",
+    ],
+)
+def test_every_host_of_the_database_address_is_meho_database(database_url: str) -> None:
+    settings: Any = _settings(database_url=database_url)
+
+    def target(host: str) -> SimpleNamespace:
+        return SimpleNamespace(product="postgres", host=host, fqdn=None, tls_server_name=None)
+
+    assert meho_own_reason(target("db.meho.example"), settings) == "database"
+    assert meho_own_reason(target("db.other.example"), settings) is None
+    assert meho_own_reason(target("/var/run"), settings) is None
+
+
 def test_meho_own_reason_for_each_component() -> None:
     settings: Any = _settings(keycloak_admin_url="https://kc-admin.test/admin/realms/meho")
 
@@ -235,6 +255,21 @@ async def test_a_changed_target_moved_to_a_marked_host_gets_the_mark(client: Tes
     assert (await _stored("mover")).high_risk_source == "admin"
 
 
+async def test_a_target_at_the_host_of_an_unmarked_meho_component_gets_the_mark(
+    client: TestClient,
+) -> None:
+    await _insert_target(
+        name="old-login", product="keycloak", host="keycloak.test", extras={"managed_realm": "apps"}
+    )
+
+    _create(client, name="login-host", product="linux", host="keycloak.test")
+    _create(client, name="elsewhere", product="linux", host="10.4.4.4")
+
+    row = await _stored("login-host")
+    assert (row.high_risk, row.high_risk_source) == (True, "admin")
+    assert (await _stored("elsewhere")).high_risk is False
+
+
 async def test_a_marked_target_of_another_tenant_gives_no_mark(client: TestClient) -> None:
     await _insert_target(
         name="cluster",
@@ -295,6 +330,21 @@ def test_with_unreadable_settings_every_keycloak_target_is_high_risk(
 
     assert meho_own_reason(target, None) == "login_system"
     assert is_high_risk(target) is True
+
+
+async def test_with_unreadable_settings_every_postgres_target_is_high_risk(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(high_risk, "read_settings", lambda: None)
+    target = SimpleNamespace(
+        product="postgres", host="far-away.test", fqdn=None, tls_server_name=None, high_risk=False
+    )
+
+    assert meho_own_reason(target, None) == "database"
+    assert is_high_risk(target) is True
+    created = _create(client, name="db", product="postgres", host="far-away.test")
+    assert created["high_risk"] is True
+    assert (await _stored("db")).high_risk is False
 
 
 async def test_a_fail_closed_answer_is_not_stored(

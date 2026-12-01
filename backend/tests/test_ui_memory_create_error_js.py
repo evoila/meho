@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
 
 import pytest
 
@@ -53,17 +54,40 @@ requires_node = pytest.mark.skipif(
 )
 
 
+class _ScriptBlockExtractor(HTMLParser):
+    """Collect raw text from <script> blocks."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self._in_script = False
+        self._current: list[str] = []
+        self.blocks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:  # noqa: ARG002
+        if tag.lower() == "script":
+            self._in_script = True
+            self._current = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "script" and self._in_script:
+            self.blocks.append("".join(self._current))
+            self._in_script = False
+            self._current = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_script:
+            self._current.append(data)
+
+
 def _handler_source() -> str:
     """The template's own script block, verbatim.
 
     Taken from the template rather than copied into the test, so the test
     cannot drift from the code it is about.
     """
-    for block in re.findall(
-        r"<script\b[^>]*>(.*?)</script\s*>",
-        _TEMPLATE.read_text("utf-8"),
-        re.S | re.I,
-    ):
+    parser = _ScriptBlockExtractor()
+    parser.feed(_TEMPLATE.read_text("utf-8"))
+    for block in parser.blocks:
         if "memoryCreateShowError" in block:
             assert not re.search(r"\{\{|\{%|\{#", block), (
                 "the handler block gained Jinja; it can no longer be run as written"

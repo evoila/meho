@@ -14,8 +14,9 @@
 #     python-unit-lane  : fan-in carrying the branch-protection required
 #                         context `Python (ruff + mypy + pytest)`
 #   go-lint-test      : golangci-lint + go build + go test on cli/
-#   go-test-windows   : on Windows, the Go tests of cli/internal/privatefile
-#                       and the four lock tests of cli/internal/auth
+#   go-test-windows   : on Windows, the Go tests of cli/internal/privatefile,
+#                       the four lock tests of cli/internal/auth and the
+#                       config file tests of `meho login` and `meho tenants use`
 #   helm-lint-template: helm lint + helm template + kubeconform on deploy/charts/meho/
 #
 # Each job runs on its own runner in parallel; total wall clock for a green PR
@@ -4912,7 +4913,9 @@ jobs:
     # file with a Windows security descriptor. This job runs the tests of
     # cli/internal/privatefile on a Windows runner. It also runs the four
     # lock tests of cli/internal/auth (the login file and the config file),
-    # and only those tests of that package.
+    # and only those tests of that package. Last, it runs the tests of how
+    # `meho login` and `meho tenants use` change the config file, and only
+    # those tests of cli/internal/cmd and cli/internal/cmd/tenants.
     # Only on a pull request: on any other event the job skips by its own
     # `if:`, which counts as success. The first step reads the diff; with no
     # change under cli/ (and none in this file) the test steps skip. Any
@@ -4967,6 +4970,11 @@ jobs:
         if: steps.cli.outputs.changed == 'true'
         working-directory: cli
         run: go test -count=1 -v -run 'TestTwoSavesAtTheSameTimeKeepBothLogins|TestSaveThatCannotGetTheLockStopsAndChangesNothing|TestTwoConfigChangesAtTheSameTimeKeepBoth|TestConfigChangeThatCannotGetTheLockStopsAndChangesNothing' ./internal/auth/
+
+      - name: Go test (config file of meho login and meho tenants use)
+        if: steps.cli.outputs.changed == 'true'
+        working-directory: cli
+        run: go test -count=1 -v -run 'TestLoginKeepsAConfigFileItCannotRead|TestLoginCreatesAMissingConfigFile|TestLoginPrintsTheBackplaneLineOnlyForItsOwnChange|TestLoginThatCannotGetTheConfigLockWarnsAndKeepsTheFile|TestTenantsUseStopsWhenTheBackplaneChangedWhileItRan' ./internal/cmd/ ./internal/cmd/tenants/
 
   cli-api-snapshot-freshness:
     name: CLI API snapshot freshness

@@ -97,6 +97,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -138,6 +139,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 from meho_backplane.targets.keycloak_realm_warnings import REALM_NAME_DIFFERS
 
 __all__ = ["KeycloakAdminTokenError", "KeycloakConnector", "KeycloakWriteResult"]
@@ -365,6 +367,53 @@ class KeycloakConnector(HttpConnector):
     impl_id = "keycloak-admin"
     supported_version_range = ">=26.0,<27.0"
     priority = 1
+    target_fields = (
+        TargetField(
+            key="managed_realm",
+            label="Managed realm",
+            help="The realm this target manages. MEHO has no default.",
+            required=True,
+        ),
+        TargetField(
+            key="admin_realm",
+            label="Admin realm",
+            help="The realm the admin login is made in.",
+            default="master",
+        ),
+    )
+    credential_ways = (
+        CredentialWay(
+            key="client",
+            label="Service account client",
+            fields=(
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="A confidential client with a service account.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_secret", label="Client secret", help="The secret of that client."
+                ),
+            ),
+        ),
+        CredentialWay(
+            key="password",
+            label="Admin user and password",
+            fields=(
+                CredentialField(name="username", label="User name", hidden=False),
+                CredentialField(name="password", label="Password"),
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="The client the login uses. Leave it empty to use admin-cli.",
+                    required=False,
+                    hidden=False,
+                ),
+            ),
+        ),
+    )
+    test_operation = "keycloak.realm.get"
 
     def __init__(
         self,
@@ -477,15 +526,16 @@ class KeycloakConnector(HttpConnector):
         client = await self._http_client(target)
         token_path = fill_path(_TOKEN_PATH, {"realm": realms.admin_realm})
         try:
-            resp = await client.post(
-                token_path,
-                data=_token_request_body(creds),
-                headers={
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Accept": "application/json",
-                },
-                extensions=self._request_extensions(target),
-            )
+            with login_request():
+                resp = await client.post(
+                    token_path,
+                    data=_token_request_body(creds),
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept": "application/json",
+                    },
+                    extensions=self._request_extensions(target),
+                )
             resp.raise_for_status()
             payload = resp.json()
         except httpx.HTTPStatusError as exc:
@@ -809,7 +859,7 @@ class KeycloakConnector(HttpConnector):
         await self._realm_checks.ensure(self, target, operator, verb, path)
         client = await self._http_client(target)
         headers = await self.auth_headers(target, operator)
-        resp = await client.request(verb, path, json=json, headers=headers)
+        resp = await self._send_traced(client, verb, path, json=json, headers=headers)
         if idempotent_conflict and resp.status_code == 409:
             return KeycloakWriteResult(status_code=409, location=None, conflict=True)
         resp.raise_for_status()

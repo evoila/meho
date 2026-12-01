@@ -339,6 +339,41 @@ targets:
 # ---------------------------------------------------------------------------
 
 
+def test_build_plan_keeps_the_keys_of_an_exported_entry_as_columns() -> None:
+    """`meho targets export` entries reach the columns, not ``extras`` (#3649)."""
+    entry = {
+        "name": "alpha",
+        "product": _PRODUCT,
+        "host": "a.test",
+        "version": "8.0",
+        "verify_tls": False,
+        "tls_server_name": "a.internal",
+        "secret_field_map": {"username": "user"},
+        "flight_recorder_capture": True,
+        "extras": {},
+    }
+    body = build_plan([entry], set())[0].body
+    assert body.version == "8.0"
+    assert body.verify_tls is False
+    assert body.tls_server_name == "a.internal"
+    assert body.secret_field_map == {"username": "user"}
+    assert body.flight_recorder_capture is True
+    assert body.extras == {}
+
+
+def test_build_plan_update_keeps_an_explicit_empty_extras() -> None:
+    """An update with ``extras: {}`` sends it, so the stored map is cleared.
+
+    The CLI import does the same. Without the key the update leaves extras alone.
+    """
+    with_key = {"name": "alpha", "product": _PRODUCT, "host": "a.test", "extras": {}}
+    without_key = {"name": "alpha", "product": _PRODUCT, "host": "a.test"}
+    plan = build_plan([with_key, without_key], existing={"alpha"})
+    assert [p.action for p in plan] == ["UPDATE", "UPDATE"]
+    assert plan[0].body.model_dump(exclude_unset=True)["extras"] == {}
+    assert "extras" not in plan[1].body.model_dump(exclude_unset=True)
+
+
 def test_build_plan_classifies_create_and_update() -> None:
     """Existing names plan UPDATE; new names plan CREATE; order preserved."""
     entries = [
@@ -685,6 +720,39 @@ def test_confirm_update_is_sparse_does_not_wipe_omitted_columns() -> None:
     # notes + aliases were not in the YAML -> sparse PATCH leaves them.
     assert alpha.notes == "keep-me"
     assert list(alpha.aliases) == ["a1"]
+
+
+@pytest.mark.parametrize(
+    "extras_line", ["", "\n    extras: null"], ids=["no-extras-key", "extras-null"]
+)
+def test_confirm_update_without_extras_keeps_the_stored_extras(extras_line: str) -> None:
+    """A file with no extras sends no ``extras``, so the update keeps the stored map."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(tenant_id=_TENANT_A, name="alpha", extras={"site": "a"})
+    yaml_text = (
+        "targets:\n  - name: alpha\n    product: fakeprod\n    host: new.example.test" + extras_line
+    )
+    entry: dict[str, Any] = {"name": "alpha", "product": _PRODUCT, "host": "new.example.test"}
+    if extras_line:
+        entry["extras"] = None
+    [planned] = build_plan([entry], existing={"alpha"})
+    assert planned.body.model_dump(exclude_unset=True) == {"host": "new.example.test"}
+    client, mock, csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        response = client.post(
+            "/ui/connectors/import/confirm",
+            headers=_form_headers(csrf),
+            data={"pasted": yaml_text},
+        )
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    alpha = _load_target(_TENANT_A, "alpha")
+    assert alpha is not None
+    assert alpha.host == "new.example.test"
+    assert alpha.extras == {"site": "a"}
 
 
 def test_confirm_malformed_yaml_renders_inline_error_no_write() -> None:

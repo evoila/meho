@@ -51,7 +51,7 @@ jobs:
 
       - name: Install uv
         # Same pin as ci.yml. Python comes from backend/.python-version.
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           version: "0.13.0"
           enable-cache: true
@@ -64,7 +64,7 @@ jobs:
       - name: Install cosign
         # Checks the signature of the previous release's catalog. Same pin as
         # cli-release.yml and linux-download.yml.
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
 
       - name: Write operation-catalog.json
         working-directory: backend
@@ -98,17 +98,17 @@ jobs:
           DIR="${RUNNER_TEMP}/previous"
           mkdir -p "${DIR}"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${PREV}"
-          CODE=$(curl -sSL --retry 3 -o "${DIR}/operation-catalog.json" -w '%{http_code}' "${BASE}/operation-catalog.json")
+          rc=0; CODE=$(curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "${DIR}/operation-catalog.json" -w '%{http_code}' "${BASE}/operation-catalog.json") || rc=$?
           if [[ "${CODE}" == "404" ]]; then
             echo "Release ${PREV} has no operation catalog."
             rm -f "${DIR}/operation-catalog.json"
             exit 0
           fi
-          if [[ "${CODE}" != "200" ]]; then
-            echo "::error::Downloading the catalog of ${PREV} failed with HTTP ${CODE}."
+          if [[ "${rc}" != "0" || "${CODE}" != "200" ]]; then
+            echo "::error::Downloading the catalog of ${PREV} failed with HTTP ${CODE}, curl exit status ${rc}."
             exit 1
           fi
-          curl -fsSL --retry 3 --retry-all-errors -o "${DIR}/operation-catalog.json.cosign.bundle" "${BASE}/operation-catalog.json.cosign.bundle"
+          curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "${DIR}/operation-catalog.json.cosign.bundle" "${BASE}/operation-catalog.json.cosign.bundle"
           cosign verify-blob \
             --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/operation-catalog.yml@refs/tags/${PREV}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -157,7 +157,7 @@ jobs:
           path: ${{ runner.temp }}/catalog
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6  # v4.1.2
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
 
       - name: Sign both files
         # The same keyless signing as SHA256SUMS-linux in linux-download.yml.
@@ -182,7 +182,7 @@ jobs:
       - name: Attach the files to the release
         # GoReleaser created the release in cli-release.yml's `release` job.
         # Same pinned action as the other attach steps.
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64  # v3.0.3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
         with:
           tag_name: ${{ inputs.tag }}
           files: |

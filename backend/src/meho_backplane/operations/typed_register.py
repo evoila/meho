@@ -2253,11 +2253,12 @@ async def _register_in_session(
             # Skip-re-embed path: embedding text unchanged. UPDATE
             # the non-embedding fields when they differ (cheap), keep
             # the existing embedding intact, advance ``updated_at``.
-            # ``summary`` / ``description`` / ``custom_description`` /
-            # ``tags`` are deliberately NOT touched here -- their
-            # equality is exactly what the hash match proved; writing
-            # the same values back would needlessly invalidate any
-            # ORM identity-map sharing.
+            # ``summary`` / ``description`` / ``custom_description``
+            # are deliberately NOT touched here -- their equality is
+            # exactly what the hash match proved. ``tags`` is written:
+            # the search text leaves out ``no-trace-body``, so the hash
+            # match does not prove the stored tags are the declared ones.
+            existing.tags = tags_list
             existing.handler_ref = handler_ref
             existing.owner_package = owner_package
             existing.parameter_schema = parameter_schema

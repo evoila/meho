@@ -12,15 +12,17 @@ Each row also shows ten facts the operation declares in its code:
 ``caller_address``, ``hard_to_undo``, ``cannot_be_undone``,
 ``runs_caller_code``, ``turns_off_safeguard`` and ``interrupts_service``.
 They come only from declared sources: the stored columns, the parameter
-schema, and the op class.
-``tests/test_approval_table_snapshot.py`` fails when the code and the file
+schema, and the op class. The nine attributes are read through
+``facts_of`` (``meho_backplane.operations.attribute_rules``); only
+``hard_to_undo`` is read from its column here.
+``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
 
 Write the file again, from ``backend/``::
 
     MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed \\
-        tests/test_approval_table_snapshot.py
+        tests/cross/test_approval_table_snapshot.py
 
 The table is the built-in default only: no install override (the test
 removes ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS``), no tenant policy row, no
@@ -31,6 +33,7 @@ operation made from an API file at run time. The test turns
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -39,9 +42,7 @@ from sqlalchemy import select
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
-from meho_backplane.operations.caller_address import has_caller_address
-from meho_backplane.operations.credential_read import has_credential_read_floor
+from meho_backplane.operations.attribute_rules import facts_of
 from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.policy.store import connector_id_of
@@ -49,7 +50,7 @@ from meho_backplane.policy.store import connector_id_of
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
     f"{WRITE_ENV}=1 uv run pytest -o tmp_path_retention_policy=failed "
-    "tests/test_approval_table_snapshot.py"
+    "tests/cross/test_approval_table_snapshot.py"
 )
 
 Row = dict[str, Any]
@@ -68,21 +69,6 @@ async def register_all_descriptors() -> list[EndpointDescriptor]:
     return rows
 
 
-def _credential(descriptor: EndpointDescriptor, op_class: str) -> str | None:
-    """``read``, ``mint``, ``write`` or ``use`` for a credential class, else ``None``.
-
-    A ``credential_read`` op shows ``read`` only when its answer can hold a
-    secret value, also when a call must ask to see the values.
-    """
-    if op_class not in CREDENTIAL_OP_CLASSES:
-        return None
-    if op_class == "credential_read" and not has_credential_read_floor(
-        descriptor.op_id, reveal_secret=True, stored_op_class=descriptor.op_class
-    ):
-        return None
-    return op_class.removeprefix("credential_")
-
-
 def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     """One row for each built-in descriptor, sorted by operation id, then connector id."""
     rows: list[Row] = []
@@ -99,16 +85,8 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 "risk_level": descriptor.safety_level,
                 "needs_approval": bool(descriptor.requires_approval),
                 "never_covered": never[0] if never else None,
-                "effect": descriptor.effect,
-                "deletes": descriptor.deletes,
-                "credential": _credential(descriptor, op_class),
-                "changes_rights": bool(descriptor.changes_rights),
-                "caller_address": has_caller_address(descriptor.parameter_schema),
                 "hard_to_undo": descriptor.hard_to_undo,
-                "cannot_be_undone": descriptor.cannot_be_undone,
-                "runs_caller_code": descriptor.runs_caller_code,
-                "turns_off_safeguard": descriptor.turns_off_safeguard,
-                "interrupts_service": descriptor.interrupts_service,
+                **asdict(facts_of(descriptor)),
             }
         )
     return sorted(rows, key=lambda row: (row["op_id"], row["connector_id"]))

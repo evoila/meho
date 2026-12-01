@@ -33,6 +33,9 @@ Approval and role:
   by a person before MEHO uses it. REST ``PATCH`` with a token (``meho
   targets update``) becomes a call of this op; only the web console
   changes a target at once.
+* ``changes_rights=True``: a target's address and sign-in settings decide
+  where MEHO sends its logins, so a change of a target is a change of
+  rights inside MEHO.
 * The role floor is ``tenant_admin``, the same as REST ``PATCH``. It is
   registered below, so the policy gate refuses a person with a lower role
   on every path (``call_operation``, the REST dispatch route, the CLI,
@@ -558,6 +561,7 @@ async def register_targets_update_operation(
         tags=["targets", "write", "registry"],
         safety_level="caution",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions=_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

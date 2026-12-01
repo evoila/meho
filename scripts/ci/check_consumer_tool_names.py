@@ -15,7 +15,7 @@ first-reflex behaviour the plugin exists to build.
 This is the CI gate that keeps consumer-facing text honest against the
 registered surface. It is the doc-side sibling of the plugin's
 ``hooks-matcher-conformance.test.mjs`` (#3147/#3164, which guards the
-hook *matchers*) and of ``backend/tests/test_mcp_surface_conformance.py``
+hook *matchers*) and of ``backend/tests/cross/test_mcp_surface_conformance.py``
 (#3157, which pins the ``tools/list`` wire listing). The
 human-readable inventory those tests anchor lives in
 ``docs/codebase/mcp.md`` ("Dual-surface tool inventory").

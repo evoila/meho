@@ -1,7 +1,7 @@
 <!--
   GENERATED FILE — do not edit by hand.
   Regenerate from backend/ with: uv run python scripts/generate_reference_docs.py
-  The freshness gate in backend/tests/test_reference_docs_drift.py fails CI when this page and the registry disagree.
+  The freshness gate in backend/tests/cross/test_reference_docs_drift.py fails CI when this page and the registry disagree.
 -->
 
 # Connector inventory

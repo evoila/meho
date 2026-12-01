@@ -7,7 +7,9 @@ Three policy families live here: the flight-recorder capture policy (#3272,
 #3447), the mail-recipient allowlist (#3499,
 :func:`update_mail_recipient_policy`) and the prices of agent models MEHO does
 not know (#5853, :func:`update_model_price`). All share the surface posture
-and scope rules documented next.
+and scope rules documented next. One read sits next to them: the number of
+platform admins of the tenant (:func:`get_platform_admins`), for the doctor
+line "second admin".
 
 Flight-recorder policy (#3272, #3447).
 
@@ -60,6 +62,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.tenant_admins import platform_admin_count
 from meho_backplane.connectors.mail.allowlist import parse_recipient_allowlist
 from meho_backplane.db.engine import get_session
 from meho_backplane.db.models import Tenant
@@ -68,6 +71,7 @@ from meho_backplane.flight_recorder.config import (
     should_capture,
     should_expose_to_agent,
 )
+from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.tenant_model_prices import parse_model_prices, set_model_price
 from meho_backplane.operations.unpriced_model import is_model_priced
 from meho_backplane.tenancy.policies import (
@@ -444,3 +448,42 @@ async def update_model_price(
     )
     set_model_price(tenant, body.model, price)
     return _prices_response(tenant)
+
+
+def _require_admin_or_platform_admin(
+    operator: Operator = Depends(verify_jwt_and_bind),
+) -> Operator:
+    """An Admin of the tenant or a platform admin; anyone else gets 403 ``insufficient_role``."""
+    if operator.platform_admin or operator.tenant_role == TenantRole.TENANT_ADMIN:
+        return operator
+    raise HTTPException(status_code=403, detail="insufficient_role")
+
+
+_admin_or_platform_admin = Depends(_require_admin_or_platform_admin)
+
+
+class TenantPlatformAdmins(BaseModel):
+    """``GET /api/v1/tenants/platform-admins`` answer.
+
+    ``platform_admins`` is the number of platform admins of the caller's
+    tenant (:func:`~meho_backplane.auth.tenant_admins.platform_admin_count`),
+    or ``None`` when MEHO cannot count them.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    platform_admins: int | None
+
+
+@router.get("/platform-admins", response_model=TenantPlatformAdmins)
+async def get_platform_admins(
+    operator: Operator = _admin_or_platform_admin,
+) -> TenantPlatformAdmins:
+    """How many platform admins the caller's tenant has.
+
+    In MEHO's own login realm, in ``master`` and in the target's admin realm,
+    only a platform admin approves a change of rights. ``meho doctor`` reads
+    this number for its line "second admin". Only an Admin of the tenant or a
+    platform admin may call the route.
+    """
+    return TenantPlatformAdmins(platform_admins=await platform_admin_count(operator.tenant_id))

@@ -8,7 +8,7 @@ item #1. The route serves two response shapes from one handler:
 
 * **Full page** (normal browser navigation) -- returns the
   ``connectors/list.html`` page extending ``base.html``. The chrome
-  (navbar, sidebar, footer) matches the rest of the operator console.
+  (top bar, sidebar, footer) matches the rest of the operator console.
 
 * **HTMX fragment** (``HX-Request: true`` header set, sent by the
   HTMX 2 ``sse`` / ``hx-get`` directives) -- returns the
@@ -70,6 +70,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_raw_session
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.targets.high_risk import high_risk_view
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.connectors.operator import (
@@ -325,19 +326,23 @@ def _render_rows(
     falls back to ``updated_at``); for the other columns the SQL
     order is the rendered order.
     """
-    rows = [
-        {
-            "name": t.name,
-            "aliases": list(t.aliases),
-            "product": t.product,
-            "host": t.host,
-            "auth_model": t.auth_model,
-            "vpn_required": t.vpn_required,
-            "last_probed_at": _coerce_utc_aware(t.updated_at),
-            "status": _target_status(t, now=now),
-        }
-        for t in targets
-    ]
+    rows: list[dict[str, object]] = []
+    for t in targets:
+        high_risk, high_risk_source = high_risk_view(t)
+        rows.append(
+            {
+                "name": t.name,
+                "aliases": list(t.aliases),
+                "product": t.product,
+                "host": t.host,
+                "auth_model": t.auth_model,
+                "vpn_required": t.vpn_required,
+                "high_risk": high_risk,
+                "high_risk_source": high_risk_source,
+                "last_probed_at": _coerce_utc_aware(t.updated_at),
+                "status": _target_status(t, now=now),
+            }
+        )
     if sort == _SortColumn.STATUS:
         rows.sort(
             key=lambda r: (

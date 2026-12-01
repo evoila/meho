@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Every view of an install import card follows ``CUSTOM_POLICY`` for the outer limit.
+"""Every view of an install import card shows the outer limit with any state of ``CUSTOM_POLICY``.
 
 A platform admin asks with a token for an install import that changes the
 outer limit. With the switch on, the card holds the ``limits`` part of the
 diff and ``planned_with_custom_policy: true``. Read with the switch off,
-no view shows them: REST get and list, ``meho_approvals_get`` and
+every view shows the ``limits`` part and no view shows the record of the
+switch: REST get and list, ``meho_approvals_get`` and
 ``meho_approvals_list``, and the console detail page, bell panel and list.
 Read with the switch on again, every view shows the card as stored. A click
 with the switch off writes no policy, and the stored card stays as it is.
@@ -62,7 +63,7 @@ _DANGEROUS = FILE_P + "limits: {personal_agent_up_to: dangerous}\n"
 _CAUTION = FILE_P + "limits: {personal_agent_up_to: caution}\n"
 _EDIT = FILE_P.replace("policy: v1\n", "policy: v1\ndescription: an unrelated edit\n")
 
-_SWITCHED = ("limits", "planned_with_custom_policy")
+_SWITCHED = ("planned_with_custom_policy",)
 
 #: The key of the outer limit. The console page shows it only in the ``limits``
 #: part of the card; the page does not show the file text.
@@ -142,7 +143,7 @@ async def _limits_asked_with_the_switch_on(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", _READERS)
-async def test_read_with_the_switch_off_no_view_shows_the_limits_part(
+async def test_read_with_the_switch_off_every_view_shows_the_limits_part(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
@@ -157,12 +158,12 @@ async def test_read_with_the_switch_off_no_view_shows_the_limits_part(
     pages = await _console(client, key, request_id)
 
     for card in cards:
-        assert "limits" not in card["diff"]
+        assert card["diff"]["limits"] == stored["diff"]["limits"]
         assert "planned_with_custom_policy" not in card
         assert card == _without_switched(stored)
+    assert _LIMIT_KEY in pages["detail"].text
     for name, page in pages.items():
         assert "planned_with_custom_policy" not in page.text, name
-        assert _LIMIT_KEY not in page.text, name
     (row,) = await requests()
     assert row.proposed_effect["preview"] == stored
 
@@ -185,12 +186,12 @@ async def test_read_with_the_switch_on_again_every_view_shows_the_stored_card(
     on_pages = await _console(client, key, request_id)
 
     for card in off:
-        assert "limits" not in card["diff"]
+        assert card == _without_switched(stored)
     for card in on:
         assert card == stored
     assert "planned_with_custom_policy" not in off_pages["detail"].text
     assert "planned_with_custom_policy" in on_pages["detail"].text
-    assert _LIMIT_KEY not in off_pages["detail"].text
+    assert _LIMIT_KEY in off_pages["detail"].text
     assert _LIMIT_KEY in on_pages["detail"].text
 
 

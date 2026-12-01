@@ -93,6 +93,7 @@ __all__ = [
     "is_secret_pair_name",
     "is_secret_param_name",
     "is_snmp_community_key",
+    "number_name_is_secret",
     "redact_payload",
     "resolve_op_class",
     "resolve_operation_op_class",
@@ -951,7 +952,7 @@ def redact_payload(
 # :func:`scrub_broadcast_params` before building the payload, and
 # collapses the broadcast to aggregate-only whenever secret material
 # is detected. The static classifier-coverage test
-# (``tests/test_broadcast_classifier_coverage.py``) is the companion
+# (``tests/cross/test_broadcast_classifier_coverage.py``) is the companion
 # CI layer that forces registered secret-bearing write ops to get
 # pinned; this runtime layer covers everything the static sweep cannot
 # see.
@@ -1111,15 +1112,21 @@ def _is_secret_param_name(name: str) -> bool:
     Normalises camelCase and kebab-case to snake_case tokens, then
     checks single tokens and adjacent pairs. The name is also checked
     once without the camelCase split, so an odd-cased whole word still
-    matches as one token. Shared by the runtime scrub below and the
-    classifier-coverage test's parameter-schema sweep so both layers
-    agree on what "secret-bearing" means.
+    matches as one token. A name whose last word names the secret after
+    a copy word (``secret_old``, ``token_1``) counts too
+    (:func:`name_ends_in_secret_word`). Shared by the runtime scrub below
+    and the classifier-coverage test's parameter-schema sweep so both
+    layers agree on what "secret-bearing" means.
     """
     flat = name.replace("-", "_").replace(".", "_")
     split = _CAMEL_BOUNDARY.sub("_", flat).lower()
     if split in _PLAIN_KEY_NAMES:
         return False
-    return _tokens_are_secret(split) or _tokens_are_secret(flat.lower())
+    return (
+        _tokens_are_secret(split)
+        or _tokens_are_secret(flat.lower())
+        or name_ends_in_secret_word(name)
+    )
 
 
 def _tokens_are_secret(normalised: str) -> bool:
@@ -1270,6 +1277,7 @@ def _scrub_secret_named_keys(
     hide_numbers: bool = False,
     plain_names: frozenset[str] = frozenset(),
     in_snmp: bool = False,
+    numbers_need_secret_word: bool = False,
 ) -> tuple[Any, bool]:
     """Replace values of secret-named keys; report whether any were found.
 
@@ -1296,7 +1304,11 @@ def _scrub_secret_named_keys(
     that the field holds no secret (a date, a count, a policy, a file's
     mode; :func:`meho_backplane.operations.register_plain_fields`).
     *in_snmp* says *node* sits under a key with an SNMP word, so a bare
-    ``community`` in it is hidden (:func:`is_snmp_community_key`).
+    ``community`` in it is hidden (:func:`is_snmp_community_key`). With
+    *numbers_need_secret_word*, *hide_numbers* hides a number only under a
+    name whose last word names the secret itself (``password``,
+    ``api_key``), not a setting of it (``password_max_age_days``)
+    (:func:`name_ends_in_secret_word`).
     """
     if isinstance(node, Mapping):
         found = False
@@ -1312,7 +1324,12 @@ def _scrub_secret_named_keys(
                 or is_snmp_community_key(node, name, in_snmp=in_snmp)
                 or (hide_pair_value and name == "value")
             )
-            if secret_named and _is_secret_value(value, hide_numbers):
+            # The value of a name/value pair takes the pair's own name.
+            word_name = str(node["name"]) if hide_pair_value and name == "value" else name
+            hide_number = hide_numbers and (
+                not numbers_need_secret_word or number_name_is_secret(word_name)
+            )
+            if secret_named and _is_secret_value(value, hide_number):
                 scrubbed[name] = _REDACTED_PARAM
                 found = True
                 continue
@@ -1321,6 +1338,7 @@ def _scrub_secret_named_keys(
                 hide_numbers=hide_numbers,
                 plain_names=plain_names,
                 in_snmp=in_snmp or has_snmp_word(name),
+                numbers_need_secret_word=numbers_need_secret_word,
             )
             scrubbed[name] = child
             found = found or child_found
@@ -1330,12 +1348,67 @@ def _scrub_secret_named_keys(
         found = False
         for item in node:
             child, child_found = _scrub_secret_named_keys(
-                item, hide_numbers=hide_numbers, plain_names=plain_names, in_snmp=in_snmp
+                item,
+                hide_numbers=hide_numbers,
+                plain_names=plain_names,
+                in_snmp=in_snmp,
+                numbers_need_secret_word=numbers_need_secret_word,
             )
             items.append(child)
             found = found or child_found
         return items, found
     return node, False
+
+
+def number_name_is_secret(name: str) -> bool:
+    """True when a number under the secret-shaped name *name* is a secret.
+
+    Ask it only for a name the walk already marks as secret (by the name
+    rule, as a bare ``community`` in an SNMP place, or as the name of a
+    name/value pair). ``community`` there is the SNMP community string.
+    Every other name counts when its last word names the secret
+    (:func:`name_ends_in_secret_word`). The card echo of a waiting call and
+    the stored params of a waiting call use this one rule.
+    """
+    return name.lower() == "community" or name_ends_in_secret_word(name)
+
+
+def name_ends_in_secret_word(name: str) -> bool:
+    """True when the last word of *name* names a secret itself.
+
+    ``password``, ``admin_password``, ``client_secret`` and ``api_key``
+    end in such a word. ``password_max_age_days`` and
+    ``password_length`` name a setting of a secret: their last word is a
+    plain word. A last word that only marks another copy of the same
+    secret (``password_confirm``, ``password_new``, ``password_1``) is
+    skipped first (:data:`_COPY_WORDS`). Uses the word rules of
+    :func:`_is_secret_param_name`.
+    """
+    flat = name.replace("-", "_").replace(".", "_")
+    split = _CAMEL_BOUNDARY.sub("_", flat).lower()
+    if split in _PLAIN_KEY_NAMES:
+        return False
+    return any(_last_words_are_secret(form) for form in (split, flat.lower()))
+
+
+#: Last words that name another copy of the secret before them, not a
+#: setting of it: ``password_confirm``, ``password_repeat``,
+#: ``secret_old``. A word of digits only (``password_1``) counts too.
+_COPY_WORDS: Final[frozenset[str]] = frozenset(
+    {"confirm", "confirmation", "repeat", "again", "verify", "new", "old", "current"}
+)
+
+
+def _last_words_are_secret(normalised: str) -> bool:
+    """Apply the word rules to the last word, and to the last two words as a pair."""
+    tokens = [token for token in normalised.split("_") if token]
+    while len(tokens) > 1 and (tokens[-1] in _COPY_WORDS or tokens[-1].isdigit()):
+        tokens.pop()
+    if not tokens:
+        return False
+    if _tokens_are_secret(tokens[-1]):
+        return True
+    return tuple(tokens[-2:]) in _SECRET_NAME_TOKEN_PAIRS_LOOSE
 
 
 def _is_secret_value(value: Any, hide_numbers: bool) -> bool:
@@ -1346,7 +1419,11 @@ def _is_secret_value(value: Any, hide_numbers: bool) -> bool:
 
 
 def scrub_secret_named_values(
-    node: Any, *, hide_numbers: bool = False, plain_names: frozenset[str] = frozenset()
+    node: Any,
+    *,
+    hide_numbers: bool = False,
+    plain_names: frozenset[str] = frozenset(),
+    numbers_need_secret_word: bool = False,
 ) -> tuple[Any, bool]:
     """Key-name-aware secret scrub for a caller-bound dispatch response.
 
@@ -1372,15 +1449,22 @@ def scrub_secret_named_values(
     key; the dispatch answer and the stored audit copy use it, the params
     hash and the broadcast params scrub do not. *plain_names* are the
     fields the operation declared as plain; they keep their value.
+    With *numbers_need_secret_word* a number is hidden only under a name
+    whose last word names the secret (:func:`name_ends_in_secret_word`).
     """
-    return _scrub_secret_named_keys(node, hide_numbers=hide_numbers, plain_names=plain_names)
+    return _scrub_secret_named_keys(
+        node,
+        hide_numbers=hide_numbers,
+        plain_names=plain_names,
+        numbers_need_secret_word=numbers_need_secret_word,
+    )
 
 
 def holds_hidden_param_values(node: Any) -> bool:
     """True when a value in *node* is the marker :func:`scrub_secret_named_values` writes.
 
-    The approval queue uses it to tell stored params whose secret-named
-    values were already replaced from params it can still run with.
+    The approval queue uses it for one field of the log line it writes
+    when stored params do not match the approved hash.
     """
     if isinstance(node, str):
         return node == _REDACTED_PARAM

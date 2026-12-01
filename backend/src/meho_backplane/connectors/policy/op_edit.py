@@ -35,7 +35,7 @@ off the registrar deletes their rows, and a run refuses
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 from uuid import UUID
 
 from meho_backplane.auth.delegation import resolve_actor_sub
@@ -606,21 +606,50 @@ async def register_policy_op_edit_operations(
             product="policy", version="1.x", impl_id="policy-registry", op_ids=op_ids
         )
         return
-    rows = (
+    rows: tuple[
+        tuple[str, Any, str, dict[str, Any], Literal["change"], bool, bool, bool, bool, bool], ...
+    ] = (
         (
             POLICY_OP_EDIT_OP_ID,
             policy_op_edit,
             "Raise the risk level of an operation, or change its approval.",
             EDIT_PARAMETER_SCHEMA,
+            # An edit replaces an earlier change of the same operation, and it
+            # can take away the wait for approval.
+            "change",
+            True,
+            True,
+            False,
+            True,
+            False,
         ),
         (
             POLICY_OP_REMOVE_OVERRIDE_OP_ID,
             policy_op_remove_override,
             "Remove a change of the risk level or approval of an operation.",
             REMOVE_PARAMETER_SCHEMA,
+            # A removed change can be made again with policy.op_edit, and its
+            # removal can take away a wait for approval.
+            "change",
+            True,
+            False,
+            False,
+            True,
+            False,
         ),
     )
-    for op_id, handler, summary, schema in rows:
+    for (
+        op_id,
+        handler,
+        summary,
+        schema,
+        effect,
+        deletes,
+        cannot_be_undone,
+        runs_caller_code,
+        turns_off_safeguard,
+        interrupts_service,
+    ) in rows:
         await register_typed_operation(
             product="policy",
             version="1.x",
@@ -640,6 +669,12 @@ async def register_policy_op_edit_operations(
             safety_level="dangerous",
             requires_approval=True,
             changes_rights=True,
+            effect=effect,
+            deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+            runs_caller_code=runs_caller_code,
+            turns_off_safeguard=turns_off_safeguard,
+            interrupts_service=interrupts_service,
             llm_instructions=_LLM_INSTRUCTIONS,
             embedding_service=embedding_service,
         )

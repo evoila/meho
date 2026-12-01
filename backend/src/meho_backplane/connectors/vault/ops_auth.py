@@ -360,6 +360,12 @@ AUTH_WHEN_TO_USE = (
 _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.list",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_list,
         "summary": "List usernames on a Vault userpass auth mount.",
         "description": (
@@ -377,6 +383,12 @@ _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.read",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_read,
         "summary": "Read one userpass user's policies and token TTLs.",
         "description": (
@@ -396,6 +408,12 @@ _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.list",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_list,
         "summary": "List role names on a Vault approle auth mount.",
         "description": (
@@ -413,6 +431,12 @@ _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.read",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_read,
         "summary": "Read one AppRole's policies, token and secret-id TTLs.",
         "description": (
@@ -457,6 +481,12 @@ async def register_vault_auth_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

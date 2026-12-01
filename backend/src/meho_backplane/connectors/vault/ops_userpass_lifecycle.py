@@ -217,6 +217,12 @@ _WHEN_TO_USE = (
 _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.disable",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_disable,
         "summary": "Switch a userpass login off without deleting it.",
         "description": (
@@ -232,6 +238,12 @@ _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.enable",
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_enable,
         "summary": "Switch a disabled userpass login back on.",
         "description": (
@@ -261,6 +273,12 @@ async def register_vault_userpass_lifecycle_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

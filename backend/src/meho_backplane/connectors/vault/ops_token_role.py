@@ -207,6 +207,12 @@ register_permission_preflight(TOKEN_ROLE_OP_WRITE, _token_role_write_preflight)
 TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOKEN_ROLE_OP_WRITE,
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": True,
+        "interrupts_service": False,
         "handler": vault_token_role_write,
         "group_key": "token",
         "summary": "Create a Vault token role, or change one.",
@@ -228,6 +234,12 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOKEN_ROLE_OP_READ,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_token_role_read,
         "group_key": "token",
         "summary": "Read the settings of one Vault token role.",
@@ -246,6 +258,12 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": TOKEN_ROLE_OP_LIST,
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_token_role_list,
         "group_key": "token",
         "summary": "List the names of the Vault token roles.",

@@ -468,6 +468,12 @@ async def register_vault_kv_generate_operation(
         when_to_use=when_to_use,
         embedding_service=embedding_service,
         op_id=GENERATE_OP_ID,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_kv_generate,
         summary="Make a random password that meets given rules and store it in a KV v2 field.",
         description=(

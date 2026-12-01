@@ -3237,7 +3237,7 @@ whose slowest test is farthest from the time limit of one test on the
 site (270 s): about 18 s on our own pool in the three newest merge queue
 runs, so about 25 s on the third site. The other shards that the third site
 could take have slower tests: shard 5 up to 35 s, shard 1 up to 51 s and
-shard 6 up to 63 s. Shard 1 also stays on our heavy pool (see below).
+shard 6 up to 63 s. Shard 1 is not a pick either: `python-unit-shard` keeps it whenever the second site is on, and only that job checks the spec shelf (see below).
 
 A shard that a site takes does not run in `python-unit-shard` or in
 `python-unit-shard-hosted`. When the second site is on and the third site

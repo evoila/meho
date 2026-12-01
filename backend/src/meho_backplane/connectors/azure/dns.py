@@ -260,7 +260,7 @@ OPS: tuple[AzureTypedOp, ...] = (
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
-        interrupts_service=False,
+        interrupts_service=True,
         llm_instructions=_DELETE,
     ),
 )

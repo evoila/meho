@@ -67,7 +67,7 @@ The plan approval is a second kind of the run approval of #4126. It is not a new
 | Part | Comes from | What changes |
 |---|---|---|
 | Who asks, how the run is named, the call-time check | the run approval (#4126): the add-on's login (`sub`) plus the run reference (`work_ref`, header `Meho-Work-Ref`), `consult_and_record_run_approval` | A plan line holds exact values, not only an operation. It has no end time. |
-| What a step may never skip | the policy model of 29 November, decisions 3 and 4 | A plan line waits for its own approval only when it is `destructive` or a Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm. Every other line up to `dangerous` runs under the plan, also a line that reads or uses a credential (policy model of 29 November, decisions 3 and 4). |
+| What a step may never skip | the policy model of 29 November, decisions 3 and 4, and the two marks of the run approval (#4126) that no run approval covers | A plan line waits for its own approval only when one of these holds: it is `destructive`; it is a Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm; it runs a command as root on a host (the root shell mark, `is_root_shell`); or its operation is marked for an approval at every call (the per-call mark, `needs_per_call_approval`). The two marks hold also under an approved plan, as for the run approval of #4126 ([run-approvals.md](../codebase/run-approvals.md)). Every other line up to `dangerous` runs under the plan, also a line that reads or uses a credential (policy model of 29 November, decisions 3 and 4). |
 | "Covers exactly what was shown" | the multi-step rule of the policy model (decision 5) | The check value per line makes it exact. |
 | The page, the summary, one touch for a hash | #6205 (lines, grouped summary, list hash, match code, touch bound to the hash) | The page shows plan lines instead of waiting requests. The touch signs the plan hash. |
 | Who may approve | the one approve rule (policy model, decision 4), approver routing, the people behind a service login (`_check_people_behind`) | Checked for every line, at approve time. |
@@ -83,7 +83,7 @@ New columns on `run_approval` (one migration):
 | Column | Meaning |
 |---|---|
 | `kind` | `'operations'` (today's kind, the default for every old row) or `'plan'` |
-| `plan_hash` | SHA-256 over the ordered lines (position, check value, risk level, the line's text as shown) |
+| `plan_hash` | SHA-256 over the ordered lines (position, check value, risk level, the line's text as shown) (open, see Open points) |
 | `shown_text_hash` | SHA-256 of the summary text the page showed. Bound into the touch, as in #6205 |
 | `last_activity_at` | the time of the last call of this run (any call with this run reference). Used only for the 24-hour stop of rule 5 |
 | `end_reason` | why the plan ended: `run_ended`, `step_failed`, `stopped_by_person`, `switched_off` |
@@ -121,7 +121,7 @@ The values themselves are never stored in plain text when they hold a secret. Th
 Some values are not known before the start. Example: the deploy step makes a machine, and the power-on step needs the machine's id.
 
 - The plan line says so: `from_earlier_step = [{"param": "vm_id", "step": 1, "field": "id"}]`. The page shows it as "the id of the machine that step 1 made".
-- MEHO fills the value from the result of the plan's step 1, as MEHO itself returned it to the run. It then works out the check value with that value.
+- MEHO fills the value from the result of the plan's step 1, as MEHO itself returned it to the run. It then works out the check value with that value (open, see Open points).
 - The call matches only when its value is exactly that value.
 - When step 1 has not run yet, or its result has no such field, the call waits for its own approval.
 
@@ -139,7 +139,7 @@ The policy gate already asks the run approval when a call of a service login wou
 6. A match: mark the line used, write the audit row (below), and let the call run.
 7. No match: the call waits for its own approval, as today. The reason says why in one sentence: "not in the approved plan", "other values than in the approved plan", "a higher risk level than shown in the plan", or "a destructive step always waits for its own approval".
 
-`last_activity_at` is updated on every call of the run, also on read calls.
+`last_activity_at` is updated on every call of the run, also on read calls (open, see Open points).
 
 When a call that ran under the plan ends with an error, or with an unknown outcome (`execution_outcome: "uncertain"`), MEHO ends the plan with `step_failed`. Every later step then waits for its own approval. The same holds when a step waited for its own approval and a person rejected it.
 
@@ -161,7 +161,7 @@ A step that waits for its own approval gets the normal rows of a waiting request
 
 - **Web console only.** The plan page lives in the console, next to the run approvals and the list page of #6205. The REST route that approves a plan answers 403 with "a plan is approved in the web console". `meho approvals runs approve` gives the same answer for a plan and prints the console link.
 - **A person only.** A machine token gets 403 `human_principal_required`, as today. There is no MCP tool.
-- **The highest level of the plan.** The approver must be allowed to approve each line with `cover = plan` (the one approve rule, approver routing, role rules such as "only an Admin approves a change of rights inside MEHO" and the platform admin rule for MEHO's own login realm). A line the person may not approve: the approve is refused with 403 and one sentence that names the line and who may approve it.
+- **The highest level of the plan.** The approver must be allowed to approve each line with `cover = plan` (the one approve rule, approver routing, role rules such as "only an Admin approves a change of rights inside MEHO" and the platform admin rule for MEHO's own login realm) (open, see Open points). A line the person may not approve: the approve is refused with 403 and one sentence that names the line and who may approve it.
 - **The people behind the add-on's login** follow the rule of today (`_check_people_behind`).
 - **One touch.** When signatures are on (#6204, #6205), one touch signs the `plan_hash` and the `shown_text_hash`. While signatures are off, the normal console session is enough, as for every approval in release 0.50.
 - **Approve exactly what was shown.** The page sends the `plan_hash` it showed. When the stored plan differs, the approve is refused and the page loads the plan again.
@@ -197,13 +197,15 @@ Each case becomes a test in the build Tasks.
 | 16 | The plan changed after it was shown (plan hash differs) | the approve is refused |
 | 17 | Two calls that match the same line at the same time | one runs, the other waits |
 | 18 | A second plan or list for a run that has an open one | refused with 409 |
+| 19 | A line that runs a command as root on a host (the root shell mark) | shown as "waits for its own approval"; every call waits |
+| 20 | A line whose operation is marked for an approval at every call (the per-call mark) | shown as "waits for its own approval"; every call waits |
 
 ## The Tasks to build it
 
 Core first, then the automation add-on.
 
 1. **Core: store a plan and its lines.** Migration (`run_approval.kind`, the new columns, the table `run_plan_line`), the request route for the add-on's login, the check values and the plan hash, the line text with secrets hidden, the tenant switch `policies.run_plan_approval` (on by default), the refusals at request time (cases 11, 18). Tests for each.
-2. **Core: the call-time check.** The plan branch of `consult_and_record_run_approval`: line lookup with a lock, used lines, the level in force, the 24-hour stop, the end on a failed step or a rejected step, the audit rows, the preview answer. Cases 1 to 10, 12, 17.
+2. **Core: the call-time check.** The plan branch of `consult_and_record_run_approval`: line lookup with a lock, used lines, the level in force, the 24-hour stop, the end on a failed step or a rejected step, the audit rows, the preview answer. The two marks that always wait: a line that runs a command as root on a host, and a line whose operation is marked for an approval at every call, never runs under the plan. Cases 1 to 10, 12, 17, 19 and 20.
 3. **Core: values from an earlier step.** The `from_earlier_step` lines: MEHO reads the value from the plan step's result and works out the check value. Case 13.
 4. **Core: the plan page in the web console.** Shows every line, the grouped summary and the lines that wait for their own approval; approve (one click, or one touch for the plan hash when signatures are on, built with #6205), stop; approver rights per line; REST and command line refuse to approve a plan. Cases 14 to 16. Waits for #6226 (the list page of #6205) for the shared parts.
 5. **Automation add-on: ask for a plan before the start.** The add-on builds the plan from the run's steps (change steps with exact values, read steps, values from earlier steps), asks MEHO, shows the console link, waits for the approval, runs with the run reference, and ends the plan when the run ends. When the tenant switched the feature off, it runs as today. Needs Tasks 1, 2 and 4.

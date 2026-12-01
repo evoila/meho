@@ -158,6 +158,7 @@ OUTSIDE_BACKEND_TESTS: tuple[str, ...] = (
     "tests/test_reference_docs_drift.py",
     "tests/test_release_security_sheet.py",
     "tests/test_secret_shapes_go_list.py",
+    "tests/test_session_secret_check_key_spans.py",
     "tests/test_shared_lists_only_shrink.py",
     "tests/test_skip_limit_check.py",
     "tests/test_soak_harness_driver.py",

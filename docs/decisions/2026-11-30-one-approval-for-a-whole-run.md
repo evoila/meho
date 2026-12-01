@@ -22,10 +22,10 @@ On 30 November 2026 one routine change, adding one worker machine to a cluster, 
 
 ## What exists today
 
-- **The run approval of the automation add-on** (#4126, [run-approvals.md](../codebase/run-approvals.md)). The add-on asks for a list of operations (connector, operation, target). A person approves the list once, on REST or in the command line tool. A listed call then runs without a new approval until the run ends or an end time passes (24 hours by default). The list names operations, not values: any call of a listed operation on a listed target is covered.
+- **The run approval of the automation add-on** (#4126, [run-approvals.md](../codebase/run-approvals.md)). The add-on asks for a list of operations (connector, operation, target). A person approves the list once, on REST or in the command line tool. A listed call then runs without a new approval until the run ends or an end time passes (24 hours by default). The list names operations, not values: any call of a listed operation on a listed target is covered. The automation add-on does not use this run approval at this time.
 - **The approval of a multi-step operation.** A person approves one multi-step operation, and its steps go ahead under that approval, unless a step keeps its own approval (`step_keeps_own_approval` in `operations/run_step_rules.py`). The policy model of release 0.50 makes this the one rule: the approval covers exactly the steps the person was shown, nothing more.
 - **One touch for a shown list** (#6205, not built yet). The approver sees an ordered list of waiting requests, and one passkey touch signs a hash of exactly that list. It covers requests that already wait. A run makes its requests one after the other, so it does not cover a run alone.
-- In the automation add-on, every change step of a run waits as its own approval request today.
+- So in the automation add-on, every change step of a run waits for its own approval.
 
 ## The design in one picture
 
@@ -67,7 +67,7 @@ The plan approval is a second kind of the run approval of #4126. It is not a new
 | Part | Comes from | What changes |
 |---|---|---|
 | Who asks, how the run is named, the call-time check | the run approval (#4126): the add-on's login (`sub`) plus the run reference (`work_ref`, header `Meho-Work-Ref`), `consult_and_record_run_approval` | A plan line holds exact values, not only an operation. It has no end time. |
-| What a step may never skip | the run approval and the multi-step rule: `never_covered_reason`, the root shell mark, the per-call approval mark, `step_keeps_own_approval`, `grant_cover_refusal` | Nothing. The same checks decide which plan lines wait for their own approval. |
+| What a step may never skip | the policy model of 29 November, decisions 3 and 4 | A plan line waits for its own approval only when it is `destructive` or a change in MEHO's own login realm. Every other line up to `dangerous` runs under the plan, also a line that reads or uses a credential (policy model of 29 November, decisions 3 and 4). |
 | "Covers exactly what was shown" | the multi-step rule of the policy model (decision 5) | The check value per line makes it exact. |
 | The page, the summary, one touch for a hash | #6205 (lines, grouped summary, list hash, match code, touch bound to the hash) | The page shows plan lines instead of waiting requests. The touch signs the plan hash. |
 | Who may approve | the one approve rule (policy model, decision 4), approver routing, the people behind a service login (`_check_people_behind`) | Checked for every line, at approve time. |
@@ -88,7 +88,9 @@ New columns on `run_approval` (one migration):
 | `last_activity_at` | the time of the last call of this run (any call with this run reference). Used only for the 24-hour stop of rule 5 |
 | `end_reason` | why the plan ended: `run_ended`, `step_failed`, `stopped_by_person`, `switched_off` |
 
-For a plan, `expires_at` is NULL: there is no end time. `entries` stays NULL. The status values stay the same (`pending`, `approved`, `revoked`, `ended`). A plan that ended because a step failed has status `ended` and `end_reason = 'step_failed'`.
+The migration makes `expires_at` and `entries` nullable. For a plan, both are NULL. Every place that reads them (the status, the list read, the call-time check) skips a plan row or handles NULL.
+
+The table has no status column. MEHO works out the status from the time columns: `pending`, `approved`, `revoked`, `ended` or `expired`. A plan never gets `expired`. A plan that ended because a step failed has `ended_at` set, so its status is `ended`, with `end_reason = 'step_failed'`.
 
 The rule "one open request per run" (the partial unique index `run_approval_open_run_idx`) holds for both kinds together. A run has either one list of operations or one plan, never both.
 
@@ -182,7 +184,7 @@ Each case becomes a test in the build Tasks.
 | 3 | The target's connection settings changed since the plan was made | waits |
 | 4 | The level in force is higher than the level shown | waits |
 | 5 | A `destructive` line | shown as "waits for its own approval"; every call waits |
-| 6 | A line that today's run approval never covers (credential call, root shell, per-call mark, change of rights, MEHO's own login realm) | shown as "waits for its own approval"; every call waits |
+| 6 | A change in MEHO's own login realm (a Keycloak write in that realm) | shown as "waits for its own approval"; every call waits |
 | 7 | A line used once, the same call again | the second call waits |
 | 8 | A call after a failed step | waits; the plan has ended |
 | 9 | A change step after a stop of more than 24 hours | waits for its own approval; the plan goes on after it |
@@ -207,6 +209,11 @@ Core first, then the automation add-on.
 5. **Automation add-on: ask for a plan before the start.** The add-on builds the plan from the run's steps (change steps with exact values, read steps, values from earlier steps), asks MEHO, shows the console link, waits for the approval, runs with the run reference, and ends the plan when the run ends. When the tenant switched the feature off, it runs as today. Needs Tasks 1, 2 and 4.
 
 Each Task updates [run-approvals.md](../codebase/run-approvals.md) for the part it builds.
+
+## Open points
+
+- Approval chains (more than one person approves, one after another) come in release 0.51. Until then, a plan that no single person may approve is refused (case 15).
+- The feature is on by default for every tenant. This is the owner's choice. A tenant can switch it off in its policy.
 
 ## Related work
 

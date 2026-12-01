@@ -23,11 +23,12 @@ words stay, so the approver still reads what runs. Hidden are:
   "<name>" { ... }`` block, after ``cookie-secret``, and after ``secret`` as a
   word of its own when it is base64 of a BIND key size, so ``kubectl delete
   secret "name";`` keeps the name. BIND comments may stand between ``key
-  "<name>"`` and its ``{`` and between ``cookie-secret`` and its value, within
-  256 characters. In these forms the whole value of a BIND key, and the whole
-  value of a Ceph key that ``ceph_key`` finds, is hidden before the
-  word-by-word rules below run, so a ``NAME=`` inside the value (base64 can
-  hold ``pwd`` and ends in ``=``) never leaves the head of the key readable.
+  "<name>"`` and its ``{``, and between ``cookie-secret`` and its value in
+  plain config text, within 256 characters. In these forms the whole value
+  of a BIND key, and the whole value of a Ceph key that ``ceph_key`` finds,
+  is hidden before the word-by-word rules below run, so a ``NAME=`` inside
+  the value (base64 can hold ``pwd`` and ends in ``=``) never leaves the head
+  of the key readable.
   The label of a Ceph key (``key = ``) stays.
 
 :func:`hide_shell_script` runs all of these over a whole shell script. There
@@ -127,7 +128,7 @@ _BIND_GAP = r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|(?://|#)[^\n]*\n)*"
 _COOKIE_SECRET = re.compile(r"(?<![\w-])cookie-secret" + _BIND_GAP + "$", re.IGNORECASE)
 #: The head of a BIND key block, ``key "<name>"``, right before its ``{``.
 _BIND_KEY_HEAD = re.compile(
-    r'(?<![\w-])key\s+(?:"[^"]*"|[^\s{};"/#]+)' + _BIND_GAP + "$", re.IGNORECASE
+    r'(?<![\w-])key\s+(?:"[^"]*"|[^\s{};"]+)' + _BIND_GAP + "$", re.IGNORECASE
 )
 #: The quotes around a BIND value: ``"`` in a config file, ``\\"`` in a
 #: double-quoted shell string.

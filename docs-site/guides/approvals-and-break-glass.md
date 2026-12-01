@@ -135,23 +135,26 @@ meho approvals approve --filter-work-ref <ticket> --in-order
 Each step is an ordinary approval and runs at once. MEHO goes on to the
 next step only when the run was OK. It stops at the first step that fails
 or is refused, and names that step and the steps it did not run. At each
-step it shows what the step does and asks you to type `yes` first. In
-the console, filter the Pending tab to the change ticket and use
-**Approve group in order**. The sign-in rules hold for every step: when
-a step needs a new sign-in (your sign-in is too old, or the step is
-`destructive` and your sign-in already approved something), the run
-stops there and shows **Sign in again**. Sign in, then start the run
-again; the steps that ran OK are skipped. A step that runs a script gets
-no question here: the run stops at it and says to approve that request on
-its own, with `meho approvals approve <id>`.
+step it shows what the step does and asks you to type `yes` first. On the
+command line, a step that runs a script gets no question: the run stops
+at it and says to approve that request on its own, with
+`meho approvals approve <id>`. In the console, filter the Pending tab to
+the change ticket and use **Approve group in order**. The sign-in rules
+hold for every step: when a step needs a new sign-in (your sign-in is too
+old, or the step is `destructive` and your sign-in already approved
+something), the run stops there and shows **Sign in again**. Sign in, then
+start the run again; the steps that ran OK are skipped.
 
 You can also approve several requests by id in one run:
 `meho approvals approve <id> <id> ...`. The command shows each request
 (what it does, the operation, the connector and its version, the target,
 the risk level and the parameters) and asks you to type `yes` for each
 one. Anything else skips that request. A request that runs a script gets
-no question here: the command skips it and says to approve it on its own,
-with `meho approvals approve <id>`.
+no question here: the command says to approve it on its own, with
+`meho approvals approve <id>`. When you type the answers, the command
+skips that request and goes on. When the answers come from a pipe or a
+file, the command stops at that request, prints every result so far and
+sends no decision for it or for the requests after it.
 
 ## Approve on the command line
 

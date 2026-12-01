@@ -141,13 +141,17 @@ the console, filter the Pending tab to the change ticket and use
 a step needs a new sign-in (your sign-in is too old, or the step is
 `destructive` and your sign-in already approved something), the run
 stops there and shows **Sign in again**. Sign in, then start the run
-again; the steps that ran OK are skipped.
+again; the steps that ran OK are skipped. A step that runs a script gets
+no question here: the run stops at it and says to approve that request on
+its own, with `meho approvals approve <id>`.
 
 You can also approve several requests by id in one run:
 `meho approvals approve <id> <id> ...`. The command shows each request
 (what it does, the operation, the connector and its version, the target,
 the risk level and the parameters) and asks you to type `yes` for each
-one. Anything else skips that request.
+one. Anything else skips that request. A request that runs a script gets
+no question here: the command skips it and says to approve it on its own,
+with `meho approvals approve <id>`.
 
 ## Approve on the command line
 

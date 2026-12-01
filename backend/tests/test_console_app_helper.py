@@ -95,3 +95,19 @@ def test_guard_sees_a_changed_app_state() -> None:
     before = _console_app._snapshot(app)
     app.state.marker = "set"
     assert _console_app._changes(before, _console_app._snapshot(app)) == ["app.state"]
+
+
+def test_guard_drops_the_shared_app_after_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(_console_app.FRESH_ENV, raising=False)
+    changed_app = FastAPI()
+    monkeypatch.setattr(_console_app, "_shared", changed_app)
+    before = _console_app._snapshot(changed_app)
+    changed_app.dependency_overrides[FastAPI] = lambda: None
+
+    with pytest.raises(pytest.fail.Exception):
+        _console_app._check_unchanged(changed_app, before)
+
+    assert _console_app._shared is None
+    next_app = console_app()
+    assert next_app is not changed_app
+    assert next_app.dependency_overrides == {}

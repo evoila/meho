@@ -131,6 +131,21 @@ def _changes(before: _AppSnapshot, after: _AppSnapshot) -> list[str]:
     return changed
 
 
+def _check_unchanged(app: FastAPI, before: _AppSnapshot) -> None:
+    """Fail when the shared app changed, and drop it so the next test gets a clean build."""
+    global _shared
+    changed = _changes(before, _snapshot(app))
+    if changed:
+        _shared = None
+        pytest.fail(
+            "The test changed the shared console app ("
+            + ", ".join(changed)
+            + "). Mark it @pytest.mark.fresh_console or use the "
+            "fresh_console_app fixture.",
+            pytrace=False,
+        )
+
+
 @pytest.fixture(autouse=True)
 def console_app_guard(request: pytest.FixtureRequest) -> Iterator[None]:
     """Fail a test that changed the shared console app.
@@ -148,15 +163,7 @@ def console_app_guard(request: pytest.FixtureRequest) -> Iterator[None]:
         _fresh_for_current_test = False
         _guard_active = False
     if app is not None and before is not None:
-        changed = _changes(before, _snapshot(app))
-        if changed:
-            pytest.fail(
-                "The test changed the shared console app ("
-                + ", ".join(changed)
-                + "). Mark it @pytest.mark.fresh_console or use the "
-                "fresh_console_app fixture.",
-                pytrace=False,
-            )
+        _check_unchanged(app, before)
 
 
 @pytest.fixture

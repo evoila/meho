@@ -691,6 +691,60 @@ How the mode is set:
   disposable systems as targets, and no network route to any other
   system. Those walls take the place of a person's approval.
 
+## Test mode: one switch for a test install
+
+Test mode is for a test install only. It is off by default and holds for
+the whole install. With it on, one robot login approves waiting requests
+in the web console, by the robot's own rules. MEHO gets no new way to
+approve: an agent still cannot approve through MCP, REST or the CLI.
+
+!!! danger "Never on an install that reaches real systems"
+    With test mode on, a robot decides what runs. Use it only on an
+    install whose systems you can throw away.
+
+Turn it on in the Helm values and restart:
+
+```yaml
+config:
+  yoloMode:
+    enabled: true
+    robotSub: "<the sub of the robot's Keycloak user>"
+```
+
+(environment variables `YOLO_MODE=true` and `YOLO_MODE_ROBOT_SUB`). MEHO
+refuses to start when test mode is on and no robot login is named.
+
+What changes, and what does not:
+
+- The robot login approves and rejects every waiting request in the web
+  console without the approval sign-in, also its own change of rights or
+  of the policy. The audit row of the approve or reject says so:
+  `approval_auth.test_mode_robot: true`,
+  `approval_auth.method: test_mode_robot_session` and
+  `rule: test_mode:robot_approval`.
+- The robot login keeps its role. A robot login with the Reader role
+  cannot approve. The rules of [Who may approve](#who-may-approve) hold.
+- A direct console run of a dangerous setting (turning approval off, an
+  admin's own change of rights, a change of the policy) still asks the
+  robot login for a fresh sign-in.
+- Every other person keeps every sign-in rule.
+- A decision made on someone else's instruction (`Instructed-by:`) is
+  allowed.
+
+How you see that test mode is on:
+
+- The web console shows a red banner on every page.
+- `meho status` and `meho login` print a warning.
+  `meho status --json` shows `yolo_mode` only while test mode is on.
+- MCP sessions get a warning block in the server instructions.
+- `GET /api/v1/health` shows `yolo_mode: "on"`.
+- Each start writes one `test_mode.on` audit row and one warning log line.
+
+To turn test mode off, set `config.yoloMode.enabled: false` and restart.
+Nothing is stored, so you can turn it on again the same way. Test mode
+replaces the sandbox mode described above, which goes away in this
+release.
+
 ## Proving which posture a deploy is running
 
 Break-glass leaves a trail, so an auditor never has to trust a claim
@@ -757,27 +811,16 @@ Refs: #12, CHG-9"
 - **Instruction:** their words, in quotes, exactly as they wrote them.
 - **Refs:** the issue or change ticket, comma-separated.
 
-!!! warning "Only on lab-class deployments"
-    On production, MEHO refuses a decision made on someone else's
-    instruction. You must decide on your own judgement. A lab-class
-    deployment turns this on at install time with
-    `config.approvalAllowDelegatedDecision: "true"` (env var
-    `APPROVAL_ALLOW_DELEGATED_DECISION`). The default is `"false"`.
-    No request can change it.
+!!! warning "Only while test mode is on"
+    MEHO refuses a decision made on someone else's instruction unless
+    test mode is on (see [Test mode](#test-mode-one-switch-for-a-test-install)).
+    You must decide on your own judgement. No request can change it.
 
-    When it is off, MEHO answers with a 403 error whose message starts
-    with `delegated_decision_forbidden:`. The request stays pending.
+    When test mode is off, MEHO answers with a 403 error whose message
+    starts with `delegated_decision_forbidden:`. The request stays pending.
     Remove the three lines and decide yourself, or ask the person who
     instructed you to decide. MEHO also writes a WARNING log event named
     `approval_delegated_decision_refused`.
-
-    Check the stance of a deploy on `/ready`:
-
-    ```bash
-    curl -s https://<your-backplane>/ready | jq .features.approval_queue.delegated_decision_posture
-    # "production_own_hand_only"      → the default; delegated decisions are refused
-    # "lab_class_delegation_allowed"  → APPROVAL_ALLOW_DELEGATED_DECISION=true is set
-    ```
 
 The same lines work in the console reason box and in the REST
 `reason` field.

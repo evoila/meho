@@ -24,7 +24,7 @@ library quotes (a tagged-union tag, a JSON Schema message).
 * :func:`refusal_path` / :func:`cut_key` — the path rule alone.
 * :func:`placed_path` — the path rule for a text that MEHO stores: a map
   key that the caller sent is named by its place (``<key 2>``), not by its
-  text.
+  text. :func:`key_place` names one such key.
 * :func:`error_text` — the text of any caught error, with this rule for a
   refused input.
 
@@ -46,6 +46,7 @@ __all__ = [
     "FixedMessageError",
     "cut_key",
     "error_text",
+    "key_place",
     "placed_path",
     "refusal_entries",
     "refusal_lines",
@@ -241,7 +242,8 @@ def refusal_entries(errors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]
     return entries
 
 
-def _sent_key_place(node: Mapping[Any, Any], key: object) -> str:
+def key_place(node: Mapping[Any, Any], key: object) -> str:
+    """Name *key* of the map *node* by its place (``<key 2>``), not by its text."""
     return f"<key {list(node).index(key) + 1}>"
 
 
@@ -264,7 +266,7 @@ def placed_path(loc: Sequence[object], sent: Mapping[str, Any], *, kind: str = "
             node = node[part] if isinstance(node, list | tuple) and listed else None
         elif isinstance(node, Mapping) and part in node:
             field = depth == 0 and kind != "extra_forbidden"
-            parts.append(part if field else _sent_key_place(node, part))
+            parts.append(part if field else key_place(node, part))
             node = node[part]
         else:
             parts.append(part)

@@ -11,13 +11,18 @@ and no map key that the caller sent:
 * a ``secret_field_map`` key that is too long: the text names the key by its
   place (``<key 2>``), not by its text;
 * a Vault login mount that is not a plain mount path: the text keeps the
-  fixed reason of the mount check.
+  fixed reason of the mount check;
+* a stored schema that changes while the call waits: the schema check names
+  a sent map key by its place;
+* a ``targets.remove`` call with a ``target_id`` that is not a UUID: the
+  text names the field and the kind of error.
 
 Every test value is made up at run time.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import secrets
 import uuid
@@ -34,10 +39,11 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.targets.ops import (
     TARGETS_REGISTER_OP_ID,
     TARGETS_REGISTRY_CONNECTOR_ID,
+    TARGETS_REMOVE_OP_ID,
     register_targets_registry_operations,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import _validate, dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
@@ -204,3 +210,87 @@ async def test_a_refused_vault_login_mount_keeps_its_fixed_reason() -> None:
     assert "extras.vault_mount must be a plain Vault login mount path" in stored
     assert made not in stored
     await _no_target()
+
+
+async def _change_stored_schema(op_id: str, extras_schema: dict[str, Any]) -> None:
+    """Give the stored row of *op_id* a new ``extras`` schema, as an upgrade can."""
+    async with get_sessionmaker()() as session, session.begin():
+        rows = (
+            (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert rows
+        for row in rows:
+            schema = copy.deepcopy(row.parameter_schema)
+            schema["properties"]["extras"] = extras_schema
+            row.parameter_schema = schema
+
+
+@pytest.mark.parametrize(
+    ("extras_schema", "expected"),
+    [
+        (
+            {"type": "object", "additionalProperties": {"type": "string"}},
+            '"$.extras.<key 2>"',
+        ),
+        (
+            {"type": "object", "properties": {"site": {}}, "additionalProperties": False},
+            "undeclared property: <key 2>",
+        ),
+    ],
+    ids=["type", "undeclared"],
+)
+async def test_a_schema_change_while_waiting_stores_a_sent_key_by_its_place(
+    extras_schema: dict[str, Any], expected: str
+) -> None:
+    made = f"m{secrets.token_hex(6)}"
+    params = {
+        "name": "web-01",
+        "product": "ssh",
+        "host": "web-01.example",
+        "extras": {"site": "a", f"api_password_{made}": 7},
+    }
+    request_id = await _wait(params)
+    await _change_stored_schema(TARGETS_REGISTER_OP_ID, extras_schema)
+
+    ran = await _approve_and_run(request_id)
+
+    text = json.dumps(ran.model_dump(mode="json"), default=str)
+    assert ran.status == "error", text
+    assert ran.extras["error_code"] == "invalid_params", text
+    assert expected in text
+    stored = await _stored_results()
+    assert expected.strip('"') in stored
+    for part in ("api_password", made):
+        assert part not in text
+        assert part not in stored
+    await _no_target()
+
+
+async def test_a_bad_target_id_after_approval_is_stored_without_its_value() -> None:
+    made = f"m{secrets.token_hex(6)}"
+    waiting = await dispatch(
+        operator=_person("person-token"),
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=TARGETS_REMOVE_OP_ID,
+        target=None,
+        params={"target_id": f"not-a-uuid-{made}"},
+    )
+    assert waiting.status == "awaiting_approval", waiting
+    async with get_sessionmaker()() as session:
+        (request,) = (await session.execute(select(ApprovalRequest))).scalars().all()
+
+    ran = await _approve_and_run(request.id)
+
+    text = json.dumps(ran.model_dump(mode="json"), default=str)
+    assert ran.status == "error", text
+    assert "target_id: the value is not a UUID (uuid_parsing)" in text
+    assert made not in text
+    stored = await _stored_results()
+    assert "target_id: the value is not a UUID (uuid_parsing)" in stored
+    assert made not in stored

@@ -9,6 +9,10 @@ the ConfigMap carries ``MEHO_SANDBOX_MODE`` and
 when ``sandboxMode.deleteGrantsFromApi`` is on too, #5251), the render fails when ``confirmHost`` is
 not ``ingress.host`` (or is missing), and the install notes warn. Skips
 where ``helm`` is absent unless ``MEHO_REQUIRE_HELM=1``.
+
+Test mode (``config.yoloMode``) renders ``YOLO_MODE`` and
+``YOLO_MODE_ROBOT_SUB`` only when it is on, and the render fails without
+a robot login or with the retired ``config.approvalAllowDelegatedDecision``.
 """
 
 from __future__ import annotations
@@ -145,3 +149,36 @@ def test_confirm_host_is_required_when_enabled() -> None:
     result = _helm_template(_CHART_DIR, "--set", "sandboxMode.enabled=true")
     assert result.returncode != 0
     assert "sandboxMode" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Test mode (YOLO_MODE): the other switch for a whole test install
+# ---------------------------------------------------------------------------
+
+_YOLO_ON = ["--set", "config.yoloMode.enabled=true", "--set", "config.yoloMode.robotSub=robot-sub"]
+
+
+def test_default_renders_no_test_mode_setting() -> None:
+    data = _configmap_data()
+    assert "YOLO_MODE" not in data
+    assert "YOLO_MODE_ROBOT_SUB" not in data
+
+
+def test_test_mode_on_renders_both_settings() -> None:
+    data = _configmap_data(*_YOLO_ON)
+    assert data["YOLO_MODE"] == "true"
+    assert data["YOLO_MODE_ROBOT_SUB"] == "robot-sub"
+
+
+def test_test_mode_on_without_a_robot_login_fails_at_render() -> None:
+    result = _helm_template(_CHART_DIR, "--set", "config.yoloMode.enabled=true")
+    assert result.returncode != 0
+    assert "robotSub" in result.stderr
+
+
+def test_the_retired_delegated_decision_key_fails_at_render() -> None:
+    result = _helm_template(
+        _CHART_DIR, "--set-string", "config.approvalAllowDelegatedDecision=true"
+    )
+    assert result.returncode != 0
+    assert "approvalAllowDelegatedDecision" in result.stderr

@@ -18,6 +18,7 @@ from typing import Any, NamedTuple
 
 import httpx
 
+from meho_backplane.auth.store_errors import hide_store_address
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS
 from meho_backplane.operations._errors import _sanitize_free_text
@@ -88,6 +89,25 @@ def _verify_reason(exc: BaseException) -> str:
     return "the certificate check failed"
 
 
+def _hide_store(address: str) -> str:
+    """*address* with the secret store address replaced by its mark.
+
+    The ``//`` in front marks the text as an address, so a store host of one
+    word is replaced too.
+    """
+    return hide_store_address(f"//{address}").removeprefix("//")
+
+
+def _shown_host(host: str) -> str:
+    """*host*, or the store mark when it is the secret store's host.
+
+    The store mask reads an IPv6 host in brackets, as in a URL.
+    """
+    as_in_url = f"[{host}]" if ":" in host else host
+    hidden = _hide_store(as_in_url)
+    return host if hidden == as_in_url else hidden
+
+
 def result_other_host_tls_verify_failed(
     op_id: str,
     exc: BaseException,
@@ -95,7 +115,7 @@ def result_other_host_tls_verify_failed(
     duration_ms: float,
 ) -> OperationResult:
     """Build the answer for a failed certificate check on another host or port."""
-    where = other.address
+    where = _hide_store(other.address)
     which = "another port of the target's host" if other.same_host else "not the target's own host"
     remediation = (
         f"Fix the certificate of {where}, or MEHO's trust store, so that the check passes."
@@ -114,7 +134,7 @@ def result_other_host_tls_verify_failed(
         duration_ms=duration_ms,
         extras={
             "error_code": "connector_tls_verify_failed",
-            "host": other.host,
+            "host": _shown_host(other.host),
             "port": other.port,
             "exception_class": type(exc).__name__,
             "exception_message": _sanitize_free_text(str(exc)),

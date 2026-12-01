@@ -1062,6 +1062,128 @@ async def test_dispatch_failure_on_another_port_of_the_target_host_names_that_po
     assert probed == []
 
 
+async def _register_url_connector(session: AsyncSession, embedding: Any) -> None:
+    register_connector_v2(
+        product="vcfops", version="9", impl_id="vcfops-rest-url", cls=_FailsOnUrlConnector
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vcfops",
+        version="9",
+        impl_id="vcfops-rest-url",
+        op_id="GET:/version",
+        embedding=embedding,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("store_addr", "failing_url", "store_host", "verify_code", "verify_message"),
+    [
+        (
+            "https://login.example.test",
+            "https://login.example.test/token",
+            "login.example.test",
+            62,
+            "Hostname mismatch, certificate is not valid for 'login.example.test'.",
+        ),
+        (
+            "https://login.example.test:8200",
+            "https://login.example.test:8200/token",
+            "login.example.test",
+            10,
+            "certificate has expired",
+        ),
+        (
+            "https://keeper:8200",
+            "https://keeper:8200/v1/token",
+            "keeper",
+            62,
+            "Hostname mismatch, certificate is not valid for 'keeper'.",
+        ),
+        (
+            "https://[fd00::5]:8200",
+            "https://[fd00::5]:8200/token",
+            "fd00::5",
+            20,
+            "unable to get local issuer certificate",
+        ),
+    ],
+)
+async def test_answer_for_another_host_hides_the_secret_store_address(
+    store_addr: str,
+    failing_url: str,
+    store_host: str,
+    verify_code: int,
+    verify_message: str,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sign-in host is the host of the secret store: the answer shows the store mark."""
+    monkeypatch.setenv("VAULT_ADDR", store_addr)
+    get_settings.cache_clear()
+    await _register_url_connector(session, stub_embedding_service.encode_one.return_value)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", verify_code)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", verify_message)
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", failing_url)
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_UnverifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.error is not None
+    assert result.error.startswith("connector_tls_verify_failed: the certificate of <secret store")
+    assert store_host not in result.error
+    for key, value in result.extras.items():
+        assert store_host not in str(value), key
+    assert result.extras["host"] == "<secret store>"
+    assert "<secret store>" in result.extras["remediation_secure"]
+
+
+class _VerifiedTarget(_FakeTarget):
+    verify_tls = True
+    tls_ca_pin = None
+    tls_server_name = None
+
+
+@pytest.mark.asyncio
+async def test_failure_on_the_target_own_host_keeps_its_answer_fields(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed check on the target's own host keeps the fields of its answer."""
+    await _register_url_connector(session, stub_embedding_service.encode_one.return_value)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", 10)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", "certificate has expired")
+    monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://esx01.example.test/version")
+
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="vcfops-rest-url-9",
+        op_id="GET:/version",
+        target=_VerifiedTarget(host="esx01.example.test"),
+        params={},
+    )
+
+    assert result.extras["error_code"] == "connector_tls_verify_failed"
+    assert result.extras["host"] == "esx01.example.test"
+    assert set(result.extras) == {
+        "error_code",
+        "exception_class",
+        "exception_message",
+        "host",
+        "remediation_ca_pin",
+        "remediation_last_resort",
+        "remediation_secure",
+    }
+
+
 class _SignInFailsAfterSessionEndConnector(_TlsVerifyFailConnector):
     """The first call ends with :attr:`ended_status`; the new sign-in fails its TLS check.
 

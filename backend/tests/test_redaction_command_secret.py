@@ -377,6 +377,30 @@ def test_a_tool_that_runs_after_a_command_or_from_any_folder_is_read(
     assert _answers(line) == [expected, expected]
 
 
+#: A line where more than one tool starts as a program: each keeps its
+#: options to the end of the command.
+_EVERY_TOOL_KEEPS_ITS_OPTIONS: Final[list[str]] = [
+    # A container name after an option with a value.
+    f"docker exec -u root curl mysql -p{PW}",
+    f"docker exec -u root smbclient curl https://example.test/api -u reader:{PW}",
+    f"kubectl exec -n default pod/curl -- ssh -p 22 host mysql -p{PW}",
+    # A container tool runs curl or smbclient with no ``--`` before it.
+    f"docker exec app curl --data -- https://example.test/login -u reader:{PW}",
+    f"kubectl exec web curl -- https://example.test/login -u reader:{PW}",
+    f"podman exec web smbclient -- //h/mysql -U user%{PW}",
+    # A container tool after a log or prompt prefix.
+    f"+ kubectl exec -n default pod/curl -- mysql -p{PW}",
+    f"Nov 15 agent[41]: kubectl exec -n default curl -- mysql -p{PW}",
+    f"$ kubectl exec -n default smbclient -- curl https://example.test/api -u reader:{PW}",
+]
+
+
+@pytest.mark.parametrize("line", _EVERY_TOOL_KEEPS_ITS_OPTIONS)
+def test_every_tool_that_starts_keeps_its_options_to_the_end_of_the_command(line: str) -> None:
+    expected = line.replace(PW, _MARK)
+    assert _answers(line) == [expected, expected]
+
+
 #: Harmless commands after a wrapper, or with an option that takes no
 #: value or an empty value.
 _AFTER_WRAPPERS: Final[list[str]] = [

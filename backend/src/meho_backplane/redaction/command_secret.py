@@ -33,11 +33,15 @@ command, after a command that runs the next one (``sudo -u root``,
 words of a log line or a process list. It does not count as a file or a
 name of another command (``find mysql -print``), as the value of an option
 (``docker run --name mysql``) or as a container name (``docker exec
-mysql``). ``curl`` and ``smbclient`` run no other program, so a later
-word of their command is not a program (``curl https://h/login -u ...``).
-A tool right after the ``--`` of a container tool still starts a program,
-also after a pod or container named ``curl`` or ``smbclient``
-(``kubectl exec pod/curl -- mysql -p...``).
+mysql``).
+
+Every tool that starts as a program keeps its options to the end of the
+command. A later program does not end them: in ``curl https://h/login -u
+...`` the ``-u`` of ``curl`` counts, also when ``login`` counts as a
+program, and in ``kubectl exec pod/curl -- mysql -p...`` the ``-p`` of
+``mysql`` counts. ``curl`` and ``smbclient`` do not stop a later word from
+starting a program. The options of the tools read so far also count while
+a wrapper waits for its program.
 
 These stay: a port or a folder after ``-p`` (``ssh -p 22``, ``mkdir -p``),
 ``-pthread``, paging tokens (``--next-token``, ``NEXT_TOKEN``), option
@@ -157,11 +161,6 @@ _WRAPPER_WORDS: Final[dict[str, int]] = {"timeout": 1, "chroot": 1}
 #: Container tools: the word after their ``exec`` or ``run`` is a container
 #: or an image, not a program.
 _CONTAINER_TOOLS: Final = frozenset({"docker", "podman", "nerdctl", "kubectl", "oc", "crictl"})
-#: Tools that never run another program: a later word of their command is
-#: not a program (``curl https://h/login -u ...``). A tool right after the
-#: ``--`` of a container tool still starts a program, also after a pod or
-#: container named ``curl`` or ``smbclient``.
-_RUNS_NO_PROGRAM: Final = frozenset({"curl", "smbclient"})
 #: Commands whose plain words are files, folders or names, not a program
 #: to run (``find mysql -print``).
 _ARGUMENT_COMMANDS: Final = frozenset(
@@ -229,13 +228,12 @@ class _Command:
     skip_value: bool = False
     fixed_words: int = 0
     last_program: str = ""
-    tool: str = ""
+    #: Every tool that started as a program in this command, in order.
+    tools: list[str] = field(default_factory=list)
     #: A secret option waits for its value: the mark after which it starts.
     pending: str | None = None
     prev: str = ""
     prev2: str = ""
-    #: A container tool (kubectl, docker, ...) runs this command.
-    in_container_tool: bool = False
 
     def read(self, start: int, word: str) -> None:
         if self.pending is not None:
@@ -246,6 +244,7 @@ class _Command:
                 return
         if not self._labelled(start, word):
             if self.want:
+                self._tool_options(start, word)
                 self._program_word(start, word)
             else:
                 self._argument_word(start, word)
@@ -316,24 +315,19 @@ class _Command:
             return
         self.want, self.wrapper = False, ""
         self.last_program = name
-        inside = self.prev == "--"
-        self.in_container_tool = name in _CONTAINER_TOOLS or (self.in_container_tool and not inside)
-        self.tool = name if _is_tool(name) else ""
+        if _is_tool(name) and name not in self.tools:
+            self.tools.append(name)
 
     def _argument_word(self, start: int, word: str) -> None:
         name = _program_name(word)
-        if (
-            (
-                (self.prev == "--" and self.in_container_tool)
-                or self.last_program not in _RUNS_NO_PROGRAM
-            )
-            and (_is_tool(name) or name in _WRAPPERS or name == _SSHPASS)
-            and self._runs_here(name)
-        ):
+        if (_is_tool(name) or name in _WRAPPERS or name == _SSHPASS) and self._runs_here(name):
             self._start(name)
             return
-        if self.tool:
-            self._tool_option(start, word)
+        self._tool_options(start, word)
+
+    def _tool_options(self, start: int, word: str) -> None:
+        for tool in self.tools:
+            self._tool_option(tool, start, word)
 
     def _runs_here(self, name: str) -> bool:
         """True when the tool or wrapper *name* after the words read so far is a program."""
@@ -349,11 +343,11 @@ class _Command:
             return False
         return self.last_program not in _ARGUMENT_COMMANDS
 
-    def _tool_option(self, start: int, word: str) -> None:
-        if takes_password_after_p(self.tool) and word.startswith("-p") and word != "-pthread":
+    def _tool_option(self, tool: str, start: int, word: str) -> None:
+        if takes_password_after_p(tool) and word.startswith("-p") and word != "-pthread":
             self._value(start, word, 2)
             return
-        for option, mark in _TOOL_OPTIONS.get(self.tool, {}).items():
+        for option, mark in _TOOL_OPTIONS.get(tool, {}).items():
             if word == option:
                 self.pending = mark
             elif option.startswith("--") and word.startswith(option + "="):
@@ -383,7 +377,18 @@ class _CommandSecret:
                     continue
                 command.read(line.start() + token.start(), word)
             spans += command.spans
-        return spans
+        return _joined(spans)
+
+
+def _joined(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """*spans* left to right, with the spans that overlap joined into one."""
+    joined: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if joined and start < joined[-1][1]:
+            joined[-1] = (joined[-1][0], max(end, joined[-1][1]))
+        else:
+            joined.append((start, end))
+    return joined
 
 
 COMMAND_SECRET: Final = _CommandSecret()

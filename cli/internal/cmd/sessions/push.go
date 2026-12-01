@@ -219,8 +219,12 @@ func prepareSession(s outboxSession, settings pushSettings, dest destination) (p
 	for _, path := range sortedKeys(files) {
 		part := wholeLines(files[path], s.Ended)
 		whole += len(part)
-		states[path] = receiptFileState{Offset: len(part), SHA256: sha256Hex(part)}
-		result := checkFileAfter(part, sentBefore(last, dest, path, part))
+		ends := sentEnds(last, dest, path, part)
+		result := checkFileAfter(part, ends)
+		if len(ends) == 0 || ends[len(ends)-1] != len(part) {
+			ends = append(ends, len(part))
+		}
+		states[path] = receiptFileState{Offset: len(part), SHA256: sha256Hex(part), Ends: ends}
 		for _, reason := range result.Unsure {
 			unsure = append(unsure, path+": "+reason)
 		}

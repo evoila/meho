@@ -205,10 +205,11 @@ replacement never breaks the JSON. Other lines are checked as text.
   (`RSA`, `EC`, ...), in one pass. A block starts at a `BEGIN` line and ends
   at the `END` line that closes the last open key, so keys whose lines are
   mixed are one block. An `END` line with no `BEGIN` line hides the text
-  from the start up to it. On the laptop, when that `END` line is in the
-  part of a file that no earlier push sent, the text is hidden from
-  the start of that new part. So the part sent before keeps its checked
-  text, and MEHO stores only the new part. A key with no `END` line hides the text to the
+  from the start up to it. On the laptop, the receipt keeps the sizes
+  where the earlier pushes of a file ended, and the text is hidden from the
+  largest of these sizes that is not after that `END` line. So the start
+  is the same at every push, the part sent before keeps its checked text,
+  and MEHO stores only the new part. A key with no `END` line hides the text to the
   end. This is the same rule as the log reads (`redaction.md`), and the
   laptop check follows it too: one table of test rows
   (`cli/internal/cmd/sessions/testdata/private_key_spans.json`) runs in the

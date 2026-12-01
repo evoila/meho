@@ -649,34 +649,79 @@ func TestPushHoldsBackAnUnfinishedBINDSecretInAnOpenSession(t *testing.T) {
 	}
 }
 
-func TestCheckGrowsAtTheEndWhenALoneEndLineArrives(t *testing.T) {
-	// Two pushes of one open session. The server adds the second upload
-	// only when it starts with the first one.
+// pushGrowing pushes one open session four times as it grows, and returns
+// the uploads of its transcript. Before the push of index i, edit runs when
+// it is set. The server adds an upload only when it starts with the one
+// before.
+func pushGrowing(t *testing.T, id string, edit func(i int, dir string)) []string {
+	t.Helper()
 	fake, srv, outbox := setup(t, opsFolder)
-	first := userLine(opsFolder, "step one") + "line one\n"
-	dir := writeSession(t, outbox, "s10", first)
-	if _, err := push(t, srv, false); err != nil || fake.count() != 1 {
-		t.Fatalf("first push: %v, %d", err, fake.count())
+	parts := []string{
+		userLine(opsFolder, "step one") + "line one\n",
+		keyEnd + "\nline two\n",
+		"line three\n",
+		"madeupfour\n" + keyEnd + "\nline five\n",
 	}
-	grown := first + keyEnd + "\nline two\n"
-	if err := os.WriteFile(filepath.Join(dir, "s10.jsonl"), []byte(grown), 0o600); err != nil {
-		t.Fatal(err)
+	text := ""
+	var dir string
+	var got []string
+	for i, part := range parts {
+		text += part
+		if i == 0 {
+			dir = writeSession(t, outbox, id, text)
+		} else if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if edit != nil {
+			edit(i, dir)
+		}
+		if _, err := push(t, srv, false); err != nil || fake.count() != i+1 {
+			t.Fatalf("push %d: %v, %d", i+1, err, fake.count())
+		}
+		got = append(got, fake.uploads[i].Files[id+".jsonl"])
 	}
-	if _, err := push(t, srv, false); err != nil || fake.count() != 2 {
-		t.Fatalf("second push: %v, %d", err, fake.count())
+	for i := 1; i < len(got); i++ {
+		if !strings.HasPrefix(got[i], got[i-1]) {
+			t.Fatalf("push %d: %q is no prefix of %q", i+1, got[i-1], got[i])
+		}
 	}
-	a, b := fake.uploads[0].Files["s10.jsonl"], fake.uploads[1].Files["s10.jsonl"]
-	if !strings.HasPrefix(b, a) {
-		t.Fatalf("%q is no prefix of %q", a, b)
-	}
-	if want := first + keyMarker + "\nline two\n"; b != want {
-		t.Fatalf("second upload\n got %q\nwant %q", b, want)
-	}
+	return got
+}
 
-	// A file whose sent part changed gets the whole check again.
-	r := loadReceipt(dir)
-	changed := []byte("line 0ne\n" + keyEnd + "\n")
-	if got := sentBefore(r, destination{Backplane: r.Backplane, Tenant: r.Tenant}, "s10.jsonl", changed); got != 0 {
-		t.Fatalf("sent before = %d, want 0", got)
+func TestCheckGrowsAtTheEndWhenALoneEndLineArrives(t *testing.T) {
+	got := pushGrowing(t, "s10", nil)
+	want := userLine(opsFolder, "step one") + "line one\n" + keyMarker + "\nline two\nline three\n" +
+		keyMarker + "\nline five\n"
+	if got[3] != want {
+		t.Fatalf("fourth upload\n got %q\nwant %q", got[3], want)
+	}
+}
+
+func TestCheckGrowsAtTheEndWithAReceiptThatHasOnlyTheLastSize(t *testing.T) {
+	// A receipt written before the list of sizes keeps only the offset.
+	pushGrowing(t, "s11", func(i int, dir string) {
+		if i != 1 {
+			return
+		}
+		r := loadReceipt(dir)
+		st := r.Files["s11.jsonl"]
+		st.Ends = nil
+		r.Files["s11.jsonl"] = st
+		if err := writeReceipt(dir, *r); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestSentEndsStartsAgainWhenTheSentPartChanged(t *testing.T) {
+	r := &receipt{Backplane: "https://meho.example", Files: map[string]receiptFileState{
+		"a.jsonl": {Offset: 9, SHA256: sha256Hex([]byte("line one\n")), Ends: []int{4, 9}},
+	}}
+	dest := destination{Backplane: r.Backplane}
+	if got := sentEnds(r, dest, "a.jsonl", []byte("line one\nmore\n")); len(got) != 2 || got[0] != 4 || got[1] != 9 {
+		t.Fatalf("sent ends = %v, want [4 9]", got)
+	}
+	if got := sentEnds(r, dest, "a.jsonl", []byte("line 0ne\n"+keyEnd+"\n")); got != nil {
+		t.Fatalf("sent ends = %v, want none", got)
 	}
 }

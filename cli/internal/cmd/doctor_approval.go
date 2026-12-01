@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/evoila/meho/cli/internal/api"
+	"github.com/evoila/meho/cli/internal/cmd/admin/keycloak"
 )
 
 // approvalSignInCheckName names the doctor line for the approval
@@ -110,8 +111,10 @@ const secondAdminCheckName = "second admin"
 const secondAdminWarning = "Some changes of rights in MEHO's own login realm need a platform admin " +
 	"other than the person who asked."
 
-// secondAdminFix is the fix for that warning.
-const secondAdminFix = "add a platform admin other than the person who asks"
+// secondAdminFix is the fix for that warning. MEHO counts only the platform
+// admins who get the rights from a group, so the fix names the group.
+const secondAdminFix = "add a second person to the Keycloak group " + keycloak.PlatformAdminGroupName +
+	"; MEHO counts only the platform admins who get the rights from a group"
 
 // addSecondAdminCheck adds one line with the number of platform admins of
 // the tenant. It reads GET /api/v1/tenants/platform-admins, which only an

@@ -742,7 +742,7 @@ def parse_catalog(raw: str, *, package: str | None = None) -> ConnectorSpecCatal
     except ValidationError as exc:
         raise CatalogError(
             f"connector-spec catalog failed schema validation: {refusal_text(exc)}"
-        ) from exc
+        ) from None
     if package is not None:
         for entry in catalog.entries:
             entry._source_package = package

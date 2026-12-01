@@ -238,6 +238,12 @@ async def register_secret_handoff_operations(
     }
     await register_typed_operation(
         op_id="secret.handoff.export",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=secret_handoff_export,
         when_to_use=_EXPORT_LLM_INSTRUCTIONS["when_to_call"],
         summary="Put a login into a one-time handoff for another MEHO instance.",
@@ -255,6 +261,12 @@ async def register_secret_handoff_operations(
     )
     await register_typed_operation(
         op_id="secret.handoff.import",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=secret_handoff_import,
         when_to_use=_IMPORT_LLM_INSTRUCTIONS["when_to_call"],
         summary="Use a handoff from another MEHO instance once and store the login here.",

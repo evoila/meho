@@ -183,6 +183,7 @@ cli/
     ├── api/
     │   ├── client.gen.go      # generated typed client (oapi-codegen v2.5).
     │   ├── client.go          # auth-aware wrapper; NewAuthedClient + GetHealth.
+    │   ├── redirect.go        # redirect rule of the MEHO API client: the Authorization header goes only to the scheme, host and port of the first request.
     │   ├── validation_error.go # HTTPValidationError.UnmarshalJSON: a 422 `detail` may be a string or a list (#5134).
     │   ├── workref.go         # Meho-Work-Ref header + MEHO_WORK_REF env names, work-ref shape check, context helpers (#3804).
     │   ├── tenant.go          # Meho-Tenant header + MEHO_TENANT env names, context helpers (#5241).
@@ -1889,6 +1890,18 @@ the API surface re-run `make generate`.
 * **Persistence.** On a successful refresh the new token is written
   back to the same `TokenStore` the CLI loaded it from
   (best-effort: a save failure doesn't break the in-flight request).
+* **Redirects.** `NewAuthedClient` uses a copy of the given
+  `http.Client` (`withSameAddressRedirects` in `redirect.go`). The
+  `Authorization` header goes only to the scheme, host and port of
+  the first request of a call. When a redirect goes to another
+  scheme, host or port (also a sub-domain) and would carry the
+  header, the call stops with an error that names both addresses.
+  It does not go on without the token: that request would get a 401
+  and start a token refresh that cannot help. A redirect to the same
+  address keeps the token. A missing port counts as the default port
+  of the scheme. The caller's own redirect policy runs after this
+  check; without one, up to ten redirects are followed. Requests a
+  command builds by hand on `HTTPClient()` follow the same rule.
 
 The refresh path is exercised end to end in `status_test.go`'s
 401 scenarios (the no-refresh-token branch surfaces `auth_expired`;

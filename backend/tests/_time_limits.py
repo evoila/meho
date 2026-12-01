@@ -20,6 +20,17 @@ run set the factor to 3, so a busy runner does not turn a required check
 red. The nightly run and a run started by hand set it to 1 and so check
 the real limits. A test that waits for a condition with a timeout takes
 the timeout from it too.
+The nightly coverage job sets the factor to 3 at every run: coverage makes
+the code slower, and the unit shards of the same night check the real
+limits without coverage. :func:`check_time_limit` takes the factor too, so
+the coverage job does not fail a marked test on time either; the timing job
+sets no factor and checks the real limit.
+
+:func:`coverage_time_limit` is for a test whose limit must stay the real one
+in every job that checks time. It gives the limit times the factor in
+``MEHO_COVERAGE_TIME_FACTOR`` (1 when the variable is not set). Only the
+coverage job sets that variable (to 3), so on a pull request, in the merge
+queue and in the nightly unit shards the limit is the real one.
 ``test_time_limits.py`` fails on a new raw comparison of a measured time
 with a number.
 """
@@ -30,16 +41,25 @@ import os
 
 
 def check_time_limit(value: float, limit: float, message: str) -> None:
-    """Fail when ``value`` is not below ``limit``, unless time limits are off."""
+    """Fail when ``value`` is not below ``limit`` times the factor, unless time limits are off."""
     if os.environ.get("MEHO_SKIP_TIME_LIMITS") == "1":
         return
-    assert value < limit, message
+    assert value < wallclock_limit(limit), message
 
 
 def wallclock_limit(seconds: float) -> float:
     """Return ``seconds`` times the factor in ``MEHO_TIME_LIMIT_FACTOR`` (default 1)."""
-    raw = os.environ.get("MEHO_TIME_LIMIT_FACTOR", "").strip()
+    return seconds * _factor("MEHO_TIME_LIMIT_FACTOR")
+
+
+def coverage_time_limit(seconds: float) -> float:
+    """Return ``seconds`` times the factor in ``MEHO_COVERAGE_TIME_FACTOR`` (default 1)."""
+    return seconds * _factor("MEHO_COVERAGE_TIME_FACTOR")
+
+
+def _factor(variable: str) -> float:
+    raw = os.environ.get(variable, "").strip()
     factor = float(raw) if raw else 1.0
     if factor < 1:
-        raise ValueError(f"MEHO_TIME_LIMIT_FACTOR must be 1 or more, got {raw!r}")
-    return seconds * factor
+        raise ValueError(f"{variable} must be 1 or more, got {raw!r}")
+    return factor

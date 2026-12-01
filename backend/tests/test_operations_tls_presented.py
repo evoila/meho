@@ -21,6 +21,7 @@ from cryptography.x509.oid import NameOID
 
 from meho_backplane.connectors._shared import dial_guard
 from meho_backplane.operations._tls_presented import describe_certificate, probe_presented_leaf
+from tests._time_limits import coverage_time_limit
 
 # The suite lets a name that does not resolve be dialed by name (conftest).
 # The tests below that need the real refusal put it back.
@@ -187,7 +188,7 @@ async def test_slow_dns_stays_within_the_timeout_and_does_not_block_the_loop(
     elapsed = loop.time() - start
 
     assert out is None
-    assert elapsed < 0.4
+    assert elapsed < coverage_time_limit(0.4)
     # The loop kept running other tasks while DNS was slow.
     assert ticks >= 3
 

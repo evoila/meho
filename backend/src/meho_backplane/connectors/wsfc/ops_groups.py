@@ -35,7 +35,7 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.wsfc.ops import SSH_TRANSPORT_NOTE, WsfcOp, normalise_json_rows
@@ -210,7 +210,19 @@ _GROUP_ACTION_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
-def _power_op(op_id: str, handler_attr: str, verb: str, cmdlet: str) -> WsfcOp:
+def _power_op(
+    op_id: str,
+    handler_attr: str,
+    verb: str,
+    cmdlet: str,
+    *,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
+) -> WsfcOp:
     """Build one dangerous+approval group power op (offline / online)."""
     return WsfcOp(
         op_id=op_id,
@@ -235,6 +247,12 @@ def _power_op(op_id: str, handler_attr: str, verb: str, cmdlet: str) -> WsfcOp:
         tags=("write", "group", verb),
         safety_level="dangerous",
         requires_approval=True,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         llm_instructions={
             "when_to_use": (
                 f"Take a clustered role {verb}. Destructive to the running "
@@ -263,6 +281,12 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "group", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the cluster's roles and their Online/Offline "
@@ -303,6 +327,12 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "group", "lookup"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named role's state and owner (e.g. is the "
@@ -353,6 +383,12 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         tags=("write", "group", "move"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": (
                 "Fail a clustered role over to another node (planned "
@@ -365,6 +401,28 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
             "output_shape": "{'name', 'action': 'move', 'state', 'owner_node', 'op_class'}.",
         },
     ),
-    _power_op("wsfc.groups.offline", "wsfc_group_offline", "offline", "Stop-ClusterGroup"),
-    _power_op("wsfc.groups.online", "wsfc_group_online", "online", "Start-ClusterGroup"),
+    _power_op(
+        "wsfc.groups.offline",
+        "wsfc_group_offline",
+        "offline",
+        "Stop-ClusterGroup",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
+    ),
+    _power_op(
+        "wsfc.groups.online",
+        "wsfc_group_online",
+        "online",
+        "Start-ClusterGroup",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+    ),
 )

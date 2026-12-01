@@ -160,8 +160,10 @@ func TestSecondAdminCheck(t *testing.T) {
 			if c.Detail != want {
 				t.Errorf("detail = %q, want %q", c.Detail, want)
 			}
-			if c.Hint != "add a platform admin other than the person who asks" {
-				t.Errorf("hint = %q", c.Hint)
+			wantHint := "add a second person to the Keycloak group MEHO-Platform-Admins; " +
+				"MEHO counts only the platform admins who get the rights from a group"
+			if c.Hint != wantHint {
+				t.Errorf("hint = %q, want %q", c.Hint, wantHint)
 			}
 		})
 	}

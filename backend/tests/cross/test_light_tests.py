@@ -71,7 +71,7 @@ def test_list_matches_the_scan() -> None:
 
 def test_list_is_sorted_unique_and_part_of_the_outside_list() -> None:
     assert list(light.LIGHT_TESTS) == sorted(set(light.LIGHT_TESTS))
-    assert set(light.LIGHT_TESTS) <= set(outside.OUTSIDE_BACKEND_TESTS)
+    assert set(light.LIGHT_TESTS) <= outside.scan()
     assert light.LIGHT_TESTS
 
 
@@ -282,8 +282,12 @@ def test_shard_step_leaves_the_light_set_out_on_a_full_run_only() -> None:
     assert full_run.index("_light_tests.py --exclude") < full_run.index("_unit_shard_split.py")
     picked = script[: script.index("\nelse\n")]
     assert "_light_tests.py" not in picked
-    # The hosted and second-site shard jobs share the same step.
-    for job in ("python-unit-shard-hosted", "python-unit-shard-second-site"):
+    # The hosted, second-site and third-site shard jobs share the same step.
+    for job in (
+        "python-unit-shard-hosted",
+        "python-unit-shard-second-site",
+        "python-unit-shard-third-site",
+    ):
         step = _step(job, "Pytest (unit shard ${{ matrix.shard }}/6)")
         assert step["run"].replace("${{ matrix.shard }}", "1") == script
 

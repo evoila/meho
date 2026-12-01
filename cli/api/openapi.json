@@ -9149,6 +9149,95 @@
         }
       }
     },
+    "/api/v1/audit/policy-shadow": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "Policy Shadow",
+        "description": "The counts and differences of a shadow run in a time range, tenant-scoped.\n\n*since* and *until* take ``24h`` / ``7d`` or an ISO-8601 time; *until*\nis now when not set. *cursor* is the ``next_cursor`` of the page before.",
+        "operationId": "policy_shadow_api_v1_audit_policy_shadow_get",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "default": "24h",
+              "title": "Since"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "nullable": true,
+              "title": "Until"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "nullable": true,
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyShadowResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/audit/reflex": {
       "get": {
         "tags": [
@@ -17848,6 +17937,193 @@
             "application/x-www-form-urlencoded": {
               "schema": {
                 "$ref": "#/components/schemas/Body_ui_connectors_create_submit_ui_connectors_create_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/target-form/create/fields": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Create Fields",
+        "description": "``GET /ui/connectors/target-form/create/fields`` -- the field fragment of the create form.",
+        "operationId": "ui_connectors_create_fields_ui_connectors_target_form_create_fields_get",
+        "parameters": [
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Product"
+            }
+          },
+          {
+            "name": "preferred_impl_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "nullable": true,
+              "title": "Preferred Impl Id"
+            }
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 16,
+              "nullable": true,
+              "title": "Port"
+            }
+          },
+          {
+            "name": "declared_port",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 16,
+              "nullable": true,
+              "title": "Declared Port"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UISessionContext",
+                "nullable": true,
+                "title": "Session Ctx"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/connectors/target-form/edit/{name}/fields": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Edit Fields",
+        "description": "``GET /ui/connectors/target-form/edit/{name}/fields`` -- the edit form's fragment.\n\nReads the target in the tenant of the session, like the edit modal (404\nfor an unknown name or one of another tenant), and fills each declared\nsetting from the stored ``extras`` when no value was typed.",
+        "operationId": "ui_connectors_edit_fields_ui_connectors_target_form_edit__name__fields_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          },
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Product"
+            }
+          },
+          {
+            "name": "preferred_impl_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "nullable": true,
+              "title": "Preferred Impl Id"
+            }
+          },
+          {
+            "name": "port",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 16,
+              "nullable": true,
+              "title": "Port"
+            }
+          },
+          {
+            "name": "declared_port",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 16,
+              "nullable": true,
+              "title": "Declared Port"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UISessionContext",
+                "nullable": true,
+                "title": "Session Ctx"
               }
             }
           }
@@ -32191,6 +32467,12 @@
             "nullable": true,
             "title": "Managed Realm"
           },
+          "preferred_impl_id": {
+            "type": "string",
+            "maxLength": 200,
+            "nullable": true,
+            "title": "Preferred Impl Id"
+          },
           "session_ctx": {
             "$ref": "#/components/schemas/UISessionContext",
             "nullable": true
@@ -32252,6 +32534,12 @@
             "maxLength": 200,
             "nullable": true,
             "title": "Managed Realm"
+          },
+          "preferred_impl_id": {
+            "type": "string",
+            "maxLength": 200,
+            "nullable": true,
+            "title": "Preferred Impl Id"
           },
           "session_ctx": {
             "$ref": "#/components/schemas/UISessionContext",
@@ -42154,6 +42442,127 @@
         ],
         "title": "PolicyRevisionView",
         "description": "One imported policy file."
+      },
+      "PolicyShadowCounts": {
+        "properties": {
+          "compared": {
+            "type": "integer",
+            "title": "Compared",
+            "default": 0
+          },
+          "differed": {
+            "type": "integer",
+            "title": "Differed",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "PolicyShadowCounts",
+        "description": "The three counts of one kind.\n\n``compared`` is the number of answers the evaluator compared with the\nanswer in force. Read it first: ``differed`` = 0 means \"no difference\"\nonly when ``compared`` is above 0. ``failed`` is the number of compares\nthat broke before an answer."
+      },
+      "PolicyShadowDifferenceView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "caller_kind": {
+            "type": "string",
+            "title": "Caller Kind"
+          },
+          "connector_id": {
+            "type": "string",
+            "nullable": true,
+            "title": "Connector Id"
+          },
+          "op_id": {
+            "type": "string",
+            "title": "Op Id"
+          },
+          "today_answer": {
+            "type": "string",
+            "title": "Today Answer"
+          },
+          "shadow_answer": {
+            "type": "string",
+            "title": "Shadow Answer"
+          },
+          "shadow_rule": {
+            "type": "string",
+            "title": "Shadow Rule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "occurred_at",
+          "kind",
+          "caller_kind",
+          "connector_id",
+          "op_id",
+          "today_answer",
+          "shadow_answer",
+          "shadow_rule"
+        ],
+        "title": "PolicyShadowDifferenceView",
+        "description": "One stored difference. It holds no parameter value and no secret.\n\n``kind`` is ``call`` or ``approval``. For a call the answers are\n``run``, ``wait`` or ``deny``; for an approval ``may_approve`` or\n``may_not_approve``. ``today_answer`` is the answer in force.\n``shadow_rule`` is the evaluator's rule as ``<source>:<rule id>``.\n``caller_kind`` is ``user``, ``agent``, ``service`` or ``runner``."
+      },
+      "PolicyShadowResult": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "calls": {
+            "$ref": "#/components/schemas/PolicyShadowCounts"
+          },
+          "approvals": {
+            "$ref": "#/components/schemas/PolicyShadowCounts"
+          },
+          "differences": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyShadowDifferenceView"
+            },
+            "type": "array",
+            "title": "Differences"
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "since",
+          "until",
+          "calls",
+          "approvals",
+          "differences"
+        ],
+        "title": "PolicyShadowResult",
+        "description": "200 body for ``GET /api/v1/audit/policy-shadow``.\n\n``since`` and ``until`` are the counted range, in whole hours: the\nrequest's ``since`` moved back and ``until`` moved forward to the start\nof an hour. ``calls`` and ``approvals`` hold the counts of each kind,\nfor the whole range. ``differences`` lists one page of up to ``limit``\ndifferences of the range, newest first; ``calls.differed +\napprovals.differed`` is how many there are in all. ``next_cursor`` is\n``null`` on the last page; else send it back as ``cursor`` to read the\nnext page. Every time carries its UTC offset."
       },
       "PolicyValidateResponse": {
         "properties": {

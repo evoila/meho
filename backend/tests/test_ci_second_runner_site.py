@@ -1308,11 +1308,19 @@ def _open_runs(*run_ids: int | str, status: str = "in_progress") -> str:
 
 
 def _site_waiting_jobs(
-    count: int, *, label: str = _SITE_LABEL, status: str = "queued", other: int = 0
+    count: int,
+    *,
+    label: str = _SITE_LABEL,
+    status: str = "queued",
+    other: int = 0,
+    started: int = 1,
 ) -> str:
-    """``count`` jobs with ``label`` and ``status``, and ``other`` site jobs that started."""
+    """``count`` jobs with ``label`` and ``status``, ``started`` site jobs that run,
+    and ``other`` jobs that wait for our own pool."""
     jobs = [{"name": "Python unit shard 5/6", "status": status, "labels": [label]}] * count
-    jobs += [{"name": "Python unit shard 6/6", "status": "in_progress", "labels": [_SITE_LABEL]}]
+    jobs += [
+        {"name": "Python unit shard 6/6", "status": "in_progress", "labels": [_SITE_LABEL]}
+    ] * started
     jobs += [{"name": "Python unit shard 1/6", "status": "queued", "labels": [_HEAVY]}] * other
     return json.dumps({"jobs": jobs})
 
@@ -1331,17 +1339,19 @@ def _pick_script_value(name: str) -> str:
     return match.group(1)
 
 
-def test_pick_skips_a_site_where_more_than_three_jobs_wait(tmp_path: Path) -> None:
-    # Jobs that wait in both workflows add up: 3 in a run of ci.yml, 1 in a smoke run.
+def test_pick_skips_a_site_without_free_runners(tmp_path: Path) -> None:
+    # Jobs in both workflows add up: in a run of ci.yml 3 wait and 3 run, in a
+    # smoke run 1 waits and 1 runs. 8 jobs and shards 5-6 are more than 9 runners.
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _open_runs(7), _SMOKE_WORKFLOW: _open_runs(8, status="queued")},
-        {7: _site_waiting_jobs(3), 8: _site_waiting_jobs(1)},
+        {7: _site_waiting_jobs(3, started=3), 8: _site_waiting_jobs(1)},
     )
     assert value == ""
-    assert "at least 4 jobs already wait for a runner of the second site (limit 3)" in (
-        result.stdout
-    )
+    assert (
+        "today's pool: the second runner site has no free runner for this run: 4 jobs wait"
+        " there, 4 jobs run there, and the site has 9 runners"
+    ) in result.stdout
 
 
 def test_pick_uses_a_site_where_three_jobs_wait(tmp_path: Path) -> None:
@@ -1357,7 +1367,7 @@ def test_pick_uses_a_site_where_three_jobs_wait(tmp_path: Path) -> None:
 @pytest.mark.parametrize("status", ["queued", "waiting", "requested", "pending"])
 def test_pick_counts_every_waiting_status(tmp_path: Path, status: str) -> None:
     value, _ = _pick_with_queue(
-        tmp_path, {"ci.yml": _open_runs(7)}, {7: _site_waiting_jobs(4, status=status)}
+        tmp_path, {"ci.yml": _open_runs(7)}, {7: _site_waiting_jobs(7, status=status)}
     )
     assert value == ""
 
@@ -1405,10 +1415,10 @@ def test_pick_reads_a_second_page_of_ci_runs(tmp_path: Path) -> None:
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml.p1": first, "ci.yml.p2": _open_runs(7)},
-        {7: _site_waiting_jobs(4)},
+        {7: _site_waiting_jobs(7)},
     )
     assert value == ""
-    assert "at least 4 jobs already wait" in result.stdout
+    assert "has no free runner for this run: 7 jobs wait there" in result.stdout
 
 
 _FULL_PAGE = json.dumps({"workflow_runs": [{"id": 1, "status": "completed"}] * 100})
@@ -1505,8 +1515,17 @@ def test_pick_and_watchdog_name_the_same_site_and_workflows(site: str) -> None:
     assert _pick_script_value(f"{site}_label") == _script_value(f"{site}_label")
     smoke = _pick_script_value(f"{site}_smoke_workflow").strip('"')
     assert _script_value(f"{site}_workflows") == f"(ci.yml {smoke})"
-    assert _pick_script_value("max_waiting") == "3"
     assert _pick_script_value("max_open_runs") == "8"
+
+
+def test_pick_has_the_runners_of_each_site_and_their_variables() -> None:
+    assert _pick_script_value("site2_runners") == "9"
+    assert _pick_script_value("site3_runners") == "6"
+    assert _pick_script_value("site2_runners_variable") == '"MEHO_CI_SECOND_SITE_RUNNERS"'
+    assert _pick_script_value("site3_runners_variable") == '"MEHO_CI_THIRD_SITE_RUNNERS"'
+    env = _step("changes", "Pick the runner sites for unit shards 2-6")["env"]
+    for name in ("MEHO_CI_SECOND_SITE_RUNNERS", "MEHO_CI_THIRD_SITE_RUNNERS"):
+        assert env[name] == f"${{{{ vars.{name} }}}}"
 
 
 def _dated_runs(runs: dict[int, int]) -> str:
@@ -1546,11 +1565,17 @@ def test_pick_with_many_open_runs_reads_the_newest_eight(tmp_path: Path, order: 
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _dated_runs(runs)},
-        {run_id: _site_waiting_jobs(0 if run_id in _NEWEST_EIGHT else 4) for run_id in runs},
+        {
+            run_id: _site_waiting_jobs(0, started=0)
+            if run_id in _NEWEST_EIGHT
+            else _site_waiting_jobs(4)
+            for run_id in runs
+        },
     )
     assert value == "on"
     assert (
-        "and 0 jobs wait there; 16 runs that can use the site are open (pull request runs"
+        "and 0 jobs wait there, 0 jobs run there, and the site has 9 runners;"
+        " 16 runs that can use the site are open (pull request runs"
         " of ci.yml and smoke runs), the jobs of the newest 8 were read"
     ) in result.stdout
     assert set(_job_reads(tmp_path)) == _NEWEST_EIGHT
@@ -1561,15 +1586,15 @@ def test_pick_with_many_open_runs_keeps_today_s_pool_when_jobs_wait_in_the_newes
     tmp_path: Path,
 ) -> None:
     waiting_runs = {12, 14, 16, 18}
+    # Each run also has one job that runs at the site.
     value, result = _pick_with_queue(
         tmp_path,
         {"ci.yml": _dated_runs(_SIXTEEN)},
         {run_id: _site_waiting_jobs(int(run_id in waiting_runs)) for run_id in _SIXTEEN},
     )
     assert value == ""
-    assert "at least 4 jobs already wait for a runner of the second site (limit 3)" in (
-        result.stdout
-    )
+    assert "the second runner site has no free runner for this run" in result.stdout
+    assert "the count stopped early" in result.stdout
     assert len(_job_reads(tmp_path)) <= 8
     assert set(_job_reads(tmp_path)) <= _NEWEST_EIGHT
 
@@ -1612,7 +1637,8 @@ def test_pick_with_many_open_runs_needs_the_time_of_every_run(
     assert _job_reads(tmp_path) == []
 
 
-@pytest.mark.parametrize(("waiting", "expected"), [(0, "on"), (3, "on"), (4, "")])
+# Each of the 5 runs has one job that runs at the site: 5 + 2 waiting + shards 5-6 = 9.
+@pytest.mark.parametrize(("waiting", "expected"), [(0, "on"), (2, "on"), (3, "")])
 def test_pick_with_five_open_runs_reads_them_all_as_before(
     tmp_path: Path, waiting: int, expected: str
 ) -> None:
@@ -2420,17 +2446,28 @@ def _smoke(
     resolved: str = "0.000100",
     connected: str = "0.000000",
     statuses: dict[str, str] | None = None,
+    try_exits: dict[str, list[int]] | None = None,
+    pull_exits: list[int] | None = None,
+    pull_hangs: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the smoke check with a fake curl and docker.
+    """Run the smoke check with a fake curl, docker and sleep.
 
     ``exits`` gives the exit code for a URL, ``statuses`` the HTTP status of
     a reach check. By default a reach check gets 200 and a deny check times
-    out.
+    out. ``try_exits`` gives the exit code of each call to a URL in turn, and
+    ``pull_exits`` that of each pull; the last code then stays. The fake
+    sleep writes its argument to ``sleep.log`` and returns at once.
+    ``pull_hangs`` makes each pull hang. A fake ``timeout`` then writes its
+    options to ``timeout.log`` and runs the real one with a limit of 1 second.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     calls = tmp_path / "curl.log"
     rules = "\n".join(f'  "{url}") code={code} ;;' for url, code in (exits or {}).items())
+    rules += "\n" + "\n".join(
+        f'  "{url}") codes=({" ".join(map(str, codes))}) ;;'
+        for url, codes in (try_exits or {}).items()
+    )
     status_rules = "\n".join(
         f'  "{url}") status={code} ;;' for url, code in (statuses or {}).items()
     )
@@ -2449,19 +2486,41 @@ if [[ "$*" == *--noproxy* ]]; then
 else
   printf '%s' "$status"
 fi
+codes=()
 case "$url" in
 {rules}
 esac
+if [[ ${{#codes[@]}} -gt 0 ]]; then
+  n=$(awk -v u="$url" '$NF == u' "{calls}" | wc -l)
+  (( n > ${{#codes[@]}} )) && n=${{#codes[@]}}
+  code=${{codes[n - 1]}}
+fi
 exit "$code"
 """,
     )
+    pull_codes = " ".join(map(str, pull_exits or [pull_exit]))
+    hang = ""
+    if pull_hangs:
+        hang = f"exec {shutil.which('sleep')} 600"
+        _fake(
+            bin_dir,
+            "timeout",
+            f'echo "$1 $2" >> "{tmp_path / "timeout.log"}"\n'
+            f'shift 2\nexec {shutil.which("timeout")} --kill-after=1 1 "$@"',
+        )
     _fake(
         bin_dir,
         "docker",
         f"""echo "docker $*" >> "{calls}"
 echo "error from cache.{_ADDRESS}" >&2
-exit {pull_exit}""",
+{hang}
+codes=({pull_codes})
+n=$(grep -c '^docker ' "{calls}")
+(( n > ${{#codes[@]}} )) && n=${{#codes[@]}}
+exit "${{codes[n - 1]}}"
+""",
     )
+    _fake(bin_dir, "sleep", f'echo "$*" >> "{tmp_path / "sleep.log"}"')
     env = {"MEHO_CI_SITE": site}
     if deny is not None:
         env["MEHO_CI_DENY_PROBE_HOSTS"] = deny
@@ -2575,7 +2634,8 @@ def test_smoke_needs_a_2xx_answer_to_count_a_url_as_reached(tmp_path: Path, stat
     assert result.returncode == 1
     assert f"Cannot reach {_REACH} (HTTP status {status})" in result.stdout
     assert "reached" not in result.stdout
-    assert len(calls) == 1, "no other check runs when a reach check fails"
+    # Three tries of the URL, then no other check.
+    assert calls == [calls[0]] * 3, "no other check runs when a reach check fails"
 
 
 def test_smoke_reach_check_follows_redirects_and_reads_the_status(tmp_path: Path) -> None:
@@ -2646,6 +2706,7 @@ def test_smoke_fails_when_the_image_pull_fails(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_exit=1)
     assert result.returncode == 1
     assert f"docker pull {_IMAGE} failed (exit code 1)" in result.stdout
+    assert calls.count(f"docker pull --quiet {_IMAGE}") == 3
     assert not any(call.endswith(_ADDRESS_URL) for call in calls), "no deny check after it"
     # docker's own error text is dropped: it can name the cache.
     _assert_private(result, _ADDRESS)
@@ -2655,8 +2716,105 @@ def test_smoke_fails_when_a_needed_url_is_out_of_reach(tmp_path: Path) -> None:
     result, calls = _smoke(tmp_path, _ADDRESS, _REACH, exits={_REACH: 28})
     assert result.returncode == 1
     assert f"Cannot reach {_REACH} (curl exit code 28)" in result.stdout
-    assert len(calls) == 1, "no other check runs when a reach check fails"
+    # Three tries of the URL, then no other check.
+    assert calls == [calls[0]] * 3, "no other check runs when a reach check fails"
     _assert_private(result, _ADDRESS)
+
+
+def test_smoke_passes_when_a_needed_url_answers_on_the_third_try(tmp_path: Path) -> None:
+    """A public server that is slow for a moment does not switch the site off."""
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, try_exits={_REACH: [28, 28, 0]})
+    assert result.returncode == 0, result.stdout
+    assert f"try 1 of 3: cannot reach {_REACH} (curl exit code 28)" in result.stdout
+    assert f"try 2 of 3: cannot reach {_REACH} (curl exit code 28)" in result.stdout
+    assert f"reached {_REACH} (HTTP status 200) on try 3 of 3, after a retry" in result.stdout
+    assert [call.split()[-1] for call in calls].count(_REACH) == 3
+    assert (tmp_path / "sleep.log").read_text().split() == ["10", "10"]
+    _assert_private(result, _ADDRESS)
+
+
+def test_smoke_retries_a_needed_url_that_gives_an_error_answer(tmp_path: Path) -> None:
+    result, _ = _smoke(
+        tmp_path, _ADDRESS, _REACH, try_exits={_REACH: [0]}, statuses={_REACH: "502"}
+    )
+    assert result.returncode == 1
+    for attempt in (1, 2, 3):
+        assert f"try {attempt} of 3: cannot reach {_REACH} (HTTP status 502)" in result.stdout
+
+
+def test_smoke_tries_each_needed_url_on_its_own(tmp_path: Path) -> None:
+    other = "https://other.example/file"
+    result, calls = _smoke(
+        tmp_path, _ADDRESS, _REACH, other, try_exits={_REACH: [28, 0], other: [7, 0]}
+    )
+    assert result.returncode == 0, result.stdout
+    assert f"reached {_REACH} (HTTP status 200) on try 2 of 3, after a retry" in result.stdout
+    assert f"reached {other} (HTTP status 200) on try 2 of 3, after a retry" in result.stdout
+    assert [call.split()[-1] for call in calls[:4]] == [_REACH, _REACH, other, other]
+
+
+def test_smoke_passes_on_one_try_without_a_pause(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH)
+    assert result.returncode == 0, result.stdout
+    assert "try " not in result.stdout
+    assert "retry" not in result.stdout
+    assert len(calls) == 3, "one reach check, one pull and one deny check"
+    assert not (tmp_path / "sleep.log").exists()
+
+
+@pytest.mark.parametrize("code", [0, 7])
+def test_smoke_tries_an_address_that_must_not_be_reached_only_once(
+    tmp_path: Path, code: int
+) -> None:
+    """One answer fails the check. No second request may turn it into a pass."""
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, try_exits={_ADDRESS_URL: [code, 28, 28]})
+    assert result.returncode == 1
+    assert f"Address 1 of 1: exit code {code}" in result.stdout
+    assert [call.split()[-1] for call in calls].count(_ADDRESS_URL) == 1
+    assert not (tmp_path / "sleep.log").exists()
+    _assert_private(result, _ADDRESS)
+
+
+def test_smoke_pulls_the_image_again_after_a_failed_pull(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_exits=[1, 0])
+    assert result.returncode == 0, result.stdout
+    assert f"try 1 of 3: docker pull {_IMAGE} failed (exit code 1)" in result.stdout
+    assert f"pulled {_IMAGE} on try 2 of 3, after a retry" in result.stdout
+    assert calls.count(f"docker pull --quiet {_IMAGE}") == 2
+    assert (tmp_path / "sleep.log").read_text().split() == ["10"]
+
+
+def _smoke_setting(name: str) -> int:
+    match = re.search(rf"^{name}=(\d+)$", _SMOKE.read_text(), re.MULTILINE)
+    assert match, name
+    return int(match.group(1))
+
+
+def test_smoke_stops_a_pull_that_hangs_at_the_limit(tmp_path: Path) -> None:
+    result, calls = _smoke(tmp_path, _ADDRESS, _REACH, pull_hangs=True)
+    assert result.returncode == 1
+    assert f"docker pull {_IMAGE} failed (exit code 124)" in result.stdout
+    assert calls.count(f"docker pull --quiet {_IMAGE}") == 3
+    limit = f"--kill-after=5 {_smoke_setting('pull_max_seconds')}"
+    assert (tmp_path / "timeout.log").read_text().splitlines() == [limit] * 3
+    _assert_private(result, _ADDRESS)
+
+
+@pytest.mark.parametrize("workflow", ["second-site-smoke.yml", "third-site-smoke.yml"])
+def test_smoke_worst_case_fits_the_job_time_limit(workflow: str) -> None:
+    """All tries and pauses of the URLs and the pull, at their limits, end in time.
+
+    At least one minute is left for the checkout and for the one try of up to
+    ``deny_max_seconds`` of each address this runner must not reach.
+    """
+    job = _workflow(workflow)["jobs"]["smoke"]
+    step = next(s for s in job["steps"] if "second_site_smoke.sh" in s.get("run", ""))
+    urls = [word for word in step["run"].split() if word.startswith(("http://", "https://"))]
+    tries = _smoke_setting("tries")
+    pauses = (tries - 1) * _smoke_setting("pause_seconds")
+    reach = len(urls) * (tries * _smoke_setting("reach_max_seconds") + pauses)
+    pull = tries * (_smoke_setting("pull_max_seconds") + 5) + pauses
+    assert reach + pull + 60 <= job["timeout-minutes"] * 60, (reach, pull)
 
 
 @pytest.mark.parametrize(

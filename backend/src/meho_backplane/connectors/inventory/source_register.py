@@ -14,7 +14,7 @@ the handle of the stored inventory plus the counts and omissions.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from meho_backplane.connectors.inventory.source_hosts import (
     linux_migration_inventory,
@@ -136,6 +136,13 @@ class SourceAdapter(NamedTuple):
     summary: str
     description: str
     when_to_call: str
+    # What a call does. None means "not declared"; every adapter declares all six.
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
@@ -157,6 +164,12 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
             "cluster, call it once per node; the VM id keeps each VM to one record "
             "when the inventories are merged."
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     SourceAdapter(
         product="proxmox",
@@ -175,6 +188,12 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
             "Call to collect a Proxmox VE cluster's virtual machines for a "
             "migration assessment. Templates are counted and left out."
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     SourceAdapter(
         product="linux",
@@ -193,6 +212,12 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
             "Call for a physical Linux server, or a Linux VM on a platform MEHO "
             "does not read, that belongs in a migration assessment."
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     SourceAdapter(
         product="winsrv",
@@ -210,6 +235,12 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
             "Call for a physical Windows server, or a Windows VM on a platform MEHO "
             "does not read, that belongs in a migration assessment."
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     SourceAdapter(
         product="k8s",
@@ -229,6 +260,12 @@ SOURCE_ADAPTERS: Final[tuple[SourceAdapter, ...]] = (
             "assessment. Nodes carry their BIOS UUID, so a node that is a VM "
             "matches the hypervisor's record and is not counted twice."
         ),
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 
@@ -272,6 +309,12 @@ async def register_source_adapters(
             tags=["migration", "inventory", "read-only", adapter.product],
             safety_level="safe",
             requires_approval=False,
+            effect=adapter.effect,
+            deletes=adapter.deletes,
+            cannot_be_undone=adapter.cannot_be_undone,
+            runs_caller_code=adapter.runs_caller_code,
+            turns_off_safeguard=adapter.turns_off_safeguard,
+            interrupts_service=adapter.interrupts_service,
             llm_instructions=_llm_instructions(adapter),
             embedding_service=embedding_service,
         )

@@ -474,10 +474,10 @@ func printSummary(out io.Writer, opts BootstrapOptions, res *Result) {
 		switch {
 		case res.AdminUserCreated:
 			line = fmt.Sprintf("[created] user %s (joined %s and %s)",
-				opts.AdminUserUsername, adminGroupName, platformAdminGroupName)
+				opts.AdminUserUsername, adminGroupName, PlatformAdminGroupName)
 		case res.AdminUserJoined:
 			line = fmt.Sprintf("[updated] user %s (joined %s and %s; password not reset)",
-				opts.AdminUserUsername, adminGroupName, platformAdminGroupName)
+				opts.AdminUserUsername, adminGroupName, PlatformAdminGroupName)
 		default:
 			line = fmt.Sprintf("[skip]    user %s (already exists; password not reset)",
 				opts.AdminUserUsername)

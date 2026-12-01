@@ -51,17 +51,17 @@
 # Second runner site (#7085): unit test shards 5-6 of a pull request can run
 # on a second runner site, in the job `python-unit-shard-second-site`. This
 # happens only when a person has switched it on, its smoke check passed
-# in the last 45 minutes, and at most 3 jobs already wait for a runner
-# there. That job names no secret. Every doubt means today's
+# in the last 45 minutes, and the site has free runners for shards 5-6
+# (the jobs that run and wait there are counted). That job names no secret. Every doubt means today's
 # pool. See `docs/codebase/devops.md`, "Second runner site".
 #
 # Third runner site: unit test shard 4 of a pull request can run on a third
 # runner site, in the job `python-unit-shard-third-site`, under the same
 # rules with its own switch MEHO_CI_THIRD_SITE, its own smoke check and its
-# own queue. The two sites do not depend on each other. See
+# own runners. The two sites do not depend on each other. See
 # `docs/codebase/devops.md`, "Third runner site".
 #
-# Extra shards: a picked site whose queue also has room takes more shards:
+# Extra shards: a picked site with free runners for more shards takes them:
 # the second site shard 3, the third site shards 2 and 3. When both sites
 # want shard 3, the third site gets it. With both sites picked and the third
 # site's extra shards, our heavy pool runs only shard 1 of a pull request.
@@ -334,17 +334,18 @@ jobs:
     #                runner site (#7085), else empty. Only on a pull request
     #                from this repository that runs all six shards, on the
     #                first attempt, when the site is switched on, its smoke
-    #                check passed in the last 45 minutes, and at most 3 jobs
-    #                already wait for a runner there, in the job lists of the
-    #                8 newest open runs that can use the site (at most 13
+    #                check passed in the last 45 minutes, and the jobs that
+    #                run and wait there plus shards 5-6 are at most its
+    #                runners (9, or the repository variable
+    #                MEHO_CI_SECOND_SITE_RUNNERS), counted in the job lists
+    #                of the 8 newest open runs that can use the site (at most 13
     #                API reads per pick). Every doubt gives empty (today's
     #                pool). The step `second-site` decides.
     #
     #   second_site_more — `on` when the second site also runs unit test
     #                shard 3, else empty. Only together with
-    #                `second_site=on`, and only when at most 1 job waits
-    #                there: its shards 5-6 count as jobs that wait in front
-    #                of shard 3, by the same limit of 3. The same step
+    #                `second_site=on`, and only when the same sum with shard
+    #                3 is at most the runners of the site. The same step
     #                decides, with no read of its own. Never together with
     #                `third_site_more=on`: then shard 3 runs on the third
     #                site.
@@ -352,15 +353,16 @@ jobs:
     #   third_site — `on` when unit test shard 4 runs on the third runner
     #                site, else empty. The same rules as `second_site`, with
     #                the switch MEHO_CI_THIRD_SITE, the smoke check
-    #                third-site-smoke.yml and the jobs that wait for the
-    #                third site. The same step decides both, with one read of
+    #                third-site-smoke.yml, the jobs at the third site and its
+    #                runners (6, or MEHO_CI_THIRD_SITE_RUNNERS), with shard 4
+    #                as its first shard. The same step decides both, with one read of
     #                each open run's job list (at most 16 API reads per pick
     #                when both sites are switched on).
     #
     #   third_site_more — `on` when the third site also runs unit test
     #                shards 2 and 3, else empty. The same rule as
-    #                `second_site_more`, with shards 4 and 2 in front: at
-    #                most 1 job may wait there.
+    #                `second_site_more`: the running and waiting jobs there,
+    #                shard 4 and shards 2 and 3 are at most its runners.
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
     #                runners, else empty. Only on a pull request from this
@@ -745,9 +747,9 @@ jobs:
           fi
       - name: Pick the runner sites for unit shards 2-6
         # The script decides for the second site (shards 5-6, and shard 3
-        # when its queue has room) and the third site (shard 4, and shards 2
-        # and 3 when its queue has room), and writes one notice per site that
-        # says why. A failure or a timeout here leaves the outputs empty,
+        # when it has a free runner for it too) and the third site (shard 4,
+        # and shards 2 and 3 when it has free runners for them too), and
+        # writes one notice per site that says why. A failure or a timeout here leaves the outputs empty,
         # which means today's pool, so this step can never fail or hold up
         # the job. `actions: read` above lets it read the smoke runs, and
         # the runs and jobs that wait for the sites.
@@ -758,6 +760,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MEHO_CI_SECOND_SITE: ${{ vars.MEHO_CI_SECOND_SITE }}
           MEHO_CI_THIRD_SITE: ${{ vars.MEHO_CI_THIRD_SITE }}
+          # The number of runners of each site; empty means the number in the script.
+          MEHO_CI_SECOND_SITE_RUNNERS: ${{ vars.MEHO_CI_SECOND_SITE_RUNNERS }}
+          MEHO_CI_THIRD_SITE_RUNNERS: ${{ vars.MEHO_CI_THIRD_SITE_RUNNERS }}
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           ACTOR: ${{ github.actor }}
@@ -1956,10 +1961,10 @@ jobs:
     # Second runner site (#7085). Unit shards 5-6 of a pull request, when the
     # `changes` job says `second_site=on`: a person switched the site on
     # (repository variable MEHO_CI_SECOND_SITE), its smoke check
-    # (second-site-smoke.yml) passed in the last 45 minutes, and at most 3
-    # jobs already waited for a runner there (counted in the 8 newest open
-    # runs that can use the site). Then python-unit-shard runs
-    # only shards 1-4. When at most 1 job waited there
+    # (second-site-smoke.yml) passed in the last 45 minutes, and the site
+    # had free runners for shards 5-6 (counted in the 8 newest open runs
+    # that can use the site). Then python-unit-shard runs
+    # only shards 1-4. When it had a free runner for shard 3 too
     # (`second_site_more=on`), this job runs shard 3 too. In every other case this job
     # is skipped and python-unit-shard runs all six shards, with its own
     # runner, secrets and steps.
@@ -2129,10 +2134,10 @@ jobs:
     # Third runner site. Unit shard 4 of a pull request, when the `changes`
     # job says `third_site=on`: a person switched the site on (repository
     # variable MEHO_CI_THIRD_SITE), its smoke check (third-site-smoke.yml)
-    # passed in the last 45 minutes, and at most 3 jobs already waited for a
-    # runner there (counted in the 8 newest open runs that can use a site).
-    # Then python-unit-shard does not run shard 4. When at most 1 job
-    # waited there (`third_site_more=on`), this job runs shards 2 and 3 too.
+    # passed in the last 45 minutes, and the site had a free runner for
+    # shard 4 (counted in the 8 newest open runs that can use a site).
+    # Then python-unit-shard does not run shard 4. When it had free runners
+    # for shards 2 and 3 too (`third_site_more=on`), this job runs them too.
     # Shard 3 then does not run on the second site. In
     # every other case this job is skipped and shard 4 runs where it runs
     # today.
@@ -2325,9 +2330,9 @@ jobs:
     # request python-lint, the six unit shards and python-integration skip.
     # Some backend tests still read files outside backend/: the Helm chart,
     # the Go CLI, the workflows, the docs and the examples. This job runs
-    # exactly those test files, from the list in
-    # backend/tests/_outside_backend_tests.py. The guard test
-    # tests/test_outside_backend_tests.py keeps the list complete.
+    # exactly those test files. backend/tests/_outside_backend_tests.py
+    # works them out from the test source; there is no hand-kept list. The
+    # guard test tests/test_outside_backend_tests.py checks the scan.
     #
     # Non-required check. The python-unit-lane fan-in fails the required
     # context when this job does not pass on such a pull request.
@@ -3085,7 +3090,7 @@ jobs:
           echo "integration_pr_legs='${integration_legs}' (empty = no integration test picked); python-integration-pr: ${integration_pr}"
           if [ -n "${integration_legs}" ]; then
             if [ "${integration_pr}" != "success" ]; then
-              echo "::error title=Python unit lane red::the integration tests of this pull request did not pass (python-integration-pr: ${integration_pr}). Open the job 'Python integration tests of the changed files' or 'Python integration shard N/4 for this pull request' above."
+              echo "::error title=Python unit lane red::the integration tests of this pull request did not pass (python-integration-pr: ${integration_pr}). Open the jobs 'Python integration tests of this pull request' above."
               exit 1
             fi
             echo "Integration tests of this pull request passed (${integration_legs})."
@@ -3552,6 +3557,15 @@ jobs:
           # (templates, data files, files outside backend/): see
           # tests/_test_map_reads.py. Each worker writes one record here.
           MEHO_TEST_MAP_READS_DIR: test-map-reads
+          # Coverage makes the code slower, so a time limit in a test
+          # (wallclock_limit, check_time_limit) is 3 times longer here, at
+          # every run. The unit shards of the same nightly run check the
+          # real limits without coverage (tests/_time_limits.py).
+          MEHO_TIME_LIMIT_FACTOR: "3"
+          # The same for the limits through coverage_time_limit. Only this
+          # job sets it, so those limits stay the real ones on a pull
+          # request, in the merge queue and in the nightly unit shards.
+          MEHO_COVERAGE_TIME_FACTOR: "3"
         # Same unit sweep as the required lane (--ignore=tests/integration),
         # with -n 3 like the unit shards (#7103; see THREE WORKERS, 10 SHARDS
         # in this job's header). Each worker writes its own data file. --dist loadscope keeps a
@@ -4354,7 +4368,9 @@ jobs:
           if-no-files-found: warn
 
   python-integration-pr:
-    name: ${{ matrix.leg == 'files' && 'Python integration tests of the changed files' || format('Python integration shard {0}/4 for this pull request', matrix.leg) }}
+    # A fixed name: GitHub adds the leg to it ("... (files)", "... (2)"), and
+    # a skipped job shows this name instead of a raw expression.
+    name: Python integration tests of this pull request
     # A pull request that adds or changes an integration test file runs that
     # file here, before the merge queue. The step "Pick the integration tests
     # of this pull request" in `changes` (backend/tests/_integration_pr_select.py)

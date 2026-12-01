@@ -31,12 +31,21 @@ first and on the second try.
 container gives no answer in time, it stops it and starts a fresh one
 once, with a longer wait. A second start shows as one
 ``ContainerStartRetryWarning`` line in the pytest warnings summary, so
-we can count how often it happens. A ``TimeoutError`` raised by ``start``
-itself (testcontainers waits for a log line inside ``start()``) counts as
-"no answer in time" too; every other error of the first start leaves at
-once. When the second start fails too, for any reason, the error names
-both tries with the wait time and the kind of error only. It holds no container log line and no
-error message: the CI logs of this repository are public.
+we can count how often it happens. A start that times out counts as "no
+answer in time" too: a ``TimeoutError`` raised by ``start`` itself
+(testcontainers waits for a log line inside ``start()``), and a call to
+Docker that took longer than the Docker client's own time limit
+(``requests`` ``ReadTimeout``, 60 s; a busy disk on a slower runner site
+can do this). Every other error of the first start leaves at once. When
+the second start fails too, for any reason, the error names both tries
+with the wait time, the kind of error and how long each try took. It
+holds no container log line and no error message: the CI logs of this
+repository are public.
+
+On a slower runner site CI sets ``MEHO_CI_SITE_TIME_FACTOR`` (see
+docs/codebase/devops.md, "A runner site can be slower").
+``start_test_container`` multiplies both wait limits by it, like the time
+limit of one test.
 
 This module sets the testcontainers, docker and urllib3 loggers to WARNING.
 Every container start imports this module.
@@ -63,6 +72,7 @@ from collections.abc import Callable
 from typing import NoReturn, Protocol
 
 import pytest
+from requests.exceptions import Timeout as DockerCallTimeout
 
 for _name in ("testcontainers", "docker", "urllib3"):
     logging.getLogger(_name).setLevel(logging.WARNING)
@@ -78,6 +88,10 @@ class ContainerExitedError(RuntimeError):
 
 class ContainerStartRetryWarning(UserWarning):
     """A test container gave no answer in time and was started a second time."""
+
+
+# The errors of a start that took too long; the first try ends with a fresh start.
+_SLOW_START_ERRORS = (TimeoutError, DockerCallTimeout)
 
 
 class StartedContainer(Protocol):
@@ -142,7 +156,9 @@ def start_until_ready[C: StartedContainer](
     that is not returned is always stopped. ``start`` must stop its own
     container when its ``start()`` raises.
     """
-    first = _try_start(start, probe, what, timeout, interval, clock, sleep, TimeoutError)
+    first, took_1 = _try_start(
+        start, probe, what, timeout, interval, clock, sleep, _SLOW_START_ERRORS
+    )
     if not isinstance(first, Exception):
         return first
 
@@ -152,21 +168,30 @@ def start_until_ready[C: StartedContainer](
         ContainerStartRetryWarning,
         stacklevel=2,
     )
-    second = _try_start(start, probe, what, second_timeout, interval, clock, sleep, Exception)
+    second, took_2 = _try_start(
+        start, probe, what, second_timeout, interval, clock, sleep, (Exception,)
+    )
     if not isinstance(second, Exception):
         return second
     if _pull_refused_for_too_many_requests(second):
         # The same answer as a refused pull on the first try.
         raise second
-    if isinstance(second, ContainerNotReadyError | TimeoutError):
-        try_2 = f"no answer in {second_timeout:g} s"
-    else:
-        try_2 = "start failed"
     raise ContainerNotReadyError(
         f"container not ready: {what} failed on both tries\n"
-        f"  try 1: no answer in {timeout:g} s ({type(first).__name__})\n"
-        f"  try 2: {try_2} ({type(second).__name__})"
+        f"  try 1: {_try_line(first, timeout, took_1)}\n"
+        f"  try 2: {_try_line(second, second_timeout, took_2)}"
     )
+
+
+def _try_line(error: Exception, timeout: float, took: float) -> str:
+    """One try of a failed start: fixed words, the wait time, the error's class name, the time."""
+    if isinstance(error, ContainerNotReadyError):
+        failed = f"no answer in {timeout:g} s"
+    elif isinstance(error, _SLOW_START_ERRORS):
+        failed = "start timed out"
+    else:
+        failed = "start failed"
+    return f"{failed} ({type(error).__name__}), took {took:.0f} s"
 
 
 def _try_start[C: StartedContainer](
@@ -177,16 +202,17 @@ def _try_start[C: StartedContainer](
     interval: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
-    start_errors: type[Exception],
-) -> C | Exception:
-    """One try: the ready container, or the error of this try.
+    start_errors: tuple[type[Exception], ...],
+) -> tuple[C | Exception, float]:
+    """One try: the ready container or the error of this try, and how long the try took.
 
     An error of ``start`` that is a ``start_errors`` is returned; any other leaves.
     """
+    began = clock()
     try:
         container = start()
     except start_errors as exc:
-        return exc
+        return exc, clock() - began
     try:
         wait_until_ready(
             lambda: probe(container),
@@ -198,11 +224,11 @@ def _try_start[C: StartedContainer](
         )
     except ContainerNotReadyError as exc:
         _stop_quietly(container)
-        return exc
+        return exc, clock() - began
     except BaseException:
         _stop_quietly(container)
         raise
-    return container
+    return container, clock() - began
 
 
 def start_test_container[C: StartableContainer](
@@ -222,8 +248,9 @@ def start_test_container[C: StartableContainer](
     ``make`` returns a container that is not started yet; it is called
     again for the second try. ``probe`` gets the started container; with
     no probe, a container whose ``start()`` returns is ready. ``image``
-    and ``what`` name the container in the message. The caller stops the
-    returned container.
+    and ``what`` name the container in the message. Both wait limits are
+    multiplied by ``site_time_factor()``. The caller stops the returned
+    container.
     """
 
     def start() -> C:
@@ -237,13 +264,14 @@ def start_test_container[C: StartableContainer](
         return container
 
     label = f"{what} (image {_image_without_registry(image)})"
+    factor = site_time_factor()
     try:
         return start_until_ready(
             start,
             probe if probe is not None else _no_probe,
             what=label,
-            timeout=timeout,
-            second_timeout=second_timeout,
+            timeout=timeout * factor,
+            second_timeout=second_timeout * factor,
             interval=interval,
             clock=clock,
             sleep=sleep,
@@ -251,6 +279,12 @@ def start_test_container[C: StartableContainer](
     except Exception as exc:
         message = container_start_message(label, exc)
     _end_test(message)
+
+
+def site_time_factor() -> float:
+    """``MEHO_CI_SITE_TIME_FACTOR`` as a number; 1 when it is not set or empty."""
+    value = os.environ.get("MEHO_CI_SITE_TIME_FACTOR", "").strip()
+    return float(value) if value else 1.0
 
 
 def run_docker_step[T](

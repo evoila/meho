@@ -202,8 +202,8 @@ func TestBootstrap_OneTenantRealmGetsMehoTenant(t *testing.T) {
 	if fake.calls["PUT /groups/{uuid}"] != 3 {
 		t.Errorf("PUT /groups/{uuid} = %d, want 3", fake.calls["PUT /groups/{uuid}"])
 	}
-	if fake.groupByName(platformAdminGroupName) == nil {
-		t.Errorf("%s not created", platformAdminGroupName)
+	if fake.groupByName(PlatformAdminGroupName) == nil {
+		t.Errorf("%s not created", PlatformAdminGroupName)
 	}
 }
 
@@ -220,7 +220,7 @@ func TestBootstrap_FixesExtraTenantAndPlatformGroups(t *testing.T) {
 		},
 	}
 	fake.groups["uuid-p"] = &groupRep{
-		ID: "uuid-p", Name: platformAdminGroupName,
+		ID: "uuid-p", Name: PlatformAdminGroupName,
 		Attributes: map[string][]string{"platform_admin": {"false"}, "note": {"kept"}},
 	}
 	opts := fullOpts()

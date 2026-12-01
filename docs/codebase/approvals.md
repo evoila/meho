@@ -1959,8 +1959,10 @@ there.
 - `meho doctor` reads that route for its line "second admin"
   (`cli/internal/cmd/doctor_approval.go`). With zero or one platform admin it
   warns "Some changes of rights in MEHO's own login realm need a platform
-  admin other than the person who asked." Its fix says "add a platform admin
-  other than the person who asks". Two or more platform admins give an ok
+  admin other than the person who asked." Its fix says "add a second person
+  to the Keycloak group MEHO-Platform-Admins; MEHO counts only the platform
+  admins who get the rights from a group". The group name comes from
+  `keycloak.PlatformAdminGroupName`. Two or more platform admins give an ok
   line. A caller who may not call the route (403) gets a skipped line "not
   checked: needs an admin login", and the doctor does not fail. A count that
   is not known, and a backplane without the route (404), give no line.

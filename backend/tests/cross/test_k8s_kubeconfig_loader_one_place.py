@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-_SRC = Path(__file__).resolve().parents[1] / "src"
+_SRC = Path(__file__).resolve().parents[2] / "src"
 
 #: Names of ``kubernetes_asyncio.config`` that read a kubeconfig or run
 #: what one names.

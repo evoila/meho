@@ -277,7 +277,7 @@ async def test_policy_ops_not_registered_with_every_switch_off(embedding: AsyncM
     assert await _register_policy_ops(embedding) == set()
 
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 #: The only files that may read the four switches directly.
 _ALLOWED = {_SRC / "settings.py", _SRC / "policy" / "switches.py"}

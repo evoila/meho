@@ -766,7 +766,7 @@ async def test_composite_children_span_but_composite_does_not_double_record(
     await _insert_composite_descriptor(
         session=session,
         op_id="vault.composite.two",
-        handler_ref="tests.test_flight_recorder_typed_spans._two_child_composite",
+        handler_ref="tests.cross.test_flight_recorder_typed_spans._two_child_composite",
         embedding=stub_embedding_service.encode_one.return_value,
     )
 

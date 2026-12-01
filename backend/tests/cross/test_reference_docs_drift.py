@@ -12,7 +12,7 @@ group and must not import the backend — see
 registry or catalog edit that changes either page without regeneration
 turns the unit lane red — the same committed-derived-artifact shape as
 ``docs-site/reference/maturity.md`` /
-``backend/tests/test_maturity_surface_drift.py`` and
+``backend/tests/cross/test_maturity_surface_drift.py`` and
 ``cli/api/openapi.json`` / its ``cli-api-snapshot-freshness`` CI job.
 
 It also asserts the rendered pages carry no internal planning reference
@@ -41,7 +41,7 @@ from scripts.generate_reference_docs import (
     splice_overview_block,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 #: Tokens that must never appear in a published reference page.
 _FORBIDDEN_PATTERNS = (

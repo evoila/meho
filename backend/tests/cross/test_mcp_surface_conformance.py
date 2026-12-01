@@ -198,8 +198,8 @@ _RUN_APPROVALS_ADDON_ONLY: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-# backend/tests/<this> -> parents[2] == repo root
-_CLI_REFERENCE = Path(__file__).resolve().parents[2] / "docs-site" / "reference" / "cli.md"
+# backend/tests/cross/<this> -> parents[3] == repo root
+_CLI_REFERENCE = Path(__file__).resolve().parents[3] / "docs-site" / "reference" / "cli.md"
 
 #: The default working surface, as the exact sorted listing a ``tools/list``
 #: response carries for a session that clears role + capability but is NOT

@@ -104,7 +104,7 @@ from tests._operation_contract_addresses import (
 )
 from tests._operation_contract_placeholders import PLACEHOLDER, example_value_problems
 
-GAPS_FILE: Final[Path] = Path(__file__).parent / "data" / "operation_contract_gaps.yaml"
+GAPS_FILE: Final[Path] = Path(__file__).parents[1] / "data" / "operation_contract_gaps.yaml"
 
 RULES: Final[tuple[str, ...]] = (
     "summary",

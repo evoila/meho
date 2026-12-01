@@ -46,4 +46,4 @@ send.
 - `backend/src/meho_backplane/checks/watchdog.py`
 - `backend/src/meho_backplane/broadcast/events.py` — `_CHECK_EVENT_OPS`
 - `backend/tests/test_checks_watchdog.py`,
-  `backend/tests/test_broadcast_agent_intent_cutover.py`
+  `backend/tests/cross/test_broadcast_agent_intent_cutover.py`

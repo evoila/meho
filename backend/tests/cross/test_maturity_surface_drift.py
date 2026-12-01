@@ -71,7 +71,7 @@ from meho_backplane.mcp.registry import ToolDefinition
 from meho_backplane.ui.maturity import SURFACE_FEATURE
 from meho_backplane.ui.routes.stubs import _SURFACE_STUBS
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # ---------------------------------------------------------------------------
 # Closed infrastructure allowlists — every entry carries its rationale.

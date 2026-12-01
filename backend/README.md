@@ -21,7 +21,8 @@ backend/
 │       ├── __init__.py         # __version__ marker
 │       └── main.py             # FastAPI `app`, root identity route
 └── tests/
-    └── test_app_starts.py
+    └── cross/
+        └── test_app_starts.py
 ```
 
 The `src/`-layout convention prevents tests from accidentally

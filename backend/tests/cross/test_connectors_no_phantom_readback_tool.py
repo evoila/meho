@@ -67,8 +67,8 @@ import pytest
 
 from meho_backplane.mcp.registry import get_tool
 
-#: Repo root, resolved from ``backend/tests/<this>`` -> ``parents[2]``.
-_REPO_ROOT: Path = Path(__file__).resolve().parents[2]
+#: Repo root, resolved from ``backend/tests/cross/<this>`` -> ``parents[3]``.
+_REPO_ROOT: Path = Path(__file__).resolve().parents[3]
 
 
 def _load_consumer_name_guard() -> ModuleType:

@@ -655,7 +655,7 @@ finds the field, and returns a copy of the operation with
     (`note_child_op_class`). A step whose row stores `credential_mint` or
     `credential_write` keeps no value, and a stored `credential_read` step
     is a credential read when a resumed run stops at it (`composite.py`).
-- **A guard keeps it that way.** `tests/test_op_class_readers.py` reads the
+- **A guard keeps it that way.** `tests/cross/test_op_class_readers.py` reads the
   source and fails when code calls `classify_op(op_id)` or
   `resolve_op_class(op_id)` on an op id alone. Its list of allowed files
   holds only places that read the stored class first, or that have no row
@@ -835,7 +835,7 @@ target for MEHO.
   (`operations/built_in_check_upgrade.py`). A disabled row, a stricter
   level or other values set by hand stay as they are.
 - **The contract check.** Rule 13 (`caller_address`) of
-  `tests/test_operation_contracts.py` fails for a parameter that looks
+  `tests/cross/test_operation_contracts.py` fails for a parameter that looks
   like an address but has no marker. A field looks like an address by
   its name (for example `url`, `host`, `fqdn`, `server`, `remote`,
   `peer`, `endpoint`, or a name that ends in `_url`, `_host` or
@@ -2238,7 +2238,7 @@ two shapes:
   dispatcher will derive.
 
 Regression test:
-`tests/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
+`tests/cross/test_api_v1_connectors_ingest.py::test_list_every_connector_id_round_trips_through_dispatcher`
 asserts the contract over a seeded DB that includes a stale-rename
 row and a class-side-only opless connector.
 
@@ -2344,9 +2344,9 @@ coverage:
 `tests/test_operations_register_ingested.py::test_aligned_product_ingest_persists_supplied_product`,
 `::test_divergent_product_ingest_trips_registration_hard_fail` (the
 backstop), the boundary 422 in
-`tests/test_api_v1_connectors_ingest.py::test_ingest_divergent_product_rejected_with_422`,
+`tests/cross/test_api_v1_connectors_ingest.py::test_ingest_divergent_product_rejected_with_422`,
 and the verb round-trip in
-`tests/test_operations_ingest_catalog.py::test_registered_next_step_verb_round_trips_to_dispatchable_ingest`.
+`tests/cross/test_operations_ingest_catalog.py::test_registered_next_step_verb_round_trips_to_dispatchable_ingest`.
 
 #### Version integrity at the ingest boundary — epoch rejection + reaper (#2977)
 
@@ -2416,7 +2416,7 @@ lasting guard. The consumer moves to a stable impl_id, as `net-probe`
 does.
 
 Regression coverage:
-`tests/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
+`tests/cross/test_api_v1_connectors_ingest.py::test_ingest_request_epoch_version_boundary`
 and `::test_ingest_request_probe_epoch_impl_id_boundary`
 (plus the REST 422 and schema cases, and
 `::test_probe_epoch_guard_spares_every_registered_impl_id` — a live fence
@@ -2545,7 +2545,7 @@ log line is emitted so the observability trail flags the degraded
 path.
 
 Regression tests:
-`tests/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
+`tests/cross/test_api_v1_connectors_ingest.py::test_list_registered_row_carries_catalog_next_step_hint`
 (catalog-hit / `supported` branch, tested with the Harbor row),
 `::test_list_registered_row_spec_only_catalog_entry_points_at_spec`
 (catalog-hit / `spec-only` branch, tested with the meho-automation
@@ -2677,7 +2677,7 @@ namespaces are isolated). All surfaces document the shared contract
 description, the MCP tool description, and the registered-row
 `next_step` rationale); the cross-surface parity is pinned by
 `test_omitted_tenant_id_resolves_global_on_both_surfaces`
-in `tests/test_api_v1_connectors_ingest.py`. The two human
+in `tests/cross/test_api_v1_connectors_ingest.py`. The two human
 on-ramps expose the scope affordance since #2209: the CLI verb's
 `--tenant-id` flag (omit = global; parsed locally so a typo'd UUID
 fails before the request) and the `/ui/connectors/registry` ingest

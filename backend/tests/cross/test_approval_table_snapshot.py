@@ -31,7 +31,7 @@ from tests.approval_table import (
     render,
 )
 
-_TABLE = Path(__file__).parent / "snapshots" / "approval_table.json"
+_TABLE = Path(__file__).parents[1] / "snapshots" / "approval_table.json"
 
 
 def _use_built_in_settings(monkeypatch: pytest.MonkeyPatch) -> None:

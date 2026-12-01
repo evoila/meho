@@ -543,7 +543,7 @@ The check runs at two points:
   holds only a server, a CA (or the skip flag) and a token, so it passes;
   the mapping MEHO builds when the answer has no `kube_config` passes too.
 
-The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+The guard test `tests/cross/test_k8s_kubeconfig_loader_one_place.py` scans
 `backend/src` and fails when any other code calls or imports a
 `kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
 `kubernetes_asyncio.config.<loader>`, which the helpers call through the

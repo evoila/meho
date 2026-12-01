@@ -2411,7 +2411,7 @@ jobs:
     # docs and import no product code: the list in
     # backend/tests/_light_tests.py. The six unit shards leave them out on a
     # full run (the step "Pytest (unit shard N/6)"), and this job runs them
-    # instead. The guard test tests/test_light_tests.py keeps the list
+    # instead. The guard test tests/cross/test_light_tests.py keeps the list
     # correct and checks that the six shards plus this list hold every unit
     # test file exactly once.
     #
@@ -2847,7 +2847,7 @@ jobs:
         run: >-
           uv run pytest -o tmp_path_retention_policy=failed
           --timeout=300 --timeout-method=signal
-          tests/example_widget tests/test_operation_contracts.py
+          tests/example_widget tests/cross/test_operation_contracts.py
 
       - name: Build the sample's wheel and run the overlay wheel checks
         run: |

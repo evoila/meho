@@ -36,7 +36,7 @@ from meho_backplane.operations._audit import audit_safe
 from meho_backplane.settings import get_settings
 from tests._sandbox_mode_helpers import turn_sandbox_mode_off, turn_sandbox_mode_on
 
-_SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000004622")
 
 

@@ -31,7 +31,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts, facts_of, lowest_level
 from meho_backplane.operations.ingest import catalog as catalog_module
 from meho_backplane.operations.ingest.api_schemas import SpecSource
@@ -42,6 +42,7 @@ from meho_backplane.operations.ingest.declared_attributes import (
     DeclaredAttributes,
 )
 from meho_backplane.operations.ingest.group_attributes import (
+    OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
     AttributesNotConfirmableError,
     apply_overlay,
 )
@@ -484,6 +485,75 @@ async def test_changed_operation_the_pack_declares_clears_a_persons_mark(
     assert rows[_ADD].effect == "change"
     assert rows[_LIST].effect == "read"
     assert (await _group()).attributes_confirmed_by is None
+
+
+@pytest.mark.asyncio
+async def test_overlay_with_a_less_strict_answer_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    assert (await _rows())[_DROP].cannot_be_undone is True
+
+    overlay = "    attributes_overlay:\n" + _overlay_entry(
+        "DELETE", "/items/{id}", deletes="true", cannot_be_undone="false"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    await _import(embedding, _spec(), llm=[])
+
+    rows = await _rows()
+    assert rows[_DROP].cannot_be_undone is False
+    assert rows[_LIST].effect == "read"
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    async with get_sessionmaker()() as session:
+        audit = (
+            (
+                await session.execute(
+                    select(AuditLog).where(AuditLog.path == OP_IMPORT_CHANGED_CONFIRMED_ANSWERS)
+                )
+            )
+            .scalars()
+            .one()
+        )
+    assert audit.operator_sub == "person-7327"
+    assert audit.payload["connector_id"] == _CONNECTOR_ID
+    assert audit.payload["group_key"] == "items"
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+    assert audit.payload["changes"] == [
+        {
+            "op_id": _DROP,
+            "fact": "cannot_be_undone",
+            "value_before": True,
+            "value_after": False,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_overlay_with_the_same_answer_keeps_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+
+    overlay = "    attributes_overlay:\n" + _overlay_entry(
+        "DELETE", "/items/{id}", deletes="true", cannot_be_undone="true"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + overlay)
+    await _import(embedding, _spec(), llm=[])
+
+    assert (await _rows())[_DROP].cannot_be_undone is True
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+    async with get_sessionmaker()() as session:
+        found = await session.execute(
+            select(AuditLog).where(AuditLog.path == OP_IMPORT_CHANGED_CONFIRMED_ANSWERS)
+        )
+        assert found.scalars().first() is None
 
 
 # ---------------------------------------------------------------------------

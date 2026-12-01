@@ -27,10 +27,12 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+import structlog
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.operations.ingest._internals import write_audit_row
 from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
     DeclaredAttributes,
@@ -43,15 +45,21 @@ if TYPE_CHECKING:
 # ``attribute_rules`` imports the ingest package, whose import loads this
 # module through the pipeline and the upsert.
 
+_log = structlog.get_logger(__name__)
+
 __all__ = [
     "OP_CONFIRM_GROUP_ATTRIBUTES",
+    "OP_IMPORT_CHANGED_CONFIRMED_ANSWERS",
+    "AnswerChange",
     "AttributesNotConfirmableError",
     "ConfirmNeedsTenantAdminError",
     "GroupConfirmation",
     "apply_overlay",
     "clear_attributes",
+    "clear_marks_of_changed_answers",
     "confirm_group",
     "facts_from_declared",
+    "overlay_answer_changes",
     "pack_confirmer",
     "refresh_group_marks",
     "unconfirm_group",
@@ -61,6 +69,9 @@ __all__ = [
 #: The audit op id of a confirmed group.
 OP_CONFIRM_GROUP_ATTRIBUTES = "meho_connector_confirm_group_attributes"
 
+#: The audit op id of an import that changed a person's confirmed answers.
+OP_IMPORT_CHANGED_CONFIRMED_ANSWERS = "meho_connector_import_changed_confirmed_answers"
+
 
 @dataclass(frozen=True)
 class GroupConfirmation:
@@ -69,6 +80,17 @@ class GroupConfirmation:
     operations_confirmed: int
     confirmed_by: str
     confirmed_at: datetime
+
+
+@dataclass(frozen=True)
+class AnswerChange:
+    """One stored answer of an imported row that the pack's overlay changed at import."""
+
+    group_id: UUID
+    op_id: str
+    fact: str
+    value_before: object
+    value_after: object
 
 
 class AttributesNotConfirmableError(ValueError):
@@ -149,6 +171,43 @@ def clear_attributes(row: EndpointDescriptor) -> None:
     row.turns_off_safeguard = None
     row.interrupts_service = None
     row.deletes = None
+
+
+_STORED_ANSWERS = (
+    "effect",
+    "changes_rights",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+    "deletes",
+)
+
+
+def overlay_answer_changes(
+    row: EndpointDescriptor, overlay: Mapping[tuple[str, str], AttributesOverlayEntry]
+) -> tuple[bool, list[AnswerChange]]:
+    """Apply the overlay to *row* and list each stored answer it changed.
+
+    Returns ``(named, changes)``: *named* is True when the overlay names the
+    row. A row with no group gives no change to report.
+    """
+    before = {name: getattr(row, name) for name in _STORED_ANSWERS}
+    named = apply_overlay(row, overlay)
+    if not named or row.group_id is None:
+        return named, []
+    changes = [
+        AnswerChange(
+            group_id=row.group_id,
+            op_id=row.op_id,
+            fact=name,
+            value_before=before[name],
+            value_after=getattr(row, name),
+        )
+        for name in _STORED_ANSWERS
+        if getattr(row, name) != before[name]
+    ]
+    return named, changes
 
 
 def apply_overlay(
@@ -267,6 +326,73 @@ async def unconfirm_group(session: AsyncSession, group_id: UUID) -> None:
         .where(OperationGroup.id == group_id)
         .values(attributes_confirmed_by=None, attributes_confirmed_at=None)
     )
+
+
+async def clear_marks_of_changed_answers(
+    session: AsyncSession,
+    changes: Sequence[AnswerChange],
+    *,
+    connector_id: str,
+    pack_confirmer_id: str,
+    operator_sub: str | None,
+    operator_tenant_id: UUID | None,
+) -> None:
+    """Clear the mark of each group whose confirmed answers the import changed.
+
+    A group names a person only for answers that this person gave. So when
+    the pack's overlay changed a stored answer of a group that a person
+    confirmed, the group loses its mark and waits for a new confirmation.
+    A group the same pack confirmed keeps its mark: the answers are still
+    the pack's. One audit row per cleared group names each changed row and
+    fact, with the value before and after, in the import's transaction.
+    The audit row needs the importing operator; without one, the mark is
+    still cleared and the change is logged. The caller commits.
+    """
+    by_group: dict[UUID, list[AnswerChange]] = {}
+    for change in changes:
+        by_group.setdefault(change.group_id, []).append(change)
+    if not by_group:
+        return
+    marks = await session.execute(
+        select(
+            OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by
+        ).where(OperationGroup.id.in_(by_group))
+    )
+    for group_id, group_key, confirmed_by in marks.all():
+        if confirmed_by is None or confirmed_by == pack_confirmer_id:
+            continue
+        await unconfirm_group(session, group_id)
+        changed = [
+            {
+                "op_id": c.op_id,
+                "fact": c.fact,
+                "value_before": c.value_before,
+                "value_after": c.value_after,
+            }
+            for c in by_group[group_id]
+        ]
+        _log.warning(
+            "ingest_cleared_confirmed_group_mark",
+            connector_id=connector_id,
+            group_key=group_key,
+            changed_count=len(changed),
+        )
+        if operator_sub is None or operator_tenant_id is None:
+            continue
+        await write_audit_row(
+            session,
+            operator_sub=operator_sub,
+            operator_tenant_id=operator_tenant_id,
+            op_id=OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
+            payload={
+                "connector_id": connector_id,
+                "group_id": str(group_id),
+                "group_key": group_key,
+                "cleared_confirmed_by": confirmed_by,
+                "mark_cleared": True,
+                "changes": changed,
+            },
+        )
 
 
 def _added_after(rows: Sequence[EndpointDescriptor], confirmed_at: datetime | None) -> bool:

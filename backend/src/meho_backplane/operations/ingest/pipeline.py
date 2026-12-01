@@ -1272,6 +1272,7 @@ class IngestionPipelineService:
             tenant_id=tenant_id,
             embedding_service=self._embedding_service,
             register_shim=register_shim,
+            operator=self._operator,
         )
         await upsert_spec_provenance(
             sessionmaker,

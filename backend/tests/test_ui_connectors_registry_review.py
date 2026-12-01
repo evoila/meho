@@ -1740,3 +1740,41 @@ def test_empty_error_slot_takes_no_room() -> None:
     start_tag, end_tag = match.groups()
     assert re.search(r'class="[^"]*\bempty:hidden\b', start_tag)
     assert end_tag == "</div>"
+
+
+@pytest.mark.parametrize("path", ["", "/groups/resources", "/groups/unknown"])
+def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_ambiguous_panel(
+    path: str,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=(("resources", "Resources", "staged"),))
+    _seed_connector(tenant_id=None, groups=(("resources", "Resources", "staged"),))
+
+    response = _get_review(path, role=TenantRole.READ_ONLY, platform_admin=True)
+
+    assert response.status_code == 403
+    assert "ambiguous" not in response.text.lower()
+    assert "data-registry-error" not in response.text
+
+
+@pytest.mark.parametrize("path", ["", "/groups/resources"])
+def test_platform_admin_with_the_reader_role_gets_the_refusal_not_the_not_found_panel(
+    path: str,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.READ_ONLY,
+        platform_admin=True,
+    )
+    try:
+        response = client.get(
+            f"/ui/connectors/registry/ghost-connector-0.0/review{path}",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert response.status_code == 403
+    assert "data-registry-error" not in response.text

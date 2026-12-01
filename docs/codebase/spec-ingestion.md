@@ -1466,7 +1466,12 @@ the operation.
   for an install import (whatever their role in the current tenant, also a
   Reader), and only a person: a machine login gets
   `403 human_principal_required`. The console shows "Confirm as
-  suggested" to a tenant admin and a platform admin.
+  suggested" to a tenant admin and a platform admin. The console review
+  drawer opens for an Operator or an Admin of the tenant, and for a
+  platform admin on an install import. When MEHO cannot read the
+  connector (the "ambiguous" or "not found" panel), it shows the panel
+  only to an Operator or an Admin of the tenant; any other person, also a
+  platform admin with the Reader role, gets `403 operator_required`.
 - **What is stored.** `ReviewService.confirm_group_attributes` writes, in
   one transaction: the attributes on each imported row of the group
   (`effect`, `changes_rights`, `deletes`, `cannot_be_undone`,
@@ -1514,6 +1519,24 @@ not confirmed when it holds an imported operation with empty attributes,
 or an operation added after the group was confirmed (a new operation that
 joined the group, also one the overlay declares). An overlay that names
 every imported row of the group confirms it again.
+
+**A person's answers stay theirs.** A group names a person only for
+answers that this person gave. When a new import brings an overlay entry
+that changes a stored answer of an unchanged row in a group a person
+confirmed, the row gets the overlay's value, and the group loses the
+person's mark in the same transaction. The group then waits for a new
+confirmation, or counts as confirmed by the pack when the overlay names
+every imported row of it. MEHO picks this over keeping the stricter of the
+two answers: the overlay is the pack's declaration, and a mix of two
+answers would be an answer that nobody gave. An overlay entry with the
+same answers as the person leaves the mark as it is, and so does a change
+in a group the same pack confirmed. Each cleared group gets one audit row
+`meho_connector_import_changed_confirmed_answers`, under the operator who
+ran the import. Its payload names the connector, the group, the person
+whose mark was cleared (`cleared_confirmed_by`), `mark_cleared: true`, and
+each change as `{op_id, fact, value_before, value_after}`
+(`overlay_answer_changes` and `clear_marks_of_changed_answers` in
+`ingest/group_attributes.py`, called by `register_ingested_operations`).
 
 ### What survives a start for a typed operation (#5321)
 

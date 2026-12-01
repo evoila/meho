@@ -42,8 +42,10 @@ from meho_backplane.operations.ingest.catalog import attributes_overlay_for
 from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
+    AnswerChange,
     apply_overlay,
     clear_attributes,
+    overlay_answer_changes,
     unconfirm_group,
 )
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
@@ -429,7 +431,7 @@ async def _apply_attributes(
     ctx: UpsertContext,
     *,
     same_shape: bool,
-) -> None:
+) -> list[AnswerChange]:
     """Keep, declare or clear the nine attributes of an imported row.
 
     A row the pack's ``attributes_overlay`` names gets the overlay's
@@ -439,12 +441,18 @@ async def _apply_attributes(
     group is no longer confirmed, also when the overlay names the row: the
     group is confirmed again only when the overlay names every imported
     operation of it (:func:`refresh_group_marks`).
+
+    Returns each stored answer of an unchanged row that the overlay changed.
+    The caller clears the mark of a group a person confirmed for them
+    (:func:`clear_marks_of_changed_answers`).
     """
     if not same_shape and row.group_id is not None:
         await unconfirm_group(session, row.group_id)
-    if apply_overlay(row, ctx.overlay) or same_shape:
-        return
+    named, changes = overlay_answer_changes(row, ctx.overlay)
+    if named or same_shape:
+        return changes if same_shape else []
     clear_attributes(row)
+    return []
 
 
 async def upsert_one_operation(
@@ -452,16 +460,17 @@ async def upsert_one_operation(
     ctx: UpsertContext,
     *,
     embedding_service: EmbeddingService | None,
-) -> tuple[str, SafetyLevelChange | None]:
+) -> tuple[str, SafetyLevelChange | None, list[AnswerChange]]:
     """Upsert one :class:`EndpointDescriptor` row from a parser proto.
 
-    Returns ``(action, safety_change)``: *action* is one of
+    Returns ``(action, safety_change, answer_changes)``: *action* is one of
     ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
-    (first-register rows have no previous value to diff against). The
-    three branches (skip-re-embed / re-embed / first-register) live
+    (first-register rows have no previous value to diff against);
+    *answer_changes* lists each stored answer of an unchanged row that the
+    pack's overlay changed. The three branches (skip-re-embed / re-embed / first-register) live
     in dedicated helpers; this function is the orchestrator that
     chooses between them.
 
@@ -472,7 +481,7 @@ async def upsert_one_operation(
     existing = await _lookup_existing_descriptor(session, ctx)
 
     if existing is not None and existing.source_kind != "ingested":
-        return "refused", None
+        return "refused", None, []
 
     if existing is not None:
         # Same-spec re-ingest falls through to the skip-re-embed /
@@ -496,13 +505,13 @@ async def upsert_one_operation(
             embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
             _apply_reembed_update(existing, ctx, embedding)
             action = "updated"
-        await _apply_attributes(session, existing, ctx, same_shape=same_shape)
+        answer_changes = await _apply_attributes(session, existing, ctx, same_shape=same_shape)
         await session.flush()
-        return action, safety_change
+        return action, safety_change, answer_changes
 
     embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
     descriptor = _build_new_descriptor(ctx, embedding)
     apply_overlay(descriptor, ctx.overlay)
     session.add(descriptor)
     await session.flush()
-    return "inserted", None
+    return "inserted", None, []

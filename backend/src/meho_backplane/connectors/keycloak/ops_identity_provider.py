@@ -275,5 +275,11 @@ IDENTITY_PROVIDER_OPS: tuple[KeycloakOp, ...] = (
                 "that 'meho approval sign-in level' is not in any redirect_flows."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

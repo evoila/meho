@@ -172,5 +172,11 @@ APPROVAL_FLOW_OPS: tuple[KeycloakOp, ...] = (
                 "and the one-time code through this flow."
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
 )

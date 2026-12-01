@@ -66,6 +66,12 @@ ABOUT_OP = FreeipaTypedOp(
             "freeipa.hbacrule.list."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 DIRECTORY_OPS: tuple[FreeipaTypedOp, ...] = (
@@ -283,5 +289,11 @@ DIRECTORY_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"{UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

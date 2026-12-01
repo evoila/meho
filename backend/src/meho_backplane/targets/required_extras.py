@@ -23,6 +23,7 @@ from typing import Any, Final
 __all__ = [
     "KEYCLOAK_PRODUCT",
     "REALM_NAME_MAX_LENGTH",
+    "KeycloakRealmError",
     "check_keycloak_managed_realm",
     "check_realm_name",
     "has_managed_realm",
@@ -38,6 +39,18 @@ REALM_NAME_MAX_LENGTH: Final = 255
 
 #: Characters that would change a URL path, its query or its fragment.
 _FORBIDDEN_CHARS: Final = frozenset("/\\?#%")
+
+
+class KeycloakRealmError(ValueError):
+    """The realms of a Keycloak target are missing or not plain names.
+
+    :attr:`fixed_text` says the same with no value and no target name, for a
+    text that MEHO stores.
+    """
+
+    def __init__(self, text: str, fixed_text: str) -> None:
+        super().__init__(text)
+        self.fixed_text = fixed_text
 
 
 def realm_name_problem(value: Any) -> str | None:
@@ -128,9 +141,10 @@ def keycloak_realm_problem(
 def check_keycloak_managed_realm(
     product: str | None, extras: Any, name: str | None = None, *, quote_value: bool = True
 ) -> None:
-    """Raise :class:`ValueError` when a Keycloak target's realms are missing or not plain names."""
+    """Raise :class:`KeycloakRealmError` when a Keycloak target's realms are not right."""
     if not isinstance(product, str) or product.strip().lower() != KEYCLOAK_PRODUCT:
         return
     problem = keycloak_realm_problem(extras, name, quote_value=quote_value)
     if problem is not None:
-        raise ValueError(problem)
+        fixed = keycloak_realm_problem(extras, quote_value=False)
+        raise KeycloakRealmError(problem, fixed or problem)

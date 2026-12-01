@@ -310,10 +310,19 @@ One module builds every refusal of an input: `input_refusal.py`.
 - The field path keeps at most 40 characters of each part and 120 in all
   (`refusal_path`, `cut_key`), because a part can be a map key that the
   caller sent.
-- A message stays only when the library builds it from the schema alone.
-  A custom check (`value_error`, `assertion_error`) and a tagged union
-  (`union_tag_invalid`) get the fixed text `the value is not valid`, because
-  their message can quote the value. A check whose message is fixed text
+- A text that MEHO stores (the stored result of an approved call, an
+  audit row) names a map key that the caller sent by its place, not by its
+  text: `secret_field_map.<key 2>` is the second key the caller sent
+  (`placed_path`, or `refusal_text(exc, sent=...)`). The target operations
+  use it for their model check and for their check before a call can wait,
+  because that check runs again when an approved call starts.
+- A message stays only for a kind on a list that a person wrote
+  (`_KINDS_WITH_SAFE_MESSAGE`): kinds whose message the library builds from
+  the schema alone. Every other kind gets the fixed text
+  `the value is not valid`, also a kind that a later pydantic version adds.
+  Off the list are, for example, a custom check (`value_error`,
+  `assertion_error`), a tagged union (`union_tag_invalid`) and a bad UUID
+  (`uuid_parsing`), because their message can quote a part of the value. A check whose message is fixed text
   raises `FixedMessageError` (a `ValueError`); its message stays. The target
   model checks (`targets/field_rules.py`, `targets/extras_limits.py`,
   `targets/schemas.py`), the ticket id rule (`work_ref.py`), and some checks
@@ -325,9 +334,14 @@ The users: the MCP tool input check (`mcp/handlers.py`), the REST 422 body
 (`operations/_param_errors.py`), `result_connector_error`, the target
 operations, and every MCP tool, settings reader and catalog reader that
 turns a `ValidationError` into text. `str()` of a validation error is never
-used. A target operation that a service check refuses names the kind of
-error and the valid choices (`connectors/targets/ops.py`,
-`_http_exception_message`), not the sent product or `secret_ref`.
+used. A target operation (`targets.register`, `targets.update`,
+`targets.remove`) that a service check refuses keeps only text that is
+known to hold no sent value (`connectors/targets/service_refusal.py`):
+the safe keys of a structured detail (the kind of error, the field, the
+valid choices), the message of a kind whose message is fixed text, and a
+fixed text for a string detail. A refused Keycloak realm names the field
+and the reason, not the realm. The MCP runbook template tools word a
+refused request with `error_text`.
 
 **An operation that sends a secret keeps no vendor text (#4854).** Some
 operations send a secret: a licence key, a new password, a secret value.

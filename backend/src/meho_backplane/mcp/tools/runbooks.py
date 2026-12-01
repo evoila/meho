@@ -97,6 +97,7 @@ import structlog
 from pydantic import ValidationError
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.input_refusal import error_text
 from meho_backplane.kb.schemas import InvalidKbSlugError
 from meho_backplane.mcp.registry import (
     READ_ONLY,
@@ -169,9 +170,11 @@ def _to_invalid_params(tool: str, exc: Exception) -> McpInvalidParamsError:
 
     Centralised so every handler maps the typed-exception set in
     :data:`_INVALID_PARAMS_ERRORS` to the spec-correct ``-32602`` with a
-    consistent ``"<tool>: <detail>"`` message shape.
+    consistent ``"<tool>: <detail>"`` message shape. A refused request
+    model is worded by :func:`~meho_backplane.input_refusal.error_text`:
+    each field and kind of error, never the sent value.
     """
-    return McpInvalidParamsError(f"{tool}: {exc}")
+    return McpInvalidParamsError(f"{tool}: {error_text(exc)}")
 
 
 def _to_template_body_validation_internal_error(

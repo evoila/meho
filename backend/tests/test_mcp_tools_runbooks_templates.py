@@ -39,6 +39,7 @@ in-sandbox.
 from __future__ import annotations
 
 import json
+import secrets
 import uuid
 from typing import Any
 
@@ -805,3 +806,32 @@ async def test_list_templates_summaries_mirror_template_slug(
     payload = _result_payload(_call(client, "meho_runbook_list_templates", {}))
     summary = payload["templates"][0]
     assert summary["template_slug"] == summary["slug"] == "cert-rotate"
+
+
+# ---------------------------------------------------------------------------
+# A refused request names the field and the kind of error, never the value
+# ---------------------------------------------------------------------------
+
+
+def _bad_step_body(made: str) -> dict[str, Any]:
+    body = _body()
+    body["steps"][0]["type"] = made
+    return body
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
+@pytest.mark.parametrize("tool", ["meho_runbook_draft_template", "meho_runbook_edit_template"])
+def test_a_bad_step_is_refused_without_the_sent_value(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    tool: str,
+) -> None:
+    client, _op = client_with_operator
+    _call(client, "meho_runbook_draft_template", {"template_slug": "kept", "body": _body()})
+    made = f"m{secrets.token_hex(6)}"
+
+    body = _call(client, tool, {"template_slug": "kept", "body": _bad_step_body(made)})
+
+    assert body["error"]["code"] == INVALID_PARAMS, body
+    assert "body.steps[0]" in body["error"]["message"]
+    assert "(union_tag_invalid)" in body["error"]["message"]
+    assert made not in json.dumps(body)

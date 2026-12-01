@@ -58,6 +58,19 @@ once, however many rules the policy has. The engine returns:
   row gives the same result as matching that row alone. Rows and
   matches are walked together once by index, so a long list with many
   secrets in every row costs about the same as its rows one by one.
+  A list of two or more objects is walked object by object, with the
+  rules in policy order, each at its own place. Each of the two
+  private key rules (`pem_private_key_tail`, `pem_private_key`) runs
+  as one scan per field over the text values of that field in every
+  object, joined in list order. Every other rule checks each field by
+  itself. A later rule sees the output of the earlier ones, as in one
+  text. A value that is not a text (missing, `None`, a number) adds
+  nothing to the join and stays as it is. So a key that a service
+  prints one journal entry per line (`linux.journal.tail`, field
+  `message`) is hidden in every entry it covers, and the other fields
+  of each entry (time, unit) stay. No other rule sees the joined
+  values. The manifest keeps its paths (`rows.3.message`) and its walk
+  order.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
@@ -86,6 +99,8 @@ All types are Pydantic v2 frozen models, defined in
 | `SecretFinder` | `patterns.py` | A named pattern written as code: `secret_spans(text)` returns the spans to replace. `patterns.secret_spans(pattern, text)` gives the spans of any named pattern, regex or finder |
 | `BindKeySecretFinder` | `bind_secret.py` | The `bind_key_secret` finder: reads BIND comments and quoted strings the way BIND does |
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
+| `COMMAND_SECRET` | `command_secret.py` | The `command_line_secret` finder: reports a password that stands as one plain word on a command line (see "A password on a command line" below) |
+| `SHELL_TOKEN` / `takes_password_after_p` | `shell_words.py` | The one shell word reader, and the list of programs that take a password after `-p`. `command_line.py` and `command_secret.py` both use it |
 | `hide_command_text` / `hide_shell_script` | `command_line.py` | Hide secret values on a command line or in a shell script, word by word (`PGPASSWORD=...`, `--password x`, `curl -u user:...`). Used by the `k8s.job.create` / `k8s.cronjob.run` and `linux.script.run` approval previews. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` and a command with the word `login` (`docker login`) |
 
 `PATTERN_NAMES` (`patterns.py`) is the source of truth for the named
@@ -141,12 +156,13 @@ production traffic cannot reach that branch.
 | `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
-| `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. A log read with rows (`linux.log.tail`, `k8s.logs`) is one text for the engine, so the key rows and the `END` row become the marker and the rows after it stay |
+| `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
 | `kubeconfig` | YAML kubeconfig blobs (`apiVersion: v1` + `kind: Config`) |
 | `password_hash` | A crypt(3) password hash as in `/etc/shadow`: `$1$`, `$2a$`/`$2b$`/`$2x$`/`$2y$`, `$5$`, `$6$`, `$7$`, `$y$`, `$gy$`, `$sha1$`, `$argon2id$`/`$argon2i$`/`$argon2d$`. The match stops at `:`, so the other `/etc/shadow` columns stay readable |
 | `ceph_key` | A Ceph key with its label, as in a keyring file (`key = AQ...==`) and in `ceph auth ls` / `ceph auth get` output (`key: AQ...==`). The value starts with `AQ` (the fixed first bytes of a Ceph key in base64) and is at least 32 characters long, so `key = <path>` and short `key` settings do not match. The value shape decides, so the label may be quoted, as in the JSON output of `ceph auth get -f json` (`"key": "AQ...=="`), or be the end of a longer name (`CEPH_KEY=AQ...==`). The whole `key = value` pair is replaced, like `api_key` |
 | `bind_key_secret` | The value after the `secret` keyword in a BIND `key` block (`secret "<base64>";`, TSIG and rndc keys) and after `cookie-secret` in the `options` block, with or without quotes, also when BIND comments (`/* */`, `//`, `#`) sit between the keyword and the value; the keyword and the comments stay so the file stays readable. Not a regex: `bind_secret.py` first splits the text into comments, quoted strings and code the way BIND's lexer does, then reads the value only inside the same scope. So a `secret` word in a comment can never reach past that comment, a commented-out key block is still hidden, an old secret in a comment between the keyword and its value is hidden together with the value, a key *name* like `"transfer-secret"` or `"my secret"` is never the keyword, and a `#` or `//` inside a quoted string does not start a comment (#4617, #5342 review). A quoted value must be base64 or hex. A value without quotes must be followed by `;` or a comment |
 | `url_secret` | The secret parts of a URL in text, for example a signed download link. The user part before `@` (`user:password`) and the value of each query parameter whose last word is `sig`, `signature`, `credential(s)`, `token`, `secret`, `password`, `passwd`, `pwd` or `apikey`, or that ends in `api_key` (S3 `X-Amz-Signature` / `X-Amz-Credential` / `X-Amz-Security-Token`, Azure SAS `sig`, Google `X-Goog-Signature` / `X-Goog-Credential`). The name is read decoded, and `&amp;` counts as `&`. Only the values are replaced, so the host, the path and the other parameters (such as the expiry time) stay readable. A value that already is a complete `[REDACTED:...]` placeholder (a JWT hidden by the `jwt` rule) is left alone. In the default policy and in the flight recorder policy this rule runs before `api_key`: it reads a query value to its end (`&` or `#`), also past an apostrophe, where the `api_key` rule would stop and take the parameter name with it, so a `token=` value in a link gets the `url_secret` label. Not a regex: `url_secret.py` finds each URL and splits it once. A URL ends at white space, a double quote or an angle bracket. An apostrophe is part of the URL (`/it's/file`, `note=o'clock`); a link written in single quotes ends at its closing quote, the last apostrophe before the end of the URL or before the opening quote of the next link (`['https://a','https://b']` is two links). That apostrophe closes the link only when no `@ / ? & = #` follows it; otherwise it is inside the link (`'https://h/f?q=it's&sig=...` with no closing quote is one link). Each link is read once by its position in the text, so the scan time grows in step with the text length. A secret in the path of a link has no name and is not found |
+| `command_line_secret` | A password that stands as one plain word on a command line: after a long option such as `--password` or `--client-secret=`, after a short option of a known tool (`sshpass -p`, `mysql -p<value>`, `sqlcmd -P`, `ldapsearch -w`, `curl -u user:<value>`, `smbclient -U user%<value>`), or after an environment-style name such as `DB_PASS=`. Only the value is replaced; the option name and the other words stay. Runs after `api_key` and `vendor_token`, and leaves a value that holds a mark alone, so where those rules hide a value the answer is the same as before. Not a regex: `command_secret.py`. See "A password on a command line" below |
 | `uuid` | RFC 4122 canonical 8-4-4-4-12 hex |
 | `ipv4` | Dotted-quad with 0-255 per-octet bounds |
 | `ipv6` | Full + compressed RFC 5952 forms |
@@ -161,7 +177,8 @@ only starts like one (`[REDACTED:made-up`) or goes on after the `]`
 (`[REDACTED:x]made-up`) is redacted whole.
 
 The `api_key` rule also skips a value made only of mask characters:
-`*`, `•`, `●` and `·` (`patterns.py::MASK_CHARS`). A tool that reads a
+`*`, `•`, `●` and `·` (`MASK_CHARS`, defined in `command_secret.py` and
+imported from `patterns.py`). A tool that reads a
 password prints one of them for each key, and that is not a secret. A
 value that goes on after the masks (`****abc123`) is redacted whole.
 The upload check of the session store uses the same characters, so such
@@ -177,9 +194,9 @@ matched only partially (tail leaked) or not at all (whole value
 leaked). The labelled-context requirement, not the value alphabet, is
 what keeps opaque IDs (Git SHAs, build hashes) from false-positiving.
 
-The engine replaces the whole match of a regex pattern. Four named
-patterns, `bind_key_secret`, `url_secret`, `pem_private_key` and
-`pem_private_key_tail`, are code instead of a regex: a
+The engine replaces the whole match of a regex pattern. Five named
+patterns, `bind_key_secret`, `url_secret`, `pem_private_key`,
+`pem_private_key_tail` and `command_line_secret`, are code instead of a regex: a
 `SecretFinder` (`patterns.py`) with one method, `secret_spans(text)`,
 that returns the `(start, end)` of every secret. The engine replaces
 only those spans and reports the first one in the manifest, so the
@@ -231,7 +248,10 @@ one list of secret shapes. These places use it:
   `bind_key_secret`, and `pem_private_key_tail` (a command is shown whole, so a
   key in it starts with its `BEGIN` line). The knowledge page check leaves out
   `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it
-  follows the `BEGIN` and `END` lines of a key over the parts of a file itself;
+  follows the `BEGIN` and `END` lines of a key over the parts of a file itself.
+  All three leave out `command_line_secret`: the command preview has its own
+  word-by-word rule for options, product pages show example commands, and the
+  Go copy of the session upload check has no copy of this finder;
 * the check of `meho sessions push` on the laptop, in Go
   (`cli/internal/cmd/sessions/secretcheck.go`). Go cannot read the Python
   list, so the Go file keeps a copy of `VENDOR_TOKEN_SHAPES`.
@@ -274,6 +294,81 @@ table test checks every shape in every place (hidden, and refused or not,
 and for the command preview, the knowledge page check and the session upload
 check, caught or not): alone, inside a sentence, and after a secret-like
 label. It also checks that every rule of the default policy has a row.
+
+## A password on a command line
+
+Log text, journal text and process lists show commands as they were typed.
+The rule `command_line_secret` (`redaction/command_secret.py`) hides the
+password in such a line and keeps the option name and the other words. It
+reads the text line by line. It splits each line into shell words with the
+one shell word reader of `redaction/shell_words.py` (the same reader as the
+command preview of an approval card), and splits the words into commands at
+the shell operators (`;`, `&&`, `|`). The value must be one plain shell
+word: no quote, no `\`, no parts joined together.
+
+Hidden forms:
+
+* a long option whose last name word is `password`, `passwd`, `pass`, `pwd`,
+  `passphrase`, `token` or `secret`, or whose name ends in `api-key`, with a
+  space or `=` before the value (`--password VALUE`, `--client-secret=VALUE`,
+  `--api-key VALUE`);
+* a short option of a known tool, in the same command: `sshpass -p VALUE`;
+  `-pVALUE` of a program that takes a password after `-p`
+  (`takes_password_after_p`: `mysql`, `mysqldump`, `mariadb` and the others
+  of that list); `-P VALUE` of `sqlcmd`, `bcp`, `osql` and `nsrsqlsv`;
+  `-w VALUE` of `ldapsearch` and `ldapmodify`; the part after the first `:`
+  of `curl -u USER:VALUE` or `--user USER:VALUE`; the part after the first
+  `%` of `smbclient -U USER%VALUE`. A short option may carry the value glued
+  to it (`-wVALUE`);
+* an environment-style name that ends in `_PASS`, `_PWD`, `_PASSWORD`,
+  `_SECRET`, `_TOKEN` or `_KEY`, then `=` and the value.
+
+A word starts a program only in program position: at the start of a
+command, after a command that runs the next one (`sudo -u root`,
+`nice -n 5`, `timeout 5`, `env LANG=C`, `exec`), after `--`, or after the
+words of a log line or a process list. It does not start a program as an
+argument of a command that takes files or names (`find mysql -print`,
+`sudo du mysql`), as the value of an option, glued to it or not
+(`docker run --name mysql`, `curl -ureader:VALUE/login`), as the container
+after `docker exec`, or inside a URL or a host path
+(`https://example.test/login`, `${BASE_URL}/ldapsearch`,
+`example.test/mysql`, `//h/mysql`). `curl` and `smbclient` run no other
+program: a later word of their command starts no program, except right
+after `--`. A path names a program by its last part, also when its first
+part starts with a dot (`./mysql`, `.local/bin/mysql`). The option of a wrapper and its value
+(`sudo -u root`) belong to the wrapper only. Each word gets a fixed number
+of checks, however many tool names a line holds.
+
+These stay as they are: a port or a folder after `-p` (`ssh -p 22`,
+`mkdir -p a/b`), `-pthread`, paging tokens (`--next-token`, `NEXT_TOKEN`),
+option names that start with `no`, `ask` or `skip` (`--ask-pass`), `_KEY`
+names that hold no secret (`S3_KEY`, `PARTITION_KEY`, `GPG_KEY` and a few
+more), an empty value, a value that starts with `-`, a shell variable
+(`$DB_PASS`: it names where the password comes from), and a value that a step
+before hid (a `[REDACTED...]` mark, `***REDACTED***`, or only mask
+characters).
+
+Places:
+
+* hidden: the operation answer (`policies/default.yaml` and
+  `policies/example.yaml`) and the trace (`_CONTENT_POLICY` in
+  `flight_recorder/_content.py`). Broadcast messages and error texts that run
+  through the default policy get the same answer. The rule runs right after
+  `vendor_token`;
+* not used: the command preview of an approval card, the knowledge page check
+  and the session upload check (see "One list of secret shapes" above).
+
+Each line is read once, word by word, so the time grows in step with the
+length of the text. A 200,000 character line takes well under one second.
+
+A separate task covers the harder forms: a quoted value, a value with escaped
+characters or joined from parts, a value inside a JSON string, a value
+whose quote runs over a line break, an ANSI-C quoted value (`$'...'`),
+connection texts and a `password=` word outside an option, the database
+login form with user, password and service, the text inside an XML element
+named like a secret, tool names in capitals or with `.EXE`, a tool that
+`find -exec` starts, a value that the `api_key` rule hides only in part,
+and the three places that do not use this rule.
 
 ## Errors, diagnostics and saved test captures (#5031)
 
@@ -543,8 +638,8 @@ falls through to the packaged **default-safe** policy
 The default-safe policy is the load-bearing guarantee: a connector
 landing without a registered override **still gets credentials
 stripped** (`authorization_header`, `bearer_token`, `jwt`, `api_key`,
-`vendor_token`, `pem_private_key`, `pem_private_key_tail`, `kubeconfig`, `password_hash`, `ceph_key`,
-`bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
+`vendor_token`, `command_line_secret`, `pem_private_key`, `pem_private_key_tail`, `kubeconfig`,
+`password_hash`, `ceph_key`, `bind_key_secret`, `url_secret`). Identifier patterns (`uuid` / `ipv4` / `ipv6` / `fqdn`)
 are deliberately not in the default — most connector responses are
 mostly identifiers, and a global default that redacts them would
 blank operator-facing summaries. Operators wanting them at the global
@@ -855,8 +950,12 @@ Implementation contract (load-bearing):
 - **Detection identical to enforce.** A `shadow` policy and the
   same-rules `enforce` policy produce **identical manifests**
   (`rule`, `pattern`, `action`, `count`, `path`); only
-  `redacted` differs. The C1-d round-trip fixture suite uses this
-  invariant to prove the mode flag is wired correctly.
+  `redacted` differs. The rules run on a working copy as in enforce
+  mode, each on the output of the earlier ones, and the engine then
+  returns the input. So the manifest names the same rows as enforce
+  mode, also when an earlier rule changes the text a later rule reads.
+  The C1-d round-trip fixture suite uses this invariant to prove the
+  mode flag is wired correctly.
 - **No middleware re-plumbing.** `apply_connector_boundary_redaction`
   reads the policy's mode via the engine; the dispatcher,
   audit-write path, and broadcast path are unchanged.

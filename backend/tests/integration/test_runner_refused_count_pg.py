@@ -32,7 +32,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import RunnerAssignmentRow, SensorResult
 from meho_backplane.settings import get_settings
-from tests.test_gateway_assignment_api import _TENANT, _seed_identities
+from tests.cross.test_gateway_assignment_api import _TENANT, _seed_identities
 from tests.test_runner_checks_count import _result, _seed_dashboard, _seed_sensor, _sensor
 
 from ._meho_process import ProcessReport, run_meho_process

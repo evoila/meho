@@ -61,7 +61,10 @@ KNOWN_SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
         "pem_private_key_tail": (
             "an upload sends the whole file, and this check follows the BEGIN and END"
             " lines of a key over its parts itself (open_private_keys)"
-        )
+        ),
+        "command_line_secret": (
+            "the command line client has a Go copy of this check, and this finder has no Go copy"
+        ),
     }
 )
 

@@ -75,7 +75,10 @@ from meho_backplane.connectors._shared.vault_creds import (
     DEFAULT_KV_MOUNT,
     TargetSecretForbiddenError,
 )
-from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors._shared.vcf_auth import (
+    AUTH_REASON_MISSING_RIGHT,
+    ConnectorAuthError,
+)
 from meho_backplane.connectors.base import (
     ConnectorOwnMessage,
     ConnectorResourceNotFoundError,
@@ -3051,6 +3054,21 @@ def _auth_scheme_remediation(target_name: str | None) -> str:
     )
 
 
+def _auth_missing_right_remediation(target_name: str | None) -> str:
+    """The give-the-account-the-right remediation clause.
+
+    For a sign-in that the system answered with "the account lacks a right":
+    the credential works, so restaging it is the wrong fix. Names no command:
+    the right is given in the product's own user and role settings.
+    """
+    who = f"target {target_name!r}" if target_name else "this target"
+    return (
+        f"In the product's own user and role settings, give the account of "
+        f"{who} the right this operation needs. The credential works, so do not "
+        f"change the stored credential."
+    )
+
+
 #: A clause that tells the reader to try the call again ("..., then retry.").
 _RETRY_CLAUSE_RE: Final = re.compile(
     r",?\s+(?:and\s+)?then\s+(?:retry|try again|call again)\b[^.]*", re.IGNORECASE
@@ -3091,6 +3109,7 @@ def _auth_failed_summary(
     relogin: Literal["not_available", "attempted_failed", "reestablished"],
     over_http: bool,
     session_ended: bool = False,
+    missing_right: bool = False,
 ) -> str:
     """Compose the stage-aware operator-facing ``connector_auth_failed`` summary (#2400).
 
@@ -3116,7 +3135,10 @@ def _auth_failed_summary(
     *status_label* is ``HTTP <status>`` when the connector got a real HTTP
     status, else ``cause <cause>``. With ``over_http=False`` (a database
     login, for example) the establish text says that the system refused
-    the login, not that an HTTP login was rejected (#6154).
+    the login, not that an HTTP login was rejected (#6154). With
+    *missing_right* the establish text says that the system accepted the
+    credential but the account lacks a right, not that it refused the
+    credential.
     """
     if stage == "call" and session_ended:
         return (
@@ -3131,7 +3153,14 @@ def _auth_failed_summary(
             f"{remediation} {_AUTH_FAILED_DOC_TAIL}"
         )
     if stage == "establish":
-        if over_http:
+        if missing_right:
+            lead = (
+                f"connector_auth_failed: the account lacks a right it needs "
+                f"({status_label}) -- the system at {host} accepted the "
+                f"credential, but the account may not do this. Give the account "
+                f"the missing right."
+            )
+        elif over_http:
             lead = (
                 f"connector_auth_failed: the login itself was rejected "
                 f"({status_label}) for {host} -- the credential was refused at "
@@ -3306,12 +3335,19 @@ def result_connector_auth_failed(
     upstream_message = (
         _http_upstream_message(upstream_response) if upstream_response is not None else None
     )
+    missing_right = (
+        stage == "establish"
+        and isinstance(exc, ConnectorAuthError)
+        and exc.reason == AUTH_REASON_MISSING_RIGHT
+    )
     if isinstance(exc, ConnectorAuthError) and exc.remediation:
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
         remediation = exc.remediation
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
+    elif missing_right:
+        remediation = _auth_missing_right_remediation(target_name)
     else:
         remediation = _auth_restage_remediation(target_name, secret_ref)
     uncertain = changes_target and stage != "establish"
@@ -3329,6 +3365,7 @@ def result_connector_auth_failed(
         relogin=relogin,
         over_http=over_http,
         session_ended=cause.startswith("session_ended_"),
+        missing_right=missing_right,
     )
     if uncertain:
         summary = _without_retry_advice(summary)

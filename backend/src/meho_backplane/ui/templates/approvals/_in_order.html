@@ -94,6 +94,11 @@
         <div>
           <p class="font-semibold">Stopped at step {{ stopped.step }} of {{ total }} ({{ stopped.request.op_id }}).</p>
           <p class="[overflow-wrap:anywhere]">{{ stopped.detail }}</p>
+          {% if stopped.step_request_id %}
+            <p class="mt-1">
+              <a class="link" href="/ui/approvals/{{ stopped.step_request_id }}" hx-get="/ui/approvals/{{ stopped.step_request_id }}" hx-target="#meho-approvals-modal-container" hx-swap="innerHTML" data-testid="approval-in-order-step-request">Open the request of that step</a>
+            </p>
+          {% endif %}
           {% set not_run = steps | selectattr("outcome", "equalto", "not_run") | list %}
           {% if not_run %}
             <p class="mt-1">Not run: step{{ "s" if not_run | length > 1 else "" }}

@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // The outbox is a local folder with one sub-folder per session:
@@ -306,27 +308,16 @@ func loadReceipt(dir string) *receipt {
 	return &r
 }
 
-// writeReceipt writes the receipt to a temporary file and renames it, so a
+// writeReceipt writes the receipt as a private file. It names the
+// backplane, the tenant and the files of the session, so only its owner
+// may read it. The write replaces the old receipt in one step, so a
 // cut-off write never leaves half a receipt.
 func writeReceipt(dir string, r receipt) error {
 	raw, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, receiptFile+".*")
-	if err != nil {
-		return err
-	}
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmp.Name())
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, receiptFile))
+	return privatefile.Write(filepath.Join(dir, receiptFile), append(raw, '\n'))
 }
 
 // sentEnds returns the sizes where the earlier pushes of this file to this

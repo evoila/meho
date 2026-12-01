@@ -813,6 +813,15 @@ each lives inline in
   only, when the target is created or changed and when it is dialed. A
   plain entry admits every port. Port entries do not cover corpus sources,
   secret hand-off or Kubernetes connections: for those, use a plain entry.
+- **`config.targetSsrfProtectedRanges`** → `MEHO_TARGET_SSRF_PROTECTED_RANGES`.
+  MEHO looks up a host name in `config.targetSsrfAllowlist` and refuses it
+  when it points to loopback, `0.0.0.0/8`, link-local, or a range in this
+  value. Set it to the pod and service ranges of the cluster, e.g.
+  `"10.42.0.0/16,10.43.0.0/16"`, so a listed name cannot lead MEHO to its
+  own database, password safe or Kubernetes API. Empty (`""`) protects only
+  the fixed ranges. A listed name of an in-cluster service MEHO must reach
+  (for example a docs corpus) is then refused too: list its address
+  instead. Install form 2 sets it to the two ranges of the install.
 - **`netdiag.pingGroupRange`** → the `net.ipv4.ping_group_range` pod sysctl
   for unprivileged ICMP-echo ping. Default-off (empty) ships no sysctl:
   `net.trace` / `net.path_mtu` still work, but `net.ping` degrades

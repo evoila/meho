@@ -20,10 +20,10 @@ import (
 // `meho-tenants` mapper copies the values of all the person's groups
 // into the `meho_tenants` claim.
 
-// platformAdminGroupName is the group whose members MEHO treats as
+// PlatformAdminGroupName is the group whose members MEHO treats as
 // platform admins. It holds no tenant and no role, so it is not a role
 // group. The first admin user joins it.
-const platformAdminGroupName = "MEHO-Platform-Admins"
+const PlatformAdminGroupName = "MEHO-Platform-Admins"
 
 // defaultTenantName is the first tenant's short name unless
 // --tenant-name says otherwise. Same default as the chart.
@@ -144,7 +144,7 @@ func extraTenantGroups(tenantID, tenantName string) []groupSpec {
 // platformAdminGroup sets `platform_admin=true`, like the built-in realm.
 func platformAdminGroup() groupSpec {
 	return groupSpec{
-		Name:  platformAdminGroupName,
+		Name:  PlatformAdminGroupName,
 		Attrs: map[string][]string{"platform_admin": {"true"}},
 		Owned: []string{"platform_admin"},
 	}

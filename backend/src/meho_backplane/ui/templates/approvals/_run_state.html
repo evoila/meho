@@ -37,7 +37,26 @@
   {% if run and run.run_id and run.polling %}data-meho-watch-run="{{ run.run_id }}"{% endif %}
   {% if run and run.run_id and not run.polling %}data-meho-run-seen="{{ run.run_id }}"{% endif %}
 >
-  {% if run and run.result_state == "failed" %}
+  {% if run and run.result_state == "waits_for_step_approval" %}
+    {#- Approved, and a step of the run made a request of its own. Nothing
+        failed. The words stay true after that request is decided. Link
+        that request when the result names it, else point to all requests. -#}
+    <span class="grid size-12 place-items-center rounded-full bg-info/15 text-info">
+      {{ icon("clock", class="size-6") }}
+    </span>
+    <h3 class="text-lg font-semibold">Approved. A step of the run asked for its own approval.</h3>
+    <p class="text-sm text-subtle" data-testid="approval-run-waits-for-step">
+      The request for <span class="font-mono">{{ request.op_id }}</span> was approved.
+      A step of the run asked for its own approval.
+      {% if run.outcome and run.outcome.waiting_request_href %}
+        Open that request to see where it is.
+        <a class="link" href="{{ run.outcome.waiting_request_href }}" hx-get="{{ run.outcome.waiting_request_href }}" hx-target="#meho-approvals-modal-container" hx-swap="innerHTML" data-testid="approval-run-next-request">Open the request of that step</a>
+        (<span class="font-mono text-xs">{{ run.outcome.waiting_request_id }}</span>).
+      {% else %}
+        Find that request in the <a class="link" href="/ui/approvals?tab=all" data-testid="approval-run-all-list">list of all requests</a>.
+      {% endif %}
+    </p>
+  {% elif run and run.result_state == "failed" %}
     {#- Approved, but the run did not succeed (#3543): say so instead
         of a plain success card. When MEHO refused the run before it ran
         (MEHO was updated, the target changed or is gone, the preview

@@ -165,7 +165,7 @@ async def test_with_rules_stored_a_call_gets_the_same_answer_as_before(
 async def test_with_rules_stored_and_the_switch_on_the_approval_table_is_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)

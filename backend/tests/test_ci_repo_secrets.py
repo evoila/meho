@@ -263,6 +263,7 @@ def test_ci_reads_the_secrets_in_each_job_that_uses_them() -> None:
         "python-unit-shard",
         "python-coverage",
         "python-integration-shard",
+        "python-integration-pr",
         "python-migration-tests",
         "python-timing-tests",
         "redaction-compare",
@@ -272,11 +273,12 @@ def test_ci_reads_the_secrets_in_each_job_that_uses_them() -> None:
         uses = "MEHO_TEST_" in json.dumps(job.get("steps", [])) or "secrets.CI_IMAGE_PROXY" in (
             json.dumps(job)
         )
-        # The second-site and GitHub-hosted shard jobs set the public test
-        # images from the same lines with no secret
+        # The second-site, third-site and GitHub-hosted shard jobs set the
+        # public test images from the same lines with no secret
         # (tests/test_ci_second_runner_site.py).
         expected = job_id in _read_step_ids() or job_id in (
             "python-unit-shard-second-site",
+            "python-unit-shard-third-site",
             "python-unit-shard-hosted",
         )
         assert uses is expected, job_id

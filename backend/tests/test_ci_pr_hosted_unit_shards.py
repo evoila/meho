@@ -48,6 +48,7 @@ from tests.test_ci_second_runner_site import (
 _JOB = "python-unit-shard-hosted"
 _SHARD_JOB = "python-unit-shard"
 _SECOND_SITE = "python-unit-shard-second-site"
+_THIRD_SITE = "python-unit-shard-third-site"
 # backend/tests/<this> -> parents[2] == repo root
 _PICK = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "pick_pr_hosted.sh"
 _REPO = "example-org/example-repo"
@@ -71,6 +72,9 @@ def _context(
         "single_connector": "",
         "test_map": "false",
         "second_site": "",
+        "third_site": "",
+        "second_site_more": "",
+        "third_site_more": "",
         "pr_hosted": "",
         **outputs,
     }
@@ -104,7 +108,7 @@ def _shard_matrix(job: str, context: dict[str, Any]) -> list[int]:
 def _placement(context: dict[str, Any]) -> dict[int, str]:
     """Which runner each of the six shards gets in this case."""
     placed: dict[int, str] = {}
-    for job in (_SHARD_JOB, _JOB, _SECOND_SITE):
+    for job in (_SHARD_JOB, _JOB, _SECOND_SITE, _THIRD_SITE):
         if _runs(job, context):
             for shard in _shard_matrix(job, context):
                 assert shard not in placed, f"shard {shard} runs twice"
@@ -178,7 +182,7 @@ def test_the_pool_job_runs_the_spec_shelf_check_in_every_switch_state(
         if any(s.get("name") == _VERIFY for s in job.get("steps", []))
     ]
     assert _SHARD_JOB in holders
-    assert not {_JOB, _SECOND_SITE} & set(holders)
+    assert not {_JOB, _SECOND_SITE, _THIRD_SITE} & set(holders)
 
 
 @pytest.mark.parametrize("event", ["merge_group", "schedule", "push", "workflow_dispatch"])
@@ -281,9 +285,13 @@ def _fan_in(
         "SHARDS_RESULT": shards,
         "CHANGES_SECOND_SITE": second_site,
         "SECOND_SITE_RESULT": site2,
+        "CHANGES_THIRD_SITE": "",
+        "THIRD_SITE_RESULT": "skipped",
         "CHANGES_PR_HOSTED": pr_hosted,
         "HOSTED_RESULT": hosted,
         "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values)
 

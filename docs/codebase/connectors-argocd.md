@@ -76,6 +76,11 @@ Source: `backend/src/meho_backplane/connectors/argocd/`.
   literal in a handler dodges the reconcile and fails the lane's
   pinned-manifest guard in review.
 
+## What a target needs
+
+Default port 443. Extra settings: none. Login (one way, `token`): `token`, an ArgoCD account or project token. Test read: `argocd.app.list`.
+See [connector-target-form.md](connector-target-form.md).
+
 ## Control flow
 
 ### Registration
@@ -423,7 +428,7 @@ the op through the backplane with `connector_id="argocd-api-3.x"`.
   live (non-injected) default loader against the in-process Vault fake +
   respx-mocked ArgoCD, plus canary-token checks that the token never appears
   in the answer.
-- `tests/test_connectors_registry_v2.py::test_argocd_connector_registered_under_v2_triple_and_wildcard`
+- `tests/cross/test_connectors_registry_v2.py::test_argocd_connector_registered_under_v2_triple_and_wildcard`
   — asserts the dual registration resolves.
 - `tests/test_connectors_argocd_reads.py` — the read-core suite: each
   of the seven ops dispatched live through `dispatch` against respx-mocked

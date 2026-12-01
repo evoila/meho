@@ -894,7 +894,7 @@ per route:
 The full flag list is in the generated CLI reference
 (`docs-site/reference/cli.md`). `test_service_grants_rest_plane_has_cli_parity`
 and `test_service_read_scopes_rest_plane_has_cli_parity` in
-`backend/tests/test_mcp_surface_conformance.py` fail CI when a REST route
+`backend/tests/cross/test_mcp_surface_conformance.py` fail CI when a REST route
 on one of these routers has no matching CLI verb in that reference.
 
 ## Scope boundaries (this PR)

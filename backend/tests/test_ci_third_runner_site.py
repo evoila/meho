@@ -726,7 +726,11 @@ def test_job_has_the_safety_shape_of_the_second_site_job() -> None:
     _assert_ci_outside_jobs_names_no_secret(_CI.read_text())
     assert job["permissions"] == {"contents": "read"}
     assert job["cache-mode"] == "read"
-    assert set(job["env"]) == {"MEHO_CONSUMER_DOCS_ROOT"}
+    assert set(job["env"]) == {"MEHO_CONSUMER_DOCS_ROOT", "MEHO_CI_SITE_TIME_FACTOR"}
+    assert (
+        job["env"]["MEHO_CI_SITE_TIME_FACTOR"]
+        == jobs[_SECOND_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"]
+    )
     assert job["timeout-minutes"] == jobs[_SECOND_JOB]["timeout-minutes"]
     assert job["strategy"]["fail-fast"] is False
     assert "HF_TOKEN" not in yaml.safe_dump(job)
@@ -970,7 +974,7 @@ def test_watchdog_with_an_unknown_site_stops_the_run_after_the_limit(
 
 def test_watchdog_busy_wait_matches_the_time_limit_of_the_third_site_job() -> None:
     jobs = _ci_jobs()
-    assert int(_script_value("busy_minutes")) == jobs[_JOB]["timeout-minutes"]
+    assert int(_script_value("busy_minutes")) == jobs[_SHARD_JOB]["timeout-minutes"]
 
 
 # --- The smoke check of the third site --------------------------------------------

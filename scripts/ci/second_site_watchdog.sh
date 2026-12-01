@@ -38,9 +38,8 @@ retry_seconds=15
 last_tries=3
 limit_minutes=30
 polls_left=$(( limit_minutes * 60 / interval_seconds ))
-# The time limit of python-unit-shard-second-site and
-# python-unit-shard-third-site. A shard on a busy site waits at most this
-# much longer.
+# The time limit of a unit shard on our own pool (python-unit-shard). A
+# shard on a busy site waits at most this much longer.
 busy_minutes=35
 busy_polls_left=$(( busy_minutes * 60 / interval_seconds ))
 

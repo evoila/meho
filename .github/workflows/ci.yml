@@ -1778,10 +1778,22 @@ jobs:
           # `_preload_embedding_model` 206 calls 6.9 s,
           # `_eager_import_connectors` 211 calls 0.3 s.
           budget_s=1500
+          # A runner site job sets MEHO_CI_SITE_TIME_FACTOR, because a site
+          # runs a shard slower than our own pool. There the time limit of one
+          # test is 180 s times the factor, and the budget only warns: it is
+          # an early warning for our own pool. Every other job keeps 180 s and
+          # fails on the budget. See docs/codebase/devops.md, "A runner site
+          # can be slower".
+          site_factor="${MEHO_CI_SITE_TIME_FACTOR:-}"
+          test_limit_s=180
+          if [ -n "$site_factor" ]; then
+            test_limit_s=$(awk -v f="$site_factor" 'BEGIN { printf "%d", 180 * f + 0.5 }')
+          fi
           start=$(date +%s)
-          # Per-test hang guard (#4270): --timeout=180 arms a per-test SIGALRM
-          # in each xdist worker, so a test that stops making progress fails
-          # on its own after 180 s with its name and a stack dump of every
+          # Per-test hang guard (#4270): --timeout (180 s, more on a runner
+          # site, see above) arms a per-test SIGALRM in each xdist worker,
+          # so a test that stops making progress fails
+          # on its own after the limit with its name and a stack dump of every
           # thread, instead of sitting silent (one dot per test, no names)
           # until the 35-min job cap. The shard then still lands inside the
           # 1500 s budget below. Mirrors the python-coverage job's guard;
@@ -1797,11 +1809,13 @@ jobs:
           # xunit1, not the default xunit2, because only xunit1 writes the
           # test file name on every test case.
           uv run pytest -n 3 --dist loadscope --maxfail=1 \
-            --timeout=180 --timeout-method=signal \
+            --timeout="${test_limit_s}" --timeout-method=signal \
             -o junit_family=xunit1 --junitxml=pytest-unit-shard.xml "${SHARD_FILES[@]}"
           dur=$(( $(date +%s) - start ))
           echo "::notice title=Unit pytest wall (shard ${SHARD}/${TOTAL})::${dur}s (budget ${budget_s}s per shard; hard cap = job timeout-minutes)"
-          if [ "$dur" -gt "$budget_s" ]; then
+          if [ "$dur" -gt "$budget_s" ] && [ -n "$site_factor" ]; then
+            echo "::warning title=Unit perf budget exceeded on a runner site (shard ${SHARD}/${TOTAL})::shard pytest ${dur}s > per-shard budget ${budget_s}s. This runner site is slower than our own pool, so the budget does not fail this job."
+          elif [ "$dur" -gt "$budget_s" ]; then
             echo "::error title=Unit perf budget exceeded (shard ${SHARD}/${TOTAL})::shard pytest ${dur}s > per-shard budget ${budget_s}s. Early-warning gate for CI-perf creep (#898 / G3.6 class). MEASURE the slow path before raising budget_s (MEHO_FIXTURE_TIMING_FILE + MEHO_LIFESPAN_TIMING + tests/_perf_timing_report.py — #793/#827). Amortize the cost or rebalance the shards; do not just bump the budget."
             exit 1
           fi
@@ -1971,13 +1985,24 @@ jobs:
         # second_site_watchdog.sh watches these shards (`site2_shards`, and
         # `site2_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[3, 5, 6]' || '[5, 6]') }}
-    # Same cap as python-unit-shard. A job that waits for a runner is not
-    # stopped by it: the job `second-site-watchdog` covers that.
-    timeout-minutes: 35
+    # On the first attempt (on the site): the cap of python-unit-shard
+    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # runs a shard slower than our own pool, so a slow shard ends by itself
+    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # minutes. A job that waits for a runner is not stopped by it: the job
+    # `second-site-watchdog` covers that.
+    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
+      # This site is slower than our own pool. The pytest step multiplies
+      # the time limit of one test (180 s) by this factor, and the shard
+      # budget only warns here. A later attempt runs on our own pool, so it
+      # gets no factor: 180 s per test, and the budget fails the job. Same
+      # attempt check as `runs-on`. Change `timeout-minutes` above with it.
+      # See docs/codebase/devops.md, "A runner site can be slower".
+      MEHO_CI_SITE_TIME_FACTOR: ${{ github.run_attempt == '1' && '1.5' || '' }}
     defaults:
       run:
         working-directory: backend
@@ -2126,13 +2151,24 @@ jobs:
         # second_site_watchdog.sh watches these shards (`site3_shards`, and
         # `site3_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.third_site_more == 'on' && '[2, 4]' || '[4]') }}
-    # Same cap as python-unit-shard. A job that waits for a runner is not
-    # stopped by it: the job `second-site-watchdog` covers that.
-    timeout-minutes: 35
+    # On the first attempt (on the site): the cap of python-unit-shard
+    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # runs a shard slower than our own pool, so a slow shard ends by itself
+    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # minutes. A job that waits for a runner is not stopped by it: the job
+    # `second-site-watchdog` covers that.
+    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
+      # This site is slower than our own pool. The pytest step multiplies
+      # the time limit of one test (180 s) by this factor, and the shard
+      # budget only warns here. A later attempt runs on our own pool, so it
+      # gets no factor: 180 s per test, and the budget fails the job. Same
+      # attempt check as `runs-on`. Change `timeout-minutes` above with it.
+      # See docs/codebase/devops.md, "A runner site can be slower".
+      MEHO_CI_SITE_TIME_FACTOR: ${{ github.run_attempt == '1' && '1.5' || '' }}
     defaults:
       run:
         working-directory: backend

@@ -189,9 +189,14 @@ def test_registration_uses_the_served_worker_and_ui_scope() -> None:
 
 
 def _shell_urls() -> list[str]:
+    """``SHELL_URLS`` as the worker spells it: string literals, and the
+    ``*_URL`` names it declares above the list (the offline page, the theme
+    script)."""
     source = _WORKER.read_text(encoding="utf-8")
+    named = dict(re.findall(r'var ([A-Z_]+_URL) = "(/ui/static/[^"]+)";', source))
     block = source.split("var SHELL_URLS = [", 1)[1].split("];", 1)[0]
-    return ["/ui/static/src/pwa/offline.html", *re.findall(r'"(/ui/static/[^"]+)"', block)]
+    entries = re.findall(r'"(/ui/static/[^"]+)"|\b([A-Z_]+_URL)\b', block)
+    return [literal or named[name] for literal, name in entries]
 
 
 def test_offline_page_says_to_connect_to_the_vpn(static_client: TestClient) -> None:
@@ -390,7 +395,7 @@ def test_install_caches_the_shell_and_activate_drops_old_caches(
     worker_run: dict[str, Any],
 ) -> None:
     assert sorted(worker_run["installed"]) == sorted(_shell_urls())
-    assert worker_run["deleted"] == ["meho-shell-old", "meho-shell-v1"]
+    assert worker_run["deleted"] == ["meho-shell-old", "meho-shell-v1", "meho-shell-v2"]
 
 
 @requires_node
@@ -518,10 +523,120 @@ def test_an_installed_app_gets_the_new_offline_page_after_the_upgrade(tmp_path: 
     )
     assert proc.returncode == 0, proc.stderr
     result = json.loads(proc.stdout)
-    assert result["caches"] == ["meho-shell-v2"]
+    assert result["caches"] == ["meho-shell-v3"]
     body = result["offlineBody"]
     assert 'data-theme="evoila-system"' in body
     assert '<meta name="color-scheme" content="light dark" />' in body
+    # v3: the page also follows the theme picked in the console.
+    assert 'src="/ui/static/shell/js/meho-theme.js"' in body
+
+
+# ---------------------------------------------------------------------------
+# A failed download at install
+# ---------------------------------------------------------------------------
+
+# The offline page loads the theme script and the brand stylesheet. A
+# cache with the page and without either would show a person who picked
+# Dark on a light computer a light offline page, so the install must fail
+# instead: the browser then keeps the worker and cache it has and tries
+# again later.
+# This driver fails the download of one URL (argv[3]) during install and
+# reports whether the install failed and which caches are left.
+_INSTALL_FAILURE_DRIVER = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+
+const [workerPath, failingUrl] = process.argv.slice(2);
+const stores = new Map([["meho-shell-v2", new Map([["/ui/static/src/pwa/offline.html", "old"]])]]);
+const caches = {
+  open: async (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const s = stores.get(name);
+    return {
+      add: async (url) => {
+        if (url === failingUrl) throw new TypeError("Failed to fetch");
+        s.set(url, "new");
+      },
+      put: async (key, resp) => { s.set(key, resp); },
+    };
+  },
+  match: async () => undefined,
+  keys: async () => [...stores.keys()],
+  delete: async (name) => stores.delete(name),
+};
+const listeners = {};
+const self = {
+  location: { origin: "https://meho.example" },
+  addEventListener: (name, fn) => { listeners[name] = fn; },
+  skipWaiting: async () => {},
+  clients: { claim: async () => {} },
+};
+vm.runInNewContext(fs.readFileSync(workerPath, "utf8"),
+  { self, caches, fetch: async () => { throw new TypeError("offline"); }, URL, Promise,
+    Response: { error: () => ({ error: true }) } });
+
+(async () => {
+  let done;
+  listeners.install({ waitUntil: (p) => { done = p; } });
+  let installFailed = false;
+  try { await done; } catch (e) { installFailed = true; }
+  const api = self.mehoServiceWorker;
+  const current = stores.get(api.CACHE_NAME) || new Map();
+  process.stdout.write(JSON.stringify({
+    installFailed,
+    currentCacheHas: [...current.keys()],
+  }));
+})();
+"""
+
+
+def _install_with_failing(url: str, tmp_path: Path) -> dict[str, Any]:
+    driver = tmp_path / "install-failure.js"
+    driver.write_text(_INSTALL_FAILURE_DRIVER, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(driver), str(_WORKER), url],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert isinstance(result, dict)
+    return result
+
+
+@requires_node
+@pytest.mark.parametrize(
+    "url",
+    [
+        _OFFLINE_URL,
+        "/ui/static/shell/js/meho-theme.js",
+        "/ui/static/brand/evoila-daisyui.css",
+    ],
+    ids=["offline-page", "theme-script", "theme-stylesheet"],
+)
+def test_install_fails_when_the_offline_page_or_its_theme_does_not_download(
+    url: str, tmp_path: Path
+) -> None:
+    """Any one missing fails the install, so the browser never activates a
+    cache whose offline page ignores the theme a person picked: the script
+    sets the theme, and the brand stylesheet holds its dark colours."""
+    result = _install_with_failing(url, tmp_path)
+    assert result["installFailed"] is True
+
+
+@requires_node
+def test_install_goes_on_when_an_optional_shell_file_does_not_download(tmp_path: Path) -> None:
+    """The CSS bundle is missing in a dev checkout; that must not stop the
+    install, and the offline page and its theme are still cached."""
+    result = _install_with_failing("/ui/static/dist/tailwind.css", tmp_path)
+    assert result["installFailed"] is False
+    assert _OFFLINE_URL in result["currentCacheHas"]
+    assert "/ui/static/shell/js/meho-theme.js" in result["currentCacheHas"]
+    assert "/ui/static/brand/evoila-daisyui.css" in result["currentCacheHas"]
+    assert "/ui/static/dist/tailwind.css" not in result["currentCacheHas"]
 
 
 #: The offline page each cache version holds. The page is only ever served
@@ -531,6 +646,7 @@ def test_an_installed_app_gets_the_new_offline_page_after_the_upgrade(tmp_path: 
 #: add the page's new SHA-256 here with that version.
 _OFFLINE_PAGE_BY_CACHE = {
     "meho-shell-v2": "3287e77e690ff44a243917064d23c436da82ff430304e4f0878b996f35276ef6",
+    "meho-shell-v3": "e96432882494b48c23bc1ba46b2a896742984a6861a2834bf57668271b77d870",
 }
 
 

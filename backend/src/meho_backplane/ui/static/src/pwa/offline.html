@@ -8,6 +8,9 @@
   loaded because MEHO is not reachable, for example with the VPN off.
   A static file, not a template: it must work with no server at all.
   It names only files the service worker keeps in its cache.
+  The theme script comes first and is not deferred: it applies the theme
+  a person picked in the console (Light, Dark or Same as my computer)
+  before the page draws, the same as on every console page.
 -->
 <html lang="en" data-theme="evoila-system">
   <head>
@@ -15,6 +18,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>MEHO is not reachable</title>
+    <script src="/ui/static/shell/js/meho-theme.js" blocking="render"></script>
     <link rel="icon" href="/ui/static/src/brand/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/ui/static/dist/tailwind.css" />
     <link rel="stylesheet" href="/ui/static/brand/evoila-daisyui.css" />

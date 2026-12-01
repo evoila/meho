@@ -223,6 +223,9 @@
   as the KB editor (#872). Alpine is loaded globally by base.html.
 -#}
 <script src="/ui/static/src/vendor/codemirror-bundle.min.js" defer></script>
+{#- The console's look for the step editors in both themes
+    (app/editor-theme.js). After the bundle; both are deferred. -#}
+<script src="/ui/static/src/app/editor-theme.js" defer></script>
 <script defer>
 (function () {
   "use strict";
@@ -375,6 +378,7 @@
     ta.classList.add("sr-only");
     ta.setAttribute("tabindex", "-1");
 
+    var look = window.mehoEditorTheme ? window.mehoEditorTheme(CM) : null;
     var view = new CM.EditorView({
       state: CM.EditorState.create({
         doc: ta.value,
@@ -388,10 +392,13 @@
               ta.dispatchEvent(new Event("input", { bubbles: true }));
             }
           }),
-        ],
+        ].concat(look ? look.extensions : []),
       }),
       parent: holder,
     });
+    if (look) {
+      look.follow(view);
+    }
     ta._cmView = view;
   }
 

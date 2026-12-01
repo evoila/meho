@@ -2390,8 +2390,12 @@ one.
   there is no `script-src` policy yet. The `<head>` avoids inline
   script so a future nonce-based CSP can land without template
   rewrites.
-- **One theme, from the brand package.** The console renders the evoila
-  light theme, which ships in `meho-ui` and is linked in
+- **The themes come from the brand package.** The console has the evoila
+  light and dark themes and follows the computer's setting unless a
+  person picks Light or Dark in the top bar's user menu (meho-ui's
+  `meho-theme.js`, served at `/ui/static/shell/js/`; see rule 4 in
+  [`ui-conventions.md`](./ui-conventions.md)). The themes ship in
+  `meho-ui` and are linked in
   `_head_assets.html` as three plain stylesheets (`evoila-daisyui.css`,
   `evoila-tokens.css`, `evoila-fonts.css`) served from the
   `/ui/static/brand` mount. They load *after* the compiled bundle on

@@ -543,7 +543,7 @@ The check runs at two points:
   holds only a server, a CA (or the skip flag) and a token, so it passes;
   the mapping MEHO builds when the answer has no `kube_config` passes too.
 
-The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+The guard test `tests/cross/test_k8s_kubeconfig_loader_one_place.py` scans
 `backend/src` and fails when any other code calls or imports a
 `kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
 `kubernetes_asyncio.config.<loader>`, which the helpers call through the
@@ -1035,6 +1035,57 @@ preview again (`approval_resume_checks.preview_changed_since_request`), so
 MEHO sends one more dry run to the cluster and waits up to 10 seconds for
 it before the apply runs.
 
+**The `k8s.apply` agent texts and the switch `K8S_APPLY_ONE_APPROVAL_HINT`.**
+A call of `k8s.apply` with `dry_run="server"` waits for approval, like the
+real call. With the switch on (`Settings.k8s_apply_one_approval_hint`, off
+by default), `register_operations()` stores the op with the texts of
+`with_apply_hint()` in `_apply_hint.py`:
+
+- The summary line "Server-side apply one or more manifests in order, in one
+  call; one approval covers the whole call." It shows in every
+  `search_operations` answer.
+- A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
+  agent reads them in the `guidance` block of an exact-op
+  `search_operations` call. That block is there only while
+  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default).
+
+It tells the agent:
+
+- `preview_operation` needs no approval. What the text says about the
+  preview follows the switch `K8S_APPLY_PREVIEW_DRY_RUN` (off by default):
+  - Off: the preview does not contact the cluster. It shows the manifest
+    text that was sent, after the check of the parameter shape
+    (`plan_shown` is false). It does not show what the apply will change on
+    the cluster.
+  - On: the preview sends a dry run to the cluster and shows for each
+    document whether the apply creates it, changes it or is refused. A
+    document with no decision of the cluster is marked `not_checked`; that is
+    not a decision about the manifest. No text of `k8s.apply` then says that the preview does not contact the cluster.
+- Send all manifests of one deploy in one `k8s.apply` call, as one manifest
+  text with the documents split by `---`, in the order they must exist. The
+  call applies them in that order.
+- The approval request shows the result of a server dry run. A call with
+  `dry_run='server'` waits for approval like the real call.
+
+A measurement of these texts turns on three switches:
+`K8S_APPLY_ONE_APPROVAL_HINT`, `OPERATION_CONTRACT_GUIDANCE` and
+`K8S_APPLY_PREVIEW_DRY_RUN`.
+
+This operation is at risk level `dangerous`. It waits for a person on every
+call, also when a platform admin has turned approval off for it.
+
+An object in a namespace that the same call creates fails its dry run on the
+approval request, because the namespace does not exist yet. The real apply
+still works, because the namespace is applied first. The hint says this.
+The risk level, the approval rule and the parameters are the same with the
+switch on and off. With the switch off, the op keeps the texts written in
+`ops_write_meta.py`, which say to run `dry_run='server'` and then
+`dry_run='none'`.
+`tests/test_k8s_write_hint_no_dry_run_first.py` reads the texts that
+`register_operations()` stores with the switch on. It fails when the text of
+any Kubernetes write operation tells the agent to call it with a dry run, or
+to read a dry-run answer, before the real call.
+
 **`k8s.apply` and `force_conflicts`.** Kubernetes records which tool owns
 each field of an object. `k8s.apply` applies under the owner `meho`. When
 an object was applied before by another tool (`kubectl apply`, Helm), a
@@ -1453,6 +1504,46 @@ the image pulled with the expected pull secret?" without `kubectl get -o
 yaml`. `_image_pull_secret_names()` in `ops_workload.py` copies the names
 only. MEHO does not read the Secrets, so no secret content can appear in
 the result.
+
+### Shared log read (`ops_logs_read.py`)
+
+`k8s.logs.read` (group `logs`, risk level `safe`) takes the parameters
+that every connector's log read shares (`connectors/log_read.py`):
+`source`, `since`, `until`, `lines`, `filter`. It uses the pod lookup and
+the window reader of `k8s.logs` (`logs_read_source.py`). `k8s.logs` keeps
+its own parameters.
+
+- `source` is `<namespace>/<pod>` or `<namespace>/<pod>/<container>`.
+- Without `since`: the newest `lines` lines (default 200, at most 5000),
+  no times. With `since` (a span like `15m`, or an RFC 3339 time) and
+  optional `until`: the window is read with `since_time` / `until_time`,
+  oldest first, each row with its time. Exact times go to the window
+  reader as they are, with their nanoseconds.
+- Without `since`, `truncated` is true only when an older line exists or
+  the 1 MiB limit left lines out: the read asks for 256 lines more.
+- `filter` is a plain text match, case counts. Without `since` it reads
+  the newest 5000 lines and filters them.
+- The answer: `rows` of `{time, line, line_truncated}`, `total`,
+  `truncated`, `covered` and `continuation`. `covered` is the time span
+  (`{from, to}`) of all lines the read looked at, also when none matches;
+  it is `null` without times.
+- In a window, `continuation` is the time to pass as `since` to read on:
+  the `next_since_time` of `k8s.logs`, or the time of the first line that
+  `lines` left out. A page ends only between two times, so nothing is
+  repeated and nothing is skipped. When more lines than `lines` share one
+  time, no page can be built and the read fails with an error.
+- Secrets are hidden before the filter and the line limit run, see
+  "Shared log read" in `docs/codebase/connectors-linux.md`. For a window,
+  the 256 lines before it are read first (`read_before`). Kubernetes
+  cannot read backwards, so the read starts five minutes before the
+  window, then one day before it, then at the start of the log, and stops
+  when it has enough lines or a `BEGIN` or `END` mark. One such read takes
+  at most 64 MiB from the stream and keeps only the last 256 lines.
+- A log line is never held whole in memory when it is over 1 MiB. Without
+  `since`, a page ends behind such a line. When it is the newest line, the
+  read fails with an error. In a window the error of `k8s.logs` names its
+  time.
+- No result handle is built here; the result reduction does it.
 
 ### Init container logs in `k8s.logs` (#3686)
 

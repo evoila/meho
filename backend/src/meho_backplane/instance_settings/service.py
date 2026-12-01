@@ -50,12 +50,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1._wait_for_approval import runs_at_once
 from meho_backplane.api.v1.targets import (
-    _canonicalise_and_validate_product,
     _enforce_tls_trust_exclusion,
-    _require_keycloak_managed_realm,
     _resolve_create_secret_ref,
     _to_full,
-    _validate_preferred_impl_id,
+    _validate_create_body_fields,
     _validate_update_body_fields,
     create_target,
     update_target,
@@ -119,6 +117,7 @@ __all__ = [
     "build_plan",
     "dump_settings_yaml",
     "export_settings",
+    "is_first_run",
     "list_history",
     "stored_secret_mistakes",
 ]
@@ -589,9 +588,7 @@ def _plan_new_target(
         mistakes.extend(format_validation_errors(exc, loc_tuple))
         return None
     try:
-        product = _canonicalise_and_validate_product(body.product)
-        _require_keycloak_managed_realm(product, body.extras, body.name)
-        _validate_preferred_impl_id(body.preferred_impl_id, product)
+        product = _validate_create_body_fields(body, operator)
         secret_ref = _resolve_create_secret_ref(body, operator)
     except HTTPException as exc:
         mistakes.append(_detail_sentence(path, exc.detail))
@@ -1085,6 +1082,21 @@ async def apply_import(
 
 def _view(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {block["id"]: block for block in spec.get("tenants", [])}
+
+
+async def is_first_run(session: AsyncSession) -> bool:
+    """True on an install with no settings revision and no target yet.
+
+    Reads the whole install, not one tenant: the console's first login lands
+    on the settings page until the first system or the first import exists.
+    """
+    has_revision = await session.scalar(select(InstanceSettingsRevision.id).limit(1))
+    if has_revision is not None:
+        return False
+    has_target = await session.scalar(
+        select(TargetORM.id).where(TargetORM.deleted_at.is_(None)).limit(1)
+    )
+    return has_target is None
 
 
 async def list_history(

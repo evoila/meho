@@ -1208,7 +1208,7 @@ Every other result has an `outcome` field:
     `list_operation_groups` in `operations/meta_tools.py`. Tests:
     `tests/test_search_typed_first.py`, and
     `test_include_raw_follows_the_typed_first_switch` in
-    `tests/test_mcp_surface_conformance.py` and
+    `tests/cross/test_mcp_surface_conformance.py` and
     `tests/test_agent_toolset_operations.py`.
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
@@ -1258,7 +1258,7 @@ Every other result has an `outcome` field:
     `tests/test_group_listing_operations.py` (with the size check over
     every connector MEHO registers at start-up), and
     `test_group_operations_follow_their_switch` in
-    `tests/test_mcp_surface_conformance.py`.
+    `tests/cross/test_mcp_surface_conformance.py`.
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
     test install (see the pull request of #4713).
@@ -1300,7 +1300,7 @@ with `readOnlyHint: true` without asking.
   every call, whatever a tool declares.
 
 Code: `mcp/registry.py` (`ToolAnnotations`, `READ_ONLY`,
-`ToolDefinition.to_wire`). Tests: `tests/test_mcp_surface_conformance.py`
+`ToolDefinition.to_wire`). Tests: `tests/cross/test_mcp_surface_conformance.py`
 (`READ_ONLY_HINT_TOOLS`, the exact set on the wire) and
 `tests/test_mcp_registry.py` (the wire shape).
 
@@ -1600,7 +1600,7 @@ table can never silently drift from the code:
 * `tests/test_mcp_surface_filter.py` (#3154) pins the working / operator
   partition as frozensets off `all_tools_for` (registry state) and
   proves it is exhaustive + disjoint.
-* `tests/test_mcp_surface_conformance.py` (#3157) pins the exact
+* `tests/cross/test_mcp_surface_conformance.py` (#3157) pins the exact
   **sorted** `tools/list` wire listing per claim shape — driven through
   `handle_tools_list` and the real `POST /mcp` route — so a
   reclassification or an un-pinned addition fails CI at the listing path
@@ -1721,7 +1721,7 @@ session (on top of the Role + Extra-gate columns).
 | `meho_connector_edit_group` | tenant_admin | — | Edit an operation group's `when_to_use` prose or name; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_edit_op` | tenant_admin | — | Edit one operation's per-op overrides; with `CUSTOM_POLICY` or `POLICY_CLASSIFICATION` on, ask for its category or labels. |
 | `meho_connector_enable` | tenant_admin | — | Enable every group of a connector. |
-| `meho_connector_enable_reads` | tenant_admin | — | Bulk-enable a connector's read-class operations. |
+| `meho_connector_enable_reads` | tenant_admin | — | Refused on every call: MEHO no longer switches on reads by the HTTP verb (confirm the group with `meho connector confirm-group`). |
 | `meho_connector_ingest` | tenant_admin | — | Ingest one or more OpenAPI specs into a connector. |
 | `meho_connector_ingest_status` | operator | — | Poll an async connector-ingest job's status. |
 | `meho_connector_review` | operator | — | Get a connector's full review payload (groups + per-op flags). |
@@ -2163,7 +2163,7 @@ with the switch off and on, for a small model and for Claude, then one
 live run on the sandbox MEHO: preview a call that waits and one that runs,
 and check `policy_rule` and `approvers` against `meho policy explain`.
 
-`tests/test_mcp_surface_conformance.py` checks both states of each switch.
+`tests/cross/test_mcp_surface_conformance.py` checks both states of each switch.
 `preview_operation` follows two switches, so its listing is the registered
 one only when `TEAM_KNOWLEDGE_RECALL` is on and `CUSTOM_POLICY` or
 `POLICY_ENGINE_SHADOW` is on.
@@ -2200,6 +2200,30 @@ A seventh switch changes the `audit_id` of an answer: `APPROVAL_RETRY_OWN_AUDIT_
 gets the waiting request writes its own audit row, and the answer's
 `audit_id` is that row, not the first call's. No tool and no input changes.
 See [approvals.md](approvals.md#1-send-an-idempotency_key-so-a-retry-gets-the-same-request).
+
+An eighth switch changes an answer: `REDIRECT_ON_CHANGE_RESULT` (off by
+default). It decides only the answer of a change (PUT, POST, PATCH,
+DELETE) that ends on a redirect MEHO does not follow, and the error of a
+login that ends on such a redirect. With it off, the answer is the generic
+`connector_error` answer for that status, and a login gives its own error.
+With it on, the `error` text says what the HTTP code means (307 / 308: the
+target asks for the call at another address; 303: the target directs
+MEHO to another resource, and the operator checks whether the change ran;
+301 / 302: MEHO could not find out), and after a 301, 302 or
+303 an operation that may change the target also gets `execution_outcome`,
+`retry` and `remediation`. A login that ends on such a redirect gets a
+fixed sentence: the login got a redirect, MEHO did not follow it, with the
+HTTP status. In both modes, the `error` text and `extras.exception_message`
+of a refused change redirect name each address only by its host name. A 307
+or 308 with no `Location` gives the plain refusal of a redirect that MEHO
+does not follow, in both modes, and asks for no approval, because there is
+no address to approve. Which redirects a request follows is the same in
+both modes.
+The audit row of a 301, 302 or 303 after a change has
+`execution_outcome: uncertain` in both modes. No tool and no input changes.
+The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
+default" tracks the measurement. See the `HttpConnector` row in
+[backend.md](backend.md).
 
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
@@ -2567,7 +2591,7 @@ Tests:
   24,000 bytes; `query_topology` is at most 6,000 bytes.
 - `tests/test_mcp_structured_content.py`: with the switch on, `tools/list`
   has no output schema and `tools/call` returns no `structuredContent`.
-- `tests/test_mcp_surface_conformance.py` runs every test in both states.
+- `tests/cross/test_mcp_surface_conformance.py` runs every test in both states.
 - `tests/test_mcp_tool_profiles.py`: a profile shows the short texts only
   with the switch on.
 - `tests/test_mcp_short_tool_texts_session.py`: `?texts=short` gives one

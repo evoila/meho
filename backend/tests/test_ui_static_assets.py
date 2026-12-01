@@ -60,7 +60,7 @@ _STATIC_URL_PREFIX = "/ui/static/"
 
 # Selectors the console templates author that a healthy Tailwind scan
 # must emit. The evoila/meho#3647 empty bundle carried zero of these.
-_REQUIRED_CSS_SELECTORS = (".btn", ".card", ".navbar", "bg-base", "badge-error")
+_REQUIRED_CSS_SELECTORS = (".btn", ".card", ".drawer", "bg-base", "badge-error")
 
 # Size floor for the compiled bundle, kept in lockstep with the
 # Dockerfile build-time gate. The empty #3647 bundle was ~35 KB; a
@@ -229,7 +229,14 @@ def test_app_mount_table_matches_the_shared_one() -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["/ui/static/brand/evoila-daisyui.css", "/ui/static/fonts/rubik-latin-var.woff2"]
+    "url",
+    [
+        "/ui/static/brand/evoila-daisyui.css",
+        "/ui/static/fonts/rubik-latin-var.woff2",
+        # Under /ui/static/shell/js, inside the shorter /ui/static/shell
+        # mount's prefix: served only while the JS mount comes first.
+        "/ui/static/shell/js/meho-theme.js",
+    ],
 )
 def test_brand_asset_is_served_from_the_shared_package(url: str, static_client: TestClient) -> None:
     """A brand asset serves over HTTP, not merely resolves on disk.

@@ -57,7 +57,6 @@ policy denies.
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -66,6 +65,7 @@ import structlog
 
 import meho_backplane.auth.vault as _auth_vault
 from meho_backplane.auth.secret_read_as import record_caller_kv_read, record_caller_secret_read
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors._shared.vault_creds import (
     DEFAULT_KV_MOUNT,
     strip_credential_value,
@@ -260,9 +260,9 @@ class VaultKvSecretEndpoint:
         # ``vault_kv_tenant_scope_prefix`` is configured; behind the Vault
         # ``meho-mcp`` ACL policy, never a replacement for it. ``read_only``
         # so the platform-path allow-list applies on the read side.
-        enforce_tenant_scope(operator, mount=self._mount, path=self._path, read_only=True)
+        self.check_read_allowed(operator)
         async with self._client(operator, "vault.kv.read") as client:
-            payload = await asyncio.to_thread(
+            payload = await to_thread_checked(
                 client.secrets.kv.v2.read_secret_version,
                 path=self._path,
                 mount_point=self._mount,
@@ -275,6 +275,14 @@ class VaultKvSecretEndpoint:
                 f"vault KV-v2 secret at {self._path!r} has no field {self._field!r}"
             )
         return SecretMaterial(strip_credential_value(secret_data[self._field]))
+
+    def check_read_allowed(self, operator: Operator) -> None:
+        """Deny a read outside the operator's tenant path, before any Vault call.
+
+        The read-side twin of :meth:`check_write_allowed`. Public so the
+        console's move form can run it before it asks for approval.
+        """
+        enforce_tenant_scope(operator, mount=self._mount, path=self._path, read_only=True)
 
     def check_write_allowed(self, operator: Operator) -> None:
         """Deny a write outside the operator's tenant path, before any Vault call.
@@ -308,7 +316,7 @@ class VaultKvSecretEndpoint:
         body: dict[str, str] = {self._field: material.value.decode("utf-8")}
         async with self._client(operator, "vault.kv.put") as client:
             try:
-                await asyncio.to_thread(
+                await to_thread_checked(
                     client.secrets.kv.v2.create_or_update_secret,
                     path=self._path,
                     secret=body,
@@ -345,7 +353,7 @@ class VaultKvSecretEndpoint:
         value = material.value.decode("utf-8")
         expect = _approved_sink_expectation()
         async with self._client(operator, "vault.kv.patch") as client:
-            await asyncio.to_thread(self._merge_write, client, value, expect, operator)
+            await to_thread_checked(self._merge_write, client, value, expect, operator)
 
     def _merge_write(
         self, client: hvac.Client, value: str, expect: _SinkExpectation, operator: Operator
@@ -447,7 +455,7 @@ class VaultKvSecretEndpoint:
         try:
             self.check_write_allowed(operator)
             async with self._client(operator, op_id) as client:
-                exists, field = await asyncio.to_thread(self._read_state, client, operator)
+                exists, field = await to_thread_checked(self._read_state, client, operator)
         except Exception as exc:
             _log.info(
                 "secret_broker.vault.sink_state_unknown",

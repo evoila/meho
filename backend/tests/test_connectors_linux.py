@@ -86,6 +86,7 @@ from meho_backplane.connectors.linux.ops_storage import (
     parse_mount_table,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer, _detect_collection
+from meho_backplane.redaction import apply_connector_boundary_redaction
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
 
@@ -713,6 +714,29 @@ async def test_log_tail_refuses_a_real_path_with_line_breaks() -> None:
         with pytest.raises(PathConfinementError):
             await connector.log_tail(_TARGET, {"path": "/var/log/link.log"})
     assert mock_cmd.await_count == 1
+
+
+# Built from parts, so no line of this file holds a whole key line.
+_KEY_END_ROW = "-----END RSA " + "PRIVATE " + "KEY-----"
+
+
+@pytest.mark.asyncio
+async def test_log_tail_hides_a_key_whose_begin_line_is_before_the_tail() -> None:
+    # ``tail -n`` starts inside a key: its body rows and END row are hidden, later rows stay.
+    rows = ["made-up-key-body-row-one", "made-up-key-body-row-two", _KEY_END_ROW, "after", "done"]
+    connector = LinuxSshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _opened("/var/log/app.log", "\n".join(rows) + "\n", 99)
+        result = await connector.log_tail(_TARGET, {"path": "/var/log/app.log", "lines": 5})
+    redacted = apply_connector_boundary_redaction(
+        result, connector_id="linux", tenant=None, op="linux.log.tail"
+    ).redacted
+    hidden = "[REDACTED:pem_private_key_tail]"
+    assert redacted == {
+        "rows": [hidden, hidden, hidden, "after", "done"],
+        "total": 5,
+        "path": "/var/log/app.log",
+    }
 
 
 def test_parse_read_output_decodes_a_hex_path_whole() -> None:
@@ -1363,6 +1387,7 @@ _READ_OP_IDS: frozenset[str] = frozenset(
         "linux.firewall.show",
         "linux.mount.list",
         "linux.journal.tail",
+        "linux.logs.read",
         "linux.fs.usage",
         "linux.dir.list",
         "linux.tool.which",
@@ -1514,6 +1539,7 @@ def test_every_declared_group_has_a_curated_when_to_use() -> None:
         "system",
         "file",
         "log",
+        "logs",
         "service",
         "firewall",
         "storage",

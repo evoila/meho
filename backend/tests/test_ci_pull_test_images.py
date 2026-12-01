@@ -42,6 +42,7 @@ from tests._ci_image_check import (
     jobs_running_tests,
     sources_of,
 )
+from tests._time_limits import coverage_time_limit
 
 _SCRIPT = REPO / "scripts" / "ci" / "pull_test_images.sh"
 _STEP = "Pull the test images"
@@ -73,6 +74,7 @@ def test_the_container_jobs_come_from_the_workflow() -> None:
     assert {
         "python-unit-shard",
         "python-unit-shard-second-site",
+        "python-unit-shard-third-site",
         "python-outside-backend",
         "python-coverage",
         "python-integration-shard",
@@ -245,7 +247,7 @@ def test_images_on_the_runner_pass_fast_when_a_pull_never_answers(tmp_path: Path
     images = [f"example/image:{n}" for n in range(1, 6)]
     started = time.monotonic()
     result, calls = _run(tmp_path, {}, *images, on_runner=True, pull="exec /bin/sleep 600")
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < coverage_time_limit(10)
     assert result.returncode == 0, result.stdout
     assert not [c for c in calls if c.startswith(("pull", "timeout"))]
 
@@ -375,13 +377,15 @@ def test_a_fixture_fails_in_ci_when_its_container_does_not_start(
     vault_fixture: Callable[[], Iterator[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    with pytest.raises(pytest.fail.Exception, match="vault dev container failed to start"):
+    with pytest.raises(pytest.fail.Exception, match="container did not start: vault") as excinfo:
         next(vault_fixture())
+    assert "image not found" not in str(excinfo.value)
 
 
 def test_the_same_fixture_skips_outside_ci(
     vault_fixture: Callable[[], Iterator[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    with pytest.raises(pytest.skip.Exception, match="vault dev container failed to start"):
+    with pytest.raises(pytest.skip.Exception, match="container did not start: vault") as excinfo:
         next(vault_fixture())
+    assert "image not found" not in str(excinfo.value)

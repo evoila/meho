@@ -74,12 +74,12 @@ keep working.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors.vault.ops_auth_schemas import (
     VAULT_AUTH_APPROLE_LIST_LLM_INSTRUCTIONS,
@@ -161,7 +161,7 @@ async def vault_auth_userpass_list(
     mount: str = path_param(params, "mount", MOUNT, default="userpass")
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.auth.userpass.list_user, mount_point=mount)
+            payload = await to_thread_checked(client.auth.userpass.list_user, mount_point=mount)
         except hvac.exceptions.InvalidPath as exc:
             raise VaultAuthBackendNotMountedError(
                 f"userpass auth backend not mounted at {mount!r}"
@@ -192,7 +192,7 @@ async def vault_auth_userpass_read(
     mount: str = path_param(params, "mount", MOUNT, default="userpass")
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(
+            payload = await to_thread_checked(
                 client.auth.userpass.read_user,
                 username=username,
                 mount_point=mount,
@@ -222,7 +222,7 @@ async def vault_auth_approle_list(
     mount: str = path_param(params, "mount", MOUNT, default="approle")
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(client.auth.approle.list_roles, mount_point=mount)
+            payload = await to_thread_checked(client.auth.approle.list_roles, mount_point=mount)
         except hvac.exceptions.InvalidPath as exc:
             raise VaultAuthBackendNotMountedError(
                 f"approle auth backend not mounted at {mount!r}"
@@ -250,7 +250,7 @@ async def vault_auth_approle_read(
     mount: str = path_param(params, "mount", MOUNT, default="approle")
     async with vault_client_for_target(operator, target) as client:
         try:
-            payload = await asyncio.to_thread(
+            payload = await to_thread_checked(
                 client.auth.approle.read_role,
                 role_name=role_name,
                 mount_point=mount,
@@ -316,7 +316,7 @@ async def _reclassify_not_found(
         client.auth.userpass.list_user if backend == "userpass" else client.auth.approle.list_roles
     )
     try:
-        await asyncio.to_thread(list_fn, mount_point=mount)
+        await to_thread_checked(list_fn, mount_point=mount)
     except hvac.exceptions.InvalidPath as list_exc:
         raise VaultAuthBackendNotMountedError(
             f"{backend} auth backend not mounted at {mount!r}"
@@ -360,6 +360,12 @@ AUTH_WHEN_TO_USE = (
 _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.list",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_list,
         "summary": "List usernames on a Vault userpass auth mount.",
         "description": (
@@ -377,6 +383,12 @@ _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.read",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_read,
         "summary": "Read one userpass user's policies and token TTLs.",
         "description": (
@@ -396,6 +408,12 @@ _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.list",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_list,
         "summary": "List role names on a Vault approle auth mount.",
         "description": (
@@ -413,6 +431,12 @@ _AUTH_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.read",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_read,
         "summary": "Read one AppRole's policies, token and secret-id TTLs.",
         "description": (
@@ -457,6 +481,12 @@ async def register_vault_auth_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

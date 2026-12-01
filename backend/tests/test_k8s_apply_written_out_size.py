@@ -55,6 +55,7 @@ from meho_backplane.operations._preview import _text_entries
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._validate import params_check_errors
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 from tests.test_connectors_k8s_finalizer_remove import _StubTarget
 
 _OP = "k8s.apply"
@@ -168,7 +169,7 @@ async def _fast_and_small(answer: Any) -> Any:
         _size, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert seconds < 1.0
+    assert seconds < coverage_time_limit(1.0)
     assert peak < 50 * 1024 * 1024
     return result
 

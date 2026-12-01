@@ -395,6 +395,12 @@ EVENT_OPS: tuple[KeycloakOp, ...] = (
                 "false: ``message`` says the realm does not save login events."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.admin_events.list",
@@ -466,5 +472,11 @@ EVENT_OPS: tuple[KeycloakOp, ...] = (
                 "There is no representation field."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

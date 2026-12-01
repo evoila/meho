@@ -101,7 +101,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.log_host import host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
-from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.adapters.http import HttpConnector, last_send_of_a_change
 from meho_backplane.connectors.gcloud.backup_bucket import BackupBucketOps
 from meho_backplane.connectors.gcloud.session import (
     GcloudCredentialsLoader,
@@ -124,6 +124,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import TargetField
 
 if TYPE_CHECKING:
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -298,6 +299,24 @@ class GcloudConnector(
         "Google Cloud has no product version. Each call uses the versioned path of its API."
     )
     priority = 1
+    target_fields = (
+        TargetField(
+            key="gcp_project",
+            label="Project ID",
+            help="The Google Cloud project ID.",
+            required=True,
+        ),
+        TargetField(
+            key="gcp_impersonate_sa",
+            label="Service account to impersonate",
+            help="The email of the service account MEHO impersonates.",
+            required=True,
+        ),
+    )
+    # No secret is stored: the login comes from the server's own Google identity
+    # and the impersonated service account. A secret with key file fields is refused.
+    credential_ways = ()
+    test_operation = "gcloud.about"
 
     def __init__(
         self,
@@ -780,25 +799,54 @@ class GcloudConnector(
         the SA-JSON-key refusal gate runs (under the operator's identity)
         before any token is built or GCP request issued (#985).
 
-        On a 401 response, the token is refreshed once and the request retried.
-        Any subsequent non-2xx raises ``httpx.HTTPStatusError``.
+        On a 401 response, the token is refreshed once and the request retried
+        (:meth:`_send_change_abs`). Any subsequent non-2xx raises
+        ``httpx.HTTPStatusError``.
+        """
+        resp = await self._send_change_abs(
+            target, "POST", abs_url, operator=operator, json_body=json_body or {}
+        )
+        resp.raise_for_status()
+        return resp.json()  # type: ignore[no-any-return]
+
+    async def _send_change_abs(
+        self,
+        target: GcloudTargetLike,
+        method: str,
+        abs_url: str,
+        *,
+        operator: Operator,
+        json_body: dict[str, Any] | None,
+    ) -> httpx.Response:
+        """Send a change to an absolute GCP API URL; on a 401, send it once more.
+
+        The change reaches the target at most twice. Every request counts:
+        the first send, a followed redirect and the send after the token
+        refresh. So after a 401 MEHO sends the change again only when the
+        first send was one request, and that second send follows no
+        redirect. Each send goes through :meth:`_send_traced`, so the trace
+        holds every request. The answer is returned as it is; the caller
+        checks it.
         """
         token = await self._ensure_token(target, operator)
         client = await self._http_client(target)
-        headers = {"Authorization": f"Bearer {token}"}
-
-        resp = await client.post(abs_url, json=json_body or {}, headers=headers)
-
-        if resp.status_code == 401:
+        resp = await self._send_traced(
+            client, method, abs_url, json=json_body, headers={"Authorization": f"Bearer {token}"}
+        )
+        if resp.status_code == 401 and not resp.history:
             _log.info(
                 "gcloud_401_token_refresh_post", target=target.name, url=host_for_log(abs_url)
             )
             new_token = await self.refresh_token(target)
-            headers = {"Authorization": f"Bearer {new_token}"}
-            resp = await client.post(abs_url, json=json_body or {}, headers=headers)
-
-        resp.raise_for_status()
-        return resp.json()  # type: ignore[no-any-return]
+            with last_send_of_a_change():
+                resp = await self._send_traced(
+                    client,
+                    method,
+                    abs_url,
+                    json=json_body,
+                    headers={"Authorization": f"Bearer {new_token}"},
+                )
+        return resp
 
     # ------------------------------------------------------------------
     # Typed-op registration (G3.7-T5 #848)
@@ -877,6 +925,12 @@ class GcloudConnector(
                 requires_approval=op.requires_approval,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

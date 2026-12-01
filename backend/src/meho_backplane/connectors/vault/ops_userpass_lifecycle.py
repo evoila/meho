@@ -32,12 +32,12 @@ revokes every spelling of the username it finds there. Both calls need
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops_auth import VaultAuthBackendNotMountedError
 from meho_backplane.connectors.vault.ops_userpass_lifecycle_schemas import (
     VAULT_AUTH_USERPASS_DISABLE_LLM_INSTRUCTIONS,
@@ -182,7 +182,7 @@ async def _switch(
     username, mount = _clean_inputs(params)
     revoke = bool(params.get("revoke_tokens", False)) and disabled
     async with vault_client_for_target(operator, target) as client:
-        return await asyncio.to_thread(
+        return await to_thread_checked(
             _switch_sync,
             client,
             username=username,
@@ -217,6 +217,12 @@ _WHEN_TO_USE = (
 _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.disable",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_disable,
         "summary": "Switch a userpass login off without deleting it.",
         "description": (
@@ -232,6 +238,12 @@ _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.enable",
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_enable,
         "summary": "Switch a disabled userpass login back on.",
         "description": (
@@ -261,6 +273,12 @@ async def register_vault_userpass_lifecycle_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

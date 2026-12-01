@@ -95,7 +95,7 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
     at_ask: bool,
     at_run: bool,
 ) -> None:
-    """Planned without the rules part, the run must not drop the stored rules, and back."""
+    """Planned without the list of what runs at once, the run must not store, and back."""
     _switch(monkeypatch, True)
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
@@ -111,7 +111,8 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
         (request,) = await h.pending_requests()
         card = request.proposed_effect["preview"]
         assert card.get("planned_with_custom_policy") is (True if at_ask else None)
-        assert ("agents" in card["diff"]) is at_ask
+        assert [item["entry"]["name"] for item in card["diff"]["agents"]["removed"]] == ["helper"]
+        assert ("runs_at_once" in card["diff"]) is at_ask
         _switch(monkeypatch, at_run)
         clicked = await h.console_approve(
             client, key, request.id, sub="tenant-admin-b", platform_admin=False
@@ -164,7 +165,7 @@ async def test_with_rules_stored_a_call_gets_the_same_answer_as_before(
 async def test_with_rules_stored_and_the_switch_on_the_approval_table_is_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)

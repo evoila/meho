@@ -13,7 +13,8 @@ declared sources only: the stored columns, the parameter schema and the op
 class. An empty column of the six newer attributes (``effect``, ``deletes``,
 ``cannot_be_undone``, ``runs_caller_code``, ``turns_off_safeguard``,
 ``interrupts_service``) stays "not declared". For these six it never guesses
-from a name, a pattern or a verb. The three older attributes (the credential
+from a name, a pattern or a verb. A fact that is not declared makes the level
+``destructive``: the strictest case. The three older attributes (the credential
 kind, "changes rights" and "address from the caller") keep the sources they
 have on main until #7337: the credential kind can be decided by the op id (the
 op id lists and the ``audit.`` prefix), and an empty "changes rights" counts
@@ -49,12 +50,16 @@ LEVELS: Final[tuple[SafetyLevel, ...]] = ("safe", "caution", "dangerous", "destr
 
 @dataclass(frozen=True)
 class OperationFacts:
-    """The nine attributes of one operation. ``None`` means "not declared"."""
+    """The nine attributes of one operation. ``None`` means "not declared".
+
+    ``credential`` is the one exception: ``None`` means "no credential",
+    because its source (the op class) always decides it.
+    """
 
     effect: Effect | None
     credential: Credential | None
-    changes_rights: bool
-    caller_address: bool
+    changes_rights: bool | None
+    caller_address: bool | None
     cannot_be_undone: bool | None
     runs_caller_code: bool | None
     turns_off_safeguard: bool | None
@@ -76,24 +81,28 @@ class Rule:
     fits: Callable[[OperationFacts], bool]
 
 
-#: The table, in order. A yes-or-no attribute that is not declared counts as
-#: yes: its ``_not_declared`` rule comes right after its own rule.
+#: The table, in order. A fact that is not declared counts as the strictest
+#: case: its ``_not_declared`` rule gives ``destructive``.
 RULES: Final[tuple[Rule, ...]] = (
     Rule("read", "safe", lambda f: f.effect == "read"),
     Rule("change", "caution", lambda f: f.effect == "change"),
-    Rule("effect_not_declared", "caution", lambda f: f.effect is None),
     Rule("credential", "dangerous", lambda f: f.credential is not None),
-    Rule("changes_rights", "dangerous", lambda f: f.changes_rights),
-    Rule("caller_address", "dangerous", lambda f: f.caller_address),
+    Rule("changes_rights", "dangerous", lambda f: f.changes_rights is True),
+    Rule("caller_address", "dangerous", lambda f: f.caller_address is True),
     Rule("runs_caller_code", "dangerous", lambda f: f.runs_caller_code is True),
-    Rule("runs_caller_code_not_declared", "dangerous", lambda f: f.runs_caller_code is None),
     Rule("turns_off_safeguard", "dangerous", lambda f: f.turns_off_safeguard is True),
-    Rule("turns_off_safeguard_not_declared", "dangerous", lambda f: f.turns_off_safeguard is None),
     Rule("interrupts_service", "dangerous", lambda f: f.interrupts_service is True),
-    Rule("interrupts_service_not_declared", "dangerous", lambda f: f.interrupts_service is None),
     Rule("deletes", "dangerous", lambda f: f.deletes is True),
-    Rule("deletes_not_declared", "dangerous", lambda f: f.deletes is None),
     Rule("cannot_be_undone", "destructive", lambda f: f.cannot_be_undone is True),
+    Rule("effect_not_declared", "destructive", lambda f: f.effect is None),
+    Rule("changes_rights_not_declared", "destructive", lambda f: f.changes_rights is None),
+    Rule("caller_address_not_declared", "destructive", lambda f: f.caller_address is None),
+    Rule("runs_caller_code_not_declared", "destructive", lambda f: f.runs_caller_code is None),
+    Rule(
+        "turns_off_safeguard_not_declared", "destructive", lambda f: f.turns_off_safeguard is None
+    ),
+    Rule("interrupts_service_not_declared", "destructive", lambda f: f.interrupts_service is None),
+    Rule("deletes_not_declared", "destructive", lambda f: f.deletes is None),
     Rule("cannot_be_undone_not_declared", "destructive", lambda f: f.cannot_be_undone is None),
 )
 

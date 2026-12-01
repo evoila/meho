@@ -59,8 +59,8 @@ __all__ = [
 #: The mark of a setting that changes what an AI agent sees. Put it on a
 #: ``bool`` field as ``Field(default=False, json_schema_extra=AGENT_FACING)``.
 #: ``GET /version`` lists every marked setting with its value
-#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` settings
-#: may carry it, so no text, address or secret reaches that answer.
+#: (:func:`meho_backplane.version.agent_switches`). Only ``bool`` and ``int``
+#: settings may carry it, so no text, address or secret reaches that answer.
 AGENT_FACING: Final[JsonDict] = {"agent_facing": True}
 
 #: Driver schemes accepted on ``DATABASE_URL``. Both are async — the
@@ -1388,18 +1388,20 @@ class Settings(BaseModel):
         there reads the binding of :attr:`ui_keycloak_approve_client_id`
         (``approvals.web_sign_in`` in ``/api/v1/health``), and only records
         when that setting is empty.
-    approval_allow_delegated_decision:
-        Lab-class switch for **delegated** approval decisions (#3693).
-        A delegated decision is an approve or reject whose ``reason``
-        ends with an ``Instructed-by:`` block (#3692): the approver acts
-        on another person's written instruction. Default ``False``
-        (fail-closed, production): every delegated decision is refused
-        with
-        :class:`~meho_backplane.operations.approval_queue.DelegatedDecisionForbiddenError`,
-        so on production an approve or reject is always the approver's
-        own call. Set ``APPROVAL_ALLOW_DELEGATED_DECISION=true`` only on
-        a lab-class deployment. Ordinary decisions are never affected.
-        Read at boot only; no request field can change it.
+    yolo_mode:
+        Test mode for a whole test install (``YOLO_MODE``). Default
+        ``False``. When on, the one robot login named by
+        :attr:`yolo_mode_robot_sub` approves waiting requests in the web
+        console without the approval sign-in, and a delegated decision
+        (an ``Instructed-by:`` block in the reason) is allowed. Every other
+        login keeps every sign-in rule. The console shows a red banner,
+        and the CLI and MCP show a warning. Read at boot only; see
+        :mod:`meho_backplane.yolo_mode`.
+    yolo_mode_robot_sub:
+        The ``sub`` of the robot login of test mode
+        (``YOLO_MODE_ROBOT_SUB``): a person-like Keycloak user that a robot
+        uses in the web console. MEHO refuses to start when
+        :attr:`yolo_mode` is on and this is empty.
     sandbox_mode:
         Sandbox mode (#4622, ``docs/decisions/sandbox-mode.md``). Only for
         an instance that holds disposable test systems. When on, a tenant
@@ -1696,6 +1698,21 @@ class Settings(BaseModel):
         still no second ``approval.pending`` event. When off, the retry
         writes no audit row and the answer's ``audit_id`` is the first
         call's. Env ``APPROVAL_RETRY_OWN_AUDIT_ROW``.
+    redirect_on_change_result:
+        Off by default. It decides only the answer of a change (PUT, POST,
+        PATCH, DELETE) that ends on a redirect MEHO does not follow, and the
+        error of a named login that ends on such a redirect. When on, the
+        ``error`` text says what the HTTP code means (307 / 308: the target
+        asks for the call at another address; 303: the target directs MEHO
+        to another resource; 301 / 302: MEHO could not find out); after a 301, 302 or
+        303 an operation that may change the target also gets
+        ``execution_outcome``, ``retry`` and ``remediation``; a login gives
+        the ``SessionLoginRedirectError`` text. When off, the answer is the
+        generic ``connector_error`` answer for that status, and a login gives
+        its own error. Which requests follow which redirect is the same in
+        both modes, and so is the uncertain mark in the audit row after a
+        301, 302 or 303.
+        Env ``REDIRECT_ON_CHANGE_RESULT``.
     runner_checks_enabled:
         Off by default. When on, a check bound to a runner counts like a
         central check: the result a runner posts for its own check sets the
@@ -1967,6 +1984,10 @@ class Settings(BaseModel):
         default=BAKED_MODEL_CACHE_DIR,
         min_length=1,
     )
+    # #6785 -- how many index groups the meaning half of the search looks
+    # into. 0 sets nothing and keeps the server default (1). Above 0, the
+    # vector query sets ``ivfflat.probes`` for its own transaction.
+    retrieval_ivfflat_probes: int = Field(default=0, ge=0, le=100, json_schema_extra=AGENT_FACING)
     # L8 + L14 (#101) — root the server-side kb bulk-ingest is confined
     # to. The ingest ``directory`` argument is resolved (symlinks
     # followed) and rejected unless it lands within this root, so a
@@ -2178,10 +2199,10 @@ class Settings(BaseModel):
     # answer -- a single operator belongs in MEHO-Admins;
     # see docs/codebase/approvals.md "Single-operator tenants".
     approval_allow_self_approval: bool = False
-    # #3693 -- delegated approval decisions (an ``Instructed-by:`` block in
-    # the reason, #3692) are allowed only on lab-class deployments. Default
-    # False is fail-closed: production refuses them.
-    approval_allow_delegated_decision: bool = False
+    # Test mode for a test install: the named robot login approves in the
+    # console without the approval sign-in. Both read at boot only.
+    yolo_mode: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    yolo_mode_robot_sub: str = ""
     # #5515 -- the approval window: how old a sign-in may be for an approve
     # on the command line or REST (#3979). One sign-in, several approvals.
     fresh_sign_in_max_age_seconds: int = Field(default=900, ge=30, le=3600)
@@ -2725,6 +2746,7 @@ class Settings(BaseModel):
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    redirect_on_change_result: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_classification: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     policy_engine_shadow: bool = False
@@ -2845,12 +2867,40 @@ class Settings(BaseModel):
     #: The node list then also reads the pods of all namespaces. Off: the op
     #: is as before. Set via ``K8S_NODE_LIST_RESOURCES``.
     k8s_node_list_resources: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The agent texts of ``k8s.apply``, behind a switch that is off by
+    #: default. When on, the summary line "Server-side apply one or more
+    #: manifests in order, in one call; one approval covers the whole call."
+    #: shows in every ``search_operations`` answer. The ``when_to_use`` text
+    #: and the ``dry_run`` hint reach the agent only in the ``guidance`` block
+    #: of an exact-op ``search_operations`` call, while
+    #: ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default). They say to
+    #: send all manifests of one deploy in one call, and that
+    #: ``preview_operation`` needs no approval. With
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN`` off, they say that the preview does not
+    #: contact the cluster and shows the manifest text that was sent. With it
+    #: on, they say that the preview sends a dry run to the cluster and shows
+    #: for each document whether the apply creates it, changes it or is
+    #: refused, and that a document with no decision of the cluster is
+    #: ``not_checked``. A measurement turns on three switches:
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``, ``OPERATION_CONTRACT_GUIDANCE`` and
+    #: ``K8S_APPLY_PREVIEW_DRY_RUN``
+    #: (:mod:`meho_backplane.connectors.kubernetes._apply_hint`). Off:
+    #: ``k8s.apply`` keeps the texts written in ``ops_write_meta.py``. Set via
+    #: ``K8S_APPLY_ONE_APPROVAL_HINT``.
+    k8s_apply_one_approval_hint: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: The realm in every Keycloak answer, behind a switch that is off by
     #: default. When on, each dict answer of a Keycloak operation starts with
     #: ``managed_realm``: the realm the call acted on
     #: (:mod:`meho_backplane.connectors.keycloak.answer_realm`). Off: no
     #: answer has the ``managed_realm`` field. Set via ``KEYCLOAK_ANSWER_REALM``.
     keycloak_answer_realm: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: The high risk mark of a target in what an agent reads, behind a switch
+    #: that is off by default. When on, each row of ``list_targets`` and each
+    #: near-miss row of a ``no_target`` / ``ambiguous_target`` answer has
+    #: ``high_risk`` and ``high_risk_source``
+    #: (:mod:`meho_backplane.targets.high_risk`). Off: these answers are as
+    #: before. Set via ``AGENT_TARGET_HIGH_RISK``.
+    agent_target_high_risk: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: A dry run on the cluster in ``preview_operation`` for ``k8s.apply``,
     #: behind a switch that is off by default. When on, the preview sends a
     #: server-side apply with ``dryRun=All`` for every document of the
@@ -3515,6 +3565,7 @@ def get_settings() -> Settings:
             "RETRIEVAL_MODEL_CACHE_DIR",
             BAKED_MODEL_CACHE_DIR,
         ),
+        retrieval_ivfflat_probes=int(os.environ.get("RETRIEVAL_IVFFLAT_PROBES", "0")),
         kb_ingest_root=os.environ.get(
             "KB_INGEST_ROOT",
             "/opt/meho/kb-ingest",
@@ -3695,11 +3746,10 @@ def get_settings() -> Settings:
         approval_allow_self_approval=parse_bool_env(
             os.environ.get("APPROVAL_ALLOW_SELF_APPROVAL", "false"),
         ),
-        # #3693 — fail-closed default: delegated decisions refused unless
-        # this lab-class switch is explicitly enabled.
-        approval_allow_delegated_decision=parse_bool_env(
-            os.environ.get("APPROVAL_ALLOW_DELEGATED_DECISION", "false"),
-        ),
+        # Test mode is off unless YOLO_MODE is set; the boot step in
+        # ``meho_backplane.yolo_mode`` refuses an empty robot login.
+        yolo_mode=parse_bool_env(os.environ.get("YOLO_MODE", "false")),
+        yolo_mode_robot_sub=os.environ.get("YOLO_MODE_ROBOT_SUB", "").strip(),
         # #5515 -- the approval window, and the limit for an action that
         # needs a fresh sign-in each time.
         fresh_sign_in_max_age_seconds=int(
@@ -4009,6 +4059,9 @@ def get_settings() -> Settings:
         approval_retry_own_audit_row=parse_bool_env(
             os.environ.get("APPROVAL_RETRY_OWN_AUDIT_ROW"),
         ),
+        redirect_on_change_result=parse_bool_env(
+            os.environ.get("REDIRECT_ON_CHANGE_RESULT"),
+        ),
         policy_classification=parse_bool_env(
             os.environ.get("POLICY_CLASSIFICATION"),
         ),
@@ -4061,8 +4114,14 @@ def get_settings() -> Settings:
         k8s_node_list_resources=parse_bool_env(
             os.environ.get("K8S_NODE_LIST_RESOURCES"),
         ),
+        k8s_apply_one_approval_hint=parse_bool_env(
+            os.environ.get("K8S_APPLY_ONE_APPROVAL_HINT"),
+        ),
         keycloak_answer_realm=parse_bool_env(
             os.environ.get("KEYCLOAK_ANSWER_REALM"),
+        ),
+        agent_target_high_risk=parse_bool_env(
+            os.environ.get("AGENT_TARGET_HIGH_RISK"),
         ),
         k8s_apply_preview_dry_run=parse_bool_env(
             os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN"),

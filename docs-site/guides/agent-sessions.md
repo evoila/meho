@@ -153,7 +153,8 @@ meho sessions push
   `Authorization` headers, JWTs, secrets in links (the user part before
   `@`, and query values such as `token=` or `sig=`, also when the name is
   written with `%` codes), BIND key secrets (`secret "...";`),
-  `password=...` style pairs, GitHub tokens and AWS access keys. MEHO
+  `password=...` style pairs, and vendor access tokens with a clear prefix
+  (GitHub, GitLab, cloud access key ids, chat and payment tokens). MEHO
   checks every upload again.
 - When the check is not sure, the session **stays in the outbox**, and
   `push` says why. This happens when a file is not UTF-8 text, when a
@@ -201,6 +202,10 @@ An admin sees the uploaded session in `meho sessions list`.
   the last receipt, `push` sends the session again with the same id.
   MEHO stores only the new part, and the session stays `open` until the
   hook marks it as ended.
+- After an update of `meho`, an open session that the earlier `meho`
+  already sent with a private key block in it can get a conflict on its
+  next push (409 `session_conflict`). Start a new session then. A session
+  started with the new `meho` grows as usual.
 
 ### Settings
 

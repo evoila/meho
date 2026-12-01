@@ -47,7 +47,7 @@ read_image_settings() {
 
 # fetch <url> <file>
 fetch() {
-    curl -fsSL --retry 3 --retry-delay 5 -o "$2" "$1" ||
+    curl -fsSL --retry 3 --retry-all-errors --speed-limit 1024 --speed-time 60 -o "$2" "$1" ||
         fail "Could not download $1." "check the network and run the script again."
 }
 

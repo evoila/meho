@@ -764,7 +764,7 @@ credentials from Vault without one (the guard in
 `connectors/_shared/vault_creds.py`). The Kubernetes connector needs
 the target's kubeconfig, and the pfSense connector needs the target's
 SSH key, so every scheduled refresh of such a target fails with
-`OperatorTokenRequiredError`. Their map entries are updated only when a
+`OperatorTokenRequiredError` (or its parent type, see below). Their map entries are updated only when a
 logged-in operator runs `meho topology refresh <target>`. A deployment
 that stores credentials in GCP Secret Manager reads with its own
 service identity, so its scheduled refreshes work. Giving the scheduler
@@ -773,11 +773,19 @@ the parent #4124).
 
 Two failures are **expected outcomes**, not crashes (`_record_failure`):
 
-- `OperatorTokenRequiredError` (Vault refused the read because the run
-  has no person's token) → metric outcome `skipped_no_credentials`. Only
-  this subclass counts; every other credential-store failure, for
-  example a GCP Secret Manager outage or a malformed Vault payload, is
-  still an `error` with a stack trace.
+- The target's sign-in needs a person → metric outcome
+  `skipped_no_credentials`. This is `OperatorTokenRequiredError` (MEHO's
+  Vault reader refused the read because the run has no person's token).
+  It is also the parent type `VaultCredentialsReadError`, which a
+  connector's own guard may raise for the same case, but only when the
+  target's `secret_ref` points at Vault (an explicit `vault:` prefix, or
+  no prefix on a deployment whose default store is Vault). A run without
+  a person's token can never read a Vault secret, so that refusal is the
+  real reason (#7435). The scheduler reads the target record, never the
+  error text. Every other credential failure stays an `error` with a
+  stack trace: an unreachable Vault, a GCP Secret Manager outage, or a
+  `VaultCredentialsReadError` for a target with no `secret_ref` or with
+  its secret in another store.
 - `NoMatchingConnector` (no connector supports the target's product) →
   metric outcome `no_connector`. This is a problem in the target record.
 
@@ -789,6 +797,15 @@ refusal of the other kind came in between; only the metric counts them.
 A success clears the markers. Any other exception counts as `error` and
 logs `topology_refresh_target_failed` with the full stack trace on every
 failure, carrying the target name as well as the id.
+
+**What a person sees for a target the timer cannot refresh.** Each row
+of a topology answer carries `last_seen` (the last refresh that
+reported it) and `freshness`; a row turns `old_observation` once MEHO
+last saw it more than two refresh cycles ago. The console's topology
+table shows the same `last_seen` in its "Last seen" column and in the
+row drawer. There is no per-target "last refreshed" field, and no mark
+that says the timer skips a target. The skip shows only in the one
+warning log line and in the `skipped_no_credentials` metric.
 
 ### Why `asyncio.create_task`, not APScheduler 4.x
 

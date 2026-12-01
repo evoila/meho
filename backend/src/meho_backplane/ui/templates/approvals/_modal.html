@@ -125,6 +125,7 @@
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 {% from "_references.html" import subject %}
+{% from "vault/_kv_put_replaces.html" import kv_put_replaces_note %}
 {#- Mirror of the ops-launcher ``safety_badge`` mold (``operations/_results.html``):
     ``safety_level`` is the closed ``safe`` / ``caution`` / ``dangerous`` /
     ``destructive`` enum stamped on every parked envelope (#1855, +#3197 tier).
@@ -212,6 +213,10 @@
         {#- Approved, but the run failed (#3543): not a success banner. -#}
         {% set decision_alert = "alert-error" %}
         {% set decision_verb = "Approved" %}
+      {% elif request.status == "approved" and request.result_state == "waits_for_step_approval" %}
+        {#- Approved; a step of the run asked for its own approval. -#}
+        {% set decision_alert = "alert-info" %}
+        {% set decision_verb = "Approved" %}
       {% elif request.status == "approved" and request.result_state == "uncertain" %}
         {#- Approved, but MEHO does not know if the change happened (#5025). -#}
         {% set decision_alert = "alert-warning" %}
@@ -274,6 +279,16 @@
             <p class="text-sm font-semibold" data-testid="approval-run-refused" data-error-code="{{ request.outcome.error_code }}">{{ request.outcome.refused_message }}</p>
           {% elif request.result_state == "failed" %}
             <p class="text-sm font-semibold">The approved operation ran, but it did not succeed. Open the audit row to see why.</p>
+          {% elif request.result_state == "waits_for_step_approval" %}
+            <p class="text-sm font-semibold" data-testid="approval-run-waits-for-step">
+              A step of the run asked for its own approval.
+              {% if request.outcome and request.outcome.waiting_request_href %}
+                Open that request to see where it is.
+                <a class="link" href="{{ request.outcome.waiting_request_href }}" hx-get="{{ request.outcome.waiting_request_href }}" hx-target="#meho-approvals-modal-container" hx-swap="innerHTML" data-testid="approval-run-next-request">Open the request of that step</a>.
+              {% else %}
+                Find that request in the <a class="link" href="/ui/approvals?tab=all" data-testid="approval-run-all-list">list of all requests</a>.
+              {% endif %}
+            </p>
           {% elif request.result_state == "uncertain" %}
             <p class="text-sm font-semibold" data-testid="approval-run-uncertain">MEHO does not know if the approved change happened. Do not run it again. Check the target first.</p>
           {% endif %}
@@ -633,6 +648,12 @@
       {#- Why a call that reads, writes or makes a credential waits. -#}
       {% if effect.get("credential_wait") %}
         <p class="mt-2 text-xs" data-testid="approval-credential-wait">{{ effect.get("credential_wait") }}</p>
+      {% endif %}
+
+      {#- A ``vault.kv.put`` replaces the whole secret: the same sentence as on
+          the credential card of a target. -#}
+      {% if request.op_id == "vault.kv.put" %}
+        {{ kv_put_replaces_note("mt-2 text-xs") }}
       {% endif %}
 
       {#- Why a call whose params delete something waits (CUSTOM_POLICY on). -#}

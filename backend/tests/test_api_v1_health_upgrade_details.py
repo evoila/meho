@@ -29,7 +29,13 @@ from meho_backplane.api.v1.health import (
     build_health_response,
     liveness,
 )
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.operator import (
+    Operator,
+    PrincipalKind,
+    RoleGroup,
+    TenantMembership,
+    TenantRole,
+)
 from meho_backplane.connector_packages import ConnectorPackage
 from meho_backplane.db.migrations import DbMigrationStatus
 from meho_backplane.health import ProbeResult, register_probe
@@ -45,7 +51,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("APPROVAL_HANDOFF_ENCRYPTION_KEY", raising=False)
     monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
-    monkeypatch.delenv("APPROVAL_ALLOW_DELEGATED_DECISION", raising=False)
+    monkeypatch.delenv("YOLO_MODE", raising=False)
     monkeypatch.delenv("APPROVAL_SIGN_IN_LEVEL", raising=False)
     get_settings.cache_clear()
     yield
@@ -242,7 +248,8 @@ async def test_approvals_follow_the_settings_and_never_carry_the_key(
     key = Fernet.generate_key().decode("ascii")
     monkeypatch.setenv("APPROVAL_HANDOFF_ENCRYPTION_KEY", key)
     monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    monkeypatch.setenv("APPROVAL_ALLOW_DELEGATED_DECISION", "true")
+    monkeypatch.setenv("YOLO_MODE", "true")
+    monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "required")
     get_settings.cache_clear()
 
@@ -337,3 +344,43 @@ def test_older_payload_without_the_new_fields_still_validates() -> None:
     assert response.readiness is None
     assert response.approvals is None
     assert response.features == []
+
+
+@pytest.mark.asyncio
+async def test_health_shows_test_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``yolo_mode`` is ``"off"`` by default and ``"on"`` with ``YOLO_MODE=true``."""
+    response = await build_health_response(_operator())
+    assert response.yolo_mode == "off"
+
+    monkeypatch.setenv("YOLO_MODE", "true")
+    monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
+    get_settings.cache_clear()
+    response = await build_health_response(_operator())
+    assert response.yolo_mode == "on"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [False, True])
+async def test_health_shows_test_mode_before_a_tenant_is_chosen(
+    monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """A login with several tenants that chose none sees the test mode too."""
+    other = uuid.UUID("00000000-0000-0000-0000-000000004831")
+    if on:
+        monkeypatch.setenv("YOLO_MODE", "true")
+        monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
+        get_settings.cache_clear()
+    operator = _operator().model_copy(
+        update={
+            "tenants": (
+                TenantMembership(tenant_id=_TENANT, name="tenant-a", group=RoleGroup.READERS),
+                TenantMembership(tenant_id=other, name="tenant-b", group=RoleGroup.OPERATORS),
+            ),
+            "tenant_chosen": False,
+        }
+    )
+
+    response = await build_health_response(operator)
+
+    assert response.vault.detail == "tenant_not_chosen"
+    assert response.yolo_mode == ("on" if on else "off")

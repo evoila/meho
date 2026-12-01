@@ -22,9 +22,10 @@ import (
 //     private key block in plain text with no END line.
 //
 // The check works line by line, and a line's result depends only on
-// that line (and on an open private key block before it). So when an
-// open session grows, the checked file grows at the end too, and the
-// server can add the new tail to what it stored before. One more check
+// that line (and on an open private key block before it). A private key
+// block in plain text becomes one marker; findKeySpans has the rule. So
+// when an open session grows, the checked file grows at the end too, and
+// the server can add the new tail to what it stored before. One more check
 // reads all text lines at once, but it can only hold the session back:
 // a BIND secret that runs over more than one line.
 //
@@ -50,8 +51,7 @@ var (
 	alreadyMarker = regexp.MustCompile(`[=:]\s*['"]?\[REDACTED:[^\]\s'"]+\]['"]?$`)
 
 	knownSecretPatterns = []secretPattern{
-		{name: "pem_private_key", re: regexp.MustCompile(
-			`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----|\z)`)},
+		{name: "pem_private_key", find: pemKeyBlocks},
 		{name: "kubeconfig", re: regexp.MustCompile(
 			`(?i)apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?`)},
 		{name: "authorization_header", re: regexp.MustCompile(
@@ -66,6 +66,12 @@ var (
 		{name: "ceph_key", re: regexp.MustCompile(
 			`(?i:key)['"]?\s*[=:]\s*['"]?AQ[A-Za-z0-9+/]{30,}={0,2}['"]?`)},
 		{name: "bind_key_secret", find: bindSecretSpans},
+		// The two patterns of the CLI of v0.48.0, word for word and with
+		// their names, so the lines that it sent of an open session keep
+		// their bytes and the next push adds only the new lines. The other
+		// vendor token forms follow as vendor_token, after api_key: a value
+		// after a secret-like label keeps the api_key marker that the
+		// earlier CLI wrote, as in the server's check.
 		{name: "github_token", re: regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})`)},
 		{name: "aws_access_key", re: regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
 		{name: "api_key", re: regexp.MustCompile(
@@ -73,6 +79,7 @@ var (
 				`|session[_-]?token|secret(?:[_-]?(?:key|id))?|private[_-]?key|password|passwd|pwd` +
 				`|client[_-]?secret|token)\s*[=:]\s*['"]?` + valueChars + `{8,}['"]?)`),
 			skip: alreadyMarker.MatchString},
+		{name: "vendor_token", find: vendorTokenSpans},
 	}
 
 	// A secret-like name, maybe quoted or escaped, then ":" or "=", then a
@@ -89,8 +96,60 @@ var (
 	// quote is not there yet. See bindValueOpen.
 	bindOpenQuoted = regexp.MustCompile(`^"[A-Za-z0-9+/=\s]*$`)
 
-	keyMark = regexp.MustCompile(`-----(BEGIN|END) (?:[A-Z0-9]+ )*PRIVATE KEY-----`)
+	// keyMark is the BEGIN or END line of a private key, with its label. The
+	// label takes the same forms as on the server, also more than one space
+	// between the words.
+	keyMark = regexp.MustCompile(`-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----`)
 )
+
+// vendorTokenShapes holds the vendor access token forms of the server,
+// entry for entry: VENDOR_TOKEN_SHAPES in
+// backend/src/meho_backplane/redaction/patterns.py, where each form is
+// explained. backend/tests/test_secret_shapes_go_list.py fails when the
+// two lists differ. Change both together.
+var vendorTokenShapes = []string{
+	`gh[pousr]_[A-Za-z0-9]{20,255}`,
+	`github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}`,
+	`glpat-[A-Za-z0-9_-]{20,255}`,
+	`(?:AKIA|ASIA)[A-Z0-9]{16}`,
+	`(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}`,
+	`xoxb-[0-9]{8,14}-[A-Za-z0-9]{18,26}`,
+	`xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f][0-9A-Fa-f]){40,1000}`,
+	`[rs]k_live_[A-Za-z0-9]{24,255}`,
+}
+
+var vendorTokenRe = regexp.MustCompile(`(?:` + strings.Join(vendorTokenShapes, "|") + `)`)
+
+func isTokenChar(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+// vendorTokenSpans finds the vendor tokens in text.
+func vendorTokenSpans(text string) [][2]int {
+	return tokenSpans(vendorTokenRe, text)
+}
+
+// tokenSpans finds the matches of re in text that are whole tokens. As on
+// the server, a letter, a digit or "_" right before or after a match makes
+// it part of a longer name, so it is not a token. Go regexps have no
+// look-around, so the check is here.
+func tokenSpans(re *regexp.Regexp, text string) [][2]int {
+	var spans [][2]int
+	for pos := 0; pos < len(text); {
+		loc := re.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if (start > 0 && isTokenChar(text[start-1])) || (end < len(text) && isTokenChar(text[end])) {
+			pos = start + 1
+			continue
+		}
+		spans = append(spans, [2]int{start, end})
+		pos = end
+	}
+	return spans
+}
 
 const keyMarker = "[REDACTED:pem_private_key]"
 
@@ -178,7 +237,6 @@ type lineCheck struct {
 	redactions int
 	unsure     bool
 	badJSON    bool
-	insideKey  bool
 	// plain holds the checked text lines; a JSON line adds only its line
 	// break. See bindAcrossLines.
 	plain strings.Builder
@@ -242,7 +300,8 @@ func compactJSON(value any) (string, bool) {
 	return strings.TrimSuffix(buf.String(), "\n"), true
 }
 
-// line returns the checked line; "" drops a line inside a private key block.
+// line returns the checked line. The first and the last line of a part
+// between two private key blocks can be parts of a line.
 func (c *lineCheck) line(line string) string {
 	checked, isJSON := c.checkLine(line)
 	if isJSON || checked == "" {
@@ -256,12 +315,6 @@ func (c *lineCheck) line(line string) string {
 func (c *lineCheck) checkLine(line string) (string, bool) {
 	body := strings.TrimRight(line, "\r\n")
 	ending := line[len(body):]
-	if c.insideKey {
-		if loc := endMark(body); loc >= 0 {
-			c.insideKey = false
-		}
-		return "", false
-	}
 	if parsed := jsonValue(body); parsed != nil {
 		before := c.redactions
 		checked := c.walk(parsed)
@@ -275,37 +328,81 @@ func (c *lineCheck) checkLine(line string) (string, bool) {
 		}
 		return encoded + ending, true
 	}
-	if begin := openKeyAt(body); begin >= 0 {
-		// A private key starts on this line and ends on a later one: the
-		// lines up to its END line become one marker.
-		c.insideKey = true
-		c.redactions++
-		return c.text(body[:begin]) + keyMarker + ending, false
-	}
 	return c.text(body) + ending, false
 }
 
-// openKeyAt returns where a private key block starts that has no END on
-// the same line, or -1.
-func openKeyAt(body string) int {
-	marks := keyMark.FindAllStringSubmatchIndex(body, -1)
-	if len(marks) == 0 {
-		return -1
-	}
-	last := marks[len(marks)-1]
-	if body[last[2]:last[3]] != "BEGIN" {
-		return -1
-	}
-	return last[0]
+// keySpans holds the private key spans of one text.
+type keySpans struct {
+	spans [][2]int
+	// open says that a key is still open at the end of the text.
+	open bool
 }
 
-func endMark(body string) int {
-	for _, m := range keyMark.FindAllStringSubmatchIndex(body, -1) {
-		if body[m[2]:m[3]] == "END" {
-			return m[0]
+// findKeySpans finds the private key blocks in one pass over the BEGIN and
+// END lines, by the rule of the server's check (_key_spans in
+// backend/src/meho_backplane/session_store/secret_check.py):
+//
+//   - It counts the open keys per label. A block starts at a BEGIN line
+//     while no key is open, and ends at the END line that closes the last
+//     open key. So keys whose lines are mixed are one block.
+//   - An END line with no open key of its label does not count here.
+//     Outside a key block, the laptop sends that text as it is, and the
+//     server's check hides the text before such a line. Inside the block
+//     of another key, the line is part of that block: the laptop hides
+//     the block with it, so the server gets no such line in that upload.
+//   - A key that stays open runs the block to the end of the text. In
+//     plain text the last line break stays.
+//
+// With plain set, the marks in a JSON line do not count while no key is
+// open: each string of that line is checked on its own.
+func findKeySpans(text string, plain bool) keySpans {
+	labels := map[string]int{}
+	count, blockStart := 0, 0
+	var spans [][2]int
+	for _, m := range keyMark.FindAllStringSubmatchIndex(text, -1) {
+		if plain && count == 0 && inJSONLine(text, m[0]) {
+			continue
+		}
+		kind, label := text[m[2]:m[3]], text[m[4]:m[5]]
+		switch {
+		case kind == "BEGIN":
+			if count == 0 {
+				blockStart = m[0]
+			}
+			labels[label]++
+			count++
+		case labels[label] > 0:
+			labels[label]--
+			count--
+			if count == 0 {
+				spans = append(spans, [2]int{blockStart, m[1]})
+			}
 		}
 	}
-	return -1
+	if count > 0 {
+		end := len(text)
+		if plain {
+			end = len(strings.TrimSuffix(text, "\n"))
+		}
+		spans = append(spans, [2]int{blockStart, end})
+	}
+	return keySpans{spans: spans, open: count > 0}
+}
+
+// pemKeyBlocks finds the private key blocks inside one string, as the
+// server's pem_private_key pattern does. An END line with no BEGIN line
+// before it does not count there.
+func pemKeyBlocks(text string) [][2]int {
+	return findKeySpans(text, false).spans
+}
+
+func inJSONLine(text string, pos int) bool {
+	start := strings.LastIndexByte(text[:pos], '\n') + 1
+	stop := strings.IndexByte(text[pos:], '\n')
+	if stop < 0 {
+		return jsonValue(text[start:]) != nil
+	}
+	return jsonValue(text[start:pos+stop]) != nil
 }
 
 // bindAcrossLines says whether the checked text lines still hold a BIND
@@ -363,14 +460,8 @@ func skipBindGap(text string, pos int) int {
 	}
 }
 
-// checkFile runs the secret check on the bytes of one file.
-func checkFile(data []byte) checkedFile {
-	if !utf8.Valid(data) {
-		return checkedFile{Content: data, Unsure: []string{reasonNotUTF8}}
-	}
-	var c lineCheck
-	var out strings.Builder
-	text := string(data)
+// lines checks each line of text and writes it to out.
+func (c *lineCheck) lines(out *strings.Builder, text string) {
 	for len(text) > 0 {
 		cut := strings.IndexByte(text, '\n')
 		line := text
@@ -380,6 +471,26 @@ func checkFile(data []byte) checkedFile {
 		text = text[len(line):]
 		out.WriteString(c.line(line))
 	}
+}
+
+// checkFile runs the secret check on the bytes of one file.
+func checkFile(data []byte) checkedFile {
+	if !utf8.Valid(data) {
+		return checkedFile{Content: data, Unsure: []string{reasonNotUTF8}}
+	}
+	var c lineCheck
+	var out strings.Builder
+	text := string(data)
+	keys := findKeySpans(text, true)
+	last := 0
+	for _, sp := range keys.spans {
+		c.lines(&out, text[last:sp[0]])
+		out.WriteString(keyMarker)
+		c.plain.WriteString(keyMarker)
+		c.redactions++
+		last = sp[1]
+	}
+	c.lines(&out, text[last:])
 	var unsure []string
 	if c.unsure {
 		unsure = append(unsure, reasonPossible)
@@ -387,7 +498,7 @@ func checkFile(data []byte) checkedFile {
 	if plain := c.plain.String(); bindAcrossLines(plain) || bindValueOpen(plain) {
 		unsure = append(unsure, reasonBindLines)
 	}
-	if c.insideKey {
+	if keys.open {
 		unsure = append(unsure, reasonOpenKeyBlock)
 	}
 	if c.badJSON {

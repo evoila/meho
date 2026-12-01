@@ -15,7 +15,16 @@ words stay, so the approver still reads what runs. Hidden are:
   ``-p x``);
 * the password in ``user:password`` after ``-u`` or ``--user``;
 * the password in a URL that carries a user and password;
-* tokens with a known vendor prefix (``ghp_...``).
+* the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that
+  are not one of the labels above, wherever they are: vendor access tokens
+  with a clear prefix (``ghp_...``, ``AKIA...``), signed tokens, private
+  key blocks, password hashes and BIND key secrets (a script that writes a
+  ``named.conf`` or an rndc key file holds one). A BIND value is hidden only
+  inside a ``key "<name>" { ... }`` block or after ``cookie-secret``, so
+  ``kubectl delete secret "name";`` keeps the name. The whole value of a BIND
+  key is hidden before the word-by-word rules below run, so a ``NAME=``
+  inside the value (base64 can hold ``pwd`` and ends in ``=``) never leaves
+  the head of the key readable.
 
 :func:`hide_shell_script` runs all of these over a whole shell script. There
 ``-p`` is a secret flag only in a command that takes a password with it
@@ -33,6 +42,15 @@ import re
 from typing import Final
 
 from meho_backplane.broadcast.events import is_secret_param_name
+from meho_backplane.redaction.patterns import get_pattern, secret_spans
+from meho_backplane.redaction.secret_shapes import listed_patterns
+from meho_backplane.redaction.shell_words import (
+    OPERATOR_CHARS,
+    PASSWORD_P_PROGRAMS,
+    SHELL_SPACE,
+    SHELL_TOKEN,
+    takes_password_after_p,
+)
 
 __all__ = [
     "HIDDEN",
@@ -57,34 +75,7 @@ _COMMAND_SECRET_WORDS = ("PASS", "PWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL", 
 _USER_FLAGS = frozenset({"u", "user"})
 
 
-#: The characters that end a shell word when they are not quoted or escaped:
-#: the shell's operators (``;``, ``&&``, ``|``, ``2>&1``, ``( )``).
-_OPERATOR_CHARS = "|&;()<>"
-
-#: Regex for one shell word, read the way a POSIX shell reads it. A word is
-#: bare text up to whitespace or an operator, escaped characters (``\\ ``,
-#: ``\\;`` and ``\\"`` are part of the word, not an end of it), single-quoted
-#: parts and double-quoted parts in which ``\\"`` does not close the quote, in
-#: any mix. So ``"PGPASSWORD=x"suffix`` is one word and ``PGPASSWORD=x;id``
-#: is two, as for the shell. A quote that is never closed runs to the end of
-#: the string, as in a shell.
-_SHELL_WORD = (
-    rf"""(?:[^\s'"\\{_OPERATOR_CHARS}]+|\\(?:[\s\S]|\Z)|'[^']*(?:'|\Z)|"""
-    r""""(?:[^"\\]|\\[\s\S])*(?:"|\Z))+"""
-)
-
-#: Space between shell words: whitespace and line continuations (a ``\\``
-#: right before a new line), which the shell removes. So in ``curl -u \\``
-#: and a new line, the next line holds the value of ``-u``.
-_SHELL_SPACE = r"(?:\s|\\\n)+"
-
-#: One token of a shell command string: space, a run of operator
-#: characters, or a shell word in which a quoted or escaped part may hold
-#: spaces (``--password 'my phrase'``, ``--password my\\ phrase``). Joined
-#: back, the tokens give the string as it was.
-_SHELL_TOKEN = re.compile(rf"""{_SHELL_SPACE}|[{_OPERATOR_CHARS}]+|{_SHELL_WORD}|\S+""")
-
-_SHELL_SPACE_TOKEN = re.compile(_SHELL_SPACE)
+_SHELL_SPACE_TOKEN = re.compile(SHELL_SPACE)
 
 #: One token of a direct argument (a list item no shell reads): whitespace
 #: or a run of other characters. Quotes and operators are plain text here.
@@ -104,11 +95,30 @@ _URL_PASSWORD = re.compile(
     r"(?<![A-Za-z0-9+.-])(?P<head>[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)[^\s/@]+@"
 )
 
-#: Tokens with a known vendor prefix (GitHub, GitLab, Slack, AWS key id).
-_KNOWN_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
-    r"|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b"
-)
+#: The shapes of the one list that the command preview leaves out, with the
+#: reason. Every other shape (vendor tokens, signed tokens, key blocks,
+#: password hashes, BIND key secrets) is hidden wherever it is.
+_LABEL_STAYS = "its match holds the label too, and the approver must read the label"
+_COMMAND_LEAVES_OUT: Final[dict[str, str]] = {
+    "url_secret": "the link password has its own rule here, which keeps the user readable",
+    "api_key": _LABEL_STAYS + "; a secret-named NAME=VALUE is hidden word by word",
+    "authorization_header": _LABEL_STAYS,
+    "bearer_token": _LABEL_STAYS,
+    "ceph_key": _LABEL_STAYS,
+    "kubeconfig": "its match runs to the next blank line, over the commands after it",
+    "pem_private_key_tail": ("a command is shown whole, so a key in it starts with its BEGIN line"),
+    "command_line_secret": "this text has its own word-by-word rule for options",
+}
+
+#: The patterns of the one list that run over the whole command text.
+_ANYWHERE_PATTERNS: Final[tuple[str, ...]] = listed_patterns(_COMMAND_LEAVES_OUT)
+
+#: How far before a BIND value the preview looks for its key block or keyword.
+_BIND_LOOK_BACK: Final[int] = 256
+#: ``cookie-secret`` right before a BIND value.
+_COOKIE_SECRET = re.compile(r"(?<![\w-])cookie-secret\s*$", re.IGNORECASE)
+#: The head of a BIND key block, ``key "<name>"``, right before its ``{``.
+_BIND_KEY_HEAD = re.compile(r'(?<![\w-])key\s+(?:"[^"]*"|[^\s{};"]+)\s*$', re.IGNORECASE)
 
 #: A command-line flag: ``-u``, ``--password``.
 _FLAG = re.compile(r"^--?(?P<name>[A-Za-z][A-Za-z0-9_-]*)$")
@@ -145,12 +155,44 @@ def _hide_user_password(value: str) -> str:
 def hide_in_text(text: str) -> str:
     """Hide the secret values with a shape of their own in one command-line string.
 
-    The password in a URL and tokens with a known vendor prefix are found
-    wherever they are. The other values are hidden word by word, by
-    :func:`hide_command_text`.
+    The password in a URL and the shapes of :data:`_ANYWHERE_PATTERNS`
+    (vendor access tokens, ...) are found wherever they are. The other values
+    are hidden word by word, by :func:`hide_command_text`.
     """
     text = _URL_PASSWORD.sub(lambda match: f"{match['head']}{HIDDEN}@", text)
-    return _KNOWN_TOKEN.sub(HIDDEN, text)
+    for name in _ANYWHERE_PATTERNS:
+        text = _replace_spans(text, name)
+    return text
+
+
+def _in_bind_config(text: str, start: int) -> bool:
+    """Whether the value at *start* sits in a ``key ... { }`` block or after ``cookie-secret``.
+
+    A command such as ``kubectl delete secret "name";`` is not BIND config,
+    so the name of the object stays readable.
+    """
+    if _COOKIE_SECRET.search(text, max(0, start - _BIND_LOOK_BACK), start):
+        return True
+    brace = text.rfind("{", 0, start)
+    return (
+        brace >= 0
+        and text.find("}", brace, start) < 0
+        and _BIND_KEY_HEAD.search(text, max(0, brace - _BIND_LOOK_BACK), brace) is not None
+    )
+
+
+def _replace_spans(text: str, name: str) -> str:
+    """*text* with each span of the named pattern replaced by :data:`HIDDEN`."""
+    pieces: list[str] = []
+    last = 0
+    for start, end in secret_spans(get_pattern(name), text):
+        if name == "bind_key_secret" and not _in_bind_config(text, start):
+            continue
+        pieces.append(text[last:start])
+        pieces.append(HIDDEN)
+        last = end
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 def _secret_assignment(word: str) -> re.Match[str] | None:
@@ -238,7 +280,7 @@ def hide_command_text(
     *p_program_before* says that a word of *p_programs* came before the
     text, in an earlier item of the same command line.
     """
-    words = (_SHELL_TOKEN if shell else _ARGUMENT_TOKEN).findall(text)
+    words = (SHELL_TOKEN if shell else _ARGUMENT_TOKEN).findall(text)
     previous = ""
     p_start = _P_FLAG if p_programs is None else _P_NONE
     p_rule = _P_GLUED if p_programs is not None and p_program_before else p_start
@@ -248,7 +290,7 @@ def hide_command_text(
                 pending = None
                 p_rule = p_start
             continue
-        if shell and word[0] in _OPERATOR_CHARS:
+        if shell and word[0] in OPERATOR_CHARS:
             pending = None
             previous = ""
             p_rule = p_start
@@ -338,36 +380,14 @@ def _hide_glued_value(word: str, *, p_rule: str, script_mode: bool) -> str | Non
     return None
 
 
-#: The words that make ``-p`` take a password in a shell script, also glued
-#: to it: ``sshpass``, ``mysql*`` (``mysqldump``), ``mariadb*``, ``mongo*``
-#: (``mongosh``, ``mongodump``), and ``login`` (``docker login``,
-#: ``podman login``, ``helm registry login``).
-_SCRIPT_P_PROGRAMS = re.compile(
-    r"sshpass|mysql[A-Za-z0-9_-]*|mariadb[A-Za-z0-9_-]*|mongo[A-Za-z0-9_-]*|login"
-)
-
-
-#: The programs that take a password after ``-p`` (:data:`_SCRIPT_P_PROGRAMS`),
-#: for a caller that reads a command line item by item (``k8s.apply``).
-PASSWORD_P_PROGRAMS: Final[re.Pattern[str]] = _SCRIPT_P_PROGRAMS
-
-
-def takes_password_after_p(word: str) -> bool:
-    """Whether the program *word* (a path is read by its last part) takes a password after ``-p``.
-
-    The programs of :data:`_SCRIPT_P_PROGRAMS`: ``mysql``, ``/usr/bin/sshpass``.
-    """
-    return _SCRIPT_P_PROGRAMS.fullmatch(word.rsplit("/", 1)[-1]) is not None
-
-
 def hide_shell_script(script: str) -> str:
     """A whole shell script with the secret values listed in the module docstring hidden.
 
     The script is read as one shell command string: new lines, loops and
     commands stay as they are. ``-p`` is a secret flag only for the programs
-    of :data:`_SCRIPT_P_PROGRAMS`, so ``mkdir -p`` and ``ssh -p 22`` stay.
+    of :data:`PASSWORD_P_PROGRAMS`, so ``mkdir -p`` and ``ssh -p 22`` stay.
     """
     text, _ = hide_command_text(
-        hide_in_text(script), None, shell=True, p_programs=_SCRIPT_P_PROGRAMS
+        hide_in_text(script), None, shell=True, p_programs=PASSWORD_P_PROGRAMS
     )
     return text

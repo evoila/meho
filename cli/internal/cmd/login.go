@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -39,6 +40,7 @@ func newLoginCmd() *cobra.Command {
 		insecureAllowHTTP bool
 		resolveEntries    []string
 		printToken        bool
+		caFile            string
 	)
 
 	cmd := &cobra.Command{
@@ -100,6 +102,13 @@ func newLoginCmd() *cobra.Command {
 			// --insecure-allow-http opts a loopback backplane out
 			// (see NormaliseURLAllowHTTP).
 			backplaneURL, err := backplane.NormaliseURLAllowHTTP(args[0], insecureAllowHTTP)
+			if err != nil {
+				return err
+			}
+
+			// Trust --ca-file before the client below is built: that
+			// client may be a clone of the default transport.
+			caPath, err := trustLoginCA(caFile)
 			if err != nil {
 				return err
 			}
@@ -201,25 +210,13 @@ func newLoginCmd() *cobra.Command {
 				return fmt.Errorf("token obtained but storage failed: %w", err)
 			}
 
-			// Persist the backplane URL to the unauthenticated config
-			// file so future subcommands (meho status, future ops)
-			// can recover it without asking the operator to retype
-			// it. The config file carries no secrets — only the URL
-			// — so a write failure is surfaced as a warning, not a
-			// hard error: the token is already safely stored, and
-			// the operator can supply --backplane explicitly on the
-			// next invocation.
-			printBackplaneChange(humanOut, backplaneURL)
-			if err := auth.SaveConfig(configAfterLogin(backplaneURL)); err != nil {
-				fmt.Fprintf(errOut,
-					"warning: failed to persist backplane URL to config file: %v\n", err)
-			}
+			saveLoginConfig(humanOut, errOut, backplaneURL, caPath)
 
 			fmt.Fprintf(humanOut, "Logged in to %s; token stored in %s.\n", backplaneURL, store.Describe())
 			if profile := auth.ProfileFrom(parentCtx); profile != auth.DefaultProfile {
 				fmt.Fprintf(humanOut, "Profile: %s. Use it with `meho --profile %s <command>` or MEHO_PROFILE=%s.\n", profile, profile, profile)
 			}
-			printVersionSkew(parentCtx, httpClient, backplaneURL, errOut)
+			printLoginChecks(parentCtx, httpClient, backplaneURL, errOut)
 			printMigrationNudge(humanOut)
 
 			// --print-token contract: the freshly minted bearer is the
@@ -258,7 +255,27 @@ func newLoginCmd() *cobra.Command {
 			"device-code prompt, the success message, warnings — goes to stderr) so it can be captured "+
 			"with 'TOKEN=$(meho login --print-token <backplane-url>)'. WARNING: the value is a live bearer "+
 			"credential — never log it or paste it into shared channels")
+	cmd.Flags().StringVar(&caFile, "ca-file", "",
+		"PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the "+
+			"<release>-core-tls Secret on a fresh install, or the customer's CA. Later commands against this backplane keep using it")
 	return cmd
+}
+
+// trustLoginCA trusts --ca-file for this process and returns its
+// absolute path for the config file, so a later command run from
+// another folder still finds it. An empty flag does nothing.
+func trustLoginCA(caFile string) (string, error) {
+	if caFile == "" {
+		return "", nil
+	}
+	path, err := filepath.Abs(caFile)
+	if err != nil {
+		return "", fmt.Errorf("--ca-file: %w", err)
+	}
+	if err := auth.TrustCAFile(path); err != nil {
+		return "", fmt.Errorf("--ca-file: %w", err)
+	}
+	return path, nil
 }
 
 // offlineFallbackNote is the one line `meho login` prints when the
@@ -366,12 +383,12 @@ func resolveAuthConfig(ctx context.Context, httpClient *http.Client, backplaneUR
 			// failure with a hint that pinning both flags is the
 			// supported fallback.
 			return authConfig{}, fmt.Errorf(
-				"backplane auth-config discovery failed (%w); pass both --issuer and --client-id to skip discovery, or install your deployment's root CA in your system trust store",
+				"backplane auth-config discovery failed (%w); pass both --issuer and --client-id to skip discovery; for a private CA, pass --ca-file <pem> or install your deployment's root CA in your system trust store",
 				err,
 			)
 		}
 		return authConfig{}, fmt.Errorf(
-			"backplane auth-config discovery failed (%w); rerun with --issuer and --client-id, or install your deployment's root CA in your system trust store",
+			"backplane auth-config discovery failed (%w); rerun with --issuer and --client-id; for a private CA, pass --ca-file <pem> or install your deployment's root CA in your system trust store",
 			err,
 		)
 	}
@@ -541,30 +558,65 @@ func printAccessToken(w io.Writer, tok string) {
 	fmt.Fprintln(w, tok)
 }
 
-// printBackplaneChange prints one line when this login replaces the
-// saved backplane URL with another one. All profiles share that URL,
-// so a login for one profile changes it for every profile, and the
-// tenant chosen for the old backplane is dropped.
-func printBackplaneChange(w io.Writer, backplaneURL string) {
-	prev, err := auth.LoadConfig()
-	if err != nil || prev.BackplaneURL == "" || sameBackplane(prev.BackplaneURL, backplaneURL) {
+// saveLoginConfig stores the backplane URL in the config file, so
+// later commands can find it without the person typing it again. The
+// token is already stored at this point, so a failure is a warning, not
+// an error: the next command can name the backplane with --backplane.
+// That holds also when the lock of the file is not free in time.
+//
+// Only a missing file counts as an empty config. On any other read
+// error the file stays as it is, so the settings in it are kept.
+//
+// The line about a changed backplane comes from the config read under
+// the lock, and it is printed only after the write worked. So a second
+// login at the same time cannot make it wrong.
+func saveLoginConfig(humanOut, errOut io.Writer, backplaneURL, caFile string) {
+	var line string
+	err := auth.UpdateConfig(func(prev auth.Config, loadErr error) (auth.Config, error) {
+		if loadErr != nil && !errors.Is(loadErr, auth.ErrConfigNotFound) {
+			return auth.Config{}, loadErr
+		}
+		line = backplaneChangeLine(prev, backplaneURL)
+		return configAfterLogin(prev, backplaneURL, caFile), nil
+	})
+	if err != nil {
+		fmt.Fprintf(errOut, "warning: failed to persist backplane URL to config file: %v\n", err)
 		return
+	}
+	if line != "" {
+		fmt.Fprintln(humanOut, line)
+	}
+}
+
+// backplaneChangeLine is the line a login prints when it replaces the
+// saved backplane URL prev.BackplaneURL with another one, or "". All
+// profiles share that URL, so a login for one profile changes it for
+// every profile, and the tenant chosen for the old backplane is dropped.
+func backplaneChangeLine(prev auth.Config, backplaneURL string) string {
+	if prev.BackplaneURL == "" || sameBackplane(prev.BackplaneURL, backplaneURL) {
+		return ""
 	}
 	line := fmt.Sprintf("The saved backplane URL changes from %s to %s, for all profiles.", prev.BackplaneURL, backplaneURL)
 	if prev.Tenant != nil {
 		line += " The chosen tenant is cleared."
 	}
-	fmt.Fprintln(w, line)
+	return line
 }
 
 // configAfterLogin is the config `meho login` writes: the backplane
-// URL, plus the tenant chosen with `meho tenants use` when the login
-// is for the same backplane. A new login keeps that choice, because
-// the token still lists all of the person's tenants (#5241).
-func configAfterLogin(backplaneURL string) auth.Config {
-	cfg := auth.Config{BackplaneURL: backplaneURL}
-	if prev, err := auth.LoadConfig(); err == nil && prev.Tenant != nil && sameBackplane(prev.BackplaneURL, backplaneURL) {
-		cfg.Tenant = prev.Tenant
+// URL, plus what the person chose earlier for the same backplane. A new
+// login keeps the tenant chosen with `meho tenants use`, because the
+// token still lists all of the person's tenants (#5241), and keeps the
+// CA file unless caFile names a new one. prev is the config on disk; a
+// zero Config when there is no config file yet.
+func configAfterLogin(prev auth.Config, backplaneURL, caFile string) auth.Config {
+	cfg := auth.Config{BackplaneURL: backplaneURL, CAFile: caFile}
+	if !sameBackplane(prev.BackplaneURL, backplaneURL) {
+		return cfg
+	}
+	cfg.Tenant = prev.Tenant
+	if cfg.CAFile == "" {
+		cfg.CAFile = prev.CAFile
 	}
 	return cfg
 }

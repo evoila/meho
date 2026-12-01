@@ -78,6 +78,7 @@ def test_scrubs_generic_credential_keys_case_insensitively() -> None:
         "client_secret": "cs",
         "TOKEN": "t",
         "private_key": "pk",
+        "secretId": "sid",
         "keep": "visible",
     }
     out = redact_secret_fields(blob)
@@ -85,6 +86,7 @@ def test_scrubs_generic_credential_keys_case_insensitively() -> None:
     assert out["client_secret"] == REDACTED
     assert out["TOKEN"] == REDACTED
     assert out["private_key"] == REDACTED
+    assert out["secretId"] == REDACTED
     assert out["keep"] == "visible"
 
 

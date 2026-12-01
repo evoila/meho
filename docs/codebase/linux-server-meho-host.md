@@ -1,4 +1,4 @@
-# Form-2 host command: `deploy/linux-server/meho-host` (#4737, #4638, #4738, #4746, #6828)
+# Form-2 host command: `deploy/linux-server/meho-host` (#4737, #4638, #4738, #4746, #6828, #6870)
 
 ## Overview
 
@@ -84,6 +84,16 @@ done. Any command exits 1 with one `[FAIL]` line when it cannot do its job,
 or with `Stopped. Nothing was changed.` when the admin answers a question
 with anything but `yes`, and 2 for wrong usage.
 
+The commands that change the machine take the lock of `install.sh` right
+after the root check (#6870): `admin-network`, `target-networks`,
+`log-server`, `uninstall`, `certificate`, `keyholder` and
+`reset-second-factor`. While `install.sh` or another of these commands
+runs, for example during an update, the command stops with one `[FAIL]`
+line and changes nothing. `unseal` takes no lock, so a keyholder can
+unseal OpenBao while an update waits for it. `check`, `support-bundle` and
+`--help` only read, so they take no lock either (see
+[The lock of install.sh](#the-lock-of-installsh)).
+
 `meho doctor` runs `check --json` as root on the server and shows
 its lines (#4740, see below). The fourth hardening line of #4638, a scan of
 the operating system against the CIS Linux benchmark, is not built yet
@@ -96,7 +106,7 @@ the operating system against the CIS Linux benchmark, is not built yet
 | `meho-host` | One bash script: the output helpers, the checks with the rule for the console certificate (`certificate_state`), the bundle and its scrub, the SSH rule rewrite, the log server (rsyslog's file and its firewall rule), the uninstall, the certificate install, the target networks, and the keyholder switch and the unseal of OpenBao. It sources `lib/firewall.sh`, `lib/cis.sh` and `lib/targets.sh` (see [How meho-host finds its lib files](#how-meho-host-finds-its-lib-files)). It carries its own copies of the IPv4 helpers of `lib/net.sh`, and of the paths and of `take_host_lock` of `lib/common.sh` that it needs. |
 | `lib/firewall.sh` | `firewall_state` (the firewall line) and the firewall paths `MEHO_FIREWALL_FILE`, `MEHO_FIREWALL_UNIT` and the others. |
 | `lib/cis.sh` | `cis_state` (the CIS profile line), and for the uninstall the paths of the CIS host changes and the `etcd` look-ups (`etcd_user_exists`, `etcd_group_exists`, `etcd_account_recorded`). It reads `RKE2_CONFIG_FILE`, which `meho-host` defines as `lib/common.sh` does. |
-| `lib/targets.sh` | `parse_target_networks`, the rule of the target networks that `install.sh --target-networks` uses too. It calls `is_ipv4`, `is_ipv4_network`, `cidrs_overlap` and `PREFIX_RE`, which `meho-host` defines as `lib/net.sh` does. |
+| `lib/targets.sh` | `parse_target_networks`, the rule of the target networks that `install.sh --target-networks` uses too, and `render_target_values`, the last block of `values-place.yaml`. It calls `is_ipv4`, `is_ipv4_network`, `cidrs_overlap` and `PREFIX_RE`, which `meho-host` defines as `lib/net.sh` does. |
 | `lib/prepare.sh` | `install_meho_host`: the copy to `/usr/local/sbin`, mode 0755, and of the three lib files to `/usr/local/lib/meho-host`, mode 0644. |
 | `lib/common.sh` | `MEHO_HOST_FILE`, `MEHO_HOST_PATH`, `MEHO_HOST_LIB_DIR`, `MEHO_HOST_LIB_FILES`, and `meho-host` in `DOWNLOAD_FILES`. `MEHO_HOST_LOCK` and `take_host_lock`, which `meho-host` copies. |
 | `packaging/parts.sh`, `packaging/common.sh` | The download ships `meho-host` next to `install.sh`, executable. |
@@ -104,9 +114,10 @@ the operating system against the CIS Linux benchmark, is not built yet
 | `tests/test_meho_host.py` | The tests of `check`, `support-bundle`, `admin-network`, `log-server` and `uninstall`, of each check line, of the install by `install.sh`, and of the `etcd` record from the install through an update to `uninstall`. |
 | `tests/fake_cluster.py`, `tests/cluster_harness.py` | A fake `kubectl` that keeps state: the Secrets and ConfigMaps of namespace `meho`, the restarts of `deployment/meho`, and the one OpenBao pod, with its seal state, its uid and the chart's unseal helper. `ClusterHost` is the fake machine with it. |
 | `tests/test_meho_host_certificate.py` | The tests of `certificate`. |
-| `tests/test_meho_host_target_networks.py` | The tests of `target-networks`: the two files, the ConfigMap key and the restart, `none`, a record of an older `install.sh`, and each refusal and failure. |
+| `tests/test_meho_host_target_networks.py` | The tests of `target-networks`: the two files, the ConfigMap key and the restart, `none`, the two ranges of the record in the values file, a record or a values file of an older `install.sh`, and each refusal and failure. |
 | `tests/test_meho_host_second_factor.py` | The tests of `reset-second-factor`: root only (exit code 2 otherwise), the call into the core pod, and the exit codes it passes on. The reset module itself is tested in `backend/tests/test_core_reset_second_factor.py`, with saved Keycloak answers. |
 | `tests/test_meho_host_unseal.py` | The tests of `keyholder on`, `keyholder off` and `unseal`, and of the unseal key, which never appears in a command line, the output or a file. |
+| `tests/test_meho_host_lock.py` | The tests of the lock of `install.sh`: each command that changes the machine stops while the lock is held and changes nothing; `unseal`, `check`, `support-bundle` and `--help` run; a lock folder of another user, and a file at `/run/meho`. |
 | `tests/fixtures/firewall-admin-network.nft` | The firewall file `install.sh` writes with `--admin-network 10.0.50.0/24`; the `admin-network`, `log-server` and `uninstall` tests start from it. |
 
 The script has the same shape as `install.sh`: `set -Eeuo pipefail`, an ERR
@@ -313,7 +324,8 @@ too. Output that is not this JSON gives one red doctor line. See
    `install.sh --admin-network` (the patterns of `lib/net.sh`): a range must
    start at its first address, so `10.0.50.7/24` is refused. Anything else
    is a usage error, before root is checked. A `/0` range gets a `[WARN]`:
-   it allows SSH from every address.
+   it allows SSH from every address. Then check root, and take the lock of
+   `install.sh` ([The lock of install.sh](#the-lock-of-installsh)).
 2. Find the set `admin_network` in `/etc/meho/firewall.nft`. Without it,
    the file is not the one `install.sh` wrote, and the command stops with
    a `[FAIL]` line.
@@ -363,15 +375,18 @@ too. Output that is not this JSON gives one red doctor line. See
    ones with `mktemp`. `record_with_target_networks` changes the line of
    `target_networks`, or adds it in front of `from_disk` in a record of an
    older `install.sh`. `values_with_target_networks` replaces the last
-   block, `config` with `targetSsrfAllowlist`, as `render_target_values` of
-   `lib/core.sh` writes it, or removes it for `none`. The block runs from
+   block, `config`, as `render_target_values` of `lib/targets.sh` writes
+   it: `targetSsrfAllowlist` with the new list (no such line for `none`),
+   and `targetSsrfProtectedRanges` with the pod range and the service
+   range of `install.json` (#6869). The block runs from
    its heading to the next top-level line. A record without the new line
    afterwards is not in the form `install.sh` writes, and neither is a
    values file with an indented line before its first heading (an
    indented top-level mapping), a top-level line other than a comment or
    a plain heading such as `ingress:` (for example a quoted `"config":`),
-   or a `config` block with any other line than the list (another key, an
-   empty line, a comment, or a value on the heading). Then the new files
+   or a `config` block with any other line than the list and the ranges
+   (another key, an empty line, a comment, or a value on the heading).
+   Then the new files
    are removed and the command stops with a `[FAIL]` line. Otherwise both files move into
    place, mode 0600.
 5. Patch `MEHO_TARGET_SSRF_ALLOWLIST` in the ConfigMap `meho-config` with
@@ -402,9 +417,10 @@ is wrong changes nothing.
    certificate names the host, and a certificate rarely names an address.
    The checks also keep every value safe to write into rsyslog's file and
    the firewall file.
-2. Stop with a `[FAIL]` line when `/opt/meho/appliance` is missing: then the
-   machine is a form-2 machine, where the OS and its logging belong to the
-   customer.
+2. Check root, and take the lock of `install.sh`
+   ([The lock of install.sh](#the-lock-of-installsh)). Then stop with a
+   `[FAIL]` line when `/opt/meho/appliance` is missing: then the machine is
+   a form-2 machine, where the OS and its logging belong to the customer.
 3. With `--tls`: take only the certificates from the CA file (the lines
    from `-----BEGIN CERTIFICATE-----` to `-----END CERTIFICATE-----`), so a
    private key in the same file never reaches the CA file, which every user
@@ -456,7 +472,10 @@ the files of that folder in name order, so `10-` comes before Ubuntu's
 
 ### `uninstall`
 
-1. Print what is removed, then ask twice. Only `yes` goes on.
+1. Check root, and take the lock of `install.sh`
+   ([The lock of install.sh](#the-lock-of-installsh)), so an update that
+   runs stops the command before it asks. Then print what is removed, and
+   ask twice. Only `yes` goes on.
 2. Run `/usr/local/bin/rke2-uninstall.sh`, RKE2's own uninstall script of
    a tarball install. It stops RKE2 and removes its units, its binaries,
    the cluster data in `/var/lib/rancher` and itself. When it fails, the
@@ -533,8 +552,10 @@ the customer's own. The steps, each of which stops with one `[FAIL]` line
 and `Nothing was changed.` when it fails:
 
 1. Check the options (`--cert` and `--key`, both needed; a usage error
-   otherwise), root, `openssl`, the host name in `/etc/meho/install.json`,
-   and that both files can be read.
+   otherwise) and root, and take the lock of `install.sh`
+   ([The lock of install.sh](#the-lock-of-installsh)): the update writes
+   the CA file too. Then check `openssl`, the host name in
+   `/etc/meho/install.json`, and that both files can be read.
 2. Read the certificates of the chain file, in their order, and nothing
    else (`pem_certificates`): a private key in the same file, the
    `subject=` lines or `Bag Attributes` that some tools write, and Windows
@@ -613,6 +634,10 @@ While it exists, the `unseal` helper container of the pod `meho-vault-0`
 unseals OpenBao a few seconds after every start. Without it, OpenBao stays
 sealed after a restart until a keyholder unseals it.
 
+Both values check root and take the lock of `install.sh` first
+([The lock of install.sh](#the-lock-of-installsh)). The lock stays held
+while the command waits for OpenBao after the restart.
+
 `keyholder on`:
 
 1. Read the Secret with `kubectl get secret --ignore-not-found -o
@@ -676,6 +701,9 @@ example a pod that does not run yet, counts as unknown, never as sealed or
 unsealed.
 
 ### `unseal`
+
+`unseal` takes no lock ([The lock of install.sh](#the-lock-of-installsh)):
+a keyholder runs it while an update waits for the unseal.
 
 1. Ask OpenBao for its state. When it is unsealed, an `[ok] unsealed:`
    line, and the key is not asked for. When it does not answer, a `[FAIL]`
@@ -746,9 +774,65 @@ code to remove and the actions set already.
 Exit codes: the module ends with 0 (done) or 3 (failed, after a `[FAIL]`
 line). `meho-host` turns 3 into its own 1, and any other code (the pod
 does not answer, kubectl fails) into a `[FAIL]` line of its own and 1. Run
-as another user than root, `meho-host` changes nothing and exits 2. The
+as another user than root, `meho-host` changes nothing and exits 2. As
+root, it takes the lock of `install.sh`
+([The lock of install.sh](#the-lock-of-installsh)) before it calls the
+core. The
 Linux user is `SUDO_USER`, or `root` without sudo. kubectl's request
 timeout is 2 minutes for this call, not RKE2's usual 10 seconds.
+
+### The lock of `install.sh`
+
+`install.sh` and the commands that change the machine share one lock: the
+folder `/run/meho` itself, taken with `flock -n`
+([linux-server-install.md](linux-server-install.md#the-target-networks)).
+`take_host_lock` in `meho-host` is a copy of the function of
+`lib/common.sh`, because that file is not on the machine. The steps:
+
+1. Without `flock` (the package util-linux), stop with a `[FAIL]` line.
+2. When nothing is at `/run/meho`, make the folder with `mkdir -m 0700`.
+3. Check what is there, and stop with one `[FAIL]` line that names the
+   first problem: a link, something that is not a folder, a folder of
+   another user than the one who runs the command (`stat -c %u` compared
+   with `EUID`, which is root on the machine), or another mode than 700.
+   The folder is not repaired, because a repair could race with another
+   run. Nothing checks what is at that path, so the fix of the line
+   deletes nothing that could hold data. It asks the admin to make sure
+   that no `install.sh` or `meho-host` command runs, and to look with
+   `sudo ls -la /run/meho`. For a folder, it says to remove it with
+   `sudo rmdir /run/meho` when it is empty: `rmdir` never deletes a file.
+   For a link or a file, it says to move it aside with
+   `sudo mv -n /run/meho /run/meho.old` when no program needs it: `mv`
+   moves a link itself, not what it points to, and `-n` never replaces a
+   file that is there already. A restart of the machine empties `/run`
+   too.
+4. Open the folder for reading on a new file descriptor and take
+   `flock -n` on it. When another run holds the lock, stop with the
+   `[FAIL]` line `another install.sh or meho-host command changes this
+   machine now`. The command does not wait. The lock ends with the
+   process, also after a crash; the processes that `meho-host` starts end
+   before it does.
+
+Who takes it:
+
+- `admin-network`, `target-networks`, `log-server`, `uninstall`,
+  `certificate` and `keyholder`, right after `check_root`, and
+  `reset-second-factor` right after its own root check (exit code 2). So
+  the lock comes before the first read of a file or of the cluster, and
+  before any question. While an update runs, none of them can change the
+  firewall file, rsyslog's files, the install record, the values file,
+  the CA file, the TLS Secret, the unseal Secret or Keycloak at the same
+  time as the update.
+- Not `unseal`. In keyholder mode, an update that restarts OpenBao holds
+  the lock while the vault-init Job waits up to 10 minutes for the unseal
+  (`_WAIT_S` in `backend/src/meho_backplane/core/vault_init.py`, see
+  [core-vault-init.md](core-vault-init.md)). The keyholder runs
+  `sudo meho-host unseal` in a second SSH session during that wait. With
+  the lock, `unseal` would stop at once, and the update would wait until
+  its time limit. `unseal` writes no file and no setting of the machine:
+  it sends the key to OpenBao. The comment at `command_unseal` says so.
+- Not `check`, `support-bundle` and `--help`: they only read, so they run
+  during an update too, and `meho doctor` can always run `check`.
 
 ### The unseal key stays out of sight
 
@@ -927,6 +1011,27 @@ no file of the fake machine, and that only `exec -i ... sys/unseal` and
 pseudo-terminal: it types the key only after `read -s` turned the echo off,
 and proves that the terminal never shows it.
 
+`tests/test_meho_host_lock.py` holds the lock as another run does
+(`held_lock` of `tests/harness.py`: the folder, open, with `flock` on it)
+and runs each command that changes the machine: `admin-network`,
+`log-server`, `uninstall`, `certificate`, `keyholder on`, `keyholder off`
+and `reset-second-factor`, on a fake appliance with a firewall file, RKE2's
+uninstall script and a valid certificate. Each one stops with the one
+`[FAIL]` line of the lock and exit code 1, and prints nothing else. Every
+file, folder and link below the fake root and every object of the fake
+cluster stay as they were, and the calls log holds only the start of
+`meho-host`, the root check, `stat` and `flock`: no `nft`, no
+`systemctl`, no `kubectl`. `test_meho_host_target_networks.py` proves the
+same for `target-networks`. `unseal` unseals OpenBao while the lock is
+held, and `check`, `check --json`, `support-bundle` and `--help` run with
+no `[FAIL]` line; none of them makes the lock folder or calls `flock`. A
+`stat` stub that names the user `nobody` as the owner stands for a lock
+folder of another user, and a file at `/run/meho` for one that is not a
+folder: `admin-network` then stops with the line that names the problem,
+which deletes nothing, and changes nothing. The folder with mode
+755 and the link are tested with `target-networks`, and all four problems
+with `install.sh` in `test_target_networks.py`.
+
 The parent-process walk of `admin-network` reads `/proc` below the fake
 root, so the test process must not be PID 1: in a container, run the tests
 with `docker run --init`.
@@ -945,7 +1050,7 @@ in the folder.
 ## Dependencies
 
 On the machine: bash, coreutils (`date`, `df`, `find`, `mktemp`, `base64`,
-`sleep`), `sed`,
+`sleep`, `stat`), `flock` (util-linux), `sed`,
 `awk`, `grep`, `tar`, `gzip`, `hostname`, `free` (procps), `ip` (iproute2),
 `userdel` and `groupdel` (shadow-utils, the `passwd` package on Ubuntu),
 `journalctl`, `systemctl` and `timedatectl` (systemd), `nft` (nftables,

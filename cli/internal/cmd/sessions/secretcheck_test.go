@@ -27,6 +27,7 @@ func TestCheckReplacesKnownSecretsInText(t *testing.T) {
 		"api_key":              "DB_PASSWORD=madeUpPassword1",
 		"github_token":         "ghp_" + strings.Repeat("Ab12", 9),
 		"aws_access_key":       "AKIA" + "ABCDEFGHIJKLMNOP",
+		"vendor_token":         "gl" + "pat-" + strings.Repeat("Ab12", 5),
 		"pem_private_key":      keyBegin + "abc" + keyEnd,
 	}
 	for name, text := range cases {
@@ -103,6 +104,25 @@ func TestCheckRemovesAPrivateKeyOverManyLines(t *testing.T) {
 	want := "before\n" + keyMarker + "\nafter\n"
 	if string(got.Content) != want || len(got.Unsure) != 0 {
 		t.Fatalf("got %q, unsure %v", got.Content, got.Unsure)
+	}
+}
+
+func TestCheckRemovesAKeyWithTwoSpacesInItsLabel(t *testing.T) {
+	text := "before\n-----BEGIN RSA  " + keyKind + "\nmadeupline1\nmadeupline2\n" +
+		"-----END RSA  " + keyKind + "\nafter\n"
+	got := checkFile([]byte(text))
+	want := "before\n" + keyMarker + "\nafter\n"
+	if string(got.Content) != want || len(got.Unsure) != 0 {
+		t.Fatalf("got %q, unsure %v", got.Content, got.Unsure)
+	}
+	// An open session: the END line comes in a later push. Until then the
+	// session is held back, and no line of the key is in the checked file.
+	open := checkFile([]byte("before\n-----BEGIN RSA  " + keyKind + "\nmadeupline1\n"))
+	if strings.Contains(string(open.Content), "madeupline1") {
+		t.Fatalf("the key body is in %q", open.Content)
+	}
+	if len(open.Unsure) != 1 || open.Unsure[0] != reasonOpenKeyBlock {
+		t.Fatalf("unsure = %v", open.Unsure)
 	}
 }
 
@@ -224,6 +244,24 @@ func TestCheckReplacesEverySecretPartOfAURL(t *testing.T) {
 	for _, text := range []string{"https://example.com/f?expires=60", "xhttps://a:b"} {
 		if got := checkFile([]byte(text + "\n")); string(got.Content) != text+"\n" {
 			t.Errorf("%q changed: %q", text, got.Content)
+		}
+	}
+}
+
+func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
+	// The same made-up rows as the BIND key rows of
+	// backend/tests/test_secret_shapes_table.py: each value holds a secret
+	// word right before its "=" padding.
+	values := []string{"keyQDwKWoxbmpQATtEAJLTNHx=", "pWDqDwKWoxbmpQATtEAJLTNH=="}
+	algorithms := []string{"hmac-md5", "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"}
+	for _, algorithm := range algorithms {
+		for _, value := range values {
+			head := `key "rndc-key" { algorithm ` + algorithm + `; secret `
+			got := checkFile([]byte(head + `"` + value + `"; };` + "\n"))
+			want := head + "[REDACTED:bind_key_secret]; };\n"
+			if string(got.Content) != want || len(got.Unsure) != 0 {
+				t.Errorf("%s %q: got %q, unsure %v", algorithm, value, got.Content, got.Unsure)
+			}
 		}
 	}
 }

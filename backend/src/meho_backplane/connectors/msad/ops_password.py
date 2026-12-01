@@ -432,6 +432,12 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "user", "password-expiry"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to find out how old an AD account's password is and when it "
@@ -512,6 +518,12 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         tags=("write", "user", "password", "credential"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

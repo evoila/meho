@@ -79,6 +79,7 @@ from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.kubernetes._apply_hint import with_switched_apply_hint
 from meho_backplane.connectors.kubernetes._dial_check import check_api_client_dials
 from meho_backplane.connectors.kubernetes._node_resources import (
     NODE_LIST_OP_ID,
@@ -1538,6 +1539,17 @@ class KubernetesConnector(Connector):
 
         return await k8s_logs(self, target, operator, params)
 
+    async def logs_read(
+        self,
+        operator: Operator,
+        target: KubernetesTargetLike,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Bound-method shim for the ``k8s.logs.read`` op (shared log read shape)."""
+        from meho_backplane.connectors.kubernetes.ops_logs_read import k8s_logs_read
+
+        return await k8s_logs_read(self, target, operator, params)
+
     async def exec_command(
         self,
         operator: Operator,
@@ -2014,6 +2026,7 @@ class KubernetesConnector(Connector):
         for op, handler in bindings:
             if resources_on and op.op_id == NODE_LIST_OP_ID:
                 op = with_node_resources(op)
+            op = with_switched_apply_hint(op)
             when_to_use: str | None
             if op.group_key is None:
                 when_to_use = None
@@ -2045,6 +2058,12 @@ class KubernetesConnector(Connector):
                 tags=list(op.tags),
                 safety_level=op.safety_level,
                 requires_approval=op.requires_approval,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
                 llm_instructions=op.llm_instructions,

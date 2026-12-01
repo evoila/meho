@@ -20,7 +20,7 @@ from typing import Any
 
 from meho_backplane.session_store.archive import read_archive, write_archive
 from meho_backplane.session_store.plan import FileState, plan_upload, sha256_hex
-from meho_backplane.session_store.secret_check import check_part, ends_inside_private_key
+from meho_backplane.session_store.secret_check import check_part, open_private_keys
 from meho_backplane.session_store.tool_calls import (
     MAX_TOOL_CALLS,
     CliCall,
@@ -87,7 +87,9 @@ def prepare_upload(
     for path, (offset, tail) in plan.tails.items():
         # The upload holds the whole file, so a key that starts in an
         # earlier upload is seen in the stored part before the tail.
-        part = check_part(tail, inside_private_key=ends_inside_private_key(files[path], offset))
+        part = check_part(
+            tail, open_keys=open_private_keys(files[path], offset), stored_before=offset > 0
+        )
         checked[path] = part.content
         redactions += sum(part.redactions.values())
         unclear = unclear or part.unclear

@@ -339,6 +339,12 @@ def _account_action_op(
     requires_approval: bool,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
     changes_rights: bool = False,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> MsadOp:
     """Build one identity-only user write op (enable / disable / delete)."""
     note = (
@@ -365,6 +371,12 @@ def _account_action_op(
         tags=("write", "user", verb),
         safety_level=safety_level,  # type: ignore[arg-type]
         requires_approval=requires_approval,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         hard_to_undo=hard_to_undo,
         changes_rights=changes_rights,
         llm_instructions={
@@ -396,6 +408,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "user", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD user accounts (bounded by ``limit``). "
@@ -434,6 +452,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "user", "lookup"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD user's attributes and enabled state by "
@@ -472,6 +496,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "user", "search"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to find AD users whose name or SAM account name contains "
@@ -525,6 +555,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         tags=("write", "user", "create"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
@@ -567,6 +603,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         tags=("write", "user", "set"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Update an AD user's display name / description / email / given / "
@@ -585,6 +627,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         changes_rights=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _account_action_op(
         "msad.user.disable",
@@ -594,6 +642,12 @@ USER_OPS: tuple[MsadOp, ...] = (
         safety_level="caution",
         requires_approval=False,
         changes_rights=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _account_action_op(
         "msad.user.delete",
@@ -604,5 +658,11 @@ USER_OPS: tuple[MsadOp, ...] = (
         requires_approval=True,
         hard_to_undo="deletes",
         changes_rights=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

@@ -23,7 +23,7 @@ from meho_backplane.session_store.archive import ArchiveError, read_archive, wri
 from meho_backplane.session_store.config import SessionStoreConfig, load_config
 from meho_backplane.session_store.object_store import ObjectStoreError, S3ObjectStore
 from meho_backplane.session_store.plan import plan_upload, sha256_hex
-from meho_backplane.session_store.secret_check import check_part, ends_inside_private_key
+from meho_backplane.session_store.secret_check import check_part, open_private_keys
 
 _LIMITS: dict[str, int] = {"max_files": 10, "max_unpacked_bytes": 1000}
 
@@ -284,13 +284,13 @@ def test_check_quarantines_a_private_key_split_between_two_parts() -> None:
     text = b"cat id_ed25519\n" + _KEY + b"done\n"
     cut = text.index(b"MadeUpKeyMaterialLineTwo")
     first = check_part(text[:cut])
-    assert ends_inside_private_key(text, cut)
-    second = check_part(text[cut:], inside_private_key=True)
+    assert open_private_keys(text, cut)
+    second = check_part(text[cut:], open_keys=open_private_keys(text, cut), stored_before=True)
     for part in (first, second):
         assert _no_key_material(part.content)
         assert part.unclear_reasons == ("split_private_key",)
     assert second.content == b"[REDACTED:pem_private_key]\ndone\n"
-    assert not ends_inside_private_key(text, len(text))
+    assert not open_private_keys(text, len(text))
 
 
 def test_check_key_inside_one_json_line_does_not_open_a_block() -> None:
@@ -300,7 +300,38 @@ def test_check_key_inside_one_json_line_does_not_open_a_block() -> None:
     assert _no_key_material(part.content)
     assert part.content.endswith(b"next plain line\n")
     assert not part.unclear
-    assert not ends_inside_private_key(data, len(data))
+    assert not open_private_keys(data, len(data))
+
+
+# Two spaces between the words of the label: the BEGIN and END lines are
+# still the marks of one key block.
+_WIDE_KEY = (
+    b"-----BEGIN RSA  "
+    + b"PRIVATE KEY-----\n"
+    + b"MadeUpKeyMaterialLineOne\n"
+    + b"MadeUpKeyMaterialLineTwo\n"
+    + b"-----END RSA  "
+    + b"PRIVATE KEY-----\n"
+)
+
+
+def test_check_removes_a_key_block_with_two_spaces_in_its_label() -> None:
+    part = check_part(b"cat id_rsa\n" + _WIDE_KEY + b"done\n")
+    assert part.content == b"cat id_rsa\n[REDACTED:pem_private_key]\ndone\n"
+    assert not part.unclear
+
+
+def test_check_holds_back_a_key_block_with_two_spaces_split_between_two_parts() -> None:
+    text = b"cat id_rsa\n" + _WIDE_KEY + b"done\n"
+    cut = text.index(b"MadeUpKeyMaterialLineTwo")
+    assert open_private_keys(text, cut)
+    first = check_part(text[:cut])
+    second = check_part(text[cut:], open_keys=open_private_keys(text, cut), stored_before=True)
+    for part in (first, second):
+        assert _no_key_material(part.content)
+        assert part.unclear_reasons == ("split_private_key",)
+    assert second.content == b"[REDACTED:pem_private_key]\ndone\n"
+    assert not open_private_keys(text, len(text))
 
 
 def test_check_is_not_sure_about_bytes_that_are_not_text() -> None:

@@ -100,6 +100,7 @@ from pydantic import (
 )
 
 from meho_backplane.input_refusal import refusal_text
+from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
 from meho_backplane.operations.ingest.schemas import SafetyLevel
 
 _log = structlog.get_logger(__name__)
@@ -479,6 +480,16 @@ class ConnectorSpecEntry(BaseModel):
     #: until the next ingest of the connector. ``None`` (the default)
     #: means no overlay.
     safety_overlay: tuple[SafetyOverlayEntry, ...] | None = None
+    #: Declared attributes of imported operations. Each entry names one
+    #: operation by its exact ``(method, path)`` and gives all nine
+    #: attributes. At import the named row gets them, and a group whose
+    #: imported operations are all named counts as confirmed by the pack
+    #: (:mod:`~meho_backplane.operations.ingest.group_attributes`). ``None``
+    #: (the default) means no overlay. MEHO reads it at import only; the
+    #: catalog answer (REST, CLI) does not show it.
+    attributes_overlay: tuple[AttributesOverlayEntry, ...] | None = Field(
+        default=None, exclude=True
+    )
 
     @field_validator("product", "version", "impl_id", "requires_connector_class")
     @classmethod
@@ -601,6 +612,21 @@ class ConnectorSpecEntry(BaseModel):
             raise ValueError("safety_overlay entries must be unique on (method, path)")
         return value
 
+    @field_validator("attributes_overlay")
+    @classmethod
+    def _attributes_overlay_nonempty_unique(
+        cls, value: tuple[AttributesOverlayEntry, ...] | None
+    ) -> tuple[AttributesOverlayEntry, ...] | None:
+        """A declared overlay must be non-empty and unique on ``(method, path)``."""
+        if value is None:
+            return value
+        if not value:
+            raise ValueError("attributes_overlay must be null (no overlay) or a non-empty list")
+        keys = [entry.key for entry in value]
+        if len(set(keys)) != len(keys):
+            raise ValueError("attributes_overlay entries must be unique on (method, path)")
+        return value
+
 
 class ConnectorSpecCatalog(BaseModel):
     """The full catalog: a list of entries with a unique ``(product, version)``."""
@@ -716,7 +742,7 @@ def parse_catalog(raw: str, *, package: str | None = None) -> ConnectorSpecCatal
     except ValidationError as exc:
         raise CatalogError(
             f"connector-spec catalog failed schema validation: {refusal_text(exc)}"
-        ) from exc
+        ) from None
     if package is not None:
         for entry in catalog.entries:
             entry._source_package = package
@@ -838,6 +864,20 @@ def safety_overlay_for(product: str, version: str) -> tuple[SafetyOverlayEntry, 
     if entry is None or entry.safety_overlay is None:
         return ()
     return entry.safety_overlay
+
+
+def attributes_overlay_for(
+    product: str, version: str
+) -> dict[tuple[str, str], AttributesOverlayEntry]:
+    """Return the catalog attributes overlay for ``(product, version)``, by ``(METHOD, path)``.
+
+    Returns an empty mapping when the product is not in the catalog or its
+    row declares no overlay.
+    """
+    entry = load_catalog().get(product, version)
+    if entry is None or entry.attributes_overlay is None:
+        return {}
+    return {item.key: item for item in entry.attributes_overlay}
 
 
 def _where_to_put(package: str, builtin_package: str, builtin_dir: str) -> str:

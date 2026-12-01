@@ -27,16 +27,27 @@
   // this file's bytes change, and the offline page is only ever served
   // from the cache, so without a bump an installed app keeps the old
   // offline page. v2: the offline page follows the computer's light or
-  // dark setting (#6823); v1 held the light-only page.
+  // dark setting (#6823); v1 held the light-only page. v3: the offline
+  // page loads the theme script, so it follows the theme a person picked
+  // in the console.
   var CACHE_PREFIX = "meho-shell-";
-  var CACHE_NAME = CACHE_PREFIX + "v2";
+  var CACHE_NAME = CACHE_PREFIX + "v3";
   var OFFLINE_URL = "/ui/static/src/pwa/offline.html";
+  // What the offline page needs to show the theme a person picked: the
+  // theme script, which sets it, and the brand stylesheet, which holds the
+  // light and dark colours. Without either, a person who picked Dark on a
+  // light computer gets a light page, so both are as required as the page
+  // itself (see "install").
+  var THEME_SCRIPT_URL = "/ui/static/shell/js/meho-theme.js";
+  var THEME_CSS_URL = "/ui/static/brand/evoila-daisyui.css";
+  var REQUIRED_URLS = [OFFLINE_URL, THEME_SCRIPT_URL, THEME_CSS_URL];
   var SHELL_URLS = [
     OFFLINE_URL,
     "/ui/static/src/pwa/manifest.webmanifest",
     "/ui/static/dist/tailwind.css",
-    "/ui/static/brand/evoila-daisyui.css",
+    THEME_CSS_URL,
     "/ui/static/brand/evoila-fonts.css",
+    THEME_SCRIPT_URL,
     "/ui/static/src/brand/favicon.svg",
     "/ui/static/src/brand/icon-192.png",
     "/ui/static/src/brand/icon-512.png",
@@ -97,15 +108,21 @@
   self.addEventListener("install", function (event) {
     event.waitUntil(
       caches.open(CACHE_NAME).then(function (cache) {
-        // The offline page must be there; a missing optional file (for
-        // example the CSS bundle in a dev checkout) must not stop the
-        // install.
+        // The offline page, its theme script and the brand stylesheet
+        // must all be there: if one fails, the install fails, and the
+        // browser keeps the worker and cache it has and tries again later.
+        // A page cached without the script or the stylesheet would show a
+        // person who picked Dark on a light computer a light page. A missing optional file (for example
+        // the CSS bundle in a dev checkout) must not stop the install.
+        var required = REQUIRED_URLS.map(function (u) {
+          return cache.add(u);
+        });
         var optional = SHELL_URLS.filter(function (u) {
-          return u !== OFFLINE_URL;
+          return REQUIRED_URLS.indexOf(u) === -1;
         }).map(function (u) {
           return cache.add(u).catch(function () {});
         });
-        return Promise.all([cache.add(OFFLINE_URL)].concat(optional));
+        return Promise.all(required.concat(optional));
       }).then(function () {
         return self.skipWaiting();
       })

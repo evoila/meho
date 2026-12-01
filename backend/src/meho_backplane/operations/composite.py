@@ -96,6 +96,7 @@ from __future__ import annotations
 import enum
 import time
 import uuid
+from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -116,10 +117,12 @@ from meho_backplane.operations.composite_steps import (
     STEP_DONE_NO_RESULT,
     STEP_RUN_AGAIN,
     StepJournal,
+    child_step_entry,
     current_step_journal,
     is_credential_read,
 )
 from meho_backplane.operations.governed_subops import governed_subops_for
+from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
@@ -545,13 +548,19 @@ def get_dispatch_child(
             (*_composite_op_id_chain_var.get(), parent_op_id),
         )
         try:
-            result = await dispatch(
-                operator=parent_operator,
-                connector_id=connector_id,
-                op_id=op_id,
-                target=effective_target,
-                params=params,
-            )
+            # The dispatcher notes the class of the row on this step's own entry.
+            with (
+                child_step_entry(journal, entry)
+                if journal is not None and entry is not None
+                else nullcontext()
+            ):
+                result = await dispatch(
+                    operator=parent_operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=effective_target,
+                    params=params,
+                )
             if journal is not None and entry is not None:
                 journal.finish(
                     entry, result.model_dump(mode="json"), ended_well=_child_ended_well(result)
@@ -813,7 +822,7 @@ def _stopped_at_unfinished(
         result_composite_resume_step_outcome_unknown,
     )
 
-    if is_credential_read(step_op_id):
+    if is_credential_read(step_op_id, journal.op_class_of(step_op_id)):
         _log.error(
             "composite_resume_read_not_sent",
             composite_op_id=journal.composite_op_id,
@@ -1216,6 +1225,7 @@ async def _gate_subop(
     from meho_backplane.agent.invoke import current_agent_run_id_var
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+    from meho_backplane.op_classes import hidden_stored_param_refusal
     from meho_backplane.operations._audit import policy_decision_var, policy_rule_var
     from meho_backplane.operations._errors import (
         result_awaiting_approval,
@@ -1230,6 +1240,7 @@ async def _gate_subop(
         compute_params_hash,
         policy_gate,
     )
+    from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
     from meho_backplane.operations.approval_queue import (
         create_pending_request,
         record_approval_step_event,
@@ -1238,6 +1249,7 @@ async def _gate_subop(
     )
     from meho_backplane.operations.approved_run_rights import approved_step_refusal_now
     from meho_backplane.operations.dispatcher import (
+        HANDOFF_KEY_MISSING_REASON,
         _audit_denied_and_return,
         _build_park_effect,
         _destructive_binding_refusal,
@@ -1513,38 +1525,56 @@ async def _gate_subop(
 
             run_id = current_agent_run_id_var.get()
             sessionmaker = get_sessionmaker()
-            async with sessionmaker() as session:
-                request = await create_pending_request(
-                    session,
+            try:
+                async with sessionmaker() as session:
+                    request = await create_pending_request(
+                        session,
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        params=params,
+                        params_hash=compute_params_hash(params),
+                        run_id=run_id,
+                        # #294: stamp the resolved effect so the row carries its
+                        # severity + blast-radius/preview instead of the identifier-only
+                        # default the tier-keyed guards silently misread.
+                        proposed_effect=proposed_effect,
+                        # #3351: record the parent composite so the approval-resume
+                        # re-enters it (this sub-op's key + gate params are not a
+                        # dispatchable descriptor call), with the state its re-entry
+                        # continues from (#4217). ``None`` outside a composite.
+                        resume_parent=_resume_parent_for_current_composite(
+                            resume_state, after_main_effect=after_main_effect
+                        ),
+                        # #4217: a step that waits again while an approved request is
+                        # re-run belongs to the requester of that request, not to the
+                        # reviewer who runs the re-run. ``None`` outside a re-run.
+                        requester=resume_requester_var.get(),
+                        category=descriptor.policy_category,
+                        install_category=descriptor.policy_install_category,
+                        # A step always gets its own request.
+                        allow_same_call_reuse=False,
+                        wait_reason=wait_reason,
+                        op_class=descriptor_op_class(descriptor),
+                    )
+                    await session.commit()
+            except ApprovalHandoffKeyError:
+                # The step gets its own ``denied`` decision row, like the
+                # other refusals of a step that cannot wait.
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        hidden_stored_param_refusal(op_id, params) or HANDOFF_KEY_MISSING_REASON,
+                        duration_ms,
+                    ),
                     operator=operator,
-                    connector_id=connector_id,
-                    op_id=op_id,
+                    descriptor=descriptor,
                     target=target,
                     params=params,
-                    params_hash=compute_params_hash(params),
-                    run_id=run_id,
-                    # #294: stamp the resolved effect so the row carries its
-                    # severity + blast-radius/preview instead of the identifier-only
-                    # default the tier-keyed guards silently misread.
-                    proposed_effect=proposed_effect,
-                    # #3351: record the parent composite so the approval-resume
-                    # re-enters it (this sub-op's key + gate params are not a
-                    # dispatchable descriptor call), with the state its re-entry
-                    # continues from (#4217). ``None`` outside a composite.
-                    resume_parent=_resume_parent_for_current_composite(
-                        resume_state, after_main_effect=after_main_effect
-                    ),
-                    # #4217: a step that waits again while an approved request is
-                    # re-run belongs to the requester of that request, not to the
-                    # reviewer who runs the re-run. ``None`` outside a re-run.
-                    requester=resume_requester_var.get(),
-                    category=descriptor.policy_category,
-                    install_category=descriptor.policy_install_category,
-                    # A step always gets its own request.
-                    allow_same_call_reuse=False,
-                    wait_reason=wait_reason,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
                 )
-                await session.commit()
             # Record AFTER commit so a step event can never outlive a failed
             # transaction; the helper is fail-open. A request that was
             # reused (not made here) already had its step event.

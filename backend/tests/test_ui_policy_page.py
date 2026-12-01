@@ -103,8 +103,9 @@ def _signed_in(
         callback = client.get(f"/ui/auth/callback?code=made-up-code&state={state}")
         assert callback.status_code == 302, callback.text
         assert SESSION_COOKIE_NAME in callback.cookies
-        # A console page sets the CSRF cookie on its answer.
-        client.get("/ui/")
+        # A console page sets the CSRF cookie on its answer. On an install
+        # with no target, an admin's `/ui/` goes on to the settings page.
+        client.get("/ui/", follow_redirects=True)
         csrf = client.cookies.get(CSRF_COOKIE_NAME)
         assert csrf, "the console set no CSRF cookie"
         yield client, csrf

@@ -173,6 +173,10 @@ curl -sf https://keycloak.example.com/realms/<realm>/.well-known/openid-configur
 meho login https://meho.example.com
 ```
 
+If the certificate comes from a private CA that is not in your OS trust
+store, add `--ca-file <pem>`. Later commands against this backplane keep
+trusting that CA; commands against another backplane do not.
+
 This runs the device-code flow: the CLI discovers the realm and the
 public `meho-cli` client id from the backplane's
 `/api/v1/auth-config` endpoint, and prints an address and a short code.
@@ -190,6 +194,10 @@ not need the URL re-typed. That file holds **only** the backplane URL —
 no secret; the token lives in the keyring, or in a `0600`-mode
 `credentials.json` sibling on headless hosts where no keyring is
 available.
+If `meho login` cannot read that file (for example it is not valid
+JSON), it prints a warning and leaves the file as it is. The login
+itself still works.
+To repair such a file, fix or delete it, then run `meho login` again.
 
 ### Several logins at once (profiles)
 

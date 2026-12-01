@@ -33,11 +33,12 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. One named pattern, ``bind_key_secret``, is
-not a regex: it is a :class:`SecretFinder` (see :mod:`.bind_secret`)
-that reads BIND config text the way BIND does and reports only the
-value spans, so the keyword and the comments around them stay
-readable.
+operator-facing signal. Five named patterns, ``bind_key_secret``,
+``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
+``command_line_secret``, are not a regex: each is a :class:`SecretFinder`.
+``bind_key_secret`` (see :mod:`.bind_secret`)
+reads BIND config text the way BIND does and reports only the value
+spans, so the keyword and the comments around them stay readable.
 
 **False-positive posture.** Tier-1 is the cheap layer. It will
 *occasionally* over-redact a benign UUID-shaped or FQDN-shaped string,
@@ -53,12 +54,14 @@ import re
 from typing import Final, Protocol
 
 from meho_backplane.redaction.bind_secret import BIND_KEY_SECRET
+from meho_backplane.redaction.command_secret import COMMAND_SECRET, MASK_CHARS
 from meho_backplane.redaction.url_secret import URL_SECRET
 
 __all__ = [
     "MASK_CHARS",
     "NAMED_PATTERNS",
     "PATTERN_NAMES",
+    "VENDOR_TOKEN_SHAPES",
     "SecretFinder",
     "get_pattern",
     "secret_spans",
@@ -182,10 +185,8 @@ _JWT = re.compile(
 # and ``\b`` would see no boundary between ``DB_`` and ``PASSWORD``. A
 # label glued to letters (``mypassword=``) still does not match.
 _NOT_A_PLACEHOLDER: Final[str] = r"(?!\[REDACTED:[^\]\s'\"]+\](?!" + _VALUE_CHARS + "))"
-#: The characters a tool prints in place of a typed password: ``*``, the
-#: bullets ``\u2022`` and ``\u25cf``, and the middle dot ``\u00b7``. A value
-#: made only of them is not a secret. Safe inside a regex ``[...]`` class.
-MASK_CHARS: Final[str] = "*\u2022\u25cf\u00b7"
+# ``MASK_CHARS`` (the characters a tool prints in place of a typed password)
+# is defined in :mod:`.command_secret`, which this module imports.
 # A value made only of mask characters is not a secret either. A tool that
 # reads a password prints just ``*`` for each key, and the label ends the
 # line before it (``Enter SYS user password:`` then ``*****``). The match
@@ -233,45 +234,157 @@ _API_KEY = re.compile(
 
 # Vendor access tokens with a clear prefix. The prefix says what the text
 # is, so the token is hidden alone and inside a sentence, with no label in
-# front of it:
+# front of it. Each entry of :data:`VENDOR_TOKEN_SHAPES` is one vendor form:
 #
-#   GitHub tokens (``ghp_``, ``gho_``, ``ghu_``, ``ghs_``, ``ghr_``, and
-#   ``github_pat_`` + 22 letters or digits + ``_`` + 59 letters or digits),
-#   cloud access key ids (``AKIA`` / ``ASIA`` and 16 capitals or digits),
-#   chat tokens (``xox`` + one letter + ``-``, then a number, up to three
-#   more numbers and a last part of 20 to 255 letters or digits, all joined
-#   by ``-``; the same after ``xoxe.``; and the cookie ``xoxd-`` + 40 to
-#   1000 letters, digits or ``%`` codes) and payment secret keys
-#   (``sk_live_``, ``rk_live_``). Every repeat has an upper bound, so the
-#   scan time grows in step with the length of the text.
+#   * GitHub tokens: ``ghp_``, ``gho_``, ``ghu_``, ``ghs_``, ``ghr_`` and 20
+#     or more letters or digits, and ``github_pat_`` + 22 letters or digits +
+#     ``_`` + 59 letters or digits;
+#   * GitLab personal tokens: ``glpat-`` and 20 or more letters, digits,
+#     ``_`` or ``-``;
+#   * cloud access key ids: ``AKIA`` / ``ASIA`` and 16 capitals or digits;
+#   * chat tokens: ``xox`` + one letter + ``-``, then a number, up to three
+#     more numbers and a last part of 20 or more letters or digits, all
+#     joined by ``-``; the same after ``xoxe.``; the older bot form
+#     ``xoxb-`` + 8 to 14 digits + ``-`` + 18 to 26 letters or digits; and
+#     the cookie ``xoxd-`` + 40 to 1000 letters, digits or ``%`` codes. A
+#     name of the same shape (``xoxb-1-releasenotes2026``) is hidden too;
+#   * payment secret keys: ``sk_live_`` and ``rk_live_`` and 24 or more
+#     letters or digits.
+#
+# A letter, a digit or ``_`` right before the prefix makes it part of a
+# longer name (``x_ghp_...``, ``my_sk_live_...``), so it is not matched, and
+# neither is a token between two ``_``. Every repeat has an upper bound, so
+# the scan time grows in step with the length of the text. No repeat holds
+# another repeat, because the Go regexps of the command line client refuse
+# such an entry (``%[0-9A-Fa-f][0-9A-Fa-f]`` writes the two hex digits out). A text longer
+# than the bound is not matched; real tokens of these vendors are much
+# shorter.
 #
 # A text with no clear prefix stays visible unless a secret-like label
 # (``api_key``) or a secret-named key stands in front of it: a long hex
 # text, plain base64, three random parts with two dots. A long hex text is
 # also a commit id or a checksum, and a result shows those whole. A new
 # prefix of the same clear kind goes here, with its row in
-# ``tests/test_secret_shapes_table.py``.
-_VENDOR_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_])(?:"
-    r"gh[pousr]_[A-Za-z0-9]{36,255}"
-    r"|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"
-    r"|(?:AKIA|ASIA)[A-Z0-9]{16}"
-    r"|(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}"
-    r"|xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f]{2}){40,1000}"
-    r"|[rs]k_live_[A-Za-z0-9]{24,255}"
-    r")(?![A-Za-z0-9_])",
+# ``tests/test_secret_shapes_table.py``. The command line client keeps the
+# same entries for its own upload check (``cli/internal/cmd/sessions/
+# secretcheck.go``); ``tests/test_secret_shapes_go_list.py`` checks that the
+# two lists are the same.
+VENDOR_TOKEN_SHAPES: Final[tuple[str, ...]] = (
+    r"gh[pousr]_[A-Za-z0-9]{20,255}",
+    r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}",
+    r"glpat-[A-Za-z0-9_-]{20,255}",
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}",
+    r"(?:xoxe\.)?xox[a-z]-[0-9]{1,20}(?:-[0-9]{1,20}){0,3}-[A-Za-z0-9]{20,255}",
+    r"xoxb-[0-9]{8,14}-[A-Za-z0-9]{18,26}",
+    r"xoxd-(?:[A-Za-z0-9]|%[0-9A-Fa-f][0-9A-Fa-f]){40,1000}",
+    r"[rs]k_live_[A-Za-z0-9]{24,255}",
 )
 
-# PEM private keys: the whole block from the ``BEGIN`` line to the
-# matching ``END`` line (``RSA PRIVATE KEY``, ``EC PRIVATE KEY``,
-# ``ENCRYPTED PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, plain ``PRIVATE
-# KEY``). A block cut off before its ``END`` line is redacted to the end
-# of the text. Public keys and certificates do not match.
-_PEM_PRIVATE_KEY = re.compile(
-    r"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----"
-    r".*?(?:-----END \1PRIVATE KEY-----|\Z)",
-    re.DOTALL,
+_VENDOR_TOKEN = re.compile(
+    r"(?<![A-Za-z0-9_])(?:" + "|".join(VENDOR_TOKEN_SHAPES) + r")(?![A-Za-z0-9_])",
 )
+
+# PEM private keys (``RSA PRIVATE KEY``, ``EC PRIVATE KEY``, ``ENCRYPTED
+# PRIVATE KEY``, ``OPENSSH PRIVATE KEY``, plain ``PRIVATE KEY``), also
+# with more than one space in the label. Public keys and certificates do
+# not match. Two rules read the ``BEGIN`` and ``END`` lines with the same
+# code, each on its own: ``pem_private_key`` (the whole block) and
+# ``pem_private_key_tail`` (a key whose ``BEGIN`` line is before the text).
+
+#: The ``BEGIN`` or ``END`` line of a private key.
+_PEM_PRIVATE_KEY_MARK = re.compile(r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----")
+
+
+def _pem_key_marks(text: str) -> tuple[int, list[tuple[int, int]]]:
+    """Read the ``BEGIN`` and ``END`` lines of private keys in one pass.
+
+    Returns ``(tail_end, blocks)``:
+
+    * ``tail_end`` is the end of the last ``END`` line with no open
+      ``BEGIN`` line of its label before it, or ``0`` when there is none.
+    * ``blocks`` are the key blocks, left to right, never overlapping. A
+      block starts at a ``BEGIN`` line while no key is open. It ends at
+      the ``END`` line that closes the last open key, so keys whose lines
+      are mixed in one text are one block. A key that stays open runs
+      the block to the end of the text.
+
+    The pass keeps the number of open keys per label, so the work per
+    line is the same however many keys are open.
+    """
+    open_labels: dict[str, int] = {}
+    open_count = 0
+    block_start = 0
+    blocks: list[tuple[int, int]] = []
+    tail_end = 0
+    for mark in _PEM_PRIVATE_KEY_MARK.finditer(text):
+        kind, label = mark.group(1, 2)
+        if kind == "BEGIN":
+            if not open_count:
+                block_start = mark.start()
+            open_labels[label] = open_labels.get(label, 0) + 1
+            open_count += 1
+        elif label in open_labels:
+            open_labels[label] -= 1
+            if not open_labels[label]:
+                del open_labels[label]
+            open_count -= 1
+            if not open_count:
+                blocks.append((block_start, mark.end()))
+        else:
+            # An open block goes on; the tail span joins it.
+            tail_end = mark.end()
+    if open_count:
+        blocks.append((block_start, len(text)))
+    return tail_end, blocks
+
+
+class _PemPrivateKey:
+    """Rule ``pem_private_key``: every private key block in the text.
+
+    A block runs from a ``BEGIN`` line to the ``END`` line that closes
+    the last open key, or to the end of the text when a key stays open
+    (a block cut off before its ``END`` line).
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the key blocks of :func:`_pem_key_marks`."""
+        return _pem_key_marks(text)[1]
+
+
+class _PemPrivateKeyTail:
+    """The part of a private key from the start of the text to its ``END`` line.
+
+    A log read returns a window of the log: the last lines, a time range,
+    or an answer cut from the front at a size limit. When the window starts
+    inside a key, the text holds the key body and the ``END`` line but no
+    ``BEGIN`` line. An ``END`` line with no open ``BEGIN`` line of the same
+    label before it shows that all text before it is inside that key. So
+    this finder reports one span: from the start of the text to the end of
+    the last such ``END`` line, joined with every key block that starts
+    before that end. An ``END`` line closes one open key of its label, so
+    a later ``END`` line of that label with no open key of that label
+    ends a key tail again.
+
+    One pass over the text, so the scan time grows in step with its length.
+    The text is not judged by its shape: without an ``END`` line, nothing
+    is reported.
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return ``[(0, end)]`` up to the last ``END`` line with no ``BEGIN`` before it."""
+        tail_end, blocks = _pem_key_marks(text)
+        if not tail_end:
+            return []
+        end = tail_end
+        for start, stop in blocks:
+            if start >= end:
+                break
+            end = max(end, stop)
+        return [(0, end)]
+
+
+_PEM_PRIVATE_KEY = _PemPrivateKey()
+_PEM_PRIVATE_KEY_TAIL = _PemPrivateKeyTail()
 
 # Kubeconfig: the giveaway is ``apiVersion: v1`` + ``kind: Config``
 # nearby in the same blob. We match the whole document by locking onto
@@ -382,8 +495,10 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "jwt": _JWT,
     "api_key": _API_KEY,
     "vendor_token": _VENDOR_TOKEN,
+    "command_line_secret": COMMAND_SECRET,
     "kubeconfig": _KUBECONFIG,
     "pem_private_key": _PEM_PRIVATE_KEY,
+    "pem_private_key_tail": _PEM_PRIVATE_KEY_TAIL,
     "password_hash": _PASSWORD_HASH,
     "ceph_key": _CEPH_KEY,
     "bind_key_secret": BIND_KEY_SECRET,
@@ -420,8 +535,10 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
     """Return the spans *pattern* finds in *text*, left to right, never overlapping.
 
     A regex reports its whole matches. A :class:`SecretFinder`
-    (``bind_key_secret``) reports only the secret part, so the text
-    around it stays readable. The engine replaces exactly these spans.
+    (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
+    ``pem_private_key_tail``, ``command_line_secret``) reports only the
+    secret part, so the text around it stays readable.
+    The engine replaces exactly these spans.
     """
     if isinstance(pattern, re.Pattern):
         return [match.span() for match in pattern.finditer(text)]

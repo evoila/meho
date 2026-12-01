@@ -97,6 +97,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -119,7 +120,7 @@ from meho_backplane.connectors.keycloak._paths import (
 from meho_backplane.connectors.keycloak.answer_realm import answer_realm_on, name_the_realm
 from meho_backplane.connectors.keycloak.managed_realm_check import (
     ManagedRealmChecks,
-    reading_realm_name,
+    realm_answer_unchecked,
 )
 from meho_backplane.connectors.keycloak.redaction import redact_trace_fields
 from meho_backplane.connectors.keycloak.session import (
@@ -138,6 +139,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 from meho_backplane.targets.keycloak_realm_warnings import REALM_NAME_DIFFERS
 
 __all__ = ["KeycloakAdminTokenError", "KeycloakConnector", "KeycloakWriteResult"]
@@ -365,6 +367,53 @@ class KeycloakConnector(HttpConnector):
     impl_id = "keycloak-admin"
     supported_version_range = ">=26.0,<27.0"
     priority = 1
+    target_fields = (
+        TargetField(
+            key="managed_realm",
+            label="Managed realm",
+            help="The realm this target manages. MEHO has no default.",
+            required=True,
+        ),
+        TargetField(
+            key="admin_realm",
+            label="Admin realm",
+            help="The realm the admin login is made in.",
+            default="master",
+        ),
+    )
+    credential_ways = (
+        CredentialWay(
+            key="client",
+            label="Service account client",
+            fields=(
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="A confidential client with a service account.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="client_secret", label="Client secret", help="The secret of that client."
+                ),
+            ),
+        ),
+        CredentialWay(
+            key="password",
+            label="Admin user and password",
+            fields=(
+                CredentialField(name="username", label="User name", hidden=False),
+                CredentialField(name="password", label="Password"),
+                CredentialField(
+                    name="client_id",
+                    label="Client ID",
+                    help="The client the login uses. Leave it empty to use admin-cli.",
+                    required=False,
+                    hidden=False,
+                ),
+            ),
+        ),
+    )
+    test_operation = "keycloak.realm.get"
 
     def __init__(
         self,
@@ -477,15 +526,16 @@ class KeycloakConnector(HttpConnector):
         client = await self._http_client(target)
         token_path = fill_path(_TOKEN_PATH, {"realm": realms.admin_realm})
         try:
-            resp = await client.post(
-                token_path,
-                data=_token_request_body(creds),
-                headers={
-                    "Content-Type": "application/x-www-form-urlencoded",
-                    "Accept": "application/json",
-                },
-                extensions=self._request_extensions(target),
-            )
+            with login_request():
+                resp = await client.post(
+                    token_path,
+                    data=_token_request_body(creds),
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept": "application/json",
+                    },
+                    extensions=self._request_extensions(target),
+                )
             resp.raise_for_status()
             payload = resp.json()
         except httpx.HTTPStatusError as exc:
@@ -668,13 +718,14 @@ class KeycloakConnector(HttpConnector):
         (:func:`~meho_backplane.connectors.keycloak.redaction.redact_trace_fields`),
         so the stored trace and the agent copy hold ``***REDACTED***`` there.
         An empty body is recorded as it is. A body that is not JSON is
-        replaced by a fixed marker. The answer of the realm name check is left
-        out the same way: the realm it names is not yet known to be the
-        managed realm. Never raises.
+        replaced by a fixed marker. A realm answer whose name MEHO has not
+        checked yet (the realm name check, and the realm reads of an operation
+        inside :func:`.unchecked_realm_answer`) is left out the same way: the
+        realm it names is not yet known to be the managed realm. Never raises.
         """
         if not response.content:
             return None
-        if reading_realm_name():
+        if realm_answer_unchecked():
             # JSON text: the trace engine reads it back as the marker string.
             return json.dumps(_TRACE_BODY_WITHHELD)
         try:
@@ -809,7 +860,7 @@ class KeycloakConnector(HttpConnector):
         await self._realm_checks.ensure(self, target, operator, verb, path)
         client = await self._http_client(target)
         headers = await self.auth_headers(target, operator)
-        resp = await client.request(verb, path, json=json, headers=headers)
+        resp = await self._send_traced(client, verb, path, json=json, headers=headers)
         if idempotent_conflict and resp.status_code == 409:
             return KeycloakWriteResult(status_code=409, location=None, conflict=True)
         resp.raise_for_status()
@@ -1576,6 +1627,12 @@ class KeycloakConnector(HttpConnector):
                 requires_approval=op.requires_approval,
                 hard_to_undo=op.hard_to_undo,
                 changes_rights=op.changes_rights,
+                effect=op.effect,
+                deletes=op.deletes,
+                cannot_be_undone=op.cannot_be_undone,
+                runs_caller_code=op.runs_caller_code,
+                turns_off_safeguard=op.turns_off_safeguard,
+                interrupts_service=op.interrupts_service,
                 llm_instructions=op.llm_instructions,
             )
 

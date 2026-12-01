@@ -57,6 +57,12 @@ ABOUT_OP = KubernetesOp(
     tags=("read-only", "cluster", "identity"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants to identify the K8s cluster "

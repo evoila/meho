@@ -182,7 +182,7 @@ async def test_a_tenant_without_stored_bindings_imports_its_export_with_no_chang
 
     _assert_no_change(answer)
     assert await _rows() == before
-    parsed = parse_policy_file(text.encode(), custom_policy=True)
+    parsed = parse_policy_file(text.encode())
     assert parsed.mistakes == [] and parsed.model is not None
     assert "bindings" not in document_of(parsed.model)
     if switches:
@@ -215,7 +215,7 @@ async def test_the_guide_example_of_agent_rules_imports_its_export_with_no_chang
 ) -> None:
     # The example's rule allows `dangerous`: the install's outer limit must allow it too.
     await set_limit("dangerous")
-    parsed = parse_policy_file(_GUIDE_AGENTS_FILE.encode(), custom_policy=True)
+    parsed = parse_policy_file(_GUIDE_AGENTS_FILE.encode())
     assert parsed.mistakes == [] and parsed.model is not None
     await _store(document_of(parsed.model))
     before = await _rows()

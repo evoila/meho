@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+# Smoke check of the third runner site. Start it by hand, or let the
+# schedule run it twice an hour. The schedule also runs while the site is
+# switched off, so a site that was down can show that it is back. A copy of
+# second-site-smoke.yml with the values of the third site: its label, its
+# job names, its own concurrency group and other minutes.
+#
+# A pass does two things. It proves the site is set up safely: the runner has
+# MEHO_CI_SITE=site3, it reaches what a unit test shard needs, it pulls a test
+# image, and every address in the private pod env MEHO_CI_DENY_PROBE_HOSTS
+# ends in a timeout. And it tells CI the site is online: the `changes` job of
+# ci.yml reads this workflow's run history and sends unit test shard 4 to
+# the site only when the newest finished run passed, in the last 45
+# minutes. So a failed run means today's pool at once.
+#
+# On a dead site the job just waits for a runner. `cancel-in-progress` keeps
+# that to one waiting run: the next scheduled run replaces it. The replaced
+# run ends as cancelled, and a cancelled newest run keeps the site off too.
+#
+# No `pull_request` and no `pull_request_target` trigger: code from a pull
+# request must never start this job. This file names no secret, no
+# `environment` and no `id-token` (backend/tests/test_ci_third_runner_site.py).
+#
+# Do not copy MEHO_CI_DENY_PROBE_HOSTS into an `env:` block here: the runner
+# prints a step's `env:` block in the log, and the logs of this repository
+# are public.
+
+name: Third runner site smoke
+
+on:
+  workflow_dispatch:
+  # Minutes 22 and 52: GitHub delays scheduled runs at the start of an hour,
+  # and the second site's smoke check runs at minutes 7 and 37.
+  schedule:
+    - cron: '22,52 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: third-site-smoke
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Smoke check of the third runner site
+    # scripts/ci/pick_second_site.sh checks that this job itself passed,
+    # by its name: change both together.
+    # Only this repository has the site's runners: a fork must not get a
+    # job that waits twice an hour.
+    if: github.repository == 'evoila/meho'
+    runs-on: meho-runners-ci-heavy-site3
+    # No cache access: the job has no cache step.
+    cache-mode: none
+    # Starts when a runner takes the job, so it does not limit the wait.
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check what this runner can and cannot reach
+        # The image is one of the test images of the unit shards (ci.yml).
+        # github.com, and the other hosts a unit test shard stops without:
+        # Python packages (uv sync), Helm (setup-helm), the embedding model
+        # (on a cache miss). --ubuntu-packages: php (for the pfSense tests)
+        # and the GBK locale data are in the runner image, or the Ubuntu
+        # archive answers, so a shard can install them on a cache miss.
+        # Each URL names a file that exists, because the check needs a 2xx
+        # answer: the root of some of these hosts answers 404. The Helm file
+        # is of the Helm version that ci.yml pins.
+        # If the site gets these through a mirror, change this list.
+        run: >-
+          bash scripts/ci/second_site_smoke.sh
+          --site site3
+          --image docker.io/valkey/valkey:8
+          --ubuntu-packages
+          https://github.com
+          https://pypi.org/simple/pip/
+          https://files.pythonhosted.org/packages/8a/6a/19e9fe04fca059ccf770861c7d5721ab4c2aebc539889e97c7977528a53b/pip-24.0-py3-none-any.whl
+          https://get.helm.sh/helm-v3.16.4-linux-amd64.tar.gz.sha256sum
+          https://huggingface.co

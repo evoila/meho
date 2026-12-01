@@ -54,7 +54,9 @@ from meho_backplane.db.engine import (
 )
 from meho_backplane.db.migrations import alembic_config, find_alembic_ini
 from meho_backplane.settings import get_settings
+from tests._container_ready import start_test_container
 from tests._pgvector_image import pgvector_test_image
+from tests._stand_in_docker_daemon import stand_in_docker_daemon  # noqa: F401 -- pytest fixture
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -475,7 +477,8 @@ class TestPostgresIntegration:
         # rate limits. Same env knob the integration conftest and
         # ``test_migration_rollback`` honour.
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()  # postgresql+psycopg2://...
             async_url = sync_url.replace(
                 "postgresql+psycopg2://",
@@ -491,6 +494,8 @@ class TestPostgresIntegration:
             # Should complete without raising; migrations 0001-0003 all
             # apply, the ``vector`` extension is enabled by 0003.
             command.upgrade(cfg, "head")
+        finally:
+            pg.stop()
 
     def test_documents_table_uses_vector_column_on_postgres(
         self,
@@ -522,7 +527,8 @@ class TestPostgresIntegration:
         from testcontainers.postgres import PostgresContainer
 
         image = pgvector_test_image()
-        with PostgresContainer(image) as pg:
+        pg = start_test_container(lambda: PostgresContainer(image), image=image, what="pgvector")
+        try:
             sync_url = pg.get_connection_url()
             async_url = sync_url.replace(
                 "postgresql+psycopg2://",
@@ -635,3 +641,24 @@ class TestPostgresIntegration:
                 "IVFFlat index must carry WITH (lists = 100) per migration 0003; "
                 f"got: {indexdefs.get('documents_embedding_idx')!r}"
             )
+        finally:
+            pg.stop()
+
+
+@pytest.mark.usefixtures("stand_in_docker_daemon")
+def test_a_failed_postgres_start_gives_the_helper_message(
+    isolated_engine_cache: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real-Postgres test ends with the helper's fixed message when its container fails."""
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv(
+        "MEHO_TEST_PGVECTOR_IMAGE", "registry.example.invalid/pgvector/pgvector:pg17"
+    )
+
+    with pytest.raises(pytest.fail.Exception) as excinfo:
+        TestPostgresIntegration().test_alembic_upgrade_head_against_real_pg(None, monkeypatch)
+
+    assert str(excinfo.value) == (
+        "container did not start: pgvector (image pgvector:pg17): start failed (APIError)"
+    )

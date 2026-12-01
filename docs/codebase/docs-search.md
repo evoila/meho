@@ -206,9 +206,9 @@ deployment's own docs-service token:
   one the connector dial path uses, so a name that does not resolve at
   connect time is refused too: the pre-dial screen lets an unresolved
   name through, and without this check the transport would look the name
-  up again and connect to whatever it then answered. Only a host listed
-  verbatim on the target allowlist (see *Destination screen* above) is
-  dialed by name. A refused
+  up again and connect to whatever it then answered. A host listed
+  verbatim on the target allowlist (see *Destination screen* above) gets
+  no exception: when it does not resolve, it is refused too. A refused
   address or an unresolved name surfaces as `CorpusDialBlockedError`, an
   `httpx.ConnectError`, which `_dial_corpus` maps onto `CorpusUnavailable`
   like any other failed connect, and no socket is opened.

@@ -492,6 +492,16 @@ func TestTenantsUse_ReaderInOneTenant(t *testing.T) {
 	}
 }
 
+// savedConfig reads the config file of the test.
+func savedConfig(t *testing.T) auth.Config {
+	t.Helper()
+	cfg, err := auth.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	return cfg
+}
+
 // TestConfigAfterLogin_KeepsTenantOfSameBackplane: a new login to the
 // same backplane keeps the choice; a login to another one drops it.
 func TestConfigAfterLogin_KeepsTenantOfSameBackplane(t *testing.T) {
@@ -501,10 +511,10 @@ func TestConfigAfterLogin_KeepsTenantOfSameBackplane(t *testing.T) {
 		auth.Config{BackplaneURL: "https://meho.example.test", Tenant: chosen}); err != nil {
 		t.Fatalf("SaveConfigAt: %v", err)
 	}
-	if got := configAfterLogin("https://meho.example.test", ""); got.Tenant == nil || *got.Tenant != *chosen {
+	if got := configAfterLogin(savedConfig(t), "https://meho.example.test", ""); got.Tenant == nil || *got.Tenant != *chosen {
 		t.Errorf("same backplane: tenant = %+v; want lab-b", got.Tenant)
 	}
-	if got := configAfterLogin("https://other.example.test", ""); got.Tenant != nil || got.BackplaneURL != "https://other.example.test" {
+	if got := configAfterLogin(savedConfig(t), "https://other.example.test", ""); got.Tenant != nil || got.BackplaneURL != "https://other.example.test" {
 		t.Errorf("other backplane: config = %+v; want no tenant", got)
 	}
 }

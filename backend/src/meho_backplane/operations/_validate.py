@@ -67,13 +67,11 @@ from meho_backplane.policy.fixed_rules import (
     fixed_rule_for,
 )
 from meho_backplane.policy.stamp import forget_rule
+from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.settings import get_settings
 
-# Read-class HTTP verbs — the same set the ingest layer pins as
-# ``READ_HTTP_METHODS`` (``operations/ingest/_internals.py``). Duplicated as
-# a two-element literal here so the gate carries no import into the ingest
-# package (which would risk an import cycle on the hot dispatch path).
+# Read-class HTTP verbs.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
 
 _log = structlog.get_logger(__name__)
@@ -684,6 +682,8 @@ async def _service_grant_verdict(
 
     When a fixed rule holds (:mod:`meho_backplane.policy.fixed_rules`), no
     grant and no run approval is looked up (:func:`_fixed_rule_blocks_grants`).
+    With ``CUSTOM_POLICY`` on, *gate_reason* then names the rule
+    (``floor:<rule>``).
     """
     from meho_backplane.operations.grant_cover_check import grant_cover_refusal
     from meho_backplane.operations.service_grants import descriptor_credential_reason
@@ -696,7 +696,8 @@ async def _service_grant_verdict(
             refused = f"{refused}; {CREDENTIAL_WAIT_NOTE}"
         return None, f"{gate_reason}; {refused}" if gate_reason else refused
 
-    if not _fixed_rule_blocks_grants(operator, descriptor):
+    held_rule = _fixed_rule_blocks_grants(operator, descriptor)
+    if held_rule is None:
         cleared = await _grant_or_run_approval(
             operator=operator,
             descriptor=descriptor,
@@ -709,6 +710,9 @@ async def _service_grant_verdict(
         )
         if cleared is not None:
             return cleared
+    elif custom_policy_on(get_settings()):
+        floor = f"floor:{held_rule}"
+        gate_reason = f"{gate_reason}; {floor}" if gate_reason else floor
 
     notes: list[str] = []
     if has_caller_address(descriptor.parameter_schema):
@@ -733,18 +737,23 @@ async def _service_grant_verdict(
     return None, gate_reason
 
 
-def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor) -> bool:
-    """True when a fixed rule holds, so no standing grant and no run approval is looked up.
+def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor) -> str | None:
+    """The fixed rule that holds, so no standing grant and no run approval is looked up.
+
+    ``None`` when no fixed rule holds here. With ``CUSTOM_POLICY`` on, the
+    reason the gate records then names the rule (``floor:<rule>``), as for
+    a run step.
 
     The gate asks :func:`~meho_backplane.policy.fixed_rules.fixed_rule_for`
     before it reads a grant. In sandbox mode the grant lookup decides the
     other rules, so a delete grant may still cover a delete
     (``docs/decisions/sandbox-mode.md``); a change of rights or of the
-    policy is held here in sandbox mode too.
+    policy is held here in sandbox mode too. ``targets.remove`` is the
+    one exception (:func:`_held_in_sandbox`).
     """
     rule = fixed_rule_for(descriptor, operator)
-    if rule is None or (sandbox_mode_active() and rule not in _HELD_IN_SANDBOX):
-        return False
+    if rule is None or (sandbox_mode_active() and not _held_in_sandbox(rule, descriptor)):
+        return None
     _log.info(
         "policy_gate_fixed_rule_no_grant",
         operator_sub=operator.sub,
@@ -752,7 +761,7 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
         op_id=descriptor.op_id,
         fixed_rule=rule,
     )
-    return True
+    return rule
 
 
 #: The fixed rules that the gate holds also in sandbox mode: no standing
@@ -760,6 +769,28 @@ def _fixed_rule_blocks_grants(operator: Operator, descriptor: EndpointDescriptor
 _HELD_IN_SANDBOX: Final[frozenset[str]] = frozenset(
     {RIGHTS_CHANGE_WAITS, POLICY_CHANGE_WAITS, TARGET_RIGHTS_WAITS}
 )
+
+
+#: The one operation that the rule ``target_rights_waits`` does not hold in
+#: sandbox mode, as (connector id, op id): there a delete grant may cover it,
+#: as for every other delete in sandbox mode. The literals avoid an import
+#: cycle with ``connectors/targets/ops.py``, which imports this module.
+_FREED_IN_SANDBOX: Final[tuple[str, str]] = ("targets-registry-1.x", "targets.remove")
+
+
+def _held_in_sandbox(rule: str, descriptor: EndpointDescriptor) -> bool:
+    """True when the gate holds *rule* for *descriptor* also in sandbox mode.
+
+    ``targets.remove`` is the one exception: there a delete grant may cover
+    it, as for every other delete in sandbox mode. Only a delete grant does;
+    no other grant and no run approval covers a delete. Every other
+    operation that a fixed rule of :data:`_HELD_IN_SANDBOX` holds stays held,
+    whatever it declares.
+    """
+    if rule != TARGET_RIGHTS_WAITS:
+        return rule in _HELD_IN_SANDBOX
+    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
+    return (connector_id, descriptor.op_id) != _FREED_IN_SANDBOX
 
 
 async def _grant_or_run_approval(

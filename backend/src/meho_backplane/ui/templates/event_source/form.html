@@ -33,6 +33,7 @@
         action="{{ '/ui/event-sources' if mode == 'create' else '/ui/event-sources/' + (values.get('slug', '') | urlencode) + '/edit' }}"
         class="space-y-3">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if session_tenant is not none %}<input type="hidden" name="meho_tenant" value="{{ session_tenant.id }}">{% endif %}
 
     <label class="flex flex-col gap-1">
       <span class="text-sm font-medium">Name</span>

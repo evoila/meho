@@ -49,7 +49,7 @@ from ._targets_helpers import (
     _isolated_jwks_cache,  # noqa: F401  (autouse)
     _settings_env,  # noqa: F401  (autouse)
 )
-from .test_gateway_assignment_api import (
+from .cross.test_gateway_assignment_api import (
     _RUNNER_A_ID,
     _TENANT,
     _build_app,

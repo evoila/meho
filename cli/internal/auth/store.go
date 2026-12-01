@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/zalando/go-keyring"
+
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // StoredToken is the persisted shape of a successful login. The CLI
@@ -235,17 +237,16 @@ func fileKey(service, user string) string {
 	return service + "\x00" + user
 }
 
+// lockWait is how long a change of the credentials file or the config
+// file waits for another meho command that changes the same file.
+var lockWait = 5 * time.Second
+
 func (s *fileStore) Save(service, user string, tok StoredToken) error {
 	tok = stampSavedAt(tok)
-	blob, err := s.read()
-	if err != nil {
-		return err
-	}
-	if blob.Entries == nil {
-		blob.Entries = make(map[string]StoredToken)
-	}
-	blob.Entries[fileKey(service, user)] = tok
-	return s.write(blob)
+	return s.update(func(blob *fileBlob) bool {
+		blob.Entries[fileKey(service, user)] = tok
+		return true
+	})
 }
 
 func (s *fileStore) Load(service, user string) (StoredToken, error) {
@@ -261,6 +262,7 @@ func (s *fileStore) Load(service, user string) (StoredToken, error) {
 }
 
 func (s *fileStore) Delete(service, user string) error {
+	// A Delete with nothing to remove makes no folder and no lock file.
 	blob, err := s.read()
 	if err != nil {
 		return err
@@ -268,7 +270,38 @@ func (s *fileStore) Delete(service, user string) error {
 	if _, ok := blob.Entries[fileKey(service, user)]; !ok {
 		return nil
 	}
-	delete(blob.Entries, fileKey(service, user))
+	return s.update(func(blob *fileBlob) bool {
+		if _, ok := blob.Entries[fileKey(service, user)]; !ok {
+			return false
+		}
+		delete(blob.Entries, fileKey(service, user))
+		return true
+	})
+}
+
+// update reads the credentials file, lets change edit the entries, and
+// writes the file again when change returns true. It holds the lock of
+// the file from the read to the write, so two meho commands that save a
+// login at the same time both keep their entry.
+func (s *fileStore) update(change func(*fileBlob) bool) error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return fmt.Errorf("meho: create credentials dir: %w", err)
+	}
+	unlock, err := privatefile.Lock(s.path, lockWait)
+	if err != nil {
+		return fmt.Errorf("meho: lock credentials: %w", err)
+	}
+	defer unlock()
+	blob, err := s.read()
+	if err != nil {
+		return err
+	}
+	if blob.Entries == nil {
+		blob.Entries = make(map[string]StoredToken)
+	}
+	if !change(&blob) {
+		return nil
+	}
 	return s.write(blob)
 }
 
@@ -296,45 +329,19 @@ func (s *fileStore) read() (fileBlob, error) {
 	return blob, nil
 }
 
-// write serialises the blob with 0600 file permissions and 0700 dir
-// permissions. Uses an atomic write (tmpfile + rename) so a partial
+// write serialises the blob to an owner-only file (privatefile: mode
+// 0600, and on Windows an access list for the current user only) in a
+// 0700 dir that update made. The caller holds the lock of the file.
+// Uses an atomic write (tmpfile + rename) so a partial
 // flush can't truncate the existing file — token storage that
 // silently empties on a bad flush is the worst-of-both outcome.
 func (s *fileStore) write(blob fileBlob) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("meho: create credentials dir: %w", err)
-	}
 	data, err := json.MarshalIndent(blob, "", "  ")
 	if err != nil {
 		return fmt.Errorf("meho: marshal credentials: %w", err)
 	}
-	tmp := s.path + ".tmp"
-	// O_EXCL prevents clobbering a tmpfile left over from a crashed
-	// previous run — that file might belong to a different process
-	// still mid-write. The cost is one stale-file cleanup on the
-	// operator's side when it happens; the benefit is no silent
-	// data race.
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		// If a stale tmpfile blocks us, surface a specific message so
-		// the operator knows what to do (manually rm it).
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("meho: stale credentials tmpfile at %s — remove and retry", tmp)
-		}
-		return fmt.Errorf("meho: open credentials tmpfile: %w", err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	if err := privatefile.Write(s.path, data); err != nil {
 		return fmt.Errorf("meho: write credentials: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: close credentials: %w", err)
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: install credentials: %w", err)
 	}
 	return nil
 }

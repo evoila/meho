@@ -387,7 +387,8 @@ rule and the same mark as the echo of a waiting call
 (`_scrub_secret_param_keys`, then the engine above). Each value under a
 name that the shared secret-name rule marks is the fixed mark. This also
 covers a text setting whose name holds a secret word, and the whole value
-of an object or a list under such a name. The method, the path and every
+of an object or a list under such a name. A number under a name that names
+the secret itself (`password: 4711`) is the fixed mark too. The method, the path and every
 other input stay as they are. `preview_hash` also covers a keyed
 digest (made with the server key) of the literal query and body. The digest
 is not in the answer. A changed hidden value gives a new hash, and the hash

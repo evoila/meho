@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 // Config is the unauthenticated companion to StoredToken: it
@@ -102,7 +104,8 @@ func LoadConfigAt(path string) (Config, error) {
 
 // SaveConfig writes the config atomically (tmpfile + rename) so a
 // crashed `meho login` can't truncate a previously good config.
-// Mode 0600 because the file shares its parent directory with the
+// The file is owner-only (privatefile: mode 0600, and on Windows an
+// access list for the current user only) because the file shares its parent directory with the
 // credentials.json (which is mandatorily 0600); mixing modes
 // within $XDG_CONFIG_HOME/meho/ would be a footgun. The parent
 // directory is 0700 — same posture credentials.json enforces.
@@ -114,35 +117,61 @@ func SaveConfig(cfg Config) error {
 	return SaveConfigAt(path, cfg)
 }
 
-// SaveConfigAt is the path-explicit sibling.
+// SaveConfigAt is the path-explicit sibling. It holds the lock of the
+// file while it writes.
 func SaveConfigAt(path string, cfg Config) error {
+	return withConfigLock(path, func() error { return writeConfig(path, cfg) })
+}
+
+// UpdateConfig changes the config file under its lock. See
+// UpdateConfigAt.
+func UpdateConfig(change func(prev Config, loadErr error) (Config, error)) error {
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	return UpdateConfigAt(path, change)
+}
+
+// UpdateConfigAt reads the config at path, passes it to change, and
+// writes what change returns. It holds the lock of the file from the
+// read to the write, so two meho commands that change the config at the
+// same time both keep their change. change gets the error of the read:
+// ErrConfigNotFound for a missing file, with a zero Config. When change
+// returns an error, the file stays as it is and UpdateConfigAt returns
+// that error.
+func UpdateConfigAt(path string, change func(prev Config, loadErr error) (Config, error)) error {
+	return withConfigLock(path, func() error {
+		cfg, err := change(LoadConfigAt(path))
+		if err != nil {
+			return err
+		}
+		return writeConfig(path, cfg)
+	})
+}
+
+// withConfigLock makes the folder of path and runs fn while it holds
+// the lock of the config file.
+func withConfigLock(path string, fn func() error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("meho: create config dir: %w", err)
 	}
+	unlock, err := privatefile.Lock(path, lockWait)
+	if err != nil {
+		return fmt.Errorf("meho: lock config: %w", err)
+	}
+	defer unlock()
+	return fn()
+}
+
+// writeConfig writes cfg to path. The caller holds the lock of the file.
+func writeConfig(path string, cfg Config) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("meho: marshal config: %w", err)
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("meho: stale config tmpfile at %s — remove and retry", tmp)
-		}
-		return fmt.Errorf("meho: open config tmpfile: %w", err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	if err := privatefile.Write(path, data); err != nil {
 		return fmt.Errorf("meho: write config: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: close config: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("meho: install config: %w", err)
 	}
 	return nil
 }

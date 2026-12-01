@@ -83,6 +83,19 @@ The kit names and the kit version of a MEHO release are in
 `backend/connector-kit/` of that release. The kit is not on a public
 package index: it ships only with MEHO.
 
+## Logins and redirects
+
+MEHO's client follows a redirect only on the same scheme, host and port.
+A read and a login follow it. Set `names_its_logins = True` on your
+connector class, and MEHO gives every other request the change rule: it
+sends a change at most twice, and a second time only after a `307` or
+`308` to the same path. Set it only when MEHO can tell each of your
+logins: a login inside `auth_headers` is named already, and every other
+login is sent with `kit.send_login_request`. This needs kit 1.13 or
+higher: `meho-connector-kit>=1.13,<2`. The steps are in
+[Write a connector package](../../docs-site/extend/connector-kit.md),
+"Logins and redirects".
+
 ## Tier 1 and tier 2
 
 - **Tier 1, open source.** You build connectors against the kit and add
@@ -103,7 +116,7 @@ cd backend
 uv sync --locked --all-groups
 cp -r <your-repo>/meho_backplane/connectors/example_widget src/meho_backplane/connectors/
 cp -r <your-repo>/tests tests/example_widget
-uv run pytest tests/example_widget tests/test_operation_contracts.py
+uv run pytest tests/example_widget tests/cross/test_operation_contracts.py
 ```
 
 - `tests/test_example_widget.py` runs both operations through MEHO. It may
@@ -119,7 +132,7 @@ uv run pytest tests/example_widget tests/test_operation_contracts.py
   `kit.build_http_client`. It follows each name through the imports, the
   other files of the package, a second name, `getattr` and
   `importlib.import_module`.
-- `tests/test_operation_contracts.py` is MEHO's check of the operation
+- `tests/cross/test_operation_contracts.py` is MEHO's check of the operation
   texts and schemas. Run it with the package's folder in the checkout.
 
 Then build the wheel and run the wheel checks of the overlay build:

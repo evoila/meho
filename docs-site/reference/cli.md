@@ -1324,7 +1324,7 @@ meho broadcast watch [flags]
 
 ## `meho connector`
 
-Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
+Ingest vendor specs and review connectors (ingest / ingest-status / list / catalog / review / edit-group / edit-op / confirm-group / enable / enable-reads / disable / delete / overrides / remove-override / tenant-setting)
 
 ```
 meho connector
@@ -1367,6 +1367,19 @@ meho connector classify [flags]
 - `--label` — a key=value label (repeat for more); replaces the labels of this entry
 - `--no-always-wait` — back to the operation's own approval value (never below it); refused when the install's policy makes a matched operation always wait
 - `--op` — operation id pattern, for example 'k8s.deployment.*'
+
+### `meho connector confirm-group`
+
+Confirm the attributes of every imported operation of a group
+
+```
+meho connector confirm-group <connector_id> <group_key> [flags]
+```
+
+- `--as-suggested` — confirm MEHO's suggestion for every imported operation of the group
+- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
+- `--file` — JSON file with one answer per imported operation of the group
+- `--json` — emit machine-readable JSON to stdout instead of the human summary
 
 ### `meho connector delete`
 
@@ -1441,16 +1454,15 @@ meho connector enable <connector_id> [flags]
 
 ### `meho connector enable-reads`
 
-Bulk-enable every read-class (GET/HEAD) op; writes stay default-deny
+Refused: MEHO no longer switches on reads by the HTTP verb
 
 ```
 meho connector enable-reads <connector_id> [flags]
 ```
 
-- `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--confirm` — skip the interactive confirmation prompt
-- `--json` — emit machine-readable JSON to stdout instead of the human summary
-- `--prefer` — which connector to use when the id matches both a built-in connector and one in your tenant: tenant, builtin, or legacy (your tenant's old copy stored under a former product name; the copy delete removes first) (default: stop with an error that asks you to pick one)
+- `--backplane` — accepted and not used
+- `--confirm` — accepted and not used
+- `--json` — emit machine-readable JSON to stderr instead of the human text
 
 ### `meho connector ingest`
 

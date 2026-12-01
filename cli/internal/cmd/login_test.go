@@ -684,10 +684,10 @@ func TestLoginWithCAFileTrustsASelfSignedInstall(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// A login without the flag keeps the file for the same backplane.
-	if got := configAfterLogin(cfg.BackplaneURL, ""); got.CAFile != caFile {
+	if got := configAfterLogin(savedConfig(t), cfg.BackplaneURL, ""); got.CAFile != caFile {
 		t.Errorf("re-login dropped ca_file: %q", got.CAFile)
 	}
-	if got := configAfterLogin("https://other.example.test", ""); got.CAFile != "" {
+	if got := configAfterLogin(savedConfig(t), "https://other.example.test", ""); got.CAFile != "" {
 		t.Errorf("another backplane kept ca_file: %q", got.CAFile)
 	}
 }

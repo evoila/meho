@@ -26,7 +26,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import RunnerAssignmentRow
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks, public_jwks
-from tests.test_gateway_assignment_api import (
+from tests.cross.test_gateway_assignment_api import (
     _RUNNER_A_ID,
     _TENANT,
     _build_app,

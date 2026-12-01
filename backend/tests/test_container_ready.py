@@ -210,17 +210,32 @@ def test_start_until_ready_lets_another_start_error_leave_at_once() -> None:
     [
         (
             (False, False),
-            ("ContainerNotReadyError", "no answer in 120 s (ContainerNotReadyError)"),
+            (
+                "no answer in 60 s (ContainerNotReadyError), took 60 s",
+                "no answer in 120 s (ContainerNotReadyError), took 120 s",
+            ),
         ),
         (
             (False, TimeoutError(_MARKER)),
-            ("ContainerNotReadyError", "no answer in 120 s (TimeoutError)"),
+            (
+                "no answer in 60 s (ContainerNotReadyError), took 60 s",
+                "start timed out (TimeoutError), took 0 s",
+            ),
         ),
         (
             (TimeoutError(_MARKER), False),
-            ("TimeoutError", "no answer in 120 s (ContainerNotReadyError)"),
+            (
+                "start timed out (TimeoutError), took 0 s",
+                "no answer in 120 s (ContainerNotReadyError), took 120 s",
+            ),
         ),
-        ((False, RuntimeError(_MARKER)), ("ContainerNotReadyError", "start failed (RuntimeError)")),
+        (
+            (False, RuntimeError(_MARKER)),
+            (
+                "no answer in 60 s (ContainerNotReadyError), took 60 s",
+                "start failed (RuntimeError), took 0 s",
+            ),
+        ),
     ],
 )
 def test_start_until_ready_names_both_tries_when_the_second_start_fails_too(
@@ -246,7 +261,7 @@ def test_start_until_ready_names_both_tries_when_the_second_start_fails_too(
 
     assert str(excinfo.value) == (
         "container not ready: mongodb (mongo-7, image mongo:7) failed on both tries\n"
-        f"  try 1: no answer in 60 s ({lines[0]})\n"
+        f"  try 1: {lines[0]}\n"
         f"  try 2: {lines[1]}"
     )
     assert excinfo.value.__cause__ is None
@@ -320,7 +335,7 @@ def test_failure_output_holds_no_container_log_or_error_text(tmp_path: Path) -> 
     assert "2 failed" in output
     assert output.count("failed on both tries") >= 2
     assert "try 1: no answer in 60 s (ContainerNotReadyError)" in output
-    assert "try 2: no answer in 120 s (TimeoutError)" in output
+    assert "try 2: start timed out (TimeoutError), took 0 s" in output
     assert "try 2: start failed (RuntimeError)" in output
     assert _MARKER not in output
     assert _MARKER not in junit.read_text()

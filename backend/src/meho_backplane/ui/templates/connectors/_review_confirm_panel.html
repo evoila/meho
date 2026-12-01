@@ -1,0 +1,21 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  Answer of "Confirm as suggested" in the review drawer when nothing was
+  stored: the person must sign in again, or MEHO refused the confirmation.
+
+  Context contract:
+    * ``title``   -- str: the panel heading.
+    * ``message`` -- str: what happened and what to do.
+    * ``link``    -- str | None: the sign-in link, when a new sign-in is needed.
+-#}
+<div role="alert" class="alert alert-warning m-2 items-start" data-confirm-attributes-panel>
+  <div>
+    <h4 class="text-sm font-semibold">{{ title }}</h4>
+    <p class="text-xs [overflow-wrap:anywhere]">{{ message }}</p>
+    {% if link %}
+      <a class="btn btn-sm btn-primary mt-2" href="{{ link }}" data-action="sign-in-to-confirm">Sign in again</a>
+    {% endif %}
+  </div>
+</div>

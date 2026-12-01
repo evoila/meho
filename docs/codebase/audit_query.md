@@ -30,6 +30,16 @@ class it knows. Nothing is guessed from `method` / `path`.
 | `security_event` | Refresh-token replay, broken satellite effect chain, un-reported gateway mint alarm, and the `mcp.session_open` row of a new MCP session (with `AUDIT_CLIENT_IDENTITY` on). A filter on `security_event` therefore also returns session starts. |
 | `legacy_request` | Every row written before `0106` (server default; old rows are not reclassified), the REST and MCP request wrapper rows, and the `approval.result` read row. |
 
+An import also writes a `config_change` row: the
+`meho_connector_import_changed_confirmed_answers` row (`method = SERVICE`).
+MEHO writes it when an import changes an answer or an operation of a group
+a person confirmed, or adds an operation to such a group, and the group
+loses that person's mark (cleared, or replaced by the pack's mark).
+`payload["group_key"]` names the group, `payload["cleared_confirmed_by"]`
+the person, `payload["mark_cleared"]` is `true`, and `payload["changes"]`
+lists each changed answer with its value before and after (an operation
+that joined the group has `value_before: null`).
+
 A call of an ingested op on a connector class that does not accept
 ingested operations also writes a `policy_decision` row (`denied`, code
 `ingested_ops_not_accepted`).
@@ -341,7 +351,7 @@ the tree when the count is above zero.
 
 The column default stays `legacy_request`, so a row from an older MEHO
 version during a rolling upgrade is also `legacy_request`. New code never
-relies on the default: `tests/test_audit_event_class.py` scans the source
+relies on the default: `tests/cross/test_audit_event_class.py` scans the source
 and fails on any `AuditLog(...)` call without `event_class=`. The shared
 helpers (`operations._audit.write_audit_row`,
 `memory.audit.write_internal_audit_row`, `approval_queue._write_audit_row`)

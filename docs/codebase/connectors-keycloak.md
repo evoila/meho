@@ -1068,7 +1068,13 @@ your account" mails. Set it with `keycloak.realm.update`:
   generic params echo (`_redact_echoed_params`):
   - Secret-named keys are hidden. A key matches the name rule
     `is_secret_param_name`, so `clientSecret`, `authTokenClientSecret` or
-    `someApiKey` show as hidden at any depth.
+    `someApiKey` show as hidden at any depth. A bare `community` next to
+    an SNMP field (`snmp_version`) or under a key with an SNMP word is
+    hidden too, as a text and as a number. A number is hidden when the
+    name names the secret (`token_1`). `true` and `false` stay
+    readable, except under a field of the Keycloak field list
+    (`_SECRET_FIELDS` in `connectors/keycloak/redaction.py`), which hides
+    the whole value of every type.
   - Secret-shaped text in a value is hidden too, also under a plain key
     name. Examples: a token, a `Bearer ...` header value, or a
     `token=...` pair.
@@ -1278,7 +1284,8 @@ the existing mapper is changed.
   names stored in Keycloak (also when the caller sent only one of them). It
   shows the mapper as it is now (`current`): its type (`protocolMapper`),
   `protocol`, the claim name, and the old value of each field sent. The new
-  values are in `representation`. Secrets are hidden in both.
+  values are in `representation`. Secrets are hidden in both, with the
+  rule of every other Keycloak approval card (`redact_preview_fields`).
 - After approval the run acts on the ids on the card and does not look a
   name up again. It reads the mapper again before the write. The run is
   refused and nothing is written when a stored name is no longer the one

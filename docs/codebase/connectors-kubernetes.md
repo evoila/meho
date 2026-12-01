@@ -543,7 +543,7 @@ The check runs at two points:
   holds only a server, a CA (or the skip flag) and a token, so it passes;
   the mapping MEHO builds when the answer has no `kube_config` passes too.
 
-The guard test `tests/test_k8s_kubeconfig_loader_one_place.py` scans
+The guard test `tests/cross/test_k8s_kubeconfig_loader_one_place.py` scans
 `backend/src` and fails when any other code calls or imports a
 `kubernetes_asyncio` kubeconfig loader. Tests that stub the library patch
 `kubernetes_asyncio.config.<loader>`, which the helpers call through the
@@ -1034,6 +1034,57 @@ the approval of an apply whose call carried a `preview_hash` builds the
 preview again (`approval_resume_checks.preview_changed_since_request`), so
 MEHO sends one more dry run to the cluster and waits up to 10 seconds for
 it before the apply runs.
+
+**The `k8s.apply` agent texts and the switch `K8S_APPLY_ONE_APPROVAL_HINT`.**
+A call of `k8s.apply` with `dry_run="server"` waits for approval, like the
+real call. With the switch on (`Settings.k8s_apply_one_approval_hint`, off
+by default), `register_operations()` stores the op with the texts of
+`with_apply_hint()` in `_apply_hint.py`:
+
+- The summary line "Server-side apply one or more manifests in order, in one
+  call; one approval covers the whole call." It shows in every
+  `search_operations` answer.
+- A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
+  agent reads them in the `guidance` block of an exact-op
+  `search_operations` call. That block is there only while
+  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default).
+
+It tells the agent:
+
+- `preview_operation` needs no approval. What the text says about the
+  preview follows the switch `K8S_APPLY_PREVIEW_DRY_RUN` (off by default):
+  - Off: the preview does not contact the cluster. It shows the manifest
+    text that was sent, after the check of the parameter shape
+    (`plan_shown` is false). It does not show what the apply will change on
+    the cluster.
+  - On: the preview sends a dry run to the cluster and shows for each
+    document whether the apply creates it, changes it or is refused. A
+    document with no decision of the cluster is marked `not_checked`; that is
+    not a decision about the manifest. No text of `k8s.apply` then says that the preview does not contact the cluster.
+- Send all manifests of one deploy in one `k8s.apply` call, as one manifest
+  text with the documents split by `---`, in the order they must exist. The
+  call applies them in that order.
+- The approval request shows the result of a server dry run. A call with
+  `dry_run='server'` waits for approval like the real call.
+
+A measurement of these texts turns on three switches:
+`K8S_APPLY_ONE_APPROVAL_HINT`, `OPERATION_CONTRACT_GUIDANCE` and
+`K8S_APPLY_PREVIEW_DRY_RUN`.
+
+This operation is at risk level `dangerous`. It waits for a person on every
+call, also when a platform admin has turned approval off for it.
+
+An object in a namespace that the same call creates fails its dry run on the
+approval request, because the namespace does not exist yet. The real apply
+still works, because the namespace is applied first. The hint says this.
+The risk level, the approval rule and the parameters are the same with the
+switch on and off. With the switch off, the op keeps the texts written in
+`ops_write_meta.py`, which say to run `dry_run='server'` and then
+`dry_run='none'`.
+`tests/test_k8s_write_hint_no_dry_run_first.py` reads the texts that
+`register_operations()` stores with the switch on. It fails when the text of
+any Kubernetes write operation tells the agent to call it with a dry run, or
+to read a dry-run answer, before the real call.
 
 **`k8s.apply` and `force_conflicts`.** Kubernetes records which tool owns
 each field of an object. `k8s.apply` applies under the owner `meho`. When

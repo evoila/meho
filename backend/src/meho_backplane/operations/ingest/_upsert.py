@@ -23,7 +23,8 @@ are free to reshape the helpers.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -37,9 +38,20 @@ from meho_backplane.operations.embed import (
     compute_embedding_text_hash,
     encode_endpoint_text,
 )
+from meho_backplane.operations.ingest.catalog import attributes_overlay_for
+from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
+from meho_backplane.operations.ingest.group_attributes import (
+    AnswerChange,
+    answer_changes,
+    apply_overlay,
+    clear_attributes,
+    stored_answers,
+    unconfirm_group,
+)
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
+from meho_backplane.operations.op_class_of import SECRET_CLASSES
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 _SPEC_TAG_PREFIX = "spec:"
@@ -92,6 +104,7 @@ class UpsertContext:
     incoming_text: str
     incoming_hash: str
     now: datetime
+    overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
 
 
 def build_upsert_context(
@@ -129,6 +142,7 @@ def build_upsert_context(
         incoming_text=incoming_text,
         incoming_hash=compute_embedding_text_hash(incoming_text),
         now=now,
+        overlay=attributes_overlay_for(product, version),
     )
 
 
@@ -360,23 +374,14 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.
-    A stored ``credential_read`` is never replaced by another class.
+    A stored secret class (``credential_read``, ``credential_write`` or
+    ``credential_mint``) is never replaced by another class.
 
-    An imported operation has no ``hard_to_undo``, ``changes_rights``,
-    ``effect``, ``deletes``, ``cannot_be_undone``, ``runs_caller_code``,
-    ``turns_off_safeguard`` or ``interrupts_service``: only the code of a
-    typed operation sets them. So each re-import clears all of them, also a
-    value stored on the row before.
+    An imported operation has no ``hard_to_undo``: each re-import clears it.
+    Its nine attributes are kept or cleared by :func:`_apply_attributes`.
     """
     existing.hard_to_undo = None
-    existing.changes_rights = None
-    existing.effect = None
-    existing.deletes = None
-    existing.cannot_be_undone = None
-    existing.runs_caller_code = None
-    existing.turns_off_safeguard = None
-    existing.interrupts_service = None
-    if ctx.proto.op_class is not None and existing.op_class != "credential_read":
+    if ctx.proto.op_class is not None and existing.op_class not in SECRET_CLASSES:
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):
         existing.safety_level = ctx.proto.safety_level
@@ -414,23 +419,66 @@ def _capture_safety_change(
     )
 
 
+def _same_shape(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """True when the import brings the same method, path and parameter schema as stored."""
+    return (
+        existing.method == ctx.proto.method
+        and existing.path == ctx.proto.path
+        and existing.parameter_schema == ctx.proto.parameter_schema
+    )
+
+
+async def _apply_attributes(
+    session: AsyncSession,
+    row: EndpointDescriptor,
+    ctx: UpsertContext,
+    *,
+    same_shape: bool,
+) -> tuple[list[AnswerChange], str | None]:
+    """Keep, declare or clear the nine attributes of an imported row.
+
+    A row the pack's ``attributes_overlay`` names gets the overlay's
+    attributes. Otherwise a row whose method, path and parameter schema did
+    not change keeps the attributes a person confirmed. Any other row gets
+    "not declared". When the method, path or parameter schema changed, the
+    group is no longer confirmed, also when the overlay names the row: the
+    group is confirmed again only when the overlay names every imported
+    operation of it (:func:`refresh_group_marks`).
+
+    Returns each stored answer of the row that the import changed, by the
+    overlay or by clearing a changed row, and who held the group's mark that
+    this step cleared (``None`` when it cleared none). The caller writes them
+    into the audit row of a group a person confirmed
+    (:func:`clear_marks_of_changed_answers`).
+    """
+    cleared_by = None
+    if not same_shape and row.group_id is not None:
+        cleared_by = await unconfirm_group(session, row.group_id)
+    before = stored_answers(row)
+    if not apply_overlay(row, ctx.overlay) and not same_shape:
+        clear_attributes(row)
+    return answer_changes(row, before), cleared_by
+
+
 async def upsert_one_operation(
     session: AsyncSession,
     ctx: UpsertContext,
     *,
     embedding_service: EmbeddingService | None,
-) -> tuple[str, SafetyLevelChange | None]:
+) -> tuple[str, SafetyLevelChange | None, list[AnswerChange], tuple[UUID, str] | None]:
     """Upsert one :class:`EndpointDescriptor` row from a parser proto.
 
-    Returns ``(action, safety_change)``: *action* is one of
+    Returns ``(action, safety_change, answer_changes, cleared_mark)``: *action* is one of
     ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
-    (first-register rows have no previous value to diff against). The
-    three branches (skip-re-embed / re-embed / first-register) live
-    in dedicated helpers; this function is the orchestrator that
-    chooses between them.
+    (first-register rows have no previous value to diff against);
+    *answer_changes* lists each stored answer of the row that the import
+    changed; *cleared_mark* is ``(group_id, confirmed_by)`` when the update
+    cleared the mark of the row's group, ``None`` otherwise. The three
+    branches (skip-re-embed / re-embed / first-register) live in dedicated
+    helpers; this function is the orchestrator that chooses between them.
 
     ``"refused"`` means a row that no import made (a typed or composite
     operation) already has this natural key. Nothing is written for the
@@ -439,7 +487,7 @@ async def upsert_one_operation(
     existing = await _lookup_existing_descriptor(session, ctx)
 
     if existing is not None and existing.source_kind != "ingested":
-        return "refused", None
+        return "refused", None, [], None
 
     if existing is not None:
         # Same-spec re-ingest falls through to the skip-re-embed /
@@ -448,6 +496,7 @@ async def upsert_one_operation(
         _check_cross_source_collision(existing, ctx)
 
         safety_change = _capture_safety_change(existing, ctx)
+        same_shape = _same_shape(existing, ctx)
 
         existing_text = build_embedding_text(
             summary=existing.summary or "",
@@ -455,18 +504,26 @@ async def upsert_one_operation(
             custom_description=existing.custom_description,
             tags=existing.tags,
         )
+        action = "skipped"
         if compute_embedding_text_hash(existing_text) == ctx.incoming_hash:
             _apply_skip_reembed(existing, ctx)
-            await session.flush()
-            return "skipped", safety_change
-
-        embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
-        _apply_reembed_update(existing, ctx, embedding)
+        else:
+            embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
+            _apply_reembed_update(existing, ctx, embedding)
+            action = "updated"
+        group_id = existing.group_id
+        answer_changes, cleared_by = await _apply_attributes(
+            session, existing, ctx, same_shape=same_shape
+        )
         await session.flush()
-        return "updated", safety_change
+        cleared_mark = None
+        if group_id is not None and cleared_by is not None:
+            cleared_mark = (group_id, cleared_by)
+        return action, safety_change, answer_changes, cleared_mark
 
     embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
     descriptor = _build_new_descriptor(ctx, embedding)
+    apply_overlay(descriptor, ctx.overlay)
     session.add(descriptor)
     await session.flush()
-    return "inserted", None
+    return "inserted", None, [], None

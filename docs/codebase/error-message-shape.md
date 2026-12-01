@@ -124,20 +124,29 @@ Examples in current use:
   row did not commit. `extras.execution_outcome="uncertain"`,
   `extras.retry=false`, no `audit_id`. The caller must not run the call
   again. Applies to reads and writes)
-- `connector_scope_ambiguous` (connector review/enable-reads: a
+- `connector_scope_ambiguous` (connector review: a
   `connector_id` resolves to both a tenant row and a built-in row —
   #1801; the message names the `prefer=tenant|builtin` retry — #2029;
   the CLI shows this code with a hint to retry with
   `--prefer tenant` or `--prefer builtin` — #3799)
-- `connector_not_found` (all seven `meho_connector_*` `connector_id`
-  tools — review/edit_group/edit_op/enable/enable_reads/disable/delete:
+- `connector_not_found` (the six `meho_connector_*` `connector_id`
+  tools that resolve a connector — review/edit_group/edit_op/enable/disable/delete:
   an unknown or cross-tenant label maps to `-32602 connector_not_found`
   rather than the dispatcher's bare `-32603 "internal error:
   ConnectorNotFoundError"` — #2481; existence is not leaked, so no
   `data` envelope, matching the REST 404's three indistinguishable
   failure modes)
+- `reads_by_verb_retired` (`meho_connector_enable_reads` and
+  `meho connector enable-reads`; REST `410`: MEHO no longer switches on
+  reads by the HTTP verb, and the message names `meho connector
+  confirm-group` — #7327)
+- `attributes_not_confirmable` (an import whose pack
+  `attributes_overlay` declares a credential class or caller-address
+  mark that differs from what the connector's code and spec corrections
+  set; the import writes nothing; REST `422`, MCP `-32602`; the body
+  carries `op_id`)
 - `connector_legacy_tenant_copy` (connector review / enable /
-  enable-reads / disable / edits: the operator's tenant has rows for
+  disable / edits / confirm-group: the operator's tenant has rows for
   the `connector_id` only under a former product name, so the copy can
   never be called — #4889; REST `409`, MCP `-32602`; `data` carries
   `legacy_product`, `product`, `tenant_id` and a message that names
@@ -367,7 +376,7 @@ text from the error result, in one shared place.
   vendor's words. When a handler returns an error result itself, the
   dispatcher drops `message_source` before the rule runs. A test lists
   every marked error type in the core (`_MARKED_TYPES` in
-  `tests/test_operations_own_message_of_secret_op.py`), so each new one
+  `tests/cross/test_operations_own_message_of_secret_op.py`), so each new one
   is seen in review. `LinuxWriteOwnMessageError` (no sudo credential in
   the target's secret) is the first use. The RKE2 connector marks the
   same case with `Rke2WriteOwnMessageError` (write operations) and
@@ -557,6 +566,137 @@ v0.6.0):
 A non-compliant bare error is one that *should* have been
 shaped but wasn't. The audit table below distinguishes the two.
 
+## HTML or JSON: decided by route, never by `Accept`
+
+Everything above describes the *content* of an error body. This section
+is about its *format*, which is a separate decision and is made in
+`meho_backplane/ui/error_pages.py`.
+
+A browser that reaches a wrong console address gets a branded page. A
+client that reaches a wrong API address keeps whatever that address
+already answered — because something is parsing it: an agent, a script,
+a retry loop. Handing HTML to an API caller turns a clean 404 into a
+parse error, and the caller then reports something unrelated to what
+actually happened.
+
+"Whatever it already answered" is not uniformly JSON, and the difference
+matters when writing a test. A raised `HTTPException` is rendered by
+FastAPI as a JSON `detail` object. An **unhandled** exception has always
+come back as `PlainTextResponse("Internal Server Error")` from
+`ServerErrorMiddleware`, and that is left exactly as it was. Asserting
+JSON for a 500 pins a change to that contract rather than the contract.
+
+**The split cannot be made on the `Accept` header.** A browser sends
+`Accept: text/html` to every address it is pointed at, including an API
+one. Deciding on the header would hand a browser-shaped client an HTML
+body from `/api/v1/...` and break exactly the contract above. So the
+question asked is "is this path a web page?":
+
+```python
+WEB_PREFIXES: Final[tuple[str, ...]] = ("/ui",)
+```
+
+Matched on a segment boundary, so `/ui` and `/ui/agents` are web while
+`/uitest` is not. Listing the *web* prefixes rather than the machine ones
+is deliberate: a machine surface added tomorrow keeps its JSON by
+default, instead of silently inheriting HTML because nobody updated a
+deny-list.
+
+Three statuses get a page — 404, 403 and 500. Every other status, and
+every path outside the list, keeps the behaviour it had.
+
+**A console address is not by itself a page.** Many `/ui` routes answer
+htmx and `fetch` callers that read the JSON body: the run console's Stop
+button shows a 403's `detail` to say who may stop another person's run.
+So the page is rendered only for a *document navigation*, decided by
+`fragment_guard.is_document_navigation` — htmx is never a navigation,
+`Sec-Fetch-Dest` answers directly where it is sent, `Accept` is the
+fallback. Every other caller keeps its response untouched.
+
+**The page carries the route's own explanation.** A 403 is rarely just
+"no": the routes name the role required, or which account to sign in
+with. How that reaches the page depends on the shape of `detail`.
+
+**A structured refusal is read by its fields, not as prose.** The
+citations 403 carries `required_capability`, and the sentence on the
+page is built from it. Its own `message` names the capability last, so
+a long collection key and a UUID account id pushed it past the page's
+length cap — and a reader who cannot see which permission to ask for
+has been told nothing.
+
+**One bound, and it has to clear the longest real name.** What the page
+renders is bounded by `_REASON_MAX`, the capability sentence included.
+The bound is not a round number picked for comfort: the per-collection
+entitlement is `meho-docs:<collection_key>`, the citation route accepts
+a key of up to 128 characters, and the sentence around it adds 40 — 178
+in all, which `_REASON_MAX=200` clears. A second, smaller cap on the
+*name* used to sit beside it, and at 120 it withheld the permission for
+every key of 111 characters or upwards: the generic refusal came back
+at exactly the lengths where a reader is least likely to have the name
+to hand. `test_the_bound_clears_the_longest_collection_key` reads both
+halves of that arithmetic from where they are defined, so raising the
+route's key limit without raising the page's bound fails a test rather
+than blanking the permission again.
+
+Past the bound the page says nothing rather than half a name: a
+truncated permission is worse than none, because a reader copies what
+is shown and asks to be granted something that does not exist.
+
+The capability is not itself checked against the address, and for this
+route that is right: the collection is looked up before the 403, so the
+key naming it is one the caller may see. A route that built a
+capability out of an unchecked path value would put that value on the
+page, so a new structured refusal is worth a second look.
+
+**Prose is dropped when it repeats the address.** Several routes build
+a message by interpolating a path parameter — `f"target {name!r} not
+found"` — and the page is meant to explain the refusal, not echo what
+was typed.
+
+The comparison is **word by word** against the matched path parameters,
+not substring, and not against the whole path. Substring was wrong in
+both directions: a connector named `xy` slipped a length floor onto the
+page, while `admin` suppressed `agent_write_requires_tenant_admin`,
+which is one word. Words are Unicode (`[\w-]+`) — an ASCII-only class
+found nothing in a name written in another script, so there was nothing
+to compare and the address went onto the page. A value holding no word
+at all, such as pure punctuation, falls back to plain containment: a
+value that yields no word must not become a value that is never
+checked.
+
+The check errs toward silence. An agent named `requires`, on a route
+whose refusal contains the word `requires`, gets the generic page. A
+withheld explanation is recoverable; an address rendered back is not.
+
+Starlette fills `detail` with the status phrase when the raiser passed
+none, and those are dropped too — repeating "Forbidden" under "Not
+allowed" tells the reader nothing.
+
+### Two things that are easy to get wrong here
+
+**The 500 path is not an `HTTPException`.** An unhandled exception never
+becomes one. Starlette's `ServerErrorMiddleware` catches it, calls the
+handler registered for `Exception`, sends that response, and then
+**re-raises** so the server still logs the traceback. Two consequences:
+the handler must not raise (a failure there replaces the page with a
+bare 500), and a test must pass `raise_server_exceptions=False` to the
+test client or the re-raise surfaces in the test instead of the
+response under assertion.
+
+**The page is reached signed *in*, not signed out.** `UISessionMiddleware`
+runs in front of routing, so a signed-out visitor on any `/ui/*` address
+is redirected to the login before a 404 can be raised. The branded page
+therefore serves someone already in the console who followed a dead or
+renamed link. A test pins the login bounce as well, because registering
+a 404 handler on the app is precisely the change that could turn that
+bounce into a dead end.
+
+The handler wraps `ui_session_expired_exception_handler` rather than
+competing with it: only one handler can hold the `HTTPException` key.
+The two act on disjoint statuses — 401, 400 and 409 there, 403 and 404
+here — so neither can swallow the other and the order between them
+cannot change behaviour.
+
 ## Audit table (v0.6.0)
 
 The audit covers the consumer-cited entries plus a sweep over `api/v1/`,
@@ -574,9 +714,9 @@ specifically referenced).
 | `meho_connector_ingest` MCP tool (uncovered_version_label, **MCP**) | JSON-RPC `-32602` with structured `data` containing `product`, `version`, `impl_id`, `registered_classes[]`, `message` (`build_uncovered_version_label_detail`, dispatched by `raise_invalid_params_for_spec_error` in `mcp/tools/_connector_shared.py`; the inline handler lives in `mcp/tools/connector_ingest.py` after the #1531 split out of `connector_admin.py`) | compliant (structured) | — |
 | `meho_connector_ingest` MCP tool (SpecError siblings, **MCP**) — `UnsupportedSpecError` / `InvalidSpecError` / `UpstreamNotSpecError` / `InvalidSchemaError` / `OpIdCollision` / `LlmOutputInvalid` | JSON-RPC `-32602` with structured `data` carrying a stable `detail` classifier (`unsupported_spec` / `invalid_spec` / `upstream_not_spec` / `invalid_schema` / `op_id_collision` / `llm_output_invalid`) + the rendered `message`; `OpIdCollision` and `UpstreamNotSpecError` add machine-resolvable fields (op-ids + spec-sources; upstream URL + content-type); `OpIdCollision` also carries a `remediation` field and names the fix in `message` — for a cross-call collision (the shape a crashed ingest's stranded debris leaves) re-ingest under the original spec URI or clear the stranded rows with `meho_connector_delete`, for a within-batch collision rename/split the spec (#2273). Built by the matching `build_*_detail` helpers in `error_envelopes.py`, dispatched by `raise_invalid_params_for_spec_error` (`mcp/tools/_connector_shared.py`) | compliant (structured) — landed in #1534, completing the #777 envelope pattern. Before #1534 these six fell through the dispatcher's generic `except Exception` to a bare `-32603 "internal error: <ClassName>"` with the message discarded, while REST attached the detail (the MCP↔REST asymmetry #1534 closed) | — |
 | `POST /api/v1/connectors/ingest` 400 (SpecError parser family, **REST**) — `UnsupportedSpecError` / `InvalidSpecError` / `InvalidSchemaError` / `OpIdCollision` / `LlmOutputInvalid` | structured `detail` dict carrying the same stable classifier (`unsupported_spec` / `invalid_spec` / `invalid_schema` / `op_id_collision` / `llm_output_invalid`) + the rendered `message`; `OpIdCollision` adds op-ids + spec-sources + a `remediation` field and names the fix in `message` (cross-call: re-ingest under the original spec URI or clear crashed-ingest debris with `meho_connector_delete`; within-batch: rename/split the spec — #2273), `LlmOutputInvalid` adds `pass_name`. Same `build_*_detail` builders as the MCP row above, dispatched by `_spec_error_http_exception` in `api/v1/connectors_ingest.py` (a Swagger 2.0 spec yields `unsupported_spec` plus the conversion remediation in `message` (the CLI `file://` path first, then a local `swagger2openapi` run)) | compliant (structured) — landed in #1610, closing the REST half of the parity (#1534 closed the MCP half; before #1610 these five collapsed to a bare `detail=str(exc)` 400 on REST, so SDK/CLI callers had to re-parse prose) | — |
-| `GET /api/v1/connectors/{id}/review` 409 **and** `POST /api/v1/connectors/{id}/enable-reads` 409 (`connector_scope_ambiguous`) | structured `detail` dict with `detail="connector_scope_ambiguous"`, `connector_id`, `candidates[]` (each `{product, version, impl_id, tenant_id}` — `tenant_id` is `null` for the built-in row, the operator's own tenant UUID-string for the tenant-curated row), `message`. Built by `build_connector_scope_ambiguous_detail` (`operations/ingest/error_envelopes.py`) from `AmbiguousConnectorScopeError`, raised by the shared `ReviewService._resolve_existing_scope` and caught by the `except AmbiguousConnectorScopeError` arm in both route handlers in `api/v1/connectors_ingest.py`. The operator's own `tenant_id` is not an info-leak — it is the operator's own value (same posture the `/ui/auth/login` 503 takes naming env vars the operator set); the *other* tenant's rows stay invisible (cross-tenant probes are still 404-conflated upstream). | compliant (structured) — landed in #1801 (G0.26-T1). Closes the read/write resolution asymmetry: `/review` had a tenant→built-in global fallback (#1135) that `/enable-reads` lacked, so a built-in-only label 200'd on read but 404'd on write, and a tenant+built-in label silently resolved to *different* rows. Both now share one resolver: a built-in-only label resolves to the built-in row on both paths (200 / reads-enabled), and a tenant+built-in ambiguous label raises this 409 on both instead of a silent pick. 409 (not 422) keeps the plain dict-`detail` body — the label resolves, just to >1 row, a conflict the operator settles. #2029 made the 409 *actionable*: both routes take an optional `prefer=tenant\|builtin` query param that resolves directly to the named scope (skipping the ambiguity probe), and the rendered `message` literally names `retry with prefer=tenant or prefer=builtin`. `prefer` does not weaken the default — omitted, the fail-loud 409 is byte-identical; `prefer=builtin` writes stay `tenant_admin`-gated at the route (`_require_admin`). | — |
-| `meho_connector_review` **and** `meho_connector_enable_reads` MCP tools (`connector_scope_ambiguous`, **MCP**) | JSON-RPC `-32602` with structured `data` carrying the same `build_connector_scope_ambiguous_detail` envelope as the REST 409 row above — `detail="connector_scope_ambiguous"`, `connector_id`, `candidates[]` (each `{product, version, impl_id, tenant_id}`), `message`. Dispatched by `raise_invalid_params_for_ambiguous_scope` (`mcp/tools/_connector_shared.py`), caught by the `except AmbiguousConnectorScopeError` arms in `_review_handler` / `_enable_reads_handler` (`mcp/tools/connector_admin.py`). One builder shared with REST, so the MCP `error.data` member and the REST 409 `detail` can't drift. | compliant (structured) — landed in #1910. Before #1910 these two fell through the dispatcher's generic `except Exception` to a bare `-32603 "internal error: AmbiguousConnectorScopeError"` with the candidate list discarded, while REST attached the detail (the MCP↔REST asymmetry #1910 closed, same shape #1534 closed for the ingest SpecError siblings). MCP's only structured handler-error channel is `-32602`, so the wire *code* differs from REST's 409 while the `data` envelope is identical — an agent reads `error.data.candidates` and re-issues with the disambiguating `prefer=tenant\|builtin` arg the two tool schemas added in #2029 (the closed-set selector the message names; `tenant_id` still selects which tenant the operator acts under). | — |
-| All seven `meho_connector_*` `connector_id` tools (`connector_not_found`, **MCP**) — `review` / `edit_group` / `edit_op` / `enable` / `enable_reads` / `disable` / `delete` | JSON-RPC `-32602` with the bare domain message `connector_not_found` and **no** `data` envelope (existence is not revealed — an unknown label and a cross-tenant label return the identical error). Dispatched by `raise_invalid_params_for_connector_not_found` (`mcp/tools/_connector_shared.py`), caught by the `except ConnectorNotFoundError` arm in each handler in `mcp/tools/connector_admin.py`; the resolver (`ReviewService._resolve_*` / `delete_connector`) raises `ConnectorNotFoundError`. Matches the family-wide `-32602 <thing>_not_found` convention (`agent_not_found`, `approval_request_not_found`, `ingest_job_not_found`). | compliant (bare-code family pattern) — landed in #2481. Before #2481 all seven fell through the dispatcher's generic `except Exception` to a bare `-32603 "internal error: ConnectorNotFoundError"` — the wrong JSON-RPC class (`-32603` signals a server bug, not a well-formed request against a nonexistent name) *and* it put the Python class name into the wire contract. REST already maps `ConnectorNotFoundError` → 404 (`api/v1/connectors_ingest.py`), so this closed the last MCP↔REST not-found asymmetry, the same shape #1910 closed for ambiguous-scope and #1534 for the SpecError siblings. | — |
+| `GET /api/v1/connectors/{id}/review` 409 (`connector_scope_ambiguous`) | structured `detail` dict with `detail="connector_scope_ambiguous"`, `connector_id`, `candidates[]` (each `{product, version, impl_id, tenant_id}` — `tenant_id` is `null` for the built-in row, the operator's own tenant UUID-string for the tenant-curated row), `message`. Built by `build_connector_scope_ambiguous_detail` (`operations/ingest/error_envelopes.py`) from `AmbiguousConnectorScopeError`, raised by the shared `ReviewService._resolve_existing_scope` and caught by the `except AmbiguousConnectorScopeError` arm of the review route handler in `api/v1/connectors_ingest.py`. The operator's own `tenant_id` is not an info-leak — it is the operator's own value (same posture the `/ui/auth/login` 503 takes naming env vars the operator set); the *other* tenant's rows stay invisible (cross-tenant probes are still 404-conflated upstream). | compliant (structured) — landed in #1801 (G0.26-T1). Closes the read/write resolution asymmetry: `/review` had a tenant→built-in global fallback (#1135) that `/enable-reads` lacked, so a built-in-only label 200'd on read but 404'd on write, and a tenant+built-in label silently resolved to *different* rows; #1801 gave both one resolver. Today only the review route resolves with it: a built-in-only label resolves to the built-in row (200), and a tenant+built-in ambiguous label raises this 409 instead of a silent pick. 409 (not 422) keeps the plain dict-`detail` body — the label resolves, just to >1 row, a conflict the operator settles. #2029 made the 409 *actionable*: the review route takes an optional `prefer=tenant\|builtin` query param that resolves directly to the named scope (skipping the ambiguity probe), and the rendered `message` literally names `retry with prefer=tenant or prefer=builtin`. `prefer` does not weaken the default — omitted, the fail-loud 409 is byte-identical; `prefer=builtin` grants no access the caller did not have: the review route keeps its `operator` role check (`_require_operator`). | — |
+| `meho_connector_review` MCP tool (`connector_scope_ambiguous`, **MCP**) | JSON-RPC `-32602` with structured `data` carrying the same `build_connector_scope_ambiguous_detail` envelope as the REST 409 row above — `detail="connector_scope_ambiguous"`, `connector_id`, `candidates[]` (each `{product, version, impl_id, tenant_id}`), `message`. Dispatched by `raise_invalid_params_for_ambiguous_scope` (`mcp/tools/_connector_shared.py`), caught by the `except AmbiguousConnectorScopeError` arm in `_review_handler` (`mcp/tools/connector_admin.py`). One builder shared with REST, so the MCP `error.data` member and the REST 409 `detail` can't drift. | compliant (structured) — landed in #1910. Before #1910 these two fell through the dispatcher's generic `except Exception` to a bare `-32603 "internal error: AmbiguousConnectorScopeError"` with the candidate list discarded, while REST attached the detail (the MCP↔REST asymmetry #1910 closed, same shape #1534 closed for the ingest SpecError siblings). MCP's only structured handler-error channel is `-32602`, so the wire *code* differs from REST's 409 while the `data` envelope is identical — an agent reads `error.data.candidates` and re-issues with the disambiguating `prefer=tenant\|builtin` arg the two tool schemas added in #2029 (the closed-set selector the message names; `tenant_id` still selects which tenant the operator acts under). | — |
+| The six `meho_connector_*` `connector_id` tools that resolve a connector (`connector_not_found`, **MCP**) — `review` / `edit_group` / `edit_op` / `enable` / `disable` / `delete` | JSON-RPC `-32602` with the bare domain message `connector_not_found` and **no** `data` envelope (existence is not revealed — an unknown label and a cross-tenant label return the identical error). Dispatched by `raise_invalid_params_for_connector_not_found` (`mcp/tools/_connector_shared.py`), caught by the `except ConnectorNotFoundError` arm in each handler in `mcp/tools/connector_admin.py`; the resolver (`ReviewService._resolve_*` / `delete_connector`) raises `ConnectorNotFoundError`. Matches the family-wide `-32602 <thing>_not_found` convention (`agent_not_found`, `approval_request_not_found`, `ingest_job_not_found`). | compliant (bare-code family pattern) — landed in #2481. Before #2481 all seven fell through the dispatcher's generic `except Exception` to a bare `-32603 "internal error: ConnectorNotFoundError"` — the wrong JSON-RPC class (`-32603` signals a server bug, not a well-formed request against a nonexistent name) *and* it put the Python class name into the wire contract. REST already maps `ConnectorNotFoundError` → 404 (`api/v1/connectors_ingest.py`), so this closed the last MCP↔REST not-found asymmetry, the same shape #1910 closed for ambiguous-scope and #1534 for the SpecError siblings. | — |
 | `meho_connector_edit_op` **and** `meho_connector_edit_group` MCP tools (no-editable-field / bad `safety_level` `ValueError`, **MCP**) | JSON-RPC `-32602` whose **message** is the service's rendered `ValueError` string (`edit_op requires at least one of ...` / `edit_group requires at least one of when_to_use or name` / `safety_level 'x' not in [...]`) and **no** `data` envelope — the message names the editable fields, so it is load-bearing and forwarded verbatim; the Python class name never reaches the wire. Dispatched by `raise_invalid_params_for_edit_value_error` (`mcp/tools/_connector_shared.py`), caught by the `except ValueError` arm in `_edit_op_handler` / `_edit_group_handler` (`mcp/tools/connector_admin.py`); the `ValueError` is raised by `validate_edit_op_args` / `ReviewService.edit_group`. Unlike the sibling `connector_not_found` row this carries a message (not a bare stable code) — parity with the REST `400 detail=str(exc)` the routes already return. | compliant (message-carrying, REST-400 parity) — landed in #2488. Before #2488 both fell through the dispatcher's generic `except Exception` to a bare `-32603 "internal error: ValueError"` — the wrong JSON-RPC class (`-32603` signals a server bug, not a caller-fixable request) *and* a class-name leak. The same change taught the service to honour an explicit `custom_description: null` as a clear-to-NULL (the `_UNSET` sentinel), distinct from an omitted field. | — |
 | `AmbiguousConnectorResolution` log message (resolver tie-break failure) | `resolution ambiguous after tie-break ladder for (product='k8s', version=None); candidates=[...]; set target.preferred_impl_id to one of them` | compliant (structured) — the dispatcher catches it and returns `error_code='ambiguous_connector'` with the resolver message in `extras.exception_message` (landed in T1 #1142) | — |
 | `GET /api/v1/health` 401 (residual bare `invalid_token`) | `{"detail":"invalid_token"}` | partial (post-#797 the common cases are classified; the residual case is intentionally bare per the *intentionally bare* section above, pending G0.13-T1 follow-up) | G0.13-T1 #1131 (reproduce + extend OR document residual) |

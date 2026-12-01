@@ -250,7 +250,7 @@ of secrets from results, and a result handle (a link to the stored result)
 for a long list. The handler returns plain data.
 
 Before you build, run MEHO's operation contract check
-(`backend/tests/test_operation_contracts.py`) with the package's folder in
+(`backend/tests/cross/test_operation_contracts.py`) with the package's folder in
 a MEHO checkout. The review for tier 2 asks for it too.
 
 ### Bring catalog rows
@@ -539,7 +539,7 @@ The reviewer checks each point and confirms it in the record. The key in
 brackets is the name of the point in the record.
 
 - Every operation passes the operation contract check
-  (`backend/tests/test_operation_contracts.py`). (`operation_contracts`)
+  (`backend/tests/cross/test_operation_contracts.py`). (`operation_contracts`)
 - The risk levels and approval flags fit what each operation does. A write
   is not marked as a safe read. (`risk_levels`)
 - Secrets are removed from results, from errors and from test captures.
@@ -827,6 +827,18 @@ the other files of the package, through a second name, and through
 rules for a package, also for blocking and non-`httpx` clients, are in
 [Write a connector package, "A client your package builds"](../../docs-site/extend/connector-kit.md#a-client-your-package-builds).
 
+The kit also has `login_request` (kit 1.13), from
+`connectors/_shared/login_mark.py`. A request that the code sends inside it,
+straight on the pooled client of `HttpConnector`, is a login: it follows a
+redirect on the same origin. A connector package gets the change rule for its
+other requests that are not reads only when its class declares
+`names_its_logins = True` (`HttpConnector.uses_change_rule`). It may declare it
+when every login is sent inside `auth_headers` or inside `login_request`. A
+package sends its own login with `send_login_request` (kit 1.13, in the kit
+module): it sends one request on the pooled client inside `login_request`, so a
+package never calls the private `_http_client`. The docs page for package authors explains it ("Logins and redirects"), and
+`tests/test_connector_kit_login_request.py` checks it with a made-up package.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`
@@ -1009,7 +1021,7 @@ tested on a real system. It is one small file for every connector family.
   imported by the walk, so the check does not look at them.
 - The check does not stop public code from importing a connector folder
   that left this repository in a package. A separate test does:
-  `backend/tests/test_split_ready_imports.py` reads every public module.
+  `backend/tests/cross/test_split_ready_imports.py` reads every public module.
   It fails when a module imports one of those folders, or when such a
   folder comes back.
 - MEHO must be installed, as a wheel or as an editable install of the same
@@ -1023,7 +1035,7 @@ tested on a real system. It is one small file for every connector family.
 - `backend/src/meho_backplane/connectors/registry.py`
 - `backend/src/meho_backplane/operations/typed_register.py`
 - `backend/src/meho_backplane/connectors/phpipam/` — a small typed connector to copy from
-- `backend/tests/test_connector_packages.py`
+- `backend/tests/cross/test_connector_packages.py`
 - `backend/tests/test_connector_package_owner.py`
 - `backend/tests/test_connector_package_catalog.py` — the catalog rows a
   package brings

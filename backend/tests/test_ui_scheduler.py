@@ -28,6 +28,7 @@ engine.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -638,9 +639,12 @@ def test_detail_humanises_one_off_and_skip_timestamps() -> None:
     assert "2026-06-18 08:00 UTC</time>" in body  # last_skipped_at
     # The ISO instant stays machine-readable in the attribute.
     assert f'datetime="{fire_at.isoformat()}"' in body
-    # Microsecond precision never reaches the visible text. The random trigger
-    # id comes out too: six digits can turn up in it by chance.
-    assert "483920" not in body.replace(fire_at.isoformat(), "").replace(str(tid), "")
+    # Microsecond precision never reaches the visible text. The machine
+    # copy of every time sits in a datetime="..." attribute, which carries
+    # random digits; the check reads the page without those attributes.
+    visible = re.sub(r'datetime="[^"]*"', "", body).replace(str(tid), "")
+    assert "483920" not in visible
+    assert not re.search(r":\d{2}\.\d{6}", visible)
     assert "+00:00</" not in body
 
 

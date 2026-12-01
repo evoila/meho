@@ -149,6 +149,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Final, NoReturn
@@ -170,6 +171,7 @@ from meho_backplane.api.v1._wait_for_approval import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.auth.store_errors import has_store_detail, store_text_for_log
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
@@ -188,6 +190,7 @@ from meho_backplane.connectors.registry import (
 )
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.connectors.schemas import AuthModel, CandidateHint, FingerprintResult
+from meho_backplane.connectors.vault.target_auth import check_target_login_mount
 from meho_backplane.connectors.vault.tenant_paths import is_derived_secret_ref, tenant_secret_ref
 from meho_backplane.connectors.vault.tenant_scope import (
     effective_tenant_scope_template,
@@ -199,6 +202,7 @@ from meho_backplane.db.engine import get_session
 from meho_backplane.db.models import GraphNode
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.flight_recorder.config import invalidate_target_override_cache
+from meho_backplane.operations._errors import connector_failure_text
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
@@ -207,6 +211,7 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
+from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, mark_meho_own
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -330,18 +335,14 @@ def _build_fingerprint_failed_detail(
     the convention codified in ``docs/codebase/error-message-shape.md``
     (T11 #1141): a stable ``error`` code, the failing ``connector_id``
     + ``target_name``, the underlying ``exception_class`` /
-    ``exception_message`` (the latter capped to keep credential-stuffed
-    exception strings from leaking unbounded into the response body),
-    and a ``docs`` back-reference for the operator.
+    ``exception_message`` (redacted and capped, and a sentence MEHO wrote
+    for a secret store error, as in ``connector_error``), and a ``docs``
+    back-reference for the operator.
 
-    Pure builder — no I/O, no logging. The caller logs the full
-    exception via :meth:`structlog.stdlib.BoundLogger.exception` so
-    the stacktrace lands in the structured log; only the capped
-    message lands in the response.
+    The caller logs the failure. Only the store's part of it is logged
+    here, by :func:`connector_failure_text`.
     """
-    message = str(exc)
-    if len(message) > _PROBE_EXC_MESSAGE_CAP:
-        message = message[:_PROBE_EXC_MESSAGE_CAP] + "...<truncated>"
+    message = connector_failure_text(exc, op_id="targets.probe", cap=_PROBE_EXC_MESSAGE_CAP)
     return {
         "error": "fingerprint_failed",
         "connector_id": _connector_id_for(cls),
@@ -467,6 +468,7 @@ def _canonicalise_and_validate_product(supplied: str) -> str:
 
 
 def _to_full(t: TargetORM) -> Target:
+    high_risk, high_risk_source = high_risk_view(t)
     return Target(
         id=t.id,
         tenant_id=t.tenant_id,
@@ -492,6 +494,8 @@ def _to_full(t: TargetORM) -> Target:
         fingerprint=t.fingerprint,
         preferred_impl_id=t.preferred_impl_id,
         flight_recorder_capture=t.flight_recorder_capture,
+        high_risk=high_risk,
+        high_risk_source=high_risk_source,
         created_at=t.created_at,
         updated_at=t.updated_at,
         deleted_at=t.deleted_at,
@@ -979,6 +983,20 @@ def _require_keycloak_managed_realm(
         ) from exc
 
 
+def _require_plain_vault_login_mount(product: str, extras: Any) -> None:
+    """Reject a Vault target whose login mount is not a plain mount path, with a 422.
+
+    Runs on create and on update, on the target as it will be after the
+    write. See :func:`~meho_backplane.connectors.vault.target_auth.check_target_login_mount`.
+    """
+    try:
+        check_target_login_mount(product, extras)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
 def _with_warnings(target: Target) -> TargetWriteResult:
     """Add the warnings of a risky but allowed setting to a create or update answer."""
     warnings = keycloak_realm_warnings(target.product, target.extras)
@@ -1419,9 +1437,12 @@ async def discover_targets(
                 product=product,
                 connector=label,
                 tenant_id=str(operator.tenant_id),
-                error=repr(exc),
+                error_class=type(exc).__name__,
+                error=store_text_for_log(exc),
             )
-            skipped.append(SkippedConnector(name=label, reason=f"{type(exc).__name__}: {exc}"))
+            # No cap here: the reason is the connector's whole message.
+            reason = connector_failure_text(exc, op_id=_DISCOVER_OP_ID, cap=sys.maxsize)
+            skipped.append(SkippedConnector(name=label, reason=f"{type(exc).__name__}: {reason}"))
             continue
         if candidates:
             discovered.extend(candidates)
@@ -1464,13 +1485,14 @@ def _raise_fingerprint_failed(
     past the route and surface as FastAPI's bare 500 with a ``text/plain``
     body. Catch + convert to a structured 500 via
     :func:`_build_fingerprint_failed_detail` (the builder mirrors the
-    dispatcher's ``connector_error`` envelope). Full stacktrace lands in
-    the structured log via :meth:`_log.exception`; only the capped
-    exception message reaches the response body.
+    dispatcher's ``connector_error`` envelope). The stacktrace lands in
+    the structured log, except when it would show the secret store's text
+    or address: ``vault_request_failed`` then has the cleaned detail.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
-    _log.exception(
+    _log.error(
         "probe_fingerprint_failed",
+        exc_info=None if has_store_detail(exc) else exc,
         target_id=str(t.id),
         target_name=t.name,
         tenant_id=str(operator.tenant_id),
@@ -1681,8 +1703,10 @@ def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
     * **preferred_impl_id** — G0.15-T6 (#1215). Reject an unknown
       ``preferred_impl_id`` at write time (the validated product token
       scopes the valid set). See :func:`_validate_preferred_impl_id`.
-    * **extras** — the Vault login role keys (``vault_role`` /
-      ``vault_mount``) need a platform admin. See
+    * **extras** — a Vault target's login mount (``vault_mount``) must be
+      a plain mount path (:func:`_require_plain_vault_login_mount`), and the
+      Vault login role keys (``vault_role`` / ``vault_mount``) need a
+      platform admin. See
       :func:`~meho_backplane.targets.vault_login_extras.enforce_vault_login_extras_platform_admin`.
     """
     product = _canonicalise_and_validate_product(body.product)
@@ -1691,6 +1715,7 @@ def _validate_create_body_fields(body: TargetCreate, operator: Operator) -> str:
     enforce_vault_login_extras_platform_admin(
         operator, before=None, after=body.extras, target_name=body.name
     )
+    _require_plain_vault_login_mount(product, body.extras)
     return product
 
 
@@ -1759,6 +1784,7 @@ async def create_target(
             status_code=409,
             detail=f"target {body.name!r} already exists in tenant",
         ) from exc
+    await mark_after_write(session, t)
     # Bind target_id so AuditMiddleware writes audit_log.target_id (G0.3-T4).
     # For create, resolve_target is not called, so we bind directly here.
     structlog.contextvars.bind_contextvars(target_id=str(t.id))
@@ -1914,6 +1940,8 @@ def _validate_update_body_fields(
       ``extras`` (``null`` removes a key) and ``updates`` is rewritten to the
       merged ``extras``, so the three checks of ``extras`` below run on the
       merged map. See :func:`~meho_backplane.targets.extras_changes.merge_extras_changes`.
+    * **vault_mount** — a Vault target's login mount must be a plain mount
+      path, the same 422 as on POST. See :func:`_require_plain_vault_login_mount`.
     * **extras** — a sent ``extras`` that adds, changes or removes the
       Vault login role or auth mount (``vault_role`` / ``vault_mount``)
       is a 403 unless the operator is a platform admin. See
@@ -1939,6 +1967,7 @@ def _validate_update_body_fields(
         enforce_vault_login_extras_platform_admin(
             operator, before=t.extras, after=updates["extras"], target_name=t.name
         )
+    _require_plain_vault_login_mount(effective_product, updates.get("extras", t.extras))
     if "secret_field_map" in updates:
         updates["secret_field_map"] = merge_secret_field_map(
             t.secret_field_map, updates["secret_field_map"]
@@ -2022,6 +2051,8 @@ async def apply_target_update(
     _validate_update_body_fields(updates, t, operator)
     if extras_changes:
         _bind_extras_changes_audit(extras_changes)
+    # A row from before the mark keeps MEHO's mark when its address changes.
+    mark_meho_own(t)
     for k, v in updates.items():
         setattr(t, k, v)
     if "extras" in updates:
@@ -2071,6 +2102,7 @@ async def apply_target_update(
         _audit_flight_recorder_capture_write(
             t, tenant_id=operator.tenant_id, before=fr_capture_before
         )
+    await mark_after_write(session, t)
     await _drop_kept_logins_on_connection_change(session, t, updates)
     return _to_full(t)
 

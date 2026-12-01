@@ -15,8 +15,8 @@
   review payload is THOUSANDS of ops, so this shell renders each group as a
   COLLAPSED ``<details>`` carrying ONLY ``name`` / ``review_status`` /
   ``op_count`` -- it does NOT render the per-op rows. Each group's body
-  lazy-loads its ops via ``hx-get=".../review/groups/{group_key}"`` fired
-  on the native ``<details>`` ``toggle`` event (htmx 2.0.9,
+  lazy-loads its ops via ``hx-get=".../review/groups/{group_key}"`` on the
+  ``<details>`` element, fired by its native ``toggle`` event (htmx 2.0.9,
   https://htmx.org/attributes/hx-trigger/), with ``once`` so the body
   loads exactly once on first open. A connector with thousands of ops thus
   never renders every op on first paint.
@@ -117,14 +117,19 @@
       <div class="mt-4 space-y-2">
         {% for group in groups %}
           {#- Each group is a COLLAPSED <details>. The per-op rows are NOT
-              here -- the body lazy-loads on first open. The inner div
-              carries the hx-get + ``hx-trigger="toggle once"`` so the
-              fetch fires when the operator expands the accordion (the
-              native ``toggle`` event bubbles from <details> to this
-              child), exactly once. -#}
+              here -- the body lazy-loads on first open. The <details>
+              itself carries the hx-get + ``hx-trigger="toggle once"``: the
+              browser sends the ``toggle`` event to the <details> element
+              only, and the event does not reach its children. The answer
+              goes into the inner body (``hx-target``), exactly once. -#}
           <details
             class="rounded-box border border-base-300 bg-base-50"
             data-group-key="{{ group.group_key }}"
+            hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}"
+            hx-trigger="toggle once"
+            hx-target="find [data-group-body]"
+            hx-swap="innerHTML"
+            hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
           >
             <summary class="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm font-semibold">
               <span>{{ group.name }}</span>
@@ -140,14 +145,7 @@
                 {{ group.op_count }} op{{ "" if group.op_count == 1 else "s" }}
               </span>
             </summary>
-            <div
-              class="border-t border-base-300 px-3 py-2"
-              hx-get="/ui/connectors/registry/{{ connector_id }}/review/groups/{{ group.group_key }}"
-              hx-trigger="toggle once"
-              hx-swap="innerHTML"
-              hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
-              data-group-body
-            >
+            <div class="border-t border-base-300 px-3 py-2" data-group-body>
               {#- Lazy placeholder: replaced by the group's per-op rows on
                   first <details> open. The big-payload guard lives here --
                   no op markup ships in the initial drawer HTML. -#}

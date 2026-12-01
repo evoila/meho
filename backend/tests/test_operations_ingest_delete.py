@@ -74,7 +74,7 @@ _CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
 class _HandCodedConnector(Connector):
     """A non-shim stand-in for a hand-rolled per-product connector class.
 
-    Local fake (same shape :mod:`tests.test_connectors_registry_v2`
+    Local fake (same shape :mod:`tests.cross.test_connectors_registry_v2`
     uses) rather than a real shipped class — importing a shipped
     connector package would fire its module-import-time registration
     side effects inside this test module.

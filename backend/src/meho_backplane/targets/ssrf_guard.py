@@ -45,8 +45,9 @@ legitimately register vCenter/Harbor/NSX targets on RFC 1918 space. The
 guard is therefore overridable via a single env var,
 :data:`TARGET_SSRF_ALLOWLIST_ENV` (``MEHO_TARGET_SSRF_ALLOWLIST``): a
 comma-separated list of CIDR ranges, bare IPs, and/or hostname literals.
-An address inside an allowlisted range (or a hostname named verbatim) is
-accepted even though it is non-public; everything else stays blocked, so
+An address inside an allowlisted range (or an address of a hostname named
+verbatim, unless it is in a protected range, see "Protected ranges" below)
+is accepted even though it is non-public; everything else stays blocked, so
 a deployment can opt its LAN back in without disabling the guard
 globally. There is deliberately no weighting/DSL beyond this — the
 simplest override that preserves the security property.
@@ -59,6 +60,21 @@ host do); where no port is known, a port entry does not match the dial.
 A driver that dials only the checked address on its own port (SSH, the
 database drivers) is checked on that port, never on a port in the host.
 
+**Protected ranges.** A listed host name is still looked up, and every
+address it resolves to is checked. The name admits a non-public address,
+because admitting it is what listing the name is for, but never one in
+a protected range: loopback, ``0.0.0.0/8``, link-local (and their IPv6
+forms), plus the ranges in :data:`TARGET_SSRF_PROTECTED_RANGES_ENV` (the
+pod range and the service range of MEHO's own cluster). Inside a
+Kubernetes pod a short name is looked up in the cluster's DNS first, so
+a listed name could otherwise point to MEHO's own database, password
+safe or Kubernetes API. The protected check of a listed name comes
+first: a listed range that holds the address, or a public address, does
+not admit it. The connection then uses the checked addresses, as it does
+for a name that is not listed. For an address entered directly and for
+a name that is not listed, ranges and addresses in the list work as
+before.
+
 **Fail-open on unresolvable hostnames — by design.** A hostname that
 does not resolve is allowed through at both layers: at create time the
 backplane may simply not share the target's resolver view (split-horizon
@@ -70,7 +86,8 @@ re-check screens the answer before any request is issued.
 **No topology oracle.** The rejection message never echoes the resolved
 address(es) — a caller probing hostnames through the create API must not
 be able to use the guard as an internal-DNS oracle. The message names
-only the env-var remediation.
+only the env-var remediation. The refusal of a listed name names the
+protected range it points into, never the address.
 
 **Screen what you dial.** The transport composes its base URL as
 ``https://{host}`` (``HttpConnector._base_url``), and httpx *normalizes*
@@ -97,8 +114,11 @@ from typing import Final, NamedTuple
 
 import httpx
 
+from meho_backplane.input_refusal import FixedMessageError
+
 __all__ = [
     "TARGET_SSRF_ALLOWLIST_ENV",
+    "TARGET_SSRF_PROTECTED_RANGES_ENV",
     "TargetDestinationBlockedError",
     "assert_public_destination",
     "assert_public_destination_async",
@@ -115,16 +135,39 @@ __all__ = [
 #: cache-clear hook.
 TARGET_SSRF_ALLOWLIST_ENV: Final[str] = "MEHO_TARGET_SSRF_ALLOWLIST"
 
+#: Env var holding more ranges that a listed host name never admits:
+#: comma-separated CIDR ranges and/or bare IPs, normally the pod range and
+#: the service range of the cluster MEHO runs in. They come on top of
+#: :data:`_FIXED_PROTECTED_RANGES`. Unset/empty = only the fixed ranges.
+#: Read per call, like the allowlist.
+TARGET_SSRF_PROTECTED_RANGES_ENV: Final[str] = "MEHO_TARGET_SSRF_PROTECTED_RANGES"
+
+#: Protected ranges, each with the word the refusal names it by.
+type _ProtectedRanges = tuple[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str], ...]
+
+#: The ranges a listed host name never admits on any deployment: the
+#: addresses of the MEHO pod itself (loopback, and "this host", which also
+#: reaches the pod's own ports) and link-local (a cloud's metadata service).
+_FIXED_PROTECTED_RANGES: Final[_ProtectedRanges] = (
+    (ipaddress.ip_network("127.0.0.0/8"), "loopback"),
+    (ipaddress.ip_network("::1/128"), "loopback"),
+    (ipaddress.ip_network("0.0.0.0/8"), "this host"),
+    (ipaddress.ip_network("::/128"), "this host"),
+    (ipaddress.ip_network("169.254.0.0/16"), "link-local"),
+    (ipaddress.ip_network("fe80::/10"), "link-local"),
+)
+
 _REMEDIATION: Final[str] = (
     "if this is a trusted internal destination on this deployment, add "
     f"its address range or hostname to {TARGET_SSRF_ALLOWLIST_ENV}"
 )
 
 
-class TargetDestinationBlockedError(ValueError):
+class TargetDestinationBlockedError(FixedMessageError):
     """A target destination is (or resolves to) a non-public address.
 
-    Subclasses :class:`ValueError` so the schema validators can let it
+    Its message is fixed text, so a refusal keeps it. Subclasses
+    :class:`ValueError` (through :class:`FixedMessageError`) so the schema validators can let it
     propagate straight into pydantic's validation machinery — FastAPI
     renders it as a structured 422. The connect path catches it
     explicitly and re-raises as a transport-level error (see
@@ -216,6 +259,51 @@ def _parse_allowlist() -> _Allowlist:
     return _Allowlist(
         tuple(networks), frozenset(hostnames), tuple(pinned_networks), frozenset(pinned_hostnames)
     )
+
+
+def _parse_protected_ranges() -> _ProtectedRanges:
+    """The ranges a listed host name never admits, each with its label.
+
+    :data:`_FIXED_PROTECTED_RANGES` plus every entry of
+    :data:`TARGET_SSRF_PROTECTED_RANGES_ENV`: a CIDR range (``strict=False``
+    so ``10.42.0.5/16`` normalises) or a bare IP. A configured entry is
+    labelled by its number in the setting (``entry 2 of ...``), so a
+    refusal can name a one-address entry without its address. Any other
+    entry raises :class:`ValueError` naming it, loud for the same reason a
+    bad allowlist entry is: a dropped entry would quietly open a range the
+    deployment closed.
+    """
+    configured: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str]] = []
+    entries = os.environ.get(TARGET_SSRF_PROTECTED_RANGES_ENV, "").split(",")
+    for entry in filter(None, (token.strip() for token in entries)):
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError as exc:
+            raise ValueError(
+                f"{TARGET_SSRF_PROTECTED_RANGES_ENV} entry {entry!r} is not an IP "
+                "range or address; fix the deployment configuration"
+            ) from exc
+        number = len(configured) + 1
+        configured.append((network, f"entry {number} of {TARGET_SSRF_PROTECTED_RANGES_ENV}"))
+    return _FIXED_PROTECTED_RANGES + tuple(configured)
+
+
+def _protected_range_of(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    protected: _ProtectedRanges,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str] | None:
+    """The protected range *addr* falls in, with its label, or ``None``.
+
+    An IPv4-mapped IPv6 address (``::ffff:127.0.0.1``) reaches the IPv4
+    address it carries, so it is checked as that address too.
+    """
+    candidates: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [addr]
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        candidates.append(addr.ipv4_mapped)
+    for network, label in protected:
+        if any(candidate in network for candidate in candidates):
+            return network, label
+    return None
 
 
 def is_allowlisted(host: str, port: int | None = None) -> bool:
@@ -398,7 +486,9 @@ def _reject_blocked(
     """Raise when any address in *addrs* is blocked and not allowlisted.
 
     A range listed with a port admits an address only when *port* is that
-    port; with no known port it admits nothing.
+    port; with no known port it admits nothing. The answers of a host name
+    that is itself on the allowlist go through :func:`_reject_protected`
+    instead.
 
     The single screening loop shared by :func:`assert_public_destination`
     and :func:`screen_and_resolve`, so the assert-only and
@@ -422,6 +512,38 @@ def _reject_blocked(
         )
 
 
+def _reject_protected(
+    addrs: list[ipaddress.IPv4Address | ipaddress.IPv6Address],
+    protected: _ProtectedRanges,
+) -> None:
+    """Raise when an answer of a listed host name is in a protected range.
+
+    A host name on the allowlist admits every address it resolves to,
+    public or private, except one in a protected range (see
+    :func:`_parse_protected_ranges`). This check comes first and alone: a
+    listed range that holds the address, or a public address, does not
+    admit it through a listed name. Any protected answer refuses the whole
+    set. The message names the range, never the address: a range of one
+    address (``/32``, ``/128``) is named only by its label, because its
+    network would be the answer itself.
+    """
+    for addr in addrs:
+        hit = _protected_range_of(addr, protected)
+        if hit is not None:
+            network, label = hit
+            target = (
+                f"a protected address ({label})"
+                if network.num_addresses == 1
+                else f"the protected range {network} ({label})"
+            )
+            raise TargetDestinationBlockedError(
+                f"target host name is on {TARGET_SSRF_ALLOWLIST_ENV}, but it points "
+                f"to {target}; a listed name never admits a protected range, so "
+                "MEHO refuses it as a server-side request forgery risk (check the "
+                "name and its DNS record)"
+            )
+
+
 def _screen(
     host: str, port: int | None = None, *, use_embedded_port: bool = True
 ) -> list[str] | None:
@@ -436,17 +558,20 @@ def _screen(
     stored value cannot be screened as one destination and dialed as
     another. The dialed host is then re-checked as an IP literal (an
     embedded-port form like ``<ip>:<port>`` normalizes back to a
-    screenable literal), matched against the allowlist's hostname entries
-    (an allowlisted name is trusted verbatim — no resolution round-trip),
-    and otherwise resolved via :func:`_resolve_addrs`, with **every**
-    resolved address screened.
+    screenable literal), and otherwise resolved via :func:`_resolve_addrs`,
+    with **every** resolved address screened. A name on the allowlist is
+    resolved too: it admits every address it resolves to, except one in a
+    protected range (see :func:`_reject_protected`).
 
     Returns the concrete IP-literal address set a connection may dial, or
     ``None`` when the destination is dialed by name unchanged: an empty
-    host, an allowlisted hostname literal, or an unresolvable name
-    (fail-open — see the module docstring). Raises
-    :class:`TargetDestinationBlockedError` on a blocked, non-allowlisted
-    address, on refused URL structure, or on an unparseable value.
+    host or a name that does not resolve, listed or not (fail-open — see
+    the module docstring). Raises :class:`TargetDestinationBlockedError`
+    on a blocked, non-allowlisted address, on a listed name that points
+    into a protected range, on refused URL structure, or on an
+    unparseable value. Raises :class:`ValueError` on a malformed
+    :data:`TARGET_SSRF_ALLOWLIST_ENV` or
+    :data:`TARGET_SSRF_PROTECTED_RANGES_ENV`.
 
     *port* is the port the caller will dial, when it knows it. A port
     embedded in *host* wins, unless the caller passes
@@ -459,6 +584,7 @@ def _screen(
     if not candidate:
         return None
     allow = _parse_allowlist()
+    protected = _parse_protected_ranges()
     port = _effective_port(candidate, port, use_embedded_port=use_embedded_port)
     literal = (
         candidate[1:-1] if candidate.startswith("[") and candidate.endswith("]") else candidate
@@ -470,12 +596,13 @@ def _screen(
         try:
             addrs = [ipaddress.ip_address(dialed)]
         except ValueError:
+            addrs = _resolve_addrs(dialed)
             name = dialed.rstrip(".").lower()
             if name in allow.hostnames or (
                 port is not None and (name, port) in allow.pinned_hostnames
             ):
-                return None
-            addrs = _resolve_addrs(dialed)
+                _reject_protected(addrs, protected)
+                return [str(addr) for addr in addrs] if addrs else None
     _reject_blocked(addrs, allow, port)
     return [str(addr) for addr in addrs] if addrs else None
 
@@ -491,10 +618,11 @@ def assert_public_destination(host: str, port: int | None = None) -> None:
 
     Raises:
         TargetDestinationBlockedError: The destination is non-public and
-            not exempted by :data:`TARGET_SSRF_ALLOWLIST_ENV`, embeds
-            URL structure the guard refuses, or cannot be parsed as a
-            dialable destination. The message never includes the
-            resolved address (no internal-topology oracle).
+            not exempted by :data:`TARGET_SSRF_ALLOWLIST_ENV`, is a listed
+            name that points into a protected range, embeds URL structure
+            the guard refuses, or cannot be parsed as a dialable
+            destination. The message never includes the resolved address
+            (no internal-topology oracle).
     """
     _screen(host, port)
 
@@ -515,11 +643,12 @@ def screen_and_resolve(
     answer between the screen and the connect cannot steer the socket at
     a destination the guard never saw (the check/use gap).
 
-    Returns ``None`` for a passthrough destination — an empty host, an
-    allowlisted hostname literal (trusted verbatim), or an unresolvable
-    name (fail-open; the transport's own resolution then fails or
-    succeeds naturally). Raises :class:`TargetDestinationBlockedError`
-    identically to :func:`assert_public_destination`.
+    Returns ``None`` for a passthrough destination — an empty host or a
+    name that does not resolve, listed or not (fail-open; the transport's
+    own resolution then fails or succeeds naturally). A listed name that
+    resolves gets its checked addresses like any other name. Raises
+    :class:`TargetDestinationBlockedError` identically to
+    :func:`assert_public_destination`.
     """
     return _screen(host, port, use_embedded_port=use_embedded_port)
 

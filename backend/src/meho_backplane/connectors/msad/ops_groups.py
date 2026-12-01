@@ -35,7 +35,7 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.msad.ops import (
@@ -304,7 +304,20 @@ _MEMBER_WRITE_RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 
-def _member_write_op(op_id: str, handler_attr: str, verb: str, cmdlet: str) -> MsadOp:
+def _member_write_op(
+    op_id: str,
+    handler_attr: str,
+    verb: str,
+    cmdlet: str,
+    *,
+    changes_rights: bool,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
+) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""
     return MsadOp(
         op_id=op_id,
@@ -327,7 +340,13 @@ def _member_write_op(op_id: str, handler_attr: str, verb: str, cmdlet: str) -> M
         tags=("write", "group", verb),
         safety_level="caution",
         requires_approval=True,
-        changes_rights=True,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
+        changes_rights=changes_rights,
         llm_instructions={
             "when_to_use": (
                 f"{verb.replace('-', ' ').capitalize()} of an AD group (e.g. "
@@ -366,6 +385,12 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "group", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD groups (bounded by ``limit``) or find a "
@@ -398,6 +423,12 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "group", "lookup"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD group's category / scope / description by "
@@ -427,6 +458,12 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "group", "members"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to list the direct members of an AD group (e.g. confirm a "
@@ -523,6 +560,12 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         tags=("write", "group", "create"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -550,13 +593,30 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         },
     ),
     _member_write_op(
-        "msad.group.add-member", "msad_group_add_member", "add-member", "Add-ADGroupMember"
+        "msad.group.add-member",
+        "msad_group_add_member",
+        "add-member",
+        "Add-ADGroupMember",
+        changes_rights=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _member_write_op(
         "msad.group.remove-member",
         "msad_group_remove_member",
         "remove-member",
         "Remove-ADGroupMember",
+        changes_rights=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     MsadOp(
         op_id="msad.group.delete",
@@ -588,6 +648,12 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         tags=("write", "group", "delete"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={

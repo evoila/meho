@@ -238,6 +238,12 @@ POWER_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "power", "reboot"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": (
                 "Reboot a Windows Server host (e.g. to land a "
@@ -271,6 +277,12 @@ POWER_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "power", "shutdown"),
         safety_level="dangerous",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         hard_to_undo="stops",
         llm_instructions={
             "when_to_use": (

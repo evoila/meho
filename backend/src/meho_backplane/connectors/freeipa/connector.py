@@ -51,6 +51,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.rejected_token import drop_rejected_token
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -84,6 +85,7 @@ from meho_backplane.connectors.schemas import (
     OperationResult,
     ProbeResult,
 )
+from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = ["FreeipaConnector", "FreeipaRequestRefusedError"]
 
@@ -156,6 +158,36 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
     )
     supported_version_range = ">=4.9,<5.0"
     priority = 1
+    default_port = 443
+    target_fields = (
+        TargetField(
+            key="scheme",
+            label="Scheme",
+            help="How MEHO connects to the server: https (the default) or http.",
+            required=False,
+            kind="choice",
+            choices=("https", "http"),
+            default="https",
+        ),
+    )
+    credential_ways = (
+        CredentialWay(
+            key="password",
+            label="User name and password",
+            fields=(
+                CredentialField(
+                    name="username",
+                    label="User name",
+                    help="An IPA user that may read the domain. MEHO logs in with a password.",
+                    hidden=False,
+                ),
+                CredentialField(
+                    name="password", label="Password", help="The password of the user."
+                ),
+            ),
+        ),
+    )
+    test_operation = "freeipa.about"
 
     def __init__(self, *, credentials_loader: FreeipaCredentialsLoader | None = None) -> None:
         super().__init__()
@@ -231,12 +263,13 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         """Log in with a password and return the session. The login is never traced."""
         referer = referer_for(target)
         client = await self._http_client(target)
-        resp = await client.post(
-            LOGIN_PATH,
-            data={"user": username, "password": password},
-            headers={"Referer": referer, "Accept": "text/plain"},
-            extensions=self._request_extensions(target),
-        )
+        with login_request():
+            resp = await client.post(
+                LOGIN_PATH,
+                data={"user": username, "password": password},
+                headers={"Referer": referer, "Accept": "text/plain"},
+                extensions=self._request_extensions(target),
+            )
         try:
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:

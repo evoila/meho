@@ -61,6 +61,12 @@ class PrometheusOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -140,6 +146,12 @@ _INSTANT_QUERY_OP = PrometheusOp(
     tags=("read-only", "query", "promql", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to read the current value of a metric or the result of "
@@ -194,6 +206,12 @@ _RANGE_QUERY_OP = PrometheusOp(
     tags=("read-only", "query", "promql", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call to read how a metric evolved across a window -- trends, "
@@ -241,6 +259,12 @@ _SERIES_OP = PrometheusOp(
     tags=("read-only", "metadata", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to enumerate the series (and their labels) that match a selector.",
         "output_shape": "A list of label-set dicts, one per matching series.",
@@ -276,6 +300,12 @@ _LABELS_OP = PrometheusOp(
     tags=("read-only", "metadata", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to discover which label names exist across the metrics tier.",
         "output_shape": "A list of label-name strings.",
@@ -315,6 +345,12 @@ _TARGETS_OP = PrometheusOp(
     tags=("read-only", "monitoring", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to check scrape-target health -- up/down, last scrape, last error.",
         "output_shape": (
@@ -363,6 +399,12 @@ _RULES_OP = PrometheusOp(
     tags=("read-only", "monitoring", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to inspect recording/alerting rule groups and their evaluation state.",
         "output_shape": "``{groups: [{name, file, rules: [...]}]}``.",
@@ -389,6 +431,12 @@ _ALERTS_OP = PrometheusOp(
     tags=("read-only", "monitoring", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": "Call to see which alerts are currently pending or firing.",
         "output_shape": "``{alerts: [{labels, annotations, state, activeAt, value}]}``.",
@@ -430,6 +478,12 @@ _GET_PASSTHROUGH_OP = PrometheusOp(
     tags=("read-only", "passthrough", "prometheus"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call only when no curated op fits the read endpoint you need under /api/v1/."

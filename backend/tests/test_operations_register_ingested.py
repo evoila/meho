@@ -80,6 +80,7 @@ from meho_backplane.operations.ingest import (
     parse_openapi,
     register_ingested_operations,
 )
+from meho_backplane.redaction.flight_recorder.families import NO_TRACE_BODY_TAG
 from meho_backplane.settings import get_settings
 
 
@@ -323,6 +324,69 @@ async def test_second_call_with_changed_summary_triggers_reembed(
     assert result.updated_count == 1
     assert result.skipped_count == 0
     assert stub_embedding_service.encode_one.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reingest_adding_no_trace_body_tag_stores_the_tag(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """A re-import that only adds ``no-trace-body`` stores the spec's tags.
+
+    The search text leaves out ``no-trace-body``, so the re-import keeps
+    the stored vector. The stored tags still follow the spec.
+    """
+    kwargs: dict[str, Any] = {
+        "product": "petstore",
+        "version": "1.0",
+        "impl_id": "petstore-rest",
+        "spec_source": "petstore.yaml",
+        "embedding_service": stub_embedding_service,
+    }
+    await register_ingested_operations(
+        operations=[
+            _proto("GET:/pets", path="/pets", summary="List pets"),
+            _proto("POST:/pets", method="POST", path="/pets", summary="Add a pet"),
+        ],
+        **kwargs,
+    )
+    assert stub_embedding_service.encode_one.call_count == 2
+
+    sessionmaker = get_sessionmaker()
+
+    async def _stored_tags() -> dict[str, list[str]]:
+        async with sessionmaker() as fresh:
+            rows = (
+                (
+                    await fresh.execute(
+                        select(EndpointDescriptor).where(EndpointDescriptor.product == "petstore")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return {row.op_id: list(row.tags) for row in rows}
+
+    tags_after_first = await _stored_tags()
+
+    await register_ingested_operations(
+        operations=[
+            _proto("GET:/pets", path="/pets", summary="List pets"),
+            _proto(
+                "POST:/pets",
+                method="POST",
+                path="/pets",
+                summary="Add a pet",
+                tags=["pets", NO_TRACE_BODY_TAG],
+            ),
+        ],
+        **kwargs,
+    )
+
+    assert stub_embedding_service.encode_one.call_count == 2
+    tags_after_second = await _stored_tags()
+    assert NO_TRACE_BODY_TAG in tags_after_second["POST:/pets"]
+    assert "spec:petstore.yaml" in tags_after_second["POST:/pets"]
+    assert tags_after_second["GET:/pets"] == tags_after_first["GET:/pets"]
 
 
 # ---------------------------------------------------------------------------
@@ -602,7 +666,7 @@ def _flaky_upsert_factory(
 
     async def flaky_upsert(
         session: AsyncSession, ctx: Any, *, embedding_service: Any
-    ) -> tuple[str, Any]:
+    ) -> tuple[str, Any, Any]:
         nonlocal calls
         calls += 1
         if calls == fail_on_call and (should_fail is None or should_fail()):

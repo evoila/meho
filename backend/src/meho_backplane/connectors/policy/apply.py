@@ -313,12 +313,12 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
 def _card_switch_differs(custom_policy: bool) -> bool:
     """True when the approval card was planned with the other ``CUSTOM_POLICY`` value.
 
-    The switch decides whether the ``limits`` and ``agents`` parts are read,
-    so a run with the other value would store a plan the approver did not
-    see. A
-    card without the record was planned with the switch off (also a card made
-    before MEHO wrote the record). A run without an approval (an admin in the
-    web console) has no card and plans with the switch now.
+    The switch decides whether the ``risk_levels`` part is read and what the
+    plan of the agent rules shows, so a run with the other value would store
+    a plan the approver did not see. A card without the record was planned
+    with the switch off (also a card made before MEHO wrote the record). A
+    run without an approval (an admin in the web console) has no card and
+    plans with the switch now.
     """
     card = approved_preview(POLICY_APPLY_OP_ID)
     if card is None:

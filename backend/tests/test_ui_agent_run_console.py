@@ -43,6 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.agent.invocation import (
     AgentDisabledError,
@@ -54,7 +55,7 @@ from meho_backplane.agent.invocation import (
 )
 from meho_backplane.agent.run import AgentRunEvent, AgentRunEventKind
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import RUN_STOP_RULE, Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AgentDefinition, AgentRunStatus, AuditLog, Tenant
 from meho_backplane.middleware import RequestContextMiddleware
@@ -1288,3 +1289,52 @@ def test_run_detail_lists_saved_events_and_shows_unfinished() -> None:
         return sum(1 for row in rows if row.payload.get("op_id") == "sessions.run_events.read")
 
     assert asyncio.run(_reads()) == 1
+
+
+def test_cancel_refusal_survives_the_branded_error_handlers() -> None:
+    """The Stop button reads this body; the error pages must not take it.
+
+    The console's error handlers turn a 403 on a ``/ui`` address into a
+    branded page for a document navigation. The Stop button is a
+    ``fetch``, not a navigation, and it shows the operator the rule for
+    who may stop another person's run. If the page ever claimed this
+    response, the button would show nothing.
+
+    Asserted on the exact body, with the production handlers installed
+    and a run the caller does not own, because the earlier attempts at
+    this test checked neither: one never reached the route, and one
+    asserted the status was *not* 403 -- the refusal under test.
+    """
+    from meho_backplane.operations.agent_run import RunNotOwnedCancellationError
+    from meho_backplane.ui.error_pages import (
+        web_http_exception_handler,
+        web_server_error_handler,
+    )
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_agent(tenant_id=_TENANT_A, name="a1")
+    reset_agent_invoker_for_testing(
+        _FakeInvoker(
+            cancel_error=RunNotOwnedCancellationError(operator_sub=_OP_A, role=TenantRole.OPERATOR)
+        )
+    )
+    keypair, jwks = _make_keypair_and_jwks()
+    token = _operator_token(keypair)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A, access_token=token, operator_sub=_OP_A)
+    handle = uuid.uuid4()
+
+    client, mock, csrf = _authenticated_client(session_id=session_id, jwks=jwks, with_csrf=True)
+    # The production registrations, which _build_app does not carry.
+    client.app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    client.app.add_exception_handler(Exception, web_server_error_handler)
+    try:
+        response = client.post(
+            f"/ui/agents/a1/run/{handle}/cancel",
+            headers={**_csrf_headers(csrf), "HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert response.status_code == 403, response.text
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["detail"] == f"agent_run_cancel_forbidden: {RUN_STOP_RULE}"

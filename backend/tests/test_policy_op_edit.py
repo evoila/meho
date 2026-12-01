@@ -77,6 +77,7 @@ from ._targets_helpers import (
     _isolated_jwks_cache,  # noqa: F401
     _settings_env,  # noqa: F401
 )
+from .conftest import MehoLogs
 
 _CONNECTOR = "opedit-1.x"
 _RESTART = "opedit.vm.restart"  # caution, no approval in code
@@ -889,7 +890,7 @@ async def test_a_removal_that_ends_approval_held_by_a_fixed_rule_is_refused_at_t
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
 async def test_a_reason_that_looks_like_a_secret_is_refused_before_anything_waits(
-    client: TestClient, embedding: AsyncMock, capfd: pytest.CaptureFixture[str]
+    client: TestClient, embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
     await _setup(embedding)
     await _raise_now(h.person("admin-a", platform_admin=False), _RESTART, "dangerous")
@@ -908,7 +909,7 @@ async def test_a_reason_that_looks_like_a_secret_is_refused_before_anything_wait
     assert override.safety_level == "dangerous"
     async with get_sessionmaker()() as session:
         audit = [row.payload for row in (await session.scalars(select(AuditLog))).all()]
-    assert_no_trace(secret, edited.text, removed.text, audit, capfd.readouterr())
+    assert_no_trace(secret, edited.text, removed.text, audit, meho_logs.text())
 
 
 @pytest.mark.asyncio

@@ -801,9 +801,26 @@ def test_gsm_install_with_a_path_the_loader_refuses_asks_to_fix_the_path(
     assert "data-credential-gsm-invalid" in card.text
     assert f"tenants/{_TENANT_A}/web-1</code>" in card.text
     assert "is not a Google Secret Manager path" in card.text
-    assert "&lt;project&gt;/&lt;secret&gt;" in card.text
+    assert "gsm:&lt;project&gt;/&lt;secret&gt;" in card.text
     assert "Create the secret" not in card.text
     assert "data-credential-gsm-secret" not in card.text
+    assert "<form" not in card.text
+    assert calls == []
+
+
+def test_vault_install_with_a_gsm_path_the_loader_refuses_keeps_the_gsm_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup()
+    _seed_target(_TENANT_A, "web-1", secret_ref="gsm:proj-x/web-1-cred/extra")
+    calls = _patch_ops(monkeypatch)
+    client, mock, _csrf = _client()
+    with mock:
+        card = client.get("/ui/connectors/web-1/credential")
+    assert "data-credential-gsm-invalid" in card.text
+    assert "proj-x/web-1-cred/extra</code>" in card.text
+    assert "gsm:&lt;project&gt;/&lt;secret&gt;" in card.text
+    assert "Create the secret" not in card.text
     assert "<form" not in card.text
     assert calls == []
 

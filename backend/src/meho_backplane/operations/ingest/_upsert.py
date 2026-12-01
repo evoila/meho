@@ -432,7 +432,7 @@ async def _apply_attributes(
     ctx: UpsertContext,
     *,
     same_shape: bool,
-) -> list[AnswerChange]:
+) -> tuple[list[AnswerChange], str | None]:
     """Keep, declare or clear the nine attributes of an imported row.
 
     A row the pack's ``attributes_overlay`` names gets the overlay's
@@ -444,16 +444,18 @@ async def _apply_attributes(
     operation of it (:func:`refresh_group_marks`).
 
     Returns each stored answer of the row that the import changed, by the
-    overlay or by clearing a changed row. The caller writes them into the
-    audit row of a group a person confirmed
+    overlay or by clearing a changed row, and who held the group's mark that
+    this step cleared (``None`` when it cleared none). The caller writes them
+    into the audit row of a group a person confirmed
     (:func:`clear_marks_of_changed_answers`).
     """
+    cleared_by = None
     if not same_shape and row.group_id is not None:
-        await unconfirm_group(session, row.group_id)
+        cleared_by = await unconfirm_group(session, row.group_id)
     before = stored_answers(row)
     if not apply_overlay(row, ctx.overlay) and not same_shape:
         clear_attributes(row)
-    return answer_changes(row, before)
+    return answer_changes(row, before), cleared_by
 
 
 async def upsert_one_operation(
@@ -461,19 +463,20 @@ async def upsert_one_operation(
     ctx: UpsertContext,
     *,
     embedding_service: EmbeddingService | None,
-) -> tuple[str, SafetyLevelChange | None, list[AnswerChange]]:
+) -> tuple[str, SafetyLevelChange | None, list[AnswerChange], tuple[UUID, str] | None]:
     """Upsert one :class:`EndpointDescriptor` row from a parser proto.
 
-    Returns ``(action, safety_change, answer_changes)``: *action* is one of
+    Returns ``(action, safety_change, answer_changes, cleared_mark)``: *action* is one of
     ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
     was overwritten with a different value (#2702), ``None`` otherwise
     (first-register rows have no previous value to diff against);
     *answer_changes* lists each stored answer of the row that the import
-    changed. The three branches (skip-re-embed / re-embed / first-register) live
-    in dedicated helpers; this function is the orchestrator that
-    chooses between them.
+    changed; *cleared_mark* is ``(group_id, confirmed_by)`` when the update
+    cleared the mark of the row's group, ``None`` otherwise. The three
+    branches (skip-re-embed / re-embed / first-register) live in dedicated
+    helpers; this function is the orchestrator that chooses between them.
 
     ``"refused"`` means a row that no import made (a typed or composite
     operation) already has this natural key. Nothing is written for the
@@ -482,7 +485,7 @@ async def upsert_one_operation(
     existing = await _lookup_existing_descriptor(session, ctx)
 
     if existing is not None and existing.source_kind != "ingested":
-        return "refused", None, []
+        return "refused", None, [], None
 
     if existing is not None:
         # Same-spec re-ingest falls through to the skip-re-embed /
@@ -506,13 +509,19 @@ async def upsert_one_operation(
             embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
             _apply_reembed_update(existing, ctx, embedding)
             action = "updated"
-        answer_changes = await _apply_attributes(session, existing, ctx, same_shape=same_shape)
+        group_id = existing.group_id
+        answer_changes, cleared_by = await _apply_attributes(
+            session, existing, ctx, same_shape=same_shape
+        )
         await session.flush()
-        return action, safety_change, answer_changes
+        cleared_mark = None
+        if group_id is not None and cleared_by is not None:
+            cleared_mark = (group_id, cleared_by)
+        return action, safety_change, answer_changes, cleared_mark
 
     embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
     descriptor = _build_new_descriptor(ctx, embedding)
     apply_overlay(descriptor, ctx.overlay)
     session.add(descriptor)
     await session.flush()
-    return "inserted", None, []
+    return "inserted", None, [], None

@@ -332,13 +332,20 @@ async def confirm_group(
     return len(rows)
 
 
-async def unconfirm_group(session: AsyncSession, group_id: UUID) -> None:
-    """Clear the confirmation of the group *group_id*."""
+async def unconfirm_group(session: AsyncSession, group_id: UUID) -> str | None:
+    """Clear the confirmation of the group *group_id*.
+
+    Returns who held the mark it cleared, or ``None`` when the group had none.
+    """
+    held: str | None = await session.scalar(
+        select(OperationGroup.attributes_confirmed_by).where(OperationGroup.id == group_id)
+    )
     await session.execute(
         update(OperationGroup)
         .where(OperationGroup.id == group_id)
         .values(attributes_confirmed_by=None, attributes_confirmed_at=None)
     )
+    return held
 
 
 async def person_marks(
@@ -414,6 +421,7 @@ async def clear_marks_of_changed_answers(
     changes: Sequence[AnswerChange],
     *,
     marks_before: Mapping[UUID, tuple[str, str]],
+    marks_cleared: Mapping[UUID, str] | None = None,
     pack_confirmer_id: str,
     connector_id: str,
     operator_sub: str | None,
@@ -423,9 +431,11 @@ async def clear_marks_of_changed_answers(
 
     A group names a person only for answers that this person gave.
     *marks_before* holds the marks persons had on the connector's groups
-    before the import wrote its first row (:func:`person_marks`). This step
-    reads the marks again, so a mark a person set while the import ran
-    counts too. A group with a person's mark loses it when the import
+    before the import wrote its first row (:func:`person_marks`).
+    *marks_cleared* holds who held the mark of each group that a changed
+    operation cleared while the import wrote its rows (``{id: confirmed_by}``).
+    This step reads the marks again, so a mark a person set while the import
+    ran counts too. A group with a person's mark loses it when the import
     changed one of its stored answers, or when a changed operation already
     cleared the mark. Each such group gets one audit row in the import's
     transaction: it names each changed row and fact with the value before
@@ -439,12 +449,17 @@ async def clear_marks_of_changed_answers(
     by_group: dict[UUID, list[AnswerChange]] = {}
     for change in changes:
         by_group.setdefault(change.group_id, []).append(change)
-    if not marks_before and not by_group:
+    held = {
+        group_id: confirmed_by
+        for group_id, confirmed_by in (marks_cleared or {}).items()
+        if confirmed_by != pack_confirmer_id
+    }
+    if not marks_before and not by_group and not held:
         return
     found = await session.execute(
         select(
             OperationGroup.id, OperationGroup.group_key, OperationGroup.attributes_confirmed_by
-        ).where(OperationGroup.id.in_(set(marks_before) | set(by_group)))
+        ).where(OperationGroup.id.in_(set(marks_before) | set(by_group) | set(held)))
     )
     marks = dict(marks_before)
     marks_now: dict[UUID, str | None] = {}
@@ -452,6 +467,8 @@ async def clear_marks_of_changed_answers(
         marks_now[group_id] = confirmed_by
         if confirmed_by is not None and confirmed_by != pack_confirmer_id:
             marks[group_id] = (group_key, confirmed_by)
+        elif group_id in held:
+            marks[group_id] = (group_key, held[group_id])
     cleared = [
         group_id
         for group_id in marks

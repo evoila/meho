@@ -700,6 +700,7 @@ async def _register_in_session(
     shifts: list[SafetyLevelChange] = []
     refused: list[RefusedOp] = []
     answer_changes: list[AnswerChange] = []
+    marks_cleared: dict[UUID, str] = {}
     marks_before = await person_marks(
         session,
         product=coords.product,
@@ -718,12 +719,14 @@ async def _register_in_session(
             proto=proto,
             now=now,
         )
-        action, safety_shift, changed = await upsert_one_operation(
+        action, safety_shift, changed, cleared_mark = await upsert_one_operation(
             session,
             ctx,
             embedding_service=embedding_service,
         )
         answer_changes.extend(changed)
+        if cleared_mark is not None:
+            marks_cleared.setdefault(*cleared_mark)
         if action == "refused":
             refused.append(RefusedOp(op_id=proto.op_id, reason=_refusal_reason(proto.op_id)))
             log.warning(
@@ -758,6 +761,7 @@ async def _register_in_session(
         session,
         answer_changes,
         marks_before=marks_before,
+        marks_cleared=marks_cleared,
         pack_confirmer_id=pack_confirmer(coords.product, coords.version),
         connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
         operator_sub=None if operator is None else operator.sub,

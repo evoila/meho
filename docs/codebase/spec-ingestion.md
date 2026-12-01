@@ -1546,7 +1546,9 @@ the connector, the group, the person whose mark was cleared
   overlay, a changed operation, or both in one import. It reads the marks
   of the connector's groups before it writes the first row
   (`person_marks`) and again after the last row, so a mark a person set
-  while the import ran counts too. A changed operation with no overlay
+  while the import ran counts too. When a changed operation clears its
+  group's mark, `unconfirm_group` returns who held it, and this step uses
+  that name like a mark it read. A changed operation with no overlay
   entry lists its cleared answers with `value_after: null`. An import
   that would clear a person's mark with no operator stops with
   `ImportNeedsOperatorError` and writes nothing.

@@ -703,6 +703,44 @@ async def test_operation_that_joins_a_group_under_a_full_overlay_gives_the_pack_
 
 
 @pytest.mark.asyncio
+async def test_mark_set_while_the_import_runs_gets_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    from meho_backplane.operations.ingest import register_ingested as _reg
+
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    assert (await _group()).attributes_confirmed_by is None
+
+    real_person_marks = _reg.person_marks
+
+    async def marks_then_confirm(session: Any, **kwargs: Any) -> Any:
+        found = await real_person_marks(session, **kwargs)
+        await _confirm()
+        return found
+
+    monkeypatch.setattr(_reg, "person_marks", marks_then_confirm)
+    await register_ingested_operations(
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        spec_source="items.yaml",
+        operations=parse_openapi("items.yaml", spec_source="items.yaml", content=_spec("item_id")),
+        tenant_id=_TENANT,
+        embedding_service=embedding,
+        operator=_operator(),
+    )
+
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.event_class == AuditEventClass.CONFIG_CHANGE
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert audit.payload["mark_cleared"] is True
+
+
+@pytest.mark.asyncio
 async def test_clearing_step_reads_the_marks_again(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:

@@ -14,7 +14,7 @@
 # be at most max_waiting. Then it writes `second_site_more=on` (or
 # `third_site_more=on`) right after `second_site=on`, else
 # `second_site_more=`. So the second site takes its extra shard only when at
-# most 1 job waits there, the third site when at most 2 wait. When both
+# most 1 job waits there, the third site when at most 1 waits. When both
 # sites have room, shard 3 goes to the third site, and `second_site_more`
 # stays empty.
 #
@@ -109,7 +109,8 @@ run_pages=2
   site3_output="third_site"
   site3_title="Unit shard 4"
   site3_shards="shard 4 uses"
-  site3_first=1
+  # Shards of this run in front of the last extra shard: 4 and 2 here (5 and 6 for site2).
+  site3_first=2
   site3_more_goes="Shards 2 and 3 go"
   site3_more_stays="Shards 2 and 3 stay where they run today"
   site3_name="third"
@@ -503,11 +504,11 @@ if (( ${#counting[@]} > 0 )); then
     fi
     age="$(value "${site}" age)"
     first="$(value "${site}" first)"
-    # The first shards of the site wait in front of its extra shard.
+    # The shards of this run in front of the last extra shard wait too.
     if (( w + first <= max_waiting )); then
-      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. $(value "${site}" more_goes) there too: ${w} waiting jobs and the first ${first} shard(s) leave room (limit ${max_waiting})" "on"
+      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. $(value "${site}" more_goes) there too: ${w} waiting jobs and ${first} shard(s) of this run in front of the last extra shard leave room (limit ${max_waiting})" "on"
     else
-      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. $(value "${site}" more_stays): ${w} waiting jobs and the first ${first} shard(s) leave no room (limit ${max_waiting})"
+      answer "${site}" "on" "$(value "${site}" shards) the ${name} runner site: a smoke check passed there ${age} s ago, and ${w} jobs wait there; ${seen}. $(value "${site}" more_stays): ${w} waiting jobs and ${first} shard(s) of this run in front of the last extra shard leave no room (limit ${max_waiting})"
     fi
   done
 fi

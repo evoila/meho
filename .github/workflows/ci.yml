@@ -358,8 +358,8 @@ jobs:
     #
     #   third_site_more — `on` when the third site also runs unit test
     #                shards 2 and 3, else empty. The same rule as
-    #                `second_site_more`, with shard 4 in front: at most 2
-    #                jobs may wait there.
+    #                `second_site_more`, with shards 4 and 2 in front: at
+    #                most 1 job may wait there.
     #
     #   pr_hosted — `on` when unit test shards 1-3 run on GitHub-hosted
     #                runners, else empty. Only on a pull request from this
@@ -2130,7 +2130,7 @@ jobs:
     # variable MEHO_CI_THIRD_SITE), its smoke check (third-site-smoke.yml)
     # passed in the last 45 minutes, and at most 3 jobs already waited for a
     # runner there (counted in the 8 newest open runs that can use a site).
-    # Then python-unit-shard does not run shard 4. When at most 2 jobs
+    # Then python-unit-shard does not run shard 4. When at most 1 job
     # waited there (`third_site_more=on`), this job runs shards 2 and 3 too.
     # Shard 3 then does not run on the second site. In
     # every other case this job is skipped and shard 4 runs where it runs

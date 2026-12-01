@@ -3224,11 +3224,11 @@ room: the second site shard 3, the third site shards 2 and 3. The rule is
 the same as for its first shards (at most 3 waiting jobs), but its first
 shards count as jobs that wait in front of the extra shards. So the second
 site takes shard 3 only when at most 1 job waits there (1 + shards 5-6 = 3),
-and the third site takes shards 2 and 3 only when at most 2 wait (2 + shard
-4 = 3). A site that is fuller keeps only its first shards. The pick writes
-`second_site_more=on` and `third_site_more=on` for this; the `changes` job
-passes each on only together with `on` for its site. Every doubt means
-empty.
+and the third site takes shards 2 and 3 only when at most 1 waits (1 +
+shards 4 and 2 = 3). A site that is fuller keeps only its first shards. The
+pick writes `second_site_more=on` and `third_site_more=on` for this; the
+`changes` job passes each on only together with `on` for its site. Every
+doubt means empty.
 
 When both sites have room for shard 3, the third site gets it, and
 `second_site_more` stays empty. The third site has the most free runners:

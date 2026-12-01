@@ -227,9 +227,9 @@ def test_second_site_takes_shard_3_only_when_at_most_one_job_waits(
 
 @pytest.mark.parametrize(
     ("waiting", "site", "more"),
-    [(0, "on", "on"), (2, "on", "on"), (3, "on", ""), (4, "", "")],
+    [(0, "on", "on"), (1, "on", "on"), (2, "on", ""), (3, "on", ""), (4, "", "")],
 )
-def test_third_site_takes_shard_2_only_when_at_most_two_jobs_wait(
+def test_third_site_takes_shards_2_and_3_only_when_at_most_one_job_waits(
     tmp_path: Path, waiting: int, site: str, more: str
 ) -> None:
     _, third, notices, _ = _pick(
@@ -245,6 +245,35 @@ def test_third_site_takes_shard_2_only_when_at_most_two_jobs_wait(
         assert "Shards 2 and 3 go there too" in notices[1]
     elif site:
         assert "Shards 2 and 3 stay where they run today" in notices[1]
+
+
+def test_with_two_jobs_waiting_at_the_third_site_the_second_site_takes_shard_3(
+    tmp_path: Path,
+) -> None:
+    second, third, notices, _ = _pick(
+        tmp_path,
+        site_runs={"ci.yml": _open_runs(7)},
+        site_jobs={"7": _waiting(site2=0, site3=2)},
+    )
+    pick = _outputs(tmp_path)
+    assert (second, pick["second_site_more"]) == ("on", "on")
+    assert (third, pick["third_site_more"]) == ("on", "")
+    assert "Shards 2 and 3 stay where they run today" in notices[1]
+    context = _context(
+        pr_hosted="",
+        second_site=pick["second_site"],
+        second_site_more=_job_output("second_site_more", pick),
+        third_site=pick["third_site"],
+        third_site_more=_job_output("third_site_more", pick),
+    )
+    assert _placement(context) == {
+        1: _HEAVY,
+        2: _HEAVY,
+        3: _SITE2,
+        4: _SITE3,
+        5: _SITE2,
+        6: _SITE2,
+    }
 
 
 def test_the_third_site_gets_shard_3_when_both_sites_have_room(tmp_path: Path) -> None:

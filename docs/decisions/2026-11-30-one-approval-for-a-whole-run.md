@@ -88,12 +88,12 @@ These are all the kinds of call that a run approval never covers, as the code ha
 | `per_call_approval` | an operation that a connector marks for an approval at every call | `operations/service_grants.py:529`; `op_classes.py:215-217` | no |
 | `caller_address` (`caller_address_waits`) | a call to an address that the caller gives | `operations/service_grants.py:530`; `policy/fixed_rules.py:198-199` | no |
 | `always_wait` | an operation that an admin classified to always wait, in the policy file of the install or of a tenant, or a call that sets a param that a connector marks "wait when set" | `operations/service_grants.py:531`, `:487-501`; `operations/op_policy.py:709`; `operations/wait_when_set.py:73-76` | no |
-| `delete_shaped` (`delete_waits`) | a delete: the `destructive` level, the HTTP verb `DELETE`, the `destructive` tag, a delete name or pattern, or, with the switch `CUSTOM_POLICY` on, `hard_to_undo` | `operations/service_grants.py:532`; `policy/fixed_rules.py:202-204` | no |
+| `delete_shaped` (`delete_waits`) | a delete: the `destructive` level, the HTTP verb `DELETE`, the `destructive` tag, a delete name or pattern, or, with the switch `CUSTOM_POLICY` on, `hard_to_undo`; also, with the switch `CUSTOM_POLICY` on, a call whose inputs make it delete something (a connector's delete check reads the call's params, for example `argocd.app.sync` or `argocd.app.rollback` with `prune: true`) | `operations/service_grants.py:532`, `:662`, `:666-674`; `operations/wait_when_set.py:63-67`; `op_classes.py:375-406`; `connectors/argocd/op_classes.py:102-103`; `policy/fixed_rules.py:202-204` | no |
 | `destructive_waits` | a `destructive` operation, on the row or in the code | `policy/fixed_rules.py:200-201` | no |
 | `root_shell_waits` | a command that runs as root on a host (the root shell mark, `is_root_shell`) | `operations/run_approval_gate.py:85-88`; `policy/fixed_rules.py:224-232`; `operations/run_approvals.py:229` | no |
 | the cover check by params (`GRANT_COVER_REFUSAL`) | a Keycloak write in MEHO's own login realm, in `master` or in the target's admin realm | `operations/grant_cover_check.py:59-102`; `operations/_validate.py:691`; `connectors/keycloak/ops_write_login_realm_rule.py:228` | no |
 
-The paths are under `backend/src/meho_backplane/`. The call gate checks these kinds in `operations/_validate.py:691` and `:699`, and in `operations/run_approval_gate.py:80-88`. The request of a run approval refuses the same kinds in `operations/run_approvals.py:229-261`. A build Task that adds a kind to the code adds a row here.
+The paths are under `backend/src/meho_backplane/`. The call gate checks these kinds in `operations/_validate.py:691` and `:699`, and in `operations/run_approval_gate.py:80-88`. The request of a run approval has no call inputs, so it refuses only the kinds that the operation alone decides, in `operations/run_approvals.py:229-261`. A kind that a call's inputs decide (a credential call or a delete by the call's params, a param marked "wait when set", the cover check by params) is checked when the call runs, in `operations/wait_when_set.py:43-76` and `operations/grant_cover_check.py:59-102`. A build Task that adds a kind to the code adds a row here.
 
 ## What is stored
 
@@ -220,7 +220,7 @@ Each case becomes a test in the build Tasks.
 | 18 | A second plan or list for a run that has an open one | refused with 409 |
 | 19 | A line that runs a command as root on a host (the root shell mark) | shown as "waits for its own approval"; every call waits |
 | 20 | A line whose operation is marked for an approval at every call (the per-call mark) | shown as "waits for its own approval"; every call waits |
-| 21 | A line of a kind that a run approval never covers (table "What a plan never covers"), other than a call that reads or uses a credential or a change of rights; or a line where one of these two and another kind of the table both hold | shown as "waits for its own approval"; every call waits |
+| 21 | A line of a kind that a run approval never covers (table "What a plan never covers"), other than a call that reads or uses a credential or a change of rights; or a line where one of these two and another kind of the table both hold. This holds also when the line's own inputs make it such a kind, for example `argocd.app.sync` with `prune: true` with the switch `CUSTOM_POLICY` on; the same sync without `prune` is not of this kind | shown as "waits for its own approval"; every call waits |
 
 ## The Tasks to build it
 

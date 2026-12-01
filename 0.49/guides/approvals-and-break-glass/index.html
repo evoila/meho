@@ -2368,6 +2368,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#test-mode-one-switch-for-a-test-install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test mode: one switch for a test install
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#proving-which-posture-a-deploy-is-running" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3540,6 +3551,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#test-mode-one-switch-for-a-test-install" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test mode: one switch for a test install
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#proving-which-posture-a-deploy-is-running" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4262,6 +4284,54 @@ when sandbox mode is on.</p>
   disposable systems as targets, and no network route to any other
   system. Those walls take the place of a person's approval.</li>
 </ul>
+<h2 id="test-mode-one-switch-for-a-test-install">Test mode: one switch for a test install<a class="headerlink" href="#test-mode-one-switch-for-a-test-install" title="Permanent link">&para;</a></h2>
+<p>Test mode is for a test install only. It is off by default and holds for
+the whole install. With it on, one robot login approves waiting requests
+in the web console, by the robot's own rules. MEHO gets no new way to
+approve: an agent still cannot approve through MCP, REST or the CLI.</p>
+<div class="admonition danger">
+<p class="admonition-title">Never on an install that reaches real systems</p>
+<p>With test mode on, a robot decides what runs. Use it only on an
+install whose systems you can throw away.</p>
+</div>
+<p>Turn it on in the Helm values and restart:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">config</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">yoloMode</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">    </span><span class="nt">robotSub</span><span class="p">:</span><span class="w"> </span><span class="s">"&lt;the</span><span class="nv"> </span><span class="s">sub</span><span class="nv"> </span><span class="s">of</span><span class="nv"> </span><span class="s">the</span><span class="nv"> </span><span class="s">robot's</span><span class="nv"> </span><span class="s">Keycloak</span><span class="nv"> </span><span class="s">user&gt;"</span>
+</code></pre></div>
+<p>(environment variables <code>YOLO_MODE=true</code> and <code>YOLO_MODE_ROBOT_SUB</code>). MEHO
+refuses to start when test mode is on and no robot login is named.</p>
+<p>What changes, and what does not:</p>
+<ul>
+<li>The robot login approves and rejects every waiting request in the web
+  console without the approval sign-in, also its own change of rights or
+  of the policy. The audit row of the approve or reject says so:
+  <code>approval_auth.test_mode_robot: true</code>,
+  <code>approval_auth.method: test_mode_robot_session</code> and
+  <code>rule: test_mode:robot_approval</code>.</li>
+<li>The robot login keeps its role. A robot login with the Reader role
+  cannot approve. The rules of <a href="#who-may-approve">Who may approve</a> hold.</li>
+<li>A direct console run of a dangerous setting (turning approval off, an
+  admin's own change of rights, a change of the policy) still asks the
+  robot login for a fresh sign-in.</li>
+<li>Every other person keeps every sign-in rule.</li>
+<li>A decision made on someone else's instruction (<code>Instructed-by:</code>) is
+  allowed.</li>
+</ul>
+<p>How you see that test mode is on:</p>
+<ul>
+<li>The web console shows a red banner on every page.</li>
+<li><code>meho status</code> and <code>meho login</code> print a warning.
+  <code>meho status --json</code> shows <code>yolo_mode</code> only while test mode is on.</li>
+<li>MCP sessions get a warning block in the server instructions.</li>
+<li><code>GET /api/v1/health</code> shows <code>yolo_mode: "on"</code>.</li>
+<li>Each start writes one <code>test_mode.on</code> audit row and one warning log line.</li>
+</ul>
+<p>To turn test mode off, set <code>config.yoloMode.enabled: false</code> and restart.
+Nothing is stored, so you can turn it on again the same way. Test mode
+replaces the sandbox mode described above, which goes away in this
+release.</p>
 <h2 id="proving-which-posture-a-deploy-is-running">Proving which posture a deploy is running<a class="headerlink" href="#proving-which-posture-a-deploy-is-running" title="Permanent link">&para;</a></h2>
 <p>Break-glass leaves a trail, so an auditor never has to trust a claim
 about the values file.</p>
@@ -4317,23 +4387,15 @@ you, their exact words, and where the work is tracked.</p>
 <li><strong>Refs:</strong> the issue or change ticket, comma-separated.</li>
 </ul>
 <div class="admonition warning">
-<p class="admonition-title">Only on lab-class deployments</p>
-<p>On production, MEHO refuses a decision made on someone else's
-instruction. You must decide on your own judgement. A lab-class
-deployment turns this on at install time with
-<code>config.approvalAllowDelegatedDecision: "true"</code> (env var
-<code>APPROVAL_ALLOW_DELEGATED_DECISION</code>). The default is <code>"false"</code>.
-No request can change it.</p>
-<p>When it is off, MEHO answers with a 403 error whose message starts
-with <code>delegated_decision_forbidden:</code>. The request stays pending.
+<p class="admonition-title">Only while test mode is on</p>
+<p>MEHO refuses a decision made on someone else's instruction unless
+test mode is on (see <a href="#test-mode-one-switch-for-a-test-install">Test mode</a>).
+You must decide on your own judgement. No request can change it.</p>
+<p>When test mode is off, MEHO answers with a 403 error whose message
+starts with <code>delegated_decision_forbidden:</code>. The request stays pending.
 Remove the three lines and decide yourself, or ask the person who
 instructed you to decide. MEHO also writes a WARNING log event named
 <code>approval_delegated_decision_refused</code>.</p>
-<p>Check the stance of a deploy on <code>/ready</code>:</p>
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span>https://&lt;your-backplane&gt;/ready<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.features.approval_queue.delegated_decision_posture
-<span class="c1"># "production_own_hand_only"      → the default; delegated decisions are refused</span>
-<span class="c1"># "lab_class_delegation_allowed"  → APPROVAL_ALLOW_DELEGATED_DECISION=true is set</span>
-</code></pre></div>
 </div>
 <p>The same lines work in the console reason box and in the REST
 <code>reason</code> field.</p>

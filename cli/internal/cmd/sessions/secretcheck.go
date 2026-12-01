@@ -345,9 +345,11 @@ type keySpans struct {
 //   - It counts the open keys per label. A block starts at a BEGIN line
 //     while no key is open, and ends at the END line that closes the last
 //     open key. So keys whose lines are mixed are one block.
-//   - An END line with no open key of its label does not count here. The
-//     laptop sends that text as it is; the server's check hides the text
-//     before such a line.
+//   - An END line with no open key of its label does not count here.
+//     Outside a key block, the laptop sends that text as it is, and the
+//     server's check hides the text before such a line. Inside the block
+//     of another key, the line is part of that block: the laptop hides
+//     the block with it, so the server gets no such line in that upload.
 //   - A key that stays open runs the block to the end of the text. In
 //     plain text the last line break stays.
 //

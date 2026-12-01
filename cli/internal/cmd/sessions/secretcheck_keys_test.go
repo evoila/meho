@@ -13,8 +13,13 @@ import (
 
 // keyRow is one row of testdata/private_key_spans.json. The server check
 // runs the same rows (backend/tests/test_session_secret_check_key_spans.py).
-// A server row has the server's answer: the laptop sends the text before an
-// END line with no BEGIN line, and the server hides it.
+// A server row has an END line with no BEGIN line, and want is the answer
+// of the server check for its text as it is. In the rows "an END line with
+// no BEGIN line" and "an END line with no BEGIN line after a whole key", the
+// laptop sends that text as it is, and the server hides the text before the
+// END line. In the row "an END line with no BEGIN line inside another key",
+// that END line is in the block of the EC key: the laptop hides the block
+// with it, so the server gets no END line with no BEGIN line in that upload.
 type keyRow struct {
 	Name       string   `json:"name"`
 	ServerOnly bool     `json:"server_only"`

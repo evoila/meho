@@ -450,5 +450,4 @@ def test_a_change_of_only_the_pick_script_runs_these_tests(tmp_path: Path) -> No
     # No backend change: only python-outside-backend runs, with this list.
     assert outputs["backend_python"] == "false"
     this_file = "tests/test_ci_pr_hosted_unit_shards.py"
-    assert this_file in outside.OUTSIDE_BACKEND_TESTS
     assert this_file in outside.scan()

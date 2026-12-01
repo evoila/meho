@@ -9,8 +9,8 @@ the six unit shards. CI runs them in the job ``python-light-tests`` of
 ``.github/workflows/ci.yml``, on a GitHub-hosted runner, and leaves them out
 of the six shards.
 
-The rule for the light set: a file in ``OUTSIDE_BACKEND_TESTS``
-(``tests/_outside_backend_tests.py``) that imports no ``meho_backplane``
+The rule for the light set: a file that ``scan()`` in
+``tests/_outside_backend_tests.py`` finds, that imports no ``meho_backplane``
 module and no container library (``testcontainers``, ``docker``), directly
 or through a module it imports from ``tests/`` or ``scripts/`` (and the
 modules those import, and so on). So the light job needs no test image. The

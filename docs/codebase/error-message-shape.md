@@ -395,6 +395,13 @@ text from the error result, in one shared place.
   the target's secret) is the first use. The RKE2 connector marks the
   same case with `Rke2WriteOwnMessageError` (write operations) and
   `Rke2SnapshotNoSudoError` (snapshot operations).
+  A marked error type can also set two attributes. `answer_facts` is a
+  dict of plain facts that MEHO wrote (text or true/false, never a
+  secret); `result_connector_error` copies each one into `extras`, and a
+  key the builder set already wins. `message_in_summary = True` adds the
+  message to the `error` text after `connector_error: <type>`.
+  `PasswordStoredNotSetError` (`vault.auth.userpass.write`, the login was
+  removed before MEHO set the stored password) uses both.
 - **Own sentence of a 403.** `result_connector_http_403` also reads the
   mark. When the raised `httpx.HTTPStatusError` has it and its class names
   a fixed sentence in the class attribute `OWN_TEXT`, the `error` text is

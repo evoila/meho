@@ -5212,10 +5212,11 @@ pipe.
 On these two paths a read of a request counts only when it gives the
 asked id and a known status. A read that fails, or that gives no request,
 another id or an unknown status (for example `{}`), sends no decision for
-that id. With several ids the CLI goes on with the other ids, prints every
-result at the end (also with `--json`) and then exits with an error. With
-`--in-order` the run stops at that step and prints the steps it already
-approved, also with `--json`.
+that id. With several ids the CLI stops there: it prints every result so
+far (also with `--json`), says that no decision was sent for that id and
+the ids after it, and exits with the error of the read (a connection
+failure exits as `unreachable`). With `--in-order` the run stops at that
+step and prints the steps it already approved, also with `--json`.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

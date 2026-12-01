@@ -41,10 +41,11 @@ type manyResult struct {
 // one: each approval is a separate decision about one request. A request
 // that is not pending, or that the person does not say yes to, is
 // skipped. A request that runs a script is never asked about here: it is
-// skipped with a line that says to approve it with its own id. A request
-// whose read fails or does not give that request gets no decision; the
-// run goes on and ends with an error after it printed every result. The
-// run stops at the first request MEHO refuses.
+// skipped with a line that says to approve it with its own id. The run
+// stops at a request whose read fails or does not give that request: it
+// prints every result so far, says that no decision was sent for that
+// request and the ones after it, and ends with the error of the read. The
+// run also stops at the first request MEHO refuses.
 func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut bool, backplaneOverride string) error {
 	ids := make([]uuid.UUID, 0, len(idArgs))
 	seen := make(map[uuid.UUID]bool, len(idArgs))
@@ -78,18 +79,24 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		body.Reason = &r
 	}
 	results := make([]manyResult, 0, len(ids))
-	unread := 0
 	for i, id := range ids {
 		res := manyResult{ID: id.String()}
 		detail, err := fetchDetail(ctx, client, id)
-		isScript := false
-		if err == nil && detail != nil {
-			_, isScript = scriptRequest(detail)
+		if err != nil || detail == nil || detail.Id != id || !knownStatus(detail.Status) {
+			res.Outcome, res.Detail = manySkipped, manyNotRead(len(ids)-i-1)
+			results = append(results, res)
+			if !jsonOut {
+				printManyResult(cmd.OutOrStdout(), res)
+			}
+			printManySummary(cmd, results, jsonOut)
+			if err != nil {
+				return routeRequestError(cmd, backplaneURL, err, jsonOut)
+			}
+			return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(fmt.Sprintf(
+				"MEHO did not answer with request %s, so the run stopped there.", id)), jsonOut)
 		}
+		_, isScript := scriptRequest(detail)
 		switch {
-		case err != nil || detail == nil || detail.Id != id || !knownStatus(detail.Status):
-			unread++
-			res.Outcome, res.Detail = manySkipped, manyNotRead
 		case detail.Status != api.ApprovalRequestStatusPending:
 			res.Outcome, res.Detail = manySkipped, fmt.Sprintf("it is %s, not pending", detail.Status)
 		case isScript:
@@ -127,17 +134,16 @@ func runApproveMany(cmd *cobra.Command, idArgs []string, reason string, jsonOut 
 		}
 	}
 	printManySummary(cmd, results, jsonOut)
-	if unread > 0 {
-		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(fmt.Sprintf(
-			"MEHO did not answer with %d of the %d request(s), so no decision was sent for them.", unread, len(ids))),
-			jsonOut)
-	}
 	return nil
 }
 
 // manyNotRead is the result of a request whose read failed or did not
-// give that request.
-const manyNotRead = "MEHO did not answer with this request, so it was not shown and no decision was sent for it"
+// give that request. The run stops there; left is the number of ids after
+// it.
+func manyNotRead(left int) string {
+	return fmt.Sprintf("MEHO did not answer with this request, so it was not shown. The run stopped here: "+
+		"no decision was sent for this request or for the %d request(s) after it", left)
+}
 
 func printManyResult(w io.Writer, res manyResult) {
 	if res.Outcome == manyApproved && res.Request != nil {

@@ -4,6 +4,7 @@
 package approvals
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -136,8 +137,8 @@ func TestSeveralIDsApprovePipedAnswersReachOnlyTheAskedRequest(t *testing.T) {
 }
 
 // A read that fails or is not the asked request sends no decision; the
-// run goes on, prints every result and ends with an error.
-func TestSeveralIDsApproveSendsNoDecisionForARequestItCouldNotRead(t *testing.T) {
+// run stops there, prints every result and ends with an error.
+func TestSeveralIDsApproveStopsAtARequestItCouldNotRead(t *testing.T) {
 	answers := map[string]mockHandler{
 		"HTTP 502": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) },
 		"empty object": func(w http.ResponseWriter, _ *http.Request) {
@@ -168,19 +169,60 @@ func TestSeveralIDsApproveSendsNoDecisionForARequestItCouldNotRead(t *testing.T)
 				override := map[string]mockHandler{"GET /api/v1/approvals/" + stubID: h}
 				run := runManyFrom(t, views, override, []string{stubID, secondID}, strings.NewReader("yes\nyes\n"), false, true)
 				if run.err == nil {
-					t.Error("want an error at the end")
+					t.Error("want an error")
 				}
-				if len(run.decided) != 1 || run.decided[0] != secondID {
-					t.Fatalf("decided = %v; want only request 2", run.decided)
+				if len(run.decided) != 0 {
+					t.Fatalf("decided = %v; want no decision", run.decided)
 				}
 				results := manyJSON(t, run.stdout)
-				if len(results) != 2 || results[0].Outcome != manySkipped || results[1].Outcome != manyApproved {
-					t.Errorf("results = %+v; want request 1 skipped and request 2 approved", results)
+				if len(results) != 1 || results[0].ID != stubID || results[0].Outcome != manySkipped ||
+					results[0].Detail != manyNotRead(1) {
+					t.Errorf("results = %+v; want only request 1, skipped with the stop sentence", results)
 				}
-				if strings.Contains(run.stderr, "nothing was approved") {
-					t.Errorf("stderr:\n%s", run.stderr)
+				if strings.Contains(run.stderr, "Type yes") {
+					t.Errorf("asked after the failed read:\n%s", run.stderr)
 				}
 			})
+		}
+	}
+}
+
+// The answer typed for a request whose read failed reaches no other
+// request: the run stops before it asks again.
+func TestSeveralIDsApprovePipedAnswerOfAFailedReadReachesNoOtherRequest(t *testing.T) {
+	override := map[string]mockHandler{"GET /api/v1/approvals/" + stubID: func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}}
+	views := []api.ApprovalRequestView{plainView(t, stubID), plainView(t, secondID)}
+	run := runManyWithRoutes(t, views, override, []string{stubID, secondID}, "yes\nno\n", false)
+	if run.err == nil || len(run.decided) != 0 {
+		t.Fatalf("err = %v, decided = %v; want a stop and no decision", run.err, run.decided)
+	}
+	if !strings.Contains(run.stdout, manyNotRead(1)) || !strings.Contains(run.stdout, "Approved 0 of 1 request(s).") {
+		t.Errorf("stdout:\n%s", run.stdout)
+	}
+}
+
+// A connection failure on the read exits as unreachable, after it printed
+// the results.
+func TestSeveralIDsApproveConnectionFailureExitsAsUnreachable(t *testing.T) {
+	for _, jsonOut := range []bool{true, false} {
+		override := map[string]mockHandler{
+			"GET /api/v1/approvals/" + stubID:   closeConnection(t),
+			"GET /api/v1/approvals/" + secondID: closeConnection(t),
+		}
+		views := []api.ApprovalRequestView{plainView(t, stubID), plainView(t, secondID)}
+		run := runManyFrom(t, views, override, []string{stubID, secondID}, strings.NewReader("yes\nyes\n"), false, jsonOut)
+		assertExitCode(t, run.err, 3)
+		if !strings.Contains(run.stderr, "unreachable") {
+			t.Errorf("stderr:\n%s", run.stderr)
+		}
+		if jsonOut {
+			if results := manyJSON(t, run.stdout); len(results) != 1 || results[0].Outcome != manySkipped {
+				t.Errorf("results = %+v; want request 1 skipped", results)
+			}
+		} else if !strings.Contains(run.stdout, manyNotRead(1)) {
+			t.Errorf("stdout:\n%s", run.stdout)
 		}
 	}
 }
@@ -204,6 +246,20 @@ func TestSeveralIDsApproveReportsWhatWasApprovedBeforeAFailedRead(t *testing.T) 
 		} else if !strings.Contains(run.stdout, "Approved 1 of 2 request(s).") {
 			t.Errorf("stdout:\n%s", run.stdout)
 		}
+	}
+}
+
+func TestScriptAnswerMatchesOnlyARealSHA256(t *testing.T) {
+	for _, field := range []string{"yes-please", "abc123", testScriptSHA + "0"} {
+		preview := map[string]interface{}{"script": "echo hi\n", "script_sha256": field}
+		why := askScript(bufio.NewReader(strings.NewReader(field+"\n")), false, io.Discard, preview, "? ")
+		if why == "" {
+			t.Errorf("hash field %q was approved by typing it", field)
+		}
+	}
+	preview := map[string]interface{}{"script": "echo hi\n", "script_sha256": testScriptSHA}
+	if why := askScript(bufio.NewReader(strings.NewReader(testScriptSHA+"\n")), false, io.Discard, preview, "? "); why != "" {
+		t.Errorf("a real SHA-256 was refused: %s", why)
 	}
 }
 
@@ -291,5 +347,19 @@ func TestInOrderPipedAnswersReachOnlyTheAskedStep(t *testing.T) {
 	assertExitCode(t, err, 4)
 	if len(rec.decided) != 1 || rec.decided[0] != inOrderID(2) {
 		t.Fatalf("decided = %v; want only step 2", rec.decided)
+	}
+}
+
+// With two pending steps on a pipe, each answer reaches only its own step.
+func TestInOrderTwoStepsOnAPipe(t *testing.T) {
+	setTerminal(t, false)
+	rows := []groupRow{
+		{status: "pending", level: "caution", dispatch: "ok"},
+		{status: "pending", level: "caution", dispatch: "ok"},
+	}
+	rec, _, _, err := runInOrderWithMock(t, rows, "yes\nno\n", false)
+	assertExitCode(t, err, 4)
+	if len(rec.decided) != 1 || rec.decided[0] != inOrderID(1) {
+		t.Fatalf("decided = %v; want only step 1", rec.decided)
 	}
 }

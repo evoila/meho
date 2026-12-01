@@ -72,6 +72,7 @@ __all__ = [
     "STEP_STARTED",
     "StepJournal",
     "child_read_sent_again",
+    "child_step_entry",
     "composite_resume_steps",
     "composite_step_journal",
     "current_step_journal",
@@ -276,12 +277,11 @@ class StepJournal:
             if last.get("op_id") == op_id and last.get("status") == STEP_RUN_AGAIN:
                 last["status"] = STEP_STARTED
 
-    def note_op_class(self, op_id: str, op_class: str) -> None:
-        """Keep *op_class*, the class of the row that runs, on the last entry *op_id*."""
-        if self.entries:
-            last = self.entries[-1]
-            if last.get("op_id") == op_id and last.get("status") == STEP_STARTED:
-                last["op_class"] = op_class
+    @staticmethod
+    def note_op_class(entry: dict[str, Any], op_id: str, op_class: str) -> None:
+        """Keep *op_class*, the class of the row that runs, on *entry* of step *op_id*."""
+        if entry.get("op_id") == op_id and entry.get("status") == STEP_STARTED:
+            entry["op_class"] = op_class
 
     def op_class_of(self, op_id: str) -> str | None:
         """The class kept on the first stored entry of *op_id*, or ``None``."""
@@ -319,6 +319,9 @@ _step_journal_var: ContextVar[StepJournal | None] = ContextVar(
 _resume_steps_var: ContextVar[_ResumeSteps | None] = ContextVar(
     "composite_resume_steps", default=None
 )
+_child_entry_var: ContextVar[tuple[StepJournal, dict[str, Any]] | None] = ContextVar(
+    "composite_child_step_entry", default=None
+)
 
 
 def current_step_journal() -> StepJournal | None:
@@ -337,17 +340,37 @@ def mark_child_cleared_by_person(op_id: str) -> None:
         journal.mark_cleared_by_person(op_id)
 
 
+@contextmanager
+def child_step_entry(journal: StepJournal, entry: dict[str, Any]) -> Iterator[None]:
+    """Bind *entry*, the journal entry of one ``dispatch_child`` step, while that step runs.
+
+    Steps can run at the same time (``asyncio.gather``). Each one binds its
+    own entry, so :func:`note_child_op_class` writes to the entry of the
+    same call, not to the entry that was started last.
+    """
+    token = _child_entry_var.set((journal, entry))
+    try:
+        yield
+    finally:
+        _child_entry_var.reset(token)
+
+
 def note_child_op_class(op_id: str, op_class: str) -> None:
     """Keep the class of the row a ``dispatch_child`` step *op_id* runs.
 
     Called by the dispatcher with the class of the row it picked
     (:func:`~meho_backplane.operations.op_class_of.descriptor_op_class`). A
     class stored on an ingested row (``credential_mint``, for example) then
-    decides what the entry keeps, as the class of the op id does.
+    decides what the entry keeps, as the class of the op id does. The class
+    goes on the entry :func:`child_step_entry` bound for this step, and only
+    while the composite whose journal holds it is the one running.
     """
-    journal = current_step_journal()
-    if journal is not None:
-        journal.note_op_class(op_id, op_class)
+    bound = _child_entry_var.get()
+    if bound is None:
+        return
+    journal, entry = bound
+    if journal is current_step_journal():
+        journal.note_op_class(entry, op_id, op_class)
 
 
 def child_read_sent_again(op_id: str) -> bool:

@@ -96,6 +96,7 @@ from __future__ import annotations
 import enum
 import time
 import uuid
+from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -116,6 +117,7 @@ from meho_backplane.operations.composite_steps import (
     STEP_DONE_NO_RESULT,
     STEP_RUN_AGAIN,
     StepJournal,
+    child_step_entry,
     current_step_journal,
     is_credential_read,
 )
@@ -546,13 +548,19 @@ def get_dispatch_child(
             (*_composite_op_id_chain_var.get(), parent_op_id),
         )
         try:
-            result = await dispatch(
-                operator=parent_operator,
-                connector_id=connector_id,
-                op_id=op_id,
-                target=effective_target,
-                params=params,
-            )
+            # The dispatcher notes the class of the row on this step's own entry.
+            with (
+                child_step_entry(journal, entry)
+                if journal is not None and entry is not None
+                else nullcontext()
+            ):
+                result = await dispatch(
+                    operator=parent_operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=effective_target,
+                    params=params,
+                )
             if journal is not None and entry is not None:
                 journal.finish(
                     entry, result.model_dump(mode="json"), ended_well=_child_ended_well(result)

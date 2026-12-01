@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -38,6 +40,7 @@ from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.composite_steps import (
     STEP_DONE,
     STEP_DONE_NO_RESULT,
+    child_step_entry,
     composite_resume_steps,
     composite_step_journal,
     note_child_op_class,
@@ -293,11 +296,50 @@ def test_step_whose_row_stores_credential_mint_keeps_no_value(
     with composite_step_journal("widget.multi.step") as journal:
         entry = journal.start(CONNECTOR_ID, GET_CLIENTS, None, {})
         if stored is not None:
-            note_child_op_class(GET_CLIENTS, stored)
+            with child_step_entry(journal, entry):
+                note_child_op_class(GET_CLIENTS, stored)
         journal.finish(entry, {"client_secret": None, "value": "made-up-new-secret"})
 
     assert entry["status"] == status
     assert ("made-up-new-secret" in repr(journal.stored())) is kept
+
+
+@pytest.mark.asyncio
+async def test_overlapping_steps_each_keep_their_own_class() -> None:
+    from meho_backplane.connectors import OperationResult
+    from meho_backplane.operations.composite import get_dispatch_child
+
+    second_started = asyncio.Event()
+
+    async def stand_in_dispatch(**kwargs: Any) -> OperationResult:
+        op_id = kwargs["op_id"]
+        if op_id == GET_CLIENTS:
+            await second_started.wait()
+            note_child_op_class(op_id, "credential_mint")
+            result: dict[str, Any] = {"value": "FAKE-TOKEN-1"}
+        else:
+            second_started.set()
+            result = {"items": []}
+        return OperationResult(status="ok", op_id=op_id, result=result, duration_ms=0.0)
+
+    with composite_step_journal("widget.multi.step") as journal:
+        child = get_dispatch_child(
+            dispatch=stand_in_dispatch,
+            parent_operator=operator(),
+            parent_target=None,
+            parent_audit_id=uuid.uuid4(),
+            parent_op_id="widget.multi.step",
+        )
+        await asyncio.gather(
+            child(connector_id=CONNECTOR_ID, op_id=GET_CLIENTS, params={}),
+            child(connector_id=CONNECTOR_ID, op_id=POST_CLIENTS, params={}),
+        )
+
+    first = journal.entries[0]
+    assert first["op_id"] == GET_CLIENTS
+    assert first["status"] == STEP_DONE_NO_RESULT
+    assert first["op_class"] == "credential_mint"
+    assert "result" not in first
 
 
 @pytest.mark.parametrize(
@@ -331,6 +373,7 @@ async def test_dispatcher_notes_the_stored_class_on_the_step_entry(
     await ingest(stub_embedding_service, {GET_CLIENTS: "credential_mint"})
     with composite_step_journal("widget.multi.step") as journal:
         entry = journal.start(CONNECTOR_ID, GET_CLIENTS, None, {})
-        await call(operator(), GET_CLIENTS, {}, approved=True)
+        with child_step_entry(journal, entry):
+            await call(operator(), GET_CLIENTS, {}, approved=True)
 
     assert entry["op_class"] == "credential_mint"

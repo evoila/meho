@@ -805,7 +805,9 @@ migration marker, `settings export --out`, `targets export --out`,
   the lock, and prints it only after the write worked. Only a missing
   config file counts as an empty config: on any other read error the
   login prints a warning and leaves the file as it is, so its settings
-  (tenant, CA file) are kept. The token is still stored.
+  (tenant, CA file) are kept. The token is still stored. To repair such
+  a file, the person fixes or deletes it, then runs `meho login` again;
+  the hint of `meho tenants use` says the same (`configReadError`).
 
 The escape hatch (`MEHO_KEYRING_DISABLE=1`) is documented for
 shared dev hosts where the local keyring belongs to a different

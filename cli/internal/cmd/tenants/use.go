@@ -66,14 +66,21 @@ func runUse(cmd *cobra.Command, args []string, opts useOptions) error {
 	}
 	cfg, err := auth.LoadConfig()
 	if err != nil {
-		return output.RenderError(cmd.ErrOrStderr(),
-			output.AuthExpired(fmt.Sprintf("cannot read the stored config (%v); run `meho login %s`", err, backplaneURL)),
-			opts.jsonOut)
+		return output.RenderError(cmd.ErrOrStderr(), configReadError(err, backplaneURL), opts.jsonOut)
 	}
 	if len(args) == 0 {
 		return printTenants(cmd.OutOrStdout(), tenants, currentTenant(cfg, backplaneURL), opts.jsonOut)
 	}
 	return chooseTenant(cmd, cfg, backplaneURL, tenants, args[0], opts.jsonOut)
+}
+
+// configReadError is the error for a config file the command cannot
+// read. `meho login` keeps such a file as it is, so the hint says to
+// fix or delete it first, in the words of `meho doctor`.
+func configReadError(err error, backplaneURL string) *output.StructuredError {
+	return output.AuthExpired(fmt.Sprintf(
+		"cannot read the stored config (%v); fix or delete the file, then run `meho login %s`",
+		err, backplaneURL))
 }
 
 // fetchTenants reads the person's tenants from the status endpoint.

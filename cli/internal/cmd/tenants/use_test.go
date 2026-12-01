@@ -15,6 +15,7 @@ import (
 
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/auth"
+	"github.com/evoila/meho/cli/internal/output"
 )
 
 // The command read the config with backplane A. Before it writes the
@@ -57,5 +58,34 @@ func TestTenantsUseStopsWhenTheBackplaneChangedWhileItRan(t *testing.T) {
 	}
 	if !bytes.Equal(before, after) {
 		t.Errorf("config file changed:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+// A config file that is not valid JSON stays as it is after
+// `meho login`, so the hint says to fix or delete it first.
+func TestTenantsUseHintForAnUnreadableConfigSaysFixOrDelete(t *testing.T) {
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	path := filepath.Join(xdg, "meho", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, readErr := auth.LoadConfig()
+	if readErr == nil {
+		t.Fatal("LoadConfig read a config file that is not valid JSON")
+	}
+
+	const url = "https://a.example.test"
+	got := configReadError(readErr, url)
+	if got.Code != output.ErrCodeAuthExpired {
+		t.Fatalf("error code = %q, want %q", got.Code, output.ErrCodeAuthExpired)
+	}
+	for _, want := range []string{"fix or delete the file", "`meho login " + url + "`", readErr.Error()} {
+		if !strings.Contains(got.Error(), want) {
+			t.Errorf("hint %q does not hold %q", got.Error(), want)
+		}
 	}
 }

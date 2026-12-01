@@ -197,6 +197,7 @@ available.
 If `meho login` cannot read that file (for example it is not valid
 JSON), it prints a warning and leaves the file as it is. The login
 itself still works.
+To repair such a file, fix or delete it, then run `meho login` again.
 
 ### Several logins at once (profiles)
 

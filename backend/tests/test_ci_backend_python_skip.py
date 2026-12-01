@@ -497,6 +497,7 @@ def _fan_in(
     shards: str,
     outside: str,
     detect: str = "success",
+    light: str | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     script = _step_script(
@@ -504,6 +505,9 @@ def _fan_in(
     )
     # The job results reach the script as env values, as on the runner.
     assert "${{" not in script
+    if light is None:
+        # python-light-tests runs and passes whenever the unit shards run.
+        light = "success" if docs_only != "true" and backend_python != "false" else "skipped"
     values = {
         "CHANGES_RESULT": detect,
         "CHANGES_DOCS_ONLY": docs_only,
@@ -512,6 +516,7 @@ def _fan_in(
         "LINT_RESULT": lint,
         "SHARDS_RESULT": shards,
         "OUTSIDE_RESULT": outside,
+        "LIGHT_RESULT": light,
         "INTEGRATION_PR_RESULT": "skipped",
         # The second runner site is off (#7085), so its shard job skips.
         "CHANGES_SECOND_SITE": "",
@@ -662,3 +667,63 @@ def test_fork_fan_in_fails_when_the_detector_did_not_pass(tmp_path: Path) -> Non
     )
     assert result.returncode != 0
     assert summary == ""
+
+
+# --- The light tests in the fan-in -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("docs_only", "backend_python", "lint", "shards", "outside", "light", "passes"),
+    [
+        # Backend change: the light job must succeed.
+        ("false", "true", "success", "success", "skipped", "success", True),
+        ("false", "true", "success", "success", "skipped", "failure", False),
+        ("false", "true", "success", "success", "skipped", "cancelled", False),
+        ("false", "true", "success", "success", "skipped", "skipped", False),
+        # Not set (a job that never reported) is not a pass either.
+        ("false", "true", "success", "success", "skipped", "", False),
+        # No backend change and docs-only: the light job skips by its own `if:`.
+        ("false", "false", "skipped", "skipped", "success", "skipped", True),
+        ("false", "false", "skipped", "skipped", "success", "failure", False),
+        ("true", "false", "skipped", "skipped", "skipped", "skipped", True),
+        ("true", "false", "skipped", "skipped", "skipped", "cancelled", False),
+    ],
+)
+def test_fan_in_light_tests_result(
+    tmp_path: Path,
+    docs_only: str,
+    backend_python: str,
+    lint: str,
+    shards: str,
+    outside: str,
+    light: str,
+    passes: bool,
+) -> None:
+    result = _fan_in(
+        tmp_path,
+        docs_only=docs_only,
+        backend_python=backend_python,
+        lint=lint,
+        shards=shards,
+        outside=outside,
+        light=light,
+    )
+    assert (result.returncode == 0) is passes, result.stdout + result.stderr
+    if not passes and backend_python == "true":
+        assert "python-light-tests reports" in result.stdout
+
+
+@pytest.mark.parametrize(("light", "passes"), [("skipped", True), ("failure", False)])
+def test_fork_fan_in_light_tests_result(tmp_path: Path, light: str, passes: bool) -> None:
+    # The light job skips on a fork pull request, like the shards. A red
+    # light job still fails the lane.
+    result, _ = _fork_fan_in(
+        tmp_path,
+        docs_only="false",
+        backend_python="true",
+        lint="success",
+        shards="skipped",
+        outside="skipped",
+        light=light,
+    )
+    assert (result.returncode == 0) is passes, result.stdout + result.stderr

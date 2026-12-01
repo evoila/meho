@@ -831,6 +831,7 @@ def _fan_in(
         "CHANGES_PR_HOSTED": "",
         "HOSTED_RESULT": "skipped",
         "OUTSIDE_RESULT": "skipped",
+        "LIGHT_RESULT": "success",
         "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values)
@@ -870,6 +871,7 @@ def test_fan_in_needs_both_shard_jobs() -> None:
         "python-unit-shard-third-site",
         "python-unit-shard-hosted",
         "python-outside-backend",
+        "python-light-tests",
         "python-integration-pr",
     ]
     assert lane["if"] == "always()"

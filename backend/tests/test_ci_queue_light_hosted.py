@@ -29,6 +29,7 @@ _LIGHT_JOBS = [
     ("ci.yml", "connector-package-template"),
     ("ci.yml", "go-lint-test"),
     ("ci.yml", "cli-api-snapshot-freshness"),
+    ("ci.yml", "python-light-tests"),
     ("chart.yml", "validate"),
 ]
 _EVENTS = ["pull_request", "push", "schedule", "workflow_dispatch"]

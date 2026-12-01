@@ -260,11 +260,22 @@ open_runs() {
 # run of the site with the most waiting jobs so far, so a site that is
 # nearly full gets the reads it needs to say so. When the sites have the same
 # count, the site with fewer runs left to read goes first, so that at least
-# one site can finish its count. Each site's runs are read in the order of
-# its list.
+# one site can finish its count. On a full tie the run number decides: an
+# odd number tries the sites from the end of the list, an even number from
+# the start, so both sites get a turn across picks. Each site's runs are
+# read in the order of its list.
 next_run() {
-  local run site best="" best_total=-1 best_left=0 count
+  local run site best="" best_total=-1 best_left=0 count number index
   local -A first=() left=()
+  local -a sites_in_turn=("${counted[@]}")
+  number="${GITHUB_RUN_NUMBER:-}"
+  [[ "${number}" =~ ^[0-9]+$ ]] || number=0
+  if (( ${number: -1} % 2 == 1 )); then
+    sites_in_turn=()
+    for (( index = ${#counted[@]} - 1; index >= 0; index-- )); do
+      sites_in_turn+=("${counted[index]}")
+    done
+  fi
   for run in "${order[@]}"; do
     [[ -z "${taken[${run}]:-}" ]] || continue
     count=0
@@ -280,7 +291,7 @@ next_run() {
       return 0
     fi
   done
-  for site in "${counted[@]}"; do
+  for site in "${sites_in_turn[@]}"; do
     [[ -n "${first[${site}]:-}" ]] || continue
     if (( total[${site}] > best_total \
       || (total[${site}] == best_total && left[${site}] < best_left) )); then
@@ -300,10 +311,10 @@ next_run() {
 # of that site and the runs among them whose job lists it may read. It stops
 # counting for a site once its count is above max_waiting, so then the real
 # number can be higher. A site it cannot count gets the line "<site> - 1"
-# when a read fails or its answer is odd, and "<site> - 2" when a list is
-# longer than the reads allow. Such a doubt is only for the sites that need
-# that list. Returns 1 or 2 the same way when the run list of ci.yml, which
-# every site needs, cannot be read.
+# when a read fails or its answer is odd, and "<site> - 2" when a list it
+# needs has more pages than the reads that are left. Such a doubt is only
+# for the sites that need that list. Returns 1 or 2 the same way when the
+# run list of ci.yml, which every site needs, cannot be read.
 site_waiting() {
   local since site workflow runs ci_runs picked open listed ids run jobs counts code
   local pages_left="${max_open_runs}" max_pages used labels="" index

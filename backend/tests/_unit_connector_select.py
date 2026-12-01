@@ -140,6 +140,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/test_k8s_kubeconfig_loader_one_place.py",
     # Log calls that hold a web address, read from every module in the package.
     "tests/test_log_lines_hold_scheme_and_host.py",
+    # The import lines of every module in tests/ and scripts/ (the light test list).
+    "tests/test_light_tests.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

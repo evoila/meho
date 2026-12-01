@@ -101,6 +101,11 @@
 # only in the merge queue and in the nightly run, never on a pull request.
 # On a pull request the fan-in `Python (integration testcontainers)` still
 # reports and passes, with a summary line that says so.
+# A pull request from this repo that adds or changes integration test files
+# runs those files in the job `python-integration-pr` (more than 5 files: the
+# shards that hold them; a changed shared helper: all four shards). The
+# required `Python (ruff + mypy + pytest)` needs that job. See
+# `docs/codebase/devops.md`, "Integration tests of a pull request".
 #
 # Test map run (#5642): a PR that would otherwise run all the unit shards
 # runs one unit job with only the tests its change can break. The nightly
@@ -386,6 +391,8 @@ jobs:
       second_site_more: ${{ steps.second-site.outputs.second_site == 'on' && steps.second-site.outputs.second_site_more == 'on' && 'on' || '' }}
       third_site_more: ${{ steps.second-site.outputs.third_site == 'on' && steps.second-site.outputs.third_site_more == 'on' && 'on' || '' }}
       pr_hosted: ${{ steps.pr-hosted.outputs.pr_hosted }}
+      integration_pr_legs: ${{ steps.integration-pr.outputs.integration_pr_legs }}
+      integration_pr_files: ${{ steps.integration-pr.outputs.integration_pr_files }}
     steps:
       - name: Checkout
         # On a PR, HEAD is the test merge: the PR on top of the newest
@@ -595,6 +602,27 @@ jobs:
             echo "redaction_compare=${redaction_compare}"
             echo "single_connector=${single_connector}"
           } >> "$GITHUB_OUTPUT"
+      - name: Pick the integration tests of this pull request
+        # Only on a pull request from a branch of this repo. The tool
+        # backend/tests/_integration_pr_select.py reads the changed files and
+        # writes the outputs integration_pr_legs and integration_pr_files for
+        # the job python-integration-pr: nothing, the changed test files, or
+        # integration shards. When the diff or the tool fails, all four
+        # shards run. A skipped step leaves both outputs empty, so the job
+        # does not run (forks, the merge queue, the nightly run).
+        id: integration-pr
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          set -uo pipefail
+          picked="${RUNNER_TEMP}/integration-pr.txt"
+          if ! git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD | python3 backend/tests/_integration_pr_select.py > "${picked}"; then
+            echo "::warning title=Integration tests::could not pick the changed integration test files, so all four integration shards run"
+            printf '%s\n' 'integration_pr_legs=["1", "2", "3", "4"]' 'integration_pr_files=' > "${picked}"
+          fi
+          cat "${picked}"
+          cat "${picked}" >> "$GITHUB_OUTPUT"
       - name: Pick unit tests with the test map
         # #5642. Only on a pull request of a branch of this repo that would
         # otherwise run all the unit shards. Every failure below gives
@@ -1761,10 +1789,22 @@ jobs:
           # `_preload_embedding_model` 206 calls 6.9 s,
           # `_eager_import_connectors` 211 calls 0.3 s.
           budget_s=1500
+          # A runner site job sets MEHO_CI_SITE_TIME_FACTOR, because a site
+          # runs a shard slower than our own pool. There the time limit of one
+          # test is 180 s times the factor, and the budget only warns: it is
+          # an early warning for our own pool. Every other job keeps 180 s and
+          # fails on the budget. See docs/codebase/devops.md, "A runner site
+          # can be slower".
+          site_factor="${MEHO_CI_SITE_TIME_FACTOR:-}"
+          test_limit_s=180
+          if [ -n "$site_factor" ]; then
+            test_limit_s=$(awk -v f="$site_factor" 'BEGIN { printf "%d", 180 * f + 0.5 }')
+          fi
           start=$(date +%s)
-          # Per-test hang guard (#4270): --timeout=180 arms a per-test SIGALRM
-          # in each xdist worker, so a test that stops making progress fails
-          # on its own after 180 s with its name and a stack dump of every
+          # Per-test hang guard (#4270): --timeout (180 s, more on a runner
+          # site, see above) arms a per-test SIGALRM in each xdist worker,
+          # so a test that stops making progress fails
+          # on its own after the limit with its name and a stack dump of every
           # thread, instead of sitting silent (one dot per test, no names)
           # until the 35-min job cap. The shard then still lands inside the
           # 1500 s budget below. Mirrors the python-coverage job's guard;
@@ -1780,11 +1820,13 @@ jobs:
           # xunit1, not the default xunit2, because only xunit1 writes the
           # test file name on every test case.
           uv run pytest -n 3 --dist loadscope --maxfail=1 \
-            --timeout=180 --timeout-method=signal \
+            --timeout="${test_limit_s}" --timeout-method=signal \
             -o junit_family=xunit1 --junitxml=pytest-unit-shard.xml "${SHARD_FILES[@]}"
           dur=$(( $(date +%s) - start ))
           echo "::notice title=Unit pytest wall (shard ${SHARD}/${TOTAL})::${dur}s (budget ${budget_s}s per shard; hard cap = job timeout-minutes)"
-          if [ "$dur" -gt "$budget_s" ]; then
+          if [ "$dur" -gt "$budget_s" ] && [ -n "$site_factor" ]; then
+            echo "::warning title=Unit perf budget exceeded on a runner site (shard ${SHARD}/${TOTAL})::shard pytest ${dur}s > per-shard budget ${budget_s}s. This runner site is slower than our own pool, so the budget does not fail this job."
+          elif [ "$dur" -gt "$budget_s" ]; then
             echo "::error title=Unit perf budget exceeded (shard ${SHARD}/${TOTAL})::shard pytest ${dur}s > per-shard budget ${budget_s}s. Early-warning gate for CI-perf creep (#898 / G3.6 class). MEASURE the slow path before raising budget_s (MEHO_FIXTURE_TIMING_FILE + MEHO_LIFESPAN_TIMING + tests/_perf_timing_report.py — #793/#827). Amortize the cost or rebalance the shards; do not just bump the budget."
             exit 1
           fi
@@ -1954,13 +1996,24 @@ jobs:
         # second_site_watchdog.sh watches these shards (`site2_shards`, and
         # `site2_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.second_site_more == 'on' && '[3, 5, 6]' || '[5, 6]') }}
-    # Same cap as python-unit-shard. A job that waits for a runner is not
-    # stopped by it: the job `second-site-watchdog` covers that.
-    timeout-minutes: 35
+    # On the first attempt (on the site): the cap of python-unit-shard
+    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # runs a shard slower than our own pool, so a slow shard ends by itself
+    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # minutes. A job that waits for a runner is not stopped by it: the job
+    # `second-site-watchdog` covers that.
+    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
+      # This site is slower than our own pool. The pytest step multiplies
+      # the time limit of one test (180 s) by this factor, and the shard
+      # budget only warns here. A later attempt runs on our own pool, so it
+      # gets no factor: 180 s per test, and the budget fails the job. Same
+      # attempt check as `runs-on`. Change `timeout-minutes` above with it.
+      # See docs/codebase/devops.md, "A runner site can be slower".
+      MEHO_CI_SITE_TIME_FACTOR: ${{ github.run_attempt == '1' && '1.5' || '' }}
     defaults:
       run:
         working-directory: backend
@@ -2109,13 +2162,24 @@ jobs:
         # second_site_watchdog.sh watches these shards (`site3_shards`, and
         # `site3_more` with the extra shard).
         shard: ${{ fromJSON(needs.changes.outputs.third_site_more == 'on' && '[2, 4]' || '[4]') }}
-    # Same cap as python-unit-shard. A job that waits for a runner is not
-    # stopped by it: the job `second-site-watchdog` covers that.
-    timeout-minutes: 35
+    # On the first attempt (on the site): the cap of python-unit-shard
+    # (35 minutes) times MEHO_CI_SITE_TIME_FACTOR below, rounded up. This site
+    # runs a shard slower than our own pool, so a slow shard ends by itself
+    # and is not cut. A later attempt runs on our own pool and keeps 35
+    # minutes. A job that waits for a runner is not stopped by it: the job
+    # `second-site-watchdog` covers that.
+    timeout-minutes: ${{ github.run_attempt == '1' && 53 || 35 }}
     env:
       # The spec-shelf checkout does not run here, so this folder does not
       # exist and the spec-backed tests skip, as on a fork.
       MEHO_CONSUMER_DOCS_ROOT: ${{ github.workspace }}/spec-shelf/docs
+      # This site is slower than our own pool. The pytest step multiplies
+      # the time limit of one test (180 s) by this factor, and the shard
+      # budget only warns here. A later attempt runs on our own pool, so it
+      # gets no factor: 180 s per test, and the budget fails the job. Same
+      # attempt check as `runs-on`. Change `timeout-minutes` above with it.
+      # See docs/codebase/devops.md, "A runner site can be slower".
+      MEHO_CI_SITE_TIME_FACTOR: ${{ github.run_attempt == '1' && '1.5' || '' }}
     defaults:
       run:
         working-directory: backend
@@ -2880,7 +2944,11 @@ jobs:
     #     skipped light job, and a failed or empty list, fail this check. On
     #     the docs-only path, the no-backend path and a fork pull request it
     #     skips by its own `if:`.
-    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests]
+    # 11. Integration tests of a pull request. When `changes` picked
+    #     integration tests (`integration_pr_legs` is set), the job
+    #     python-integration-pr must succeed. When it picked none, that job
+    #     must be skipped. Any other result fails the check closed.
+    needs: [changes, python-lint, python-unit-shard, python-unit-shard-second-site, python-unit-shard-third-site, python-unit-shard-hosted, python-outside-backend, python-light-tests, python-integration-pr]
     if: always()
     # Short job: it stays hosted in the merge queue too (#6350). It is on the
     # allowlist in test_ci_fork_runner_isolation.py, with its reason.
@@ -2914,6 +2982,8 @@ jobs:
           HOSTED_RESULT: ${{ needs.python-unit-shard-hosted.result }}
           OUTSIDE_RESULT: ${{ needs.python-outside-backend.result }}
           LIGHT_RESULT: ${{ needs.python-light-tests.result }}
+          CHANGES_INTEGRATION_PR_LEGS: ${{ needs.changes.outputs.integration_pr_legs }}
+          INTEGRATION_PR_RESULT: ${{ needs.python-integration-pr.result }}
         run: |
           detect="${CHANGES_RESULT}"
           docs_only="${CHANGES_DOCS_ONLY}"
@@ -2994,6 +3064,23 @@ jobs:
             fi
           elif [ "${site3}" != "skipped" ]; then
             echo "::error title=Python unit lane red::the third runner site is off for this run, but python-unit-shard-third-site reports '${site3}' instead of 'skipped'. Failing the required unit lane closed."
+            exit 1
+          fi
+
+          # Integration tests of this pull request. When `changes` picked
+          # some, python-integration-pr must succeed. When it picked none, the
+          # job must be skipped, and any other result fails the lane closed.
+          integration_legs="${CHANGES_INTEGRATION_PR_LEGS}"
+          integration_pr="${INTEGRATION_PR_RESULT}"
+          echo "integration_pr_legs='${integration_legs}' (empty = no integration test picked); python-integration-pr: ${integration_pr}"
+          if [ -n "${integration_legs}" ]; then
+            if [ "${integration_pr}" != "success" ]; then
+              echo "::error title=Python unit lane red::the integration tests of this pull request did not pass (python-integration-pr: ${integration_pr}). Open the job 'Python integration tests of the changed files' or 'Python integration shard N/4 for this pull request' above."
+              exit 1
+            fi
+            echo "Integration tests of this pull request passed (${integration_legs})."
+          elif [ "${integration_pr}" != "skipped" ]; then
+            echo "::error title=Python unit lane red::no integration test was picked for this run, but python-integration-pr reports '${integration_pr}' instead of 'skipped'. Failing the required unit lane closed."
             exit 1
           fi
 
@@ -3941,7 +4028,7 @@ jobs:
     # (test_connectors_k8s_k3d.py, ~9-10 min) plus ~2 min of setup; the
     # serial job had a 60-min cap for ~30 min of work.
     timeout-minutes: 30
-    env:
+    env: &integration-shard-env
       # Surfaced as a job-level env var purely so the Docker Hub login
       # step can test it in an `if:`. The `secrets` context is NOT
       # available in a step-level `if:` (GitHub's context-availability
@@ -3971,7 +4058,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Read the CI repository secrets
+      - &integration-secrets
+        name: Read the CI repository secrets
         # Same as the step of the same name in python-unit-shard: it checks
         # the repository secrets, hides their parts and sets the test images.
         # The Keycloak image has no Docker Hub fallback: the image is about
@@ -4021,7 +4109,8 @@ jobs:
           MEHO_TEST_K3S_PAUSE_IMAGE: PROXY/rancher/mirrored-pause:3.6
           IMAGES
 
-      - name: Start memory sampling
+      - &integration-memory-start
+        name: Start memory sampling
         # The same sampler as the unit shards (scripts/ci/memory_sampler.sh):
         # one "[memory]" line every 15 s in the log of the pytest step, so a
         # runner killed for memory still leaves a trace. It never fails the
@@ -4035,7 +4124,8 @@ jobs:
           echo "$!" > "${RUNNER_TEMP}/memory-sampler.pid"
           echo "Memory sampling started: one sample per second, one log line every 15 s."
 
-      - name: List the required spec-shelf files
+      - &integration-spec-shelf-list
+        name: List the required spec-shelf files
         # The required vendor API files are listed in ci/spec-shelf/, one
         # small file per product version, so this workflow names none of
         # them. scripts/ci/spec_shelf.sh prints the shelf folders for the
@@ -4052,7 +4142,8 @@ jobs:
             echo 'SPEC_SHELF_PATHS_EOF'
           } >> "$GITHUB_OUTPUT"
 
-      - name: Checkout vendor spec-shelf (secret-gated, #2949)
+      - &integration-spec-shelf-checkout
+        name: Checkout vendor spec-shelf (secret-gated, #2949)
         # Same secret-gated sparse checkout as the python-unit-shard
         # job's spec-shelf step — see that step's comment for the
         # licensing pointer (docs/decisions/vendor-spec-ci-
@@ -4068,14 +4159,16 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - name: Verify spec-shelf provisioned the pinned specs
+      - &integration-spec-shelf-verify
+        name: Verify spec-shelf provisioned the pinned specs
         # Fail-loud layout guard — same rationale as the
         # python-unit-shard job's occurrence.
         if: env.SPEC_SHELF_READY == 'true'
         working-directory: ${{ github.workspace }}
         run: bash scripts/ci/spec_shelf.sh verify ci/spec-shelf spec-shelf
 
-      - name: Docker Hub login (for testcontainers pulls)
+      - &integration-docker-login
+        name: Docker Hub login (for testcontainers pulls)
         # Same rationale as python-unit-shard's login step — the
         # integration subtree is the heaviest testcontainers consumer
         # (pgvector/valkey/k3d), so authenticated pulls are
@@ -4096,7 +4189,8 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Set up Go
+      - &integration-setup-go
+        name: Set up Go
         # test_keycloak_bootstrap_mcp_login.py (#4002) builds the meho CLI
         # and runs `meho admin keycloak bootstrap-clients` against the
         # Keycloak container. Same version + cache shape as the
@@ -4107,7 +4201,8 @@ jobs:
           check-latest: true
           cache-dependency-path: cli/go.sum
 
-      - name: Install uv
+      - &integration-install-uv
+        name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           # Pinned uv; see the python-lint job for why.
@@ -4115,10 +4210,12 @@ jobs:
           enable-cache: true
           add-problem-matchers: false
 
-      - name: Sync Python environment (locked)
+      - &integration-sync
+        name: Sync Python environment (locked)
         run: uv sync --locked --all-groups
 
-      - name: Pull the test images
+      - &integration-pull-images
+        name: Pull the test images
         # Gets every test image of this job before pytest starts. An image
         # that is on the runner is used with no pull. A missing image gets
         # at most 3 pulls, 10 s apart, each with a limit of PULL_TIME_LIMIT
@@ -4185,7 +4282,8 @@ jobs:
           uv run pytest -x -rs -o junit_family=xunit1 \
             --junitxml=pytest-integration-shard.xml "${SHARD_FILES[@]}"
 
-      - name: Stop memory sampling
+      - &integration-memory-stop
+        name: Stop memory sampling
         if: always()
         continue-on-error: true
         timeout-minutes: 1
@@ -4195,7 +4293,8 @@ jobs:
             kill "$(cat "${RUNNER_TEMP}/memory-sampler.pid")" 2>/dev/null || true
           fi
 
-      - name: Check the skipped tests of this shard
+      - &integration-skip-check
+        name: Check the skipped tests of this shard
         # Same check as in python-unit-shard, with the integration numbers
         # of tests/_skip_limits.json. Some k3s skips depend on how fast pods
         # start, so a file that skipped fewer tests gives only a notice.
@@ -4211,7 +4310,8 @@ jobs:
           fi
           uv run python tests/_skip_limit_check.py "${args[@]}" pytest-integration-shard.xml
 
-      - name: Hide the proxy name in the test reports
+      - &integration-hide-proxy-name
+        name: Hide the proxy name in the test reports
         # GitHub hides a secret in the job log only. A test image name starts
         # with the proxy's host and project (CI_IMAGE_PROXY), and a failed
         # container start puts it into an error or skip text of the test
@@ -4242,6 +4342,97 @@ jobs:
           path: backend/pytest-integration-shard.xml
           retention-days: 14
           if-no-files-found: warn
+
+  python-integration-pr:
+    name: ${{ matrix.leg == 'files' && 'Python integration tests of the changed files' || format('Python integration shard {0}/4 for this pull request', matrix.leg) }}
+    # A pull request that adds or changes an integration test file runs that
+    # file here, before the merge queue. The step "Pick the integration tests
+    # of this pull request" in `changes` (backend/tests/_integration_pr_select.py)
+    # decides:
+    #   * no changed file under backend/tests/integration/: this job is
+    #     skipped;
+    #   * 1 to 5 changed test files (`test_*.py`): one leg, `files`, runs
+    #     exactly those files;
+    #   * more than 5: one leg per integration shard that holds a changed
+    #     file, with the same split as the merge queue;
+    #   * a changed shared helper there (a file whose name does not start with
+    #     `test_`, whatever its ending, for example `conftest.py` or a `.md`
+    #     file): all four shards.
+    # Every leg uses the same images, settings and steps as
+    # python-integration-shard (the YAML anchors `integration-*`), on the
+    # heavy pool of the pull request's unit shards. The merge queue does not
+    # run this job; it runs python-integration-shard as before.
+    # The required check `Python (ruff + mypy + pytest)` (python-unit-lane)
+    # needs this job: it must pass when it runs, and be skipped when it does
+    # not run.
+    # Fork guard: a pull request from a fork never starts it, and the
+    # `changes` step that picks the files does not run for a fork either.
+    needs: changes
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.outputs.integration_pr_legs != ''
+    runs-on: meho-runners-ci-heavy
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.changes.outputs.integration_pr_legs || '["files"]') }}
+    # The same hang backstop as python-integration-shard.
+    timeout-minutes: 30
+    env: *integration-shard-env
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - *unit-checkout
+      - *integration-secrets
+      - *integration-memory-start
+      - *integration-spec-shelf-list
+      - *integration-spec-shelf-checkout
+      - *integration-spec-shelf-verify
+      - *integration-docker-login
+      - *integration-setup-go
+      - *integration-install-uv
+      - *integration-sync
+      - *integration-pull-images
+      - name: Pytest (integration testcontainers, changed files or one shard)
+        # The same pytest command and settings as python-integration-shard.
+        # Only the file list differs: the picked files, or one shard of the
+        # same split. The file names reach the script through env:, and the
+        # pick tool lets through only plain names (letters, digits, `_`,
+        # `-`, `.`, `/`).
+        # GitHub Actions has no YAML merge key, so the three settings of the
+        # shard job's pytest step are written out here;
+        # tests/test_ci_integration_on_pull_request.py keeps them equal.
+        env:
+          MEHO_CI_PROGRESS_DIR: ${{ runner.temp }}/pytest-progress
+          MEHO_SKIP_TIME_LIMITS: "1"
+          MEHO_TIME_LIMIT_FACTOR: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '3' }}
+          LEG: ${{ matrix.leg }}
+          INTEGRATION_FILES: ${{ needs.changes.outputs.integration_pr_files }}
+        run: |
+          mkdir -p "${MEHO_CI_PROGRESS_DIR}"
+          touch "${RUNNER_TEMP}/memory-log.txt"
+          tail -n +1 -F "${RUNNER_TEMP}/memory-log.txt" 2>/dev/null &
+          MEMORY_TAIL_PID=$!
+          trap 'kill "${MEMORY_TAIL_PID}" 2>/dev/null' EXIT
+          if [ "${LEG}" = "files" ]; then
+            read -r -a TEST_FILES <<< "${INTEGRATION_FILES}"
+            echo "changed integration test files: ${#TEST_FILES[@]}"
+          else
+            TOTAL=4
+            mapfile -t TEST_FILES < <(find tests/integration -name 'test_*.py' | sort | uv run python tests/_unit_shard_split.py --durations tests/_integration_shard_durations.json --shard "${LEG}" --total "${TOTAL}")
+            echo "shard ${LEG}/${TOTAL}: ${#TEST_FILES[@]} test files"
+          fi
+          if [ "${#TEST_FILES[@]}" -eq 0 ]; then
+            echo "::error::no integration test file selected for leg ${LEG}"
+            exit 1
+          fi
+          uv run pytest -x -rs -o junit_family=xunit1 \
+            --junitxml=pytest-integration-shard.xml "${TEST_FILES[@]}"
+      - *integration-memory-stop
+      - *integration-skip-check
+      - *integration-hide-proxy-name
 
   python-timing-tests:
     name: Python timing tests (non-blocking)

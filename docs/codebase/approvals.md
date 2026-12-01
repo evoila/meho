@@ -1083,6 +1083,13 @@ own approval (floor:rights_change_waits)`. A fixed rule is named as
 `floor:<rule id>`; otherwise the reason ends in `(requires_approval)`,
 `(no_run_approval_covers_it)` or `(approver_may_not_approve_step_level)`.
 
+A direct call of a service login names the fixed rule too. With the switch
+on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
+`wait_reason` of its `approval.request` audit row, right after the reason
+of the policy answer and before any note the gate adds after it (for
+`targets.update` the note that it connects to an address the caller
+gives). With the switch off, the reason stays as it was.
+
 One exception: a credential read that the run sent at once before the
 wait, and that a resume sends again, is sent again with no new wait, so
 the run can finish. A re-sent read whose policy makes it wait is still
@@ -2837,9 +2844,12 @@ for the person who asked, not a run. The code is in
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
   request may change something when it runs (`is_write_reveal`). Only
-  an op of class `read` or `credential_read` counts as a read. Every
-  other class counts as a change: a credential write, a token create,
-  and also class `other` (for example an apply, a scale or a reboot).
+  an op of class `read` or `credential_read` counts as a read, and both
+  the class of its op id and the class stored on the request must say
+  so. Every other class counts as a change: a credential write, a token
+  create, and also class `other` (for example an apply, a scale or a
+  reboot). So a hand-written `safe` operation whose op id says `other`
+  counts as a change, also when its request stores `read`.
   The console in-order page and `meho approvals approve --in-order` stop
   at such a step, so the steps after it do not run before it. After a
   read they go on: a read changes nothing. On a later in-order run, a
@@ -2899,7 +2909,11 @@ for the person who asked, not a run. The code is in
   `secret_reveal` in the reducer context, and the reducer returns the
   answer whole, with no handle, also when it is over the JSONFlux limit.
   The audit row of the run keeps
-  fingerprints only, as for every reveal. Each fetch attempt writes one
+  fingerprints only, as for every reveal. The same holds for every
+  approved run of a `credential_mint` operation (its class stored on the
+  row or given by its op id), also without `reveal_secret`: the person
+  who approved gets the new credential in the answer of the run, and
+  `resume_result` has no answer (`persist_resume_result`). Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code).
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
@@ -3883,8 +3897,9 @@ Three invariants make the hook safe to wire on the park path:
    previewable from these params) still collapses to the identifier-only
    default with no marker, as do connector-resolution faults outside
    the hook.
-3. **Redaction-safe.** `build_proposed_effect` classifies the op via
-   `classify_op` (the same single-sourced sensitivity classification used
+3. **Redaction-safe.** `build_proposed_effect` classifies the op with
+   `descriptor_op_class` (`operations/op_class_of.py`: the row first, then
+   `classify_op`, the same single-sourced sensitivity classification used
    for broadcast/audit redaction, #1401) and **suppresses the generic
    params-echo default** for any credential class (`credential_read` /
    `credential_mint` / `credential_write` / `credential_use`) — the generic echo can only do
@@ -3894,7 +3909,14 @@ Three invariants make the hook safe to wire on the park path:
    ingested op, the class stored on its row by a connector floor counts
    too (`resolve_op_class`): a stored `credential_read` hides the
    parameters, and the request and its audit row carry that class
-   ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)). A **bespoke
+   ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)).
+   So for an operation with a stored secret class (`credential_read`,
+   `credential_mint`, `credential_write`) the approval request shows the
+   operation and the target, and no body of the call. The `op_class` of
+   the request is the class of the run, so a new request of a
+   hand-written operation says `read` or `write`, not `other`. It is a
+   label only: no rule reads it alone (the in-order check reads the op id
+   class too, `is_write_reveal`). A **bespoke
    builder is the deliberate exception (#1857)**: like the
    permission-preflight hook, it is trusted to own its own field
    discipline and runs even for a credential-class op (e.g. the keycloak
@@ -4207,6 +4229,10 @@ operation. The edit is refused for a destructive operation
 (`approval_off_destructive`), for an operation with a caller-address
 parameter (`approval_off_caller_address`), and for a change of rights
 (`approval_off_rights_change`).
+With the switch `CUSTOM_POLICY` on, the edit for `targets.update` is
+refused with `approval_off_fixed_rule`, because the fixed rule
+`target_rights_waits` holds it. With the switch off, the checks of today
+decide.
 An operation that writes or makes a credential, for example `harbor.robot.create`
 or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
 wait. The edit

@@ -310,5 +310,7 @@ def test_on_the_built_in_operations_only_rights_and_credential_writes_move(
             "secret.handoff.export",
             "secret.handoff.import",
             "secret.move",
+            "targets.remove",
+            "targets.update",
             "tools.sign_out",
         }

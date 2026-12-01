@@ -116,6 +116,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/test_split_ready_imports.py",
     # Error types that show their own message, read from every module in the package.
     "tests/test_operations_own_message_of_secret_op.py",
+    # Class reads from the op id alone, found in every module in the package.
+    "tests/test_op_class_readers.py",
     # Direct requests that are not a read, read from every connector module.
     "tests/test_connectors_direct_requests_named.py",
     # Every function in the package that writes an approval decision.

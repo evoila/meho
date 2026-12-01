@@ -291,6 +291,7 @@ def _fan_in(
         "HOSTED_RESULT": hosted,
         "OUTSIDE_RESULT": "skipped",
         "LIGHT_RESULT": "success",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values)
 

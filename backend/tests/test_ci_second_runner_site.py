@@ -30,6 +30,7 @@ import ast
 import datetime as dt
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -599,9 +600,17 @@ def test_each_report_upload_of_the_second_site_job_needs_the_hide_step() -> None
         assert "steps.hide-proxy-name.outcome == 'success'" in steps[index]["if"]
 
 
-def test_second_site_job_has_the_time_limit_of_the_normal_job() -> None:
+def test_second_site_job_has_the_time_limit_of_the_normal_job_times_its_factor() -> None:
+    # The site is slower than our own pool (tests/test_ci_runner_site_time_factor.py).
+    # A later attempt runs on our own pool: no factor, and the normal cap.
     jobs = _ci_jobs()
-    assert jobs[_NEW_JOB]["timeout-minutes"] == jobs["python-unit-shard"]["timeout-minutes"]
+    normal = jobs["python-unit-shard"]["timeout-minutes"]
+    first = {"github.run_attempt": "1"}
+    factor = float(_expression(jobs[_NEW_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"], first))
+    assert _expression(jobs[_NEW_JOB]["timeout-minutes"], first) == math.ceil(normal * factor)
+    later = {"github.run_attempt": "2"}
+    assert _expression(jobs[_NEW_JOB]["env"]["MEHO_CI_SITE_TIME_FACTOR"], later) == ""
+    assert _expression(jobs[_NEW_JOB]["timeout-minutes"], later) == normal
 
 
 # --- The second-site job restores caches and never saves one ---------------------
@@ -782,7 +791,7 @@ def test_new_job_has_no_login_and_no_spec_shelf() -> None:
     assert not names & (
         _SECRET_STEPS - {"Embedding-model drift guard (evoila/meho#574)", _HIDE_STEP}
     )
-    assert set(job["env"]) == {"MEHO_CONSUMER_DOCS_ROOT"}
+    assert set(job["env"]) == {"MEHO_CONSUMER_DOCS_ROOT", "MEHO_CI_SITE_TIME_FACTOR"}
     assert "HF_TOKEN" not in yaml.safe_dump(job)
 
 
@@ -823,6 +832,7 @@ def _fan_in(
         "HOSTED_RESULT": "skipped",
         "OUTSIDE_RESULT": "skipped",
         "LIGHT_RESULT": "success",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     return _bash_step(script, tmp_path, values)
 
@@ -862,6 +872,7 @@ def test_fan_in_needs_both_shard_jobs() -> None:
         "python-unit-shard-hosted",
         "python-outside-backend",
         "python-light-tests",
+        "python-integration-pr",
     ]
     assert lane["if"] == "always()"
 
@@ -2351,8 +2362,10 @@ def test_watchdog_knows_the_site_label_and_every_workflow_that_names_it() -> Non
 
 
 def test_watchdog_busy_wait_matches_the_time_limit_of_the_shard() -> None:
+    # The cap of a shard on our own pool. A site job may run longer, by its
+    # time factor; the watchdog keeps its wait.
     jobs = _ci_jobs()
-    assert int(_script_value("busy_minutes")) == jobs[_NEW_JOB]["timeout-minutes"]
+    assert int(_script_value("busy_minutes")) == jobs["python-unit-shard"]["timeout-minutes"]
     total = int(_script_value("limit_minutes")) + int(_script_value("busy_minutes"))
     assert jobs["second-site-watchdog"]["timeout-minutes"] > total
 

@@ -517,6 +517,7 @@ def _fan_in(
         "SHARDS_RESULT": shards,
         "OUTSIDE_RESULT": outside,
         "LIGHT_RESULT": light,
+        "INTEGRATION_PR_RESULT": "skipped",
         # The second runner site is off (#7085), so its shard job skips.
         "CHANGES_SECOND_SITE": "",
         "SECOND_SITE_RESULT": "skipped",

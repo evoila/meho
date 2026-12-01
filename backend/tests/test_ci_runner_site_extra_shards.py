@@ -372,6 +372,8 @@ def _fan_in(tmp_path: Path, *, hosted: str, second_more: str, third_more: str) -
         "HOSTED_RESULT": hosted,
         "OUTSIDE_RESULT": "skipped",
         "LIGHT_RESULT": "success",
+        "CHANGES_INTEGRATION_PR_LEGS": "",
+        "INTEGRATION_PR_RESULT": "skipped",
     }
     result: subprocess.CompletedProcess[str] = _bash_step(script, tmp_path, values)
     return result.returncode == 0

@@ -85,6 +85,7 @@ from meho_backplane.operations._request_preview import (
     is_credential_builder_op,
 )
 from meho_backplane.operations._validate import compute_params_hash, policy_gate
+from meho_backplane.operations.op_class_of import descriptor_op_class
 
 __all__ = [
     "PLAN_NOT_SHOWN_NOTE",
@@ -317,7 +318,9 @@ async def _synthetic_proposed_effect(
         proposed_effect = await build_proposed_effect(ctx)
     else:
         proposed_effect, note = await _read_target_effect(ctx)
-    populated, _reason = describe_preview_provenance(proposed_effect, op_id=descriptor.op_id)
+    populated, _reason = describe_preview_provenance(
+        proposed_effect, op_id=descriptor.op_id, stored_op_class=descriptor_op_class(descriptor)
+    )
     return (proposed_effect, None) if populated else (None, note)
 
 

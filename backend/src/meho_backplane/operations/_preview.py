@@ -94,6 +94,7 @@ from meho_backplane.broadcast.events import (
     resolve_op_class,
 )
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.redaction import apply_connector_boundary_redaction, get_default_policy, redact
 from meho_backplane.settings import parse_bool_env
 
@@ -992,7 +993,7 @@ async def build_proposed_effect(ctx: PreviewContext) -> dict[str, Any] | None:
     place of ``"preview"``.
     """
     op_id = ctx.descriptor.op_id
-    op_class = resolve_op_class(op_id, getattr(ctx.descriptor, "op_class", None))
+    op_class = descriptor_op_class(ctx.descriptor)
     builder = _preview_builder(op_id, for_agent=ctx.agent_preview)
     if op_class in _SENSITIVE_CLASSES and builder is None:
         # A credential-class op with NO bespoke builder must not surface

@@ -27,6 +27,7 @@ from meho_backplane.operations._secret_values import hide_secret_values
 from meho_backplane.redaction.middleware import RedactionMiddlewareResult
 from meho_backplane.redaction.secret_text import hide_secret_text
 from meho_backplane.settings import get_settings
+from tests._time_limits import coverage_time_limit
 
 # Made-up values, built from parts so secret scanners do not flag the source.
 _FAKE = "FAKE" + "-made-up-large-9183"
@@ -60,7 +61,7 @@ def test_json_text_with_many_keys_is_hidden_in_time() -> None:
     document["password"] = _FAKE
     started = time.monotonic()
     shown = _shown_text(json.dumps(document))
-    assert time.monotonic() - started < _TIME_LIMIT_S
+    assert time.monotonic() - started < coverage_time_limit(_TIME_LIMIT_S)
     assert _FAKE not in shown
     assert json.loads(shown)["password"] == _MARKER
 
@@ -71,7 +72,7 @@ def test_json_text_with_many_keys_and_an_snmp_community_is_hidden_in_time() -> N
     document["snmp_port"] = 161
     started = time.monotonic()
     shown = _shown_text(json.dumps(document))
-    assert time.monotonic() - started < _TIME_LIMIT_S
+    assert time.monotonic() - started < coverage_time_limit(_TIME_LIMIT_S)
     assert _FAKE not in shown
 
 
@@ -80,7 +81,7 @@ def test_yaml_text_with_one_anchor_and_many_aliases_is_hidden_in_time() -> None:
     text = f"credentials: {{base: &b {{user: app, pass: {_FAKE}}}}}\n{aliases}"
     started = time.monotonic()
     shown = _shown_text(text)
-    assert time.monotonic() - started < _TIME_LIMIT_S
+    assert time.monotonic() - started < coverage_time_limit(_TIME_LIMIT_S)
     assert _FAKE not in shown
     loaded = yaml.safe_load(shown)
     assert loaded["credentials"] == _MARKER
@@ -191,7 +192,7 @@ _MANY = 100_000
 def test_large_comment_broken_yaml_and_xml_texts_are_hidden_in_time(text: str) -> None:
     started = time.monotonic()
     shown = _shown_text(text)
-    assert time.monotonic() - started < _TIME_LIMIT_S
+    assert time.monotonic() - started < coverage_time_limit(_TIME_LIMIT_S)
     assert _FAKE_MARKUP not in shown
     assert _MARKER in shown
 
@@ -200,5 +201,5 @@ def test_yaml_text_after_many_byte_order_marks_is_hidden_in_time() -> None:
     marks = "\ufeff" * 300_000
     started = time.monotonic()
     shown = _shown_text(f"{marks}key: value\npassword: {_FAKE}\n")
-    assert time.monotonic() - started < _TIME_LIMIT_S
+    assert time.monotonic() - started < coverage_time_limit(_TIME_LIMIT_S)
     assert shown == f'{marks}key: value\npassword: "{_MARKER}"\n'

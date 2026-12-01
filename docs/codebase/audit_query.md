@@ -30,6 +30,16 @@ class it knows. Nothing is guessed from `method` / `path`.
 | `security_event` | Refresh-token replay, broken satellite effect chain, un-reported gateway mint alarm, and the `mcp.session_open` row of a new MCP session (with `AUDIT_CLIENT_IDENTITY` on). A filter on `security_event` therefore also returns session starts. |
 | `legacy_request` | Every row written before `0106` (server default; old rows are not reclassified), the REST and MCP request wrapper rows, and the `approval.result` read row. |
 
+An import also writes a `config_change` row: the
+`meho_connector_import_changed_confirmed_answers` row (`method = SERVICE`).
+MEHO writes it when an import changes an answer or an operation of a group
+a person confirmed, or adds an operation to such a group, and the group
+loses that person's mark (cleared, or replaced by the pack's mark).
+`payload["group_key"]` names the group, `payload["cleared_confirmed_by"]`
+the person, `payload["mark_cleared"]` is `true`, and `payload["changes"]`
+lists each changed answer with its value before and after (an operation
+that joined the group has `value_before: null`).
+
 A call of an ingested op on a connector class that does not accept
 ingested operations also writes a `policy_decision` row (`denied`, code
 `ingested_ops_not_accepted`).
@@ -341,7 +351,7 @@ the tree when the count is above zero.
 
 The column default stays `legacy_request`, so a row from an older MEHO
 version during a rolling upgrade is also `legacy_request`. New code never
-relies on the default: `tests/test_audit_event_class.py` scans the source
+relies on the default: `tests/cross/test_audit_event_class.py` scans the source
 and fails on any `AuditLog(...)` call without `event_class=`. The shared
 helpers (`operations._audit.write_audit_row`,
 `memory.audit.write_internal_audit_row`, `approval_queue._write_audit_row`)
@@ -869,6 +879,7 @@ tenant-scoping invariant is enforced one layer up.
 |---|---|---|
 | `POST /api/v1/audit/query` | Body is `AuditQueryRequest`; `since` / `until` are strings parsed at the router via `parse_duration` (`"24h"` / `"7d"` / ISO-8601). Client-supplied `tenant_id` (or any other unknown field) is rejected with 422 `extra_forbidden` (`AuditQueryRequest.model_config` sets `extra="forbid"`, G0.9-T2 / #729); the route never reads tenant from the body — it always passes `operator.tenant_id` from the JWT to the substrate. | Full-filter surface. |
 | `POST /api/v1/audit/class-counts` | Body is `AuditClassCountsRequest`: the `AuditQueryRequest` filters without `event_class`, `has_trace`, `limit` and `cursor` (those fields are a 422). 200 body is `AuditClassCounts` (`{counts, total, since}`), one count per event class (#3747). Without `since` only the last 24 hours count; `since` echoes the window start. | Counters. CLI: `meho audit count` (#4983). |
+| `GET /api/v1/audit/policy-shadow` | Query `since` (default `24h`), `until`, `limit` (1 to 1000, default 100). 200 body is `PolicyShadowResult`: the counted range in whole hours, the counts `compared` / `differed` / `failed` for calls and for approvals, and the stored differences of a shadow run of the policy evaluator, newest first. A machine login reads only its own. See `policy-evaluator.md`, "How to read a shadow run". | Policy shadow run. |
 | `GET /api/v1/audit/who-touched/{target}` | Path param becomes `filters.target`; `since` query defaults to `"24h"`. | Pre-canned shortcut. |
 | `GET /api/v1/audit/by-work-ref/{ref}` | Path param (`{ref:path}` converter — a work_ref carries embedded slashes, `#` is percent-encoded) becomes `filters.work_ref` (whole ticket id); `since` query has **no** default window (a change-ticket lookup wants the whole governed history of the ref, not just the last 24h). The "show every write authorised by ticket X" lookup (work_ref I1-T3 #1658). | Pre-canned shortcut. |
 | `GET /api/v1/audit/my-recent` | `filters.principal_sub = operator.sub` (exact match on the user id, never the name filter); `since` query defaults to `"24h"`. | Pre-canned shortcut. |

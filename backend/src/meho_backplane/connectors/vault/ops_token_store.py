@@ -515,6 +515,12 @@ async def vault_token_create_and_store(
 TOKEN_STORE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOKEN_STORE_OP,
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_token_create_and_store,
         "group_key": "token",
         "summary": "Make a Vault token from a token role and store it in Vault or a Secret.",

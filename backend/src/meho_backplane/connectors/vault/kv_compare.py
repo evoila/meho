@@ -298,6 +298,12 @@ async def vault_kv_compare(
 #: next to the other KV-v2 ops.
 KV_COMPARE_OP_SPEC: dict[str, Any] = {
     "op_id": _OP_ID,
+    "effect": "read",
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
     "handler": vault_kv_compare,
     "summary": "Check that 2 to 10 Vault copies of one secret hold the same value.",
     "description": (

@@ -26,6 +26,11 @@ Coverage matrix (per Task acceptance criteria):
   are refused outright; a path-bearing value whose dialed host is
   public still validates (the GitHub ``owner/repo`` host contract).
 * CGNAT ``100.64.0.0/10`` is blocked (``not is_global`` posture).
+* A host name on the allowlist is looked up too: it admits its other
+  private addresses, but an address in a protected range (loopback,
+  ``0.0.0.0/8``, link-local, and the ranges in
+  ``MEHO_TARGET_SSRF_PROTECTED_RANGES``) is refused at create/update and
+  at connect time, with a message that names the range.
 * The rejection message never echoes the resolved address (no
   internal-topology oracle) and is excluded from the transport retry
   policy (deterministic verdict).
@@ -46,8 +51,11 @@ import httpx
 import pytest
 import respx
 from fastapi import HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from meho_backplane.api.request_validation import request_validation_exception_handler
 from meho_backplane.api.v1.targets import _screen_sent_destination
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.adapters.http import (
@@ -63,10 +71,20 @@ from meho_backplane.connectors.schemas import (
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
 from meho_backplane.targets.ssrf_guard import (
     TARGET_SSRF_ALLOWLIST_ENV,
+    TARGET_SSRF_PROTECTED_RANGES_ENV,
     TargetDestinationBlockedError,
     assert_public_destination,
     is_allowlisted,
     screen_and_resolve,
+)
+
+from ._oidc_jwt_helpers import make_rsa_keypair, mock_discovery_and_jwks, public_jwks
+from ._targets_helpers import (
+    _admin_token,
+    _build_app,
+    _empty_connector_registry,  # noqa: F401
+    _isolated_jwks_cache,  # noqa: F401
+    _settings_env,  # noqa: F401
 )
 
 # 93.184.216.34 (example.com's long-stable A record) — a public, globally
@@ -103,6 +121,7 @@ _REFUSED_STRUCTURE_HOSTS = [
 def _guard_live(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """Clear the suite-wide allowlist so the guard runs unexempted."""
     monkeypatch.delenv(TARGET_SSRF_ALLOWLIST_ENV, raising=False)
+    monkeypatch.delenv(TARGET_SSRF_PROTECTED_RANGES_ENV, raising=False)
     return monkeypatch
 
 
@@ -130,6 +149,32 @@ def test_target_create_rejects_non_public_host_literal(
     with pytest.raises(ValidationError) as excinfo:
         TargetCreate(**_create_kwargs(host=host))
     assert "not a public address" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("host", "reason"),
+    [
+        (_NON_PUBLIC_HOSTS[0], "target destination is not a public address"),
+        (_REFUSED_STRUCTURE_HOSTS[0], "target host must not embed URL structure"),
+    ],
+)
+def test_the_rest_422_keeps_the_destination_reason(
+    _guard_live: pytest.MonkeyPatch, host: str, reason: str
+) -> None:
+    app = _build_app()
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+    key = make_rsa_keypair("kid-A")
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = TestClient(app).post(
+            "/api/v1/targets",
+            json=_create_kwargs(host=host),
+            headers={"Authorization": f"Bearer {_admin_token(key)}"},
+        )
+
+    assert response.status_code == 422, response.text
+    assert host not in response.text
+    assert any(reason in error["msg"] for error in response.json()["detail"]), response.text
 
 
 def _screened_update(**fields: Any) -> TargetUpdate:
@@ -339,6 +384,227 @@ def test_malformed_allowlist_cidr_fails_loud(_guard_live: pytest.MonkeyPatch) ->
 
 
 # ---------------------------------------------------------------------------
+# A listed host name is looked up, and never admits a protected range
+# ---------------------------------------------------------------------------
+
+_LISTED_NAME = "vcenter.example.test"
+# The pod range and the service range of the cluster MEHO runs in.
+_CLUSTER_RANGES = "10.42.0.0/16,10.43.0.0/16"
+# The label of the n-th entry of the setting in a refusal.
+_ENTRY_1 = f"entry 1 of {TARGET_SSRF_PROTECTED_RANGES_ENV}"
+_ENTRY_2 = f"entry 2 of {TARGET_SSRF_PROTECTED_RANGES_ENV}"
+
+
+@pytest.fixture
+def _listed_name(_guard_live: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """List one host name, and give MEHO the ranges of its own cluster."""
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, _LISTED_NAME)
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, _CLUSTER_RANGES)
+    return _guard_live
+
+
+@pytest.mark.parametrize(
+    ("answer", "named"),
+    [
+        ("127.0.0.1", "the protected range 127.0.0.0/8 (loopback)"),
+        ("::1", "a protected address (loopback)"),
+        ("0.0.0.0", "the protected range 0.0.0.0/8 (this host)"),
+        ("::", "a protected address (this host)"),
+        ("169.254.169.254", "the protected range 169.254.0.0/16 (link-local)"),
+        ("fe80::1", "the protected range fe80::/10 (link-local)"),
+        # An IPv4-mapped IPv6 answer reaches the IPv4 address it carries.
+        ("::ffff:127.0.0.1", "the protected range 127.0.0.0/8 (loopback)"),
+        ("::ffff:10.43.0.10", f"the protected range 10.43.0.0/16 ({_ENTRY_2})"),
+        ("10.42.7.9", f"the protected range 10.42.0.0/16 ({_ENTRY_1})"),
+        ("10.43.0.10", f"the protected range 10.43.0.0/16 ({_ENTRY_2})"),
+    ],
+)
+def test_listed_name_pointing_into_a_protected_range_is_refused_at_registration(
+    _listed_name: pytest.MonkeyPatch, answer: str, named: str
+) -> None:
+    _patch_resolver(_listed_name, answer)
+
+    with pytest.raises(ValidationError) as excinfo:
+        TargetCreate(**_create_kwargs(host=_LISTED_NAME))
+
+    assert f"points to {named};" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("host", [_LISTED_NAME, "VCenter.Example.Test.", f"{_LISTED_NAME}/sdk"])
+def test_every_spelling_of_a_listed_name_is_checked(
+    _listed_name: pytest.MonkeyPatch, host: str
+) -> None:
+    _patch_resolver(_listed_name, "10.43.0.10")
+
+    with pytest.raises(TargetDestinationBlockedError, match=r"protected range 10\.43\.0\.0/16"):
+        assert_public_destination(host)
+
+
+@pytest.mark.parametrize("answer", ["169.254.169.254", "10.43.0.10"])
+def test_refusal_of_a_listed_name_names_the_range_not_the_address(
+    _listed_name: pytest.MonkeyPatch, answer: str
+) -> None:
+    _patch_resolver(_listed_name, answer)
+
+    with pytest.raises(TargetDestinationBlockedError) as excinfo:
+        assert_public_destination(_LISTED_NAME)
+
+    assert answer not in str(excinfo.value)
+    assert TARGET_SSRF_ALLOWLIST_ENV in str(excinfo.value)
+
+
+def test_one_protected_answer_refuses_the_whole_listed_name(
+    _listed_name: pytest.MonkeyPatch,
+) -> None:
+    _patch_resolver(_listed_name, "10.20.30.40", "10.43.0.10")
+
+    with pytest.raises(TargetDestinationBlockedError, match=r"protected range 10\.43\.0\.0/16"):
+        screen_and_resolve(_LISTED_NAME)
+
+
+def test_listed_name_admits_its_other_private_addresses(
+    _listed_name: pytest.MonkeyPatch,
+) -> None:
+    _patch_resolver(_listed_name, "10.20.30.40", "192.168.7.10", "fd00::5")
+
+    target = TargetCreate(**_create_kwargs(host=_LISTED_NAME))
+
+    assert target.host == _LISTED_NAME
+    # The connection gets the checked addresses, not the name.
+    assert screen_and_resolve(_LISTED_NAME) == ["10.20.30.40", "192.168.7.10", "fd00::5"]
+
+
+def test_listed_name_with_a_port_is_checked_on_that_port(
+    _guard_live: pytest.MonkeyPatch,
+) -> None:
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, f"{_LISTED_NAME}:8443")
+    _patch_resolver(_guard_live, "10.20.30.40")
+    assert screen_and_resolve(_LISTED_NAME, 8443) == ["10.20.30.40"]
+
+    _patch_resolver(_guard_live, "127.0.0.1")
+    with pytest.raises(TargetDestinationBlockedError, match=r"127\.0\.0\.0/8 \(loopback\)"):
+        screen_and_resolve(_LISTED_NAME, 8443)
+
+
+def test_without_the_setting_only_the_fixed_ranges_are_protected(
+    _guard_live: pytest.MonkeyPatch,
+) -> None:
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, _LISTED_NAME)
+    _patch_resolver(_guard_live, "10.43.0.10")
+    assert screen_and_resolve(_LISTED_NAME) == ["10.43.0.10"]
+
+    _patch_resolver(_guard_live, "169.254.169.254")
+    with pytest.raises(TargetDestinationBlockedError, match="link-local"):
+        screen_and_resolve(_LISTED_NAME)
+
+
+def test_a_single_address_can_be_protected(_guard_live: pytest.MonkeyPatch) -> None:
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, _LISTED_NAME)
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, " 10.42.0.5 ,, ")
+    _patch_resolver(_guard_live, "10.42.0.6")
+    assert screen_and_resolve(_LISTED_NAME) == ["10.42.0.6"]
+
+    _patch_resolver(_guard_live, "10.42.0.5")
+    with pytest.raises(TargetDestinationBlockedError) as excinfo:
+        screen_and_resolve(_LISTED_NAME)
+    assert f"points to a protected address ({_ENTRY_1});" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    ("protected", "answer", "label"),
+    [
+        ("10.44.0.5", "10.44.0.5", _ENTRY_1),
+        ("10.44.0.0/16,10.45.0.9/32", "10.45.0.9", _ENTRY_2),
+        ("fd00::5", "fd00::5", _ENTRY_1),
+        ("fd00::/64,fd01::9/128", "fd01::9", _ENTRY_2),
+        ("", "::1", "loopback"),
+        ("", "::", "this host"),
+    ],
+)
+def test_refusal_omits_the_address_of_a_one_address_range(
+    _guard_live: pytest.MonkeyPatch, protected: str, answer: str, label: str
+) -> None:
+    # The network of a one-address range is the DNS answer itself, so the
+    # refusal names it only by its label or its entry number.
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, _LISTED_NAME)
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, protected)
+    _patch_resolver(_guard_live, answer)
+
+    with pytest.raises(ValidationError) as excinfo:
+        TargetCreate(**_create_kwargs(host=_LISTED_NAME))
+
+    message = str(excinfo.value)
+    assert f"points to a protected address ({label});" in message
+    assert answer not in message
+
+
+def test_a_name_that_is_not_listed_keeps_its_refusal(_listed_name: pytest.MonkeyPatch) -> None:
+    _patch_resolver(_listed_name, "10.20.30.40")
+
+    with pytest.raises(TargetDestinationBlockedError, match="not a public address"):
+        screen_and_resolve("other.example.test")
+
+
+# A protected address that the list admits as a range (10.43.0.10) or that is
+# public (93.184.216.34 in a protected public range).
+_ADMITTED_ELSEWHERE = ["10.43.0.10", _PUBLIC_IP]
+
+
+@pytest.fixture
+def _protected_but_admitted(_guard_live: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """A listed range and a protected public range overlap the protected ranges."""
+    _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, f"10.43.0.0/16,{_LISTED_NAME}")
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, f"{_CLUSTER_RANGES},93.184.216.0/24")
+    return _guard_live
+
+
+@pytest.mark.parametrize("answer", _ADMITTED_ELSEWHERE)
+def test_protected_check_of_a_listed_name_comes_before_the_list_and_the_internet(
+    _protected_but_admitted: pytest.MonkeyPatch, answer: str
+) -> None:
+    _patch_resolver(_protected_but_admitted, answer)
+
+    with pytest.raises(ValidationError, match="protected range"):
+        TargetCreate(**_create_kwargs(host=_LISTED_NAME))
+    with pytest.raises(TargetDestinationBlockedError, match="protected range"):
+        screen_and_resolve(_LISTED_NAME)
+
+
+@pytest.mark.parametrize("answer", _ADMITTED_ELSEWHERE)
+def test_address_entries_and_unlisted_names_keep_the_old_rules(
+    _protected_but_admitted: pytest.MonkeyPatch, answer: str
+) -> None:
+    # The listed range admits 10.43.0.10, and a public address passes, for an
+    # address entered directly and for a name that is not listed.
+    _patch_resolver(_protected_but_admitted, answer)
+
+    assert TargetCreate(**_create_kwargs(host=answer)).host == answer
+    assert TargetCreate(**_create_kwargs(host="other.example.test")).host == "other.example.test"
+    assert screen_and_resolve("other.example.test") == [answer]
+
+
+def test_a_listed_name_that_does_not_resolve_passes_at_registration(
+    _listed_name: pytest.MonkeyPatch,
+) -> None:
+    _patch_resolver(_listed_name)
+
+    assert TargetCreate(**_create_kwargs(host=_LISTED_NAME)).host == _LISTED_NAME
+    assert screen_and_resolve(_LISTED_NAME) is None
+
+
+@pytest.mark.parametrize(
+    "value", ["10.42.0.0/33", "cluster.local", "10.42.0.0/16:443", "10.42.0.0/16 10.43.0.0/16"]
+)
+def test_malformed_protected_range_fails_loud(_guard_live: pytest.MonkeyPatch, value: str) -> None:
+    _guard_live.setenv(TARGET_SSRF_PROTECTED_RANGES_ENV, value)
+
+    with pytest.raises(ValueError, match=TARGET_SSRF_PROTECTED_RANGES_ENV) as excinfo:
+        assert_public_destination(_PUBLIC_IP)
+
+    assert not isinstance(excinfo.value, TargetDestinationBlockedError)
+
+
+# ---------------------------------------------------------------------------
 # Connect path (HttpConnector._http_client)
 # ---------------------------------------------------------------------------
 
@@ -440,6 +706,45 @@ async def test_connect_allowlist_permits_and_builds_client(
         await connector.aclose()
 
 
+async def test_connect_refuses_a_listed_name_pointing_into_a_protected_range(
+    _listed_name: pytest.MonkeyPatch,
+) -> None:
+    _patch_resolver(_listed_name, "169.254.169.254")
+    connector = _GuardProbeConnector()
+    with pytest.raises(SsrfBlockedError, match=r"169\.254\.0\.0/16 \(link-local\)"):
+        await connector._http_client(_make_target(_LISTED_NAME))
+    assert connector._clients == {}
+
+
+@pytest.mark.parametrize("answer", _ADMITTED_ELSEWHERE)
+async def test_connect_checks_a_listed_name_against_protected_ranges_first(
+    _protected_but_admitted: pytest.MonkeyPatch, answer: str
+) -> None:
+    _patch_resolver(_protected_but_admitted, answer)
+    connector = _GuardProbeConnector()
+    try:
+        with pytest.raises(SsrfBlockedError, match="protected range"):
+            await connector._http_client(_make_target(_LISTED_NAME))
+        assert connector._clients == {}
+        # The same answer through a name that is not listed keeps the old rules.
+        client = await connector._http_client(_make_target("other.example.test"))
+        assert isinstance(client, httpx.AsyncClient)
+    finally:
+        await connector.aclose()
+
+
+async def test_connect_admits_a_listed_name_with_another_private_address(
+    _listed_name: pytest.MonkeyPatch,
+) -> None:
+    _patch_resolver(_listed_name, "10.20.30.40")
+    connector = _GuardProbeConnector()
+    try:
+        client = await connector._http_client(_make_target(_LISTED_NAME))
+        assert isinstance(client, httpx.AsyncClient)
+    finally:
+        await connector.aclose()
+
+
 async def test_connect_recheck_catches_post_create_rebind(
     _guard_live: pytest.MonkeyPatch,
 ) -> None:
@@ -526,14 +831,14 @@ def test_screen_and_resolve_unresolvable_is_passthrough(_guard_live: pytest.Monk
     assert screen_and_resolve("nowhere.invalid") is None
 
 
-def test_screen_and_resolve_allowlisted_hostname_is_passthrough(
+def test_screen_and_resolve_allowlisted_hostname_returns_its_checked_addresses(
     _guard_live: pytest.MonkeyPatch,
 ) -> None:
-    # An allowlisted hostname literal is trusted verbatim — no resolution
-    # round-trip, so the pin dials it by name (passthrough).
+    # A listed name is resolved like any other name, so the pin dials the
+    # checked address, never the name.
     _guard_live.setenv(TARGET_SSRF_ALLOWLIST_ENV, "vcenter.example.test")
-    _patch_resolver(_guard_live, "10.0.0.5")  # would be blocked if resolved
-    assert screen_and_resolve("vcenter.example.test") is None
+    _patch_resolver(_guard_live, "10.0.0.5")
+    assert screen_and_resolve("vcenter.example.test") == ["10.0.0.5"]
 
 
 @pytest.mark.parametrize("host", _NON_PUBLIC_HOSTS)

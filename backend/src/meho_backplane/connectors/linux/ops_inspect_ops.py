@@ -117,6 +117,12 @@ _JOURNAL_TAIL_OP = LinuxOp(
             "plain log file call linux.log.tail."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 _FS_USAGE_OP = LinuxOp(
@@ -181,6 +187,12 @@ _FS_USAGE_OP = LinuxOp(
             " large or leftover files. For mounts call linux.mount.list."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 _DIR_LIST_OP = LinuxOp(
@@ -266,6 +278,12 @@ _DIR_LIST_OP = LinuxOp(
             "filesystem is call linux.fs.usage."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

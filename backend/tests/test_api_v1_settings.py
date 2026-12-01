@@ -25,6 +25,7 @@ Drives the production ``meho_backplane.main:app`` so the real middleware chain
 from __future__ import annotations
 
 import base64
+import secrets
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -276,7 +277,7 @@ async def test_export_shape_and_no_secrets(client: TestClient) -> None:
     assert doc["apiVersion"] == "meho.evoila.com/v1"
     assert doc["kind"] == "Settings"
     assert set(doc["metadata"]) == {"exportedAt", "exportedFrom"}
-    assert doc["metadata"]["exportedFrom"]["migrationHead"] == "0194"
+    assert doc["metadata"]["exportedFrom"]["migrationHead"] == "0200"
     (tenant,) = doc["spec"]["tenants"]
     assert tenant["id"] == str(_TENANT)
     assert tenant["policies"] == {
@@ -712,17 +713,32 @@ def test_a_tagged_value_yaml_cannot_build_is_a_mistake_not_a_server_error(
     assert value.split()[-1] not in preview.text + applied.text
 
 
+# Made up at run time, and built from parts, so no line holds a whole token.
+_VENDOR_TOKEN = "gh" + "p_" + secrets.token_hex(18)
+_LINK_PASSWORD = secrets.token_hex(8)
+_LINK = "postgresql://app:" + _LINK_PASSWORD + "@db.example.invalid/app"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("field", "value", "path"),
     [
         ("notes", _JWT, "spec.tenants[0].targets[0].notes"),
         ("extras", {"api_key": "plain-text-key"}, "spec.tenants[0].targets[0].extras.api_key"),
+        pytest.param(
+            "notes", f"deploy key {_VENDOR_TOKEN}", "spec.tenants[0].targets[0].notes", id="token"
+        ),
+        pytest.param(
+            "notes", f"database at {_LINK}", "spec.tenants[0].targets[0].notes", id="link"
+        ),
     ],
 )
 async def test_export_refuses_stored_secrets(
     client: TestClient, field: str, value: Any, path: str
 ) -> None:
+    """A stored text with a secret stops the export (409), also one stored
+    before the check knew its shape. The answer tells the operator what to
+    do: move the value to OpenBao and refer to it with ``secret_ref``."""
     await _insert_target(tenant_id=_TENANT, name="leaky", product="ssh", **{field: value})
     key = make_rsa_keypair("kid-export-leak")
     with respx.mock as r:
@@ -733,8 +749,12 @@ async def test_export_refuses_stored_secrets(
     assert detail["kind"] == "settings_export_refused"
     assert len(detail["mistakes"]) == 1
     assert f"`{path}`" in detail["mistakes"][0]
+    assert "OpenBao" in detail["mistakes"][0]
+    assert "secret_ref" in detail["mistakes"][0]
     assert _JWT.split(".")[1] not in resp.text
     assert "plain-text-key" not in resp.text
+    assert _VENDOR_TOKEN not in resp.text
+    assert _LINK_PASSWORD not in resp.text
 
 
 #: Normal text that looks like a shape the redaction engine hides but the

@@ -4,9 +4,12 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/evoila/meho/cli/internal/api"
+	"github.com/evoila/meho/cli/internal/cmd/admin/keycloak"
 )
 
 // approvalSignInCheckName names the doctor line for the approval
@@ -100,32 +103,51 @@ func addApprovalSignInCheck(r *doctorReport, h *api.HealthResponse) {
 	}
 }
 
-// secondAdminCheckName names the doctor line for the number of admins
-// who could approve a change of rights.
+// secondAdminCheckName names the doctor line for the number of platform
+// admins who could approve a change of rights in MEHO's own login realm.
 const secondAdminCheckName = "second admin"
 
-// rightsChangeGuide is the guide part that explains who approves a change of rights.
-const rightsChangeGuide = "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights-need-another-admin"
+// secondAdminWarning is the warning when the tenant has no platform admin, or only one.
+const secondAdminWarning = "Some changes of rights in MEHO's own login realm need a platform admin " +
+	"other than the person who asked."
 
-// addSecondAdminCheck adds one line with the number of admins of the tenant
-// (approvals.rights_change_admins in /api/v1/health). One admin is a
-// warning: some changes of rights in MEHO's own login realm need a platform
-// admin other than the person who asked. A backplane that does not report
-// the count, or that cannot count the admins, gets no line.
-func addSecondAdminCheck(r *doctorReport, h *api.HealthResponse) {
-	if h.Approvals == nil || h.Approvals.RightsChangeAdmins == nil {
-		return
-	}
-	n := *h.Approvals.RightsChangeAdmins
-	if n == 1 {
+// secondAdminFix is the fix for that warning. MEHO counts only the platform
+// admins who get the rights from a group, so the fix names the group.
+const secondAdminFix = "add a second person to the Keycloak group " + keycloak.PlatformAdminGroupName +
+	"; MEHO counts only the platform admins who get the rights from a group"
+
+// addSecondAdminCheck adds one line with the number of platform admins of
+// the tenant. It reads GET /api/v1/tenants/platform-admins, which only an
+// Admin or a platform admin may call. In MEHO's own login realm, in master
+// and in the target's admin realm, only a platform admin approves a change
+// of rights, so zero or one platform admin is a warning. A caller who may
+// not read the number gets a "not checked" line. A count that is not known,
+// and a backplane without the route, give no line.
+func addSecondAdminCheck(ctx context.Context, r *doctorReport, client *api.AuthedClient) {
+	resp, err := client.GetPlatformAdminsApiV1TenantsPlatformAdminsGetWithResponse(ctx, nil)
+	switch {
+	case err != nil:
+		r.add(authed(secondAdminCheckName, doctorWarn, "", "cannot check the platform admins: "+err.Error(), ""))
+	case resp.JSON200 != nil:
+		addSecondAdminResult(r, resp.JSON200.PlatformAdmins)
+	case resp.StatusCode() == http.StatusForbidden:
+		r.add(authed(secondAdminCheckName, doctorSkip, "", "not checked: needs an admin login", ""))
+	case resp.StatusCode() == http.StatusNotFound:
+	default:
 		r.add(authed(secondAdminCheckName, doctorWarn, "",
-			"This tenant has only one admin. Some changes of rights in MEHO's own login realm "+
-				"need a platform admin other than the person who asked.",
-			"add a second platform admin in Keycloak (in MEHO-Platform-Admins); see "+rightsChangeGuide))
+			fmt.Sprintf("cannot check the platform admins: HTTP %d", resp.StatusCode()), ""))
+	}
+}
+
+// addSecondAdminResult turns the number of platform admins into the line.
+func addSecondAdminResult(r *doctorReport, count *int) {
+	if count == nil {
 		return
 	}
-	if n > 1 {
-		r.add(authed(secondAdminCheckName, doctorOK, "",
-			fmt.Sprintf("%d admins in this tenant", n), ""))
+	if *count <= 1 {
+		r.add(authed(secondAdminCheckName, doctorWarn, "", secondAdminWarning, secondAdminFix))
+		return
 	}
+	r.add(authed(secondAdminCheckName, doctorOK, "",
+		fmt.Sprintf("%d platform admins in this tenant", *count), ""))
 }

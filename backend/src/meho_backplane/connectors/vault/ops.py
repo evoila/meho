@@ -78,6 +78,12 @@ import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.secret_read_as import record_caller_kv_read
+from meho_backplane.auth.store_errors import (
+    has_store_detail,
+    store_request_id,
+    store_status,
+    store_text_for_log,
+)
 from meho_backplane.connectors.vault.kv_tree import folder_max_keys, list_kv_tree
 from meho_backplane.connectors.vault.ops_auth import register_vault_auth_operations
 from meho_backplane.connectors.vault.ops_auth_write import register_vault_auth_write_operations
@@ -1342,10 +1348,14 @@ async def vault_capabilities_preflight(
 
         _structlog.get_logger(__name__).warning(
             "vault_capability_preflight_failed",
+            exc_info=None if has_store_detail(exc) else exc,
             op_id=op_id,
             path=paths[0],
             operator_sub=operator.sub,
-            exc_info=True,
+            error_class=type(exc).__name__,
+            store_status=store_status(exc),
+            store_request_id=store_request_id(exc),
+            store_text=store_text_for_log(exc),
         )
         if not report_probe_failure:
             return None
@@ -1466,6 +1476,12 @@ async def vault_kv_write_capability_preflight(
 _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.kv.read",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_read,
         "summary": "Read a single KV v2 secret from HashiCorp Vault.",
         "description": (
@@ -1490,6 +1506,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.list",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_list,
         "summary": "List key names at a KV v2 folder path.",
         "description": (
@@ -1511,6 +1533,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.put",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_put,
         "summary": "Write a new version of a KV v2 secret.",
         "description": (
@@ -1534,6 +1562,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.patch",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_patch,
         "summary": "Merge fields onto the current version of a KV v2 secret.",
         "description": (
@@ -1557,6 +1591,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.versions",
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_versions,
         "summary": "Read the version metadata for a KV v2 secret.",
         "description": (
@@ -1577,6 +1617,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_delete,
         "summary": "Soft-delete specific versions of a KV v2 secret.",
         "description": (
@@ -1599,6 +1645,12 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.kv.metadata.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_kv_metadata_delete,
         "summary": "Permanently remove a KV v2 secret: every version and its metadata.",
         "description": (

@@ -211,6 +211,11 @@ trailing newline would otherwise be sent verbatim and rejected as
 password the user-write op sets (`_read_password_from_vault`), which also
 rejects a whitespace-only secret rather than setting an empty password.
 
+## What a target needs
+
+Extra settings: `managed_realm` (required, MEHO has no default; the check in `targets/required_extras.py` is unchanged) and `admin_realm` (optional, default `master`). Two ways to log in: `client` (`client_id`, `client_secret`) and `password` (`username`, `password`, and an optional `client_id` that defaults to `admin-cli`). Test read: `keycloak.realm.get`.
+See [connector-target-form.md](connector-target-form.md).
+
 ## Control flow
 
 - `auth_headers(target, operator)` — rejects any `auth_model` other than
@@ -346,9 +351,12 @@ for these fields. This covers every admin read
 that goes through the recorded `_get_admin_json` path: the curated read
 ops, and the client reads inside `keycloak.client.update`, the client
 delete lookup and the realm delete. An empty answer is recorded as it is; an
-answer that is not JSON is replaced by a fixed marker. The answer of the
-realm name check (the read of the realm before the name is compared) is
-replaced by the same marker. The shared trace
+answer that is not JSON is replaced by a fixed marker. A realm answer whose
+name MEHO has not checked yet is replaced by the same marker: the realm name
+check (the read of the realm before the name is compared), and the three
+realm reads of `keycloak.authflow.ensure_passkey_code_skip`. A read is marked
+this way with `managed_realm_check.unchecked_realm_answer()`; the hook asks
+`realm_answer_unchecked()`. The shared trace
 engine (`docs/codebase/redaction.md`) still runs on what the hook returns
 and masks secret-named fields by name as well.
 `tests/test_connectors_keycloak_trace_mask.py` dispatches
@@ -1063,7 +1071,13 @@ your account" mails. Set it with `keycloak.realm.update`:
   generic params echo (`_redact_echoed_params`):
   - Secret-named keys are hidden. A key matches the name rule
     `is_secret_param_name`, so `clientSecret`, `authTokenClientSecret` or
-    `someApiKey` show as hidden at any depth.
+    `someApiKey` show as hidden at any depth. A bare `community` next to
+    an SNMP field (`snmp_version`) or under a key with an SNMP word is
+    hidden too, as a text and as a number. A number is hidden when the
+    name names the secret (`token_1`). `true` and `false` stay
+    readable, except under a field of the Keycloak field list
+    (`_SECRET_FIELDS` in `connectors/keycloak/redaction.py`), which hides
+    the whole value of every type.
   - Secret-shaped text in a value is hidden too, also under a plain key
     name. Examples: a token, a `Bearer ...` header value, or a
     `token=...` pair.
@@ -1273,7 +1287,8 @@ the existing mapper is changed.
   names stored in Keycloak (also when the caller sent only one of them). It
   shows the mapper as it is now (`current`): its type (`protocolMapper`),
   `protocol`, the claim name, and the old value of each field sent. The new
-  values are in `representation`. Secrets are hidden in both.
+  values are in `representation`. Secrets are hidden in both, with the
+  rule of every other Keycloak approval card (`redact_preview_fields`).
 - After approval the run acts on the ids on the card and does not look a
   name up again. It reads the mapper again before the write. The run is
   refused and nothing is written when a stored name is no longer the one
@@ -2060,6 +2075,16 @@ managed realm:
    top, write the full realm back (`ops_write_merge.merge_representation`),
    and read it again. A `browserFlow` that does not read back is
    `check_failed`.
+
+Each of the three realm reads (step 1, before the bind, after the bind) must
+answer with exactly the managed realm (`check_answered_realm`). The trace
+stores none of their answers (see the trace mask above). When another realm
+answers before the bind, the error is `realm_changed`; after the bind, it is
+`check_failed`. Both texts say what this call did to the flow:
+"MEHO has written flow 'browser with passkeys' with the step" when the call
+copied the flow or wrote one of its steps, and "Flow 'browser with passkeys'
+with the step was in place; MEHO did not change it" when it wrote nothing to
+the flow. The rest of the text says whether the bind was sent.
 
 The result is `{realm, previous_browser_flow, browser_flow, changed,
 flow_copied, step_added, binding_changed, unrequested_changes, flow_steps}`.

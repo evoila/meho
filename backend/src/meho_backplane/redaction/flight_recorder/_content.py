@@ -72,6 +72,12 @@ _CONTENT_POLICY: Final[RedactionPolicy] = RedactionPolicy.model_validate(
                 "reason": "TSIG / rndc key secret in a BIND config file",
             },
             {
+                "name": "fr-pem-private-key-tail",
+                "pattern": "pem_private_key_tail",
+                "action": "redact",
+                "reason": "end of a PEM private key whose BEGIN line is before the text",
+            },
+            {
                 "name": "fr-pem-private-key",
                 "pattern": "pem_private_key",
                 "action": "redact",
@@ -115,6 +121,12 @@ _CONTENT_POLICY: Final[RedactionPolicy] = RedactionPolicy.model_validate(
                 "pattern": "vendor_token",
                 "action": "redact",
                 "reason": "vendor access token with a clear prefix",
+            },
+            {
+                "name": "fr-command-line-secret",
+                "pattern": "command_line_secret",
+                "action": "redact",
+                "reason": "password as one plain word on a command line",
             },
             {
                 "name": "fr-kubeconfig",

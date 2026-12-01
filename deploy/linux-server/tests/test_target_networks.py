@@ -5,8 +5,11 @@
 install.sh: --target-networks goes to the install record and, as
 config.targetSsrfAllowlist, to values-place.yaml; the update writes the
 same list again; the chart puts it into MEHO_TARGET_SSRF_ALLOWLIST of the
-ConfigMap meho-config. The rule of the list is lib/targets.sh, which
-meho-host uses too (test_meho_host_target_networks.py)."""
+ConfigMap meho-config. The same block holds the pod range and the service
+range of the install as config.targetSsrfProtectedRanges, which the chart
+puts into MEHO_TARGET_SSRF_PROTECTED_RANGES (#6869). The rule of the list
+is lib/targets.sh, which meho-host uses too
+(test_meho_host_target_networks.py)."""
 
 from __future__ import annotations
 
@@ -22,11 +25,13 @@ from harness import (
     HOST_LOCK,
     LINUX_SERVER,
     LOCK_HELD_LINE,
-    LOCK_UNSAFE_LINE,
+    LOCK_NOT_A_FOLDER_LINE,
+    LOCK_UNSAFE_FOLDER_LINE,
     InstallTestCase,
     held_lock,
+    stat_of_another_owner,
 )
-from test_core_install import CHART_DIR, INSTALL_RECORD, PLACE_VALUES, place_values
+from test_core_install import CHART_DIR, INSTALL_RECORD, PLACE_VALUES, place_values, target_values
 from update_harness import INSTALLER, NEW_VERSION, run_update_lib
 
 LIST = "10.20.0.0/16,10.30.0.5:443,10.40.0.0/24"
@@ -36,9 +41,13 @@ NO_LIST_LINE = (
 )
 
 
+OWN_RANGES = ("--cluster-cidr", "172.30.0.0/16", "--service-cidr", "172.31.0.0/20")
+
+
 def target_block(target_list: str = LIST) -> str:
-    """The last block of values-place.yaml with a list."""
-    return f'config:\n  targetSsrfAllowlist: "{target_list}"\n'
+    """The last block of values-place.yaml with a list, and the default
+    ranges of the install."""
+    return target_values(target_list)
 
 
 def parse(target_list: str, pod_range: str = "10.42.0.0/16") -> tuple[bool, str]:
@@ -121,9 +130,8 @@ class RuleTests(unittest.TestCase):
                 self.assertIn(others, text)
 
     def test_a_host_name_is_refused(self) -> None:
-        # The guard would trust a listed name without checking its address,
-        # and inside the meho pod a short name can point to MEHO's own
-        # services. So the list takes no name at all.
+        # The list names the systems by their ranges and addresses. A target
+        # with a host name works through them, so the list takes no name.
         for given in (
             "vcenter.example.com",
             "VCenter.Example.com:443",
@@ -160,9 +168,30 @@ class InstallTargetNetworksTests(InstallTestCase):
         self.assert_succeeds(result)
         self.assertEqual(LIST, self.record_options()["target_networks"])
         self.assertEqual(
-            place_values() + target_block(), self.machine.host_path(PLACE_VALUES).read_text()
+            place_values(target_list=LIST), self.machine.host_path(PLACE_VALUES).read_text()
         )
         self.assertIn(f"  Target networks:       {LIST}\n", result.stdout)
+
+    def test_the_values_hold_the_two_ranges_of_the_install(self) -> None:
+        # The target guard never lets a listed host name point into them.
+        self.assert_succeeds(self.machine.run(*OWN_RANGES, "--target-networks", "10.20.0.0/16"))
+
+        values = self.machine.host_path(PLACE_VALUES).read_text()
+        expected = (
+            "config:\n"
+            '  targetSsrfAllowlist: "10.20.0.0/16"\n'
+            '  targetSsrfProtectedRanges: "172.30.0.0/16,172.31.0.0/20"\n'
+        )
+        self.assertTrue(values.endswith(expected), values)
+        self.assertEqual(1, values.count("\nconfig:\n"), values)
+
+    def test_without_a_list_the_values_still_hold_the_two_ranges(self) -> None:
+        self.assert_succeeds(self.machine.run(*OWN_RANGES))
+
+        values = self.machine.host_path(PLACE_VALUES).read_text()
+        expected = 'config:\n  targetSsrfProtectedRanges: "172.30.0.0/16,172.31.0.0/20"\n'
+        self.assertTrue(values.endswith(expected), values)
+        self.assertNotIn("targetSsrfAllowlist", values)
 
     def test_without_the_option_the_list_is_empty(self) -> None:
         result = self.machine.run()
@@ -267,8 +296,30 @@ class HostLockTests(InstallTestCase):
 
         line = self.assert_fails_once(self.run_with_umask(0o022))
 
-        self.assertEqual(LOCK_UNSAFE_LINE.format(command="install.sh"), line)
+        self.assertEqual(
+            LOCK_UNSAFE_FOLDER_LINE.format(problem="has mode 755", command="install.sh"), line
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo rmdir /run/meho'", line)
         self.assertEqual(0o755, stat.S_IMODE(lock.stat().st_mode))
+        self.assertEqual([], self.written_files())
+
+    def test_a_lock_folder_of_another_user_stops_the_run(self) -> None:
+        lock = self.machine.host_path(HOST_LOCK)
+        lock.mkdir(parents=True, mode=0o700)
+        lock.chmod(0o700)
+        self.machine.add_stub("stat", stat_of_another_owner())
+
+        line = self.assert_fails_once(self.run_with_umask(0o022))
+
+        self.assertEqual(
+            LOCK_UNSAFE_FOLDER_LINE.format(
+                problem="belongs to the user nobody", command="install.sh"
+            ),
+            line,
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertTrue(lock.is_dir())
         self.assertEqual([], self.written_files())
 
     def test_a_link_at_the_lock_folder_stops_the_run(self) -> None:
@@ -281,10 +332,30 @@ class HostLockTests(InstallTestCase):
 
         line = self.assert_fails_once(self.run_with_umask(0o022))
 
-        self.assertEqual(LOCK_UNSAFE_LINE.format(command="install.sh"), line)
+        self.assertEqual(
+            LOCK_NOT_A_FOLDER_LINE.format(problem="is a link", command="install.sh"), line
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo mv -n /run/meho /run/meho.old'", line)
         self.assertTrue(lock.is_symlink())
         self.assertEqual([], os.listdir(other))
         self.assertEqual([], self.written_files())
+
+    def test_a_file_at_the_lock_folder_stops_the_run(self) -> None:
+        lock = self.machine.host_path(HOST_LOCK)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("another program's file\n")
+
+        line = self.assert_fails_once(self.run_with_umask(0o022))
+
+        self.assertEqual(
+            LOCK_NOT_A_FOLDER_LINE.format(problem="is not a folder", command="install.sh"), line
+        )
+        self.assertNotIn("sudo rm ", line)
+        self.assertIn("'sudo mv -n /run/meho /run/meho.old'", line)
+        self.assertEqual("another program's file\n", lock.read_text())
+        # The file at /run/meho is the only one, and it was there before.
+        self.assertEqual(["run/meho"], self.written_files())
 
     def test_a_file_in_the_lock_folder_does_not_hold_the_lock(self) -> None:
         # An older run left a lock file, and another account keeps a second
@@ -327,12 +398,13 @@ class UpdateTargetNetworksTests(InstallTestCase):
         return options
 
     def test_the_update_keeps_the_list(self) -> None:
+        # The values file of an older install.sh has no config block.
         values = self.machine.host_path(PLACE_VALUES)
-        values.write_text(place_values())
+        values.write_text(place_values(target_list=None))
 
         self.assert_succeeds(self.machine.run("--confirm-backup"))
 
-        self.assertEqual(place_values() + target_block(), values.read_text())
+        self.assertEqual(place_values(target_list=LIST), values.read_text())
         self.assertEqual(LIST, self.options()["target_networks"])
 
     def test_a_record_of_an_older_install_sh_gives_the_empty_list(self) -> None:
@@ -400,7 +472,7 @@ class UpdateTargetNetworksTests(InstallTestCase):
         )
         self.assertEqual(LIST, self.options()["target_networks"])
         self.assertEqual(
-            place_values() + target_block(), self.machine.host_path(PLACE_VALUES).read_text()
+            place_values(target_list=LIST), self.machine.host_path(PLACE_VALUES).read_text()
         )
 
     def test_a_list_changed_by_hand_stops_the_update(self) -> None:
@@ -413,6 +485,24 @@ class UpdateTargetNetworksTests(InstallTestCase):
             "run 'meho-host support-bundle'",
         )
         self.assertNotIn(INSTALLER, self.machine.calls())
+
+
+class UpdateProtectedRangesTests(InstallTestCase):
+    """An install with its own ranges, updated to MEHO 0.37.0."""
+
+    def test_the_update_writes_the_two_ranges_of_the_record(self) -> None:
+        self.assert_succeeds(self.machine.run(*OWN_RANGES, "--target-networks", "10.20.0.0/16"))
+        self.machine.mark_installed()
+        self.machine.set_download_version(NEW_VERSION)
+        values = self.machine.host_path(PLACE_VALUES)
+        values.write_text(place_values(target_list=None))
+
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        expected = target_values(
+            "10.20.0.0/16", pod_range="172.30.0.0/16", service_range="172.31.0.0/20"
+        )
+        self.assertTrue(values.read_text().endswith(expected), values.read_text())
 
 
 class RecordReadTests(InstallTestCase):
@@ -472,6 +562,17 @@ class TargetNetworksChartRenderTests(InstallTestCase):
         config = self.meho_config()
 
         self.assertIn('  MEHO_TARGET_SSRF_ALLOWLIST: ""\n', config)
+        self.assertIn(
+            '  MEHO_TARGET_SSRF_PROTECTED_RANGES: "10.42.0.0/16,10.43.0.0/16"\n', config
+        )
+
+    def test_the_ranges_of_the_install_reach_the_configmap_of_meho(self) -> None:
+        config = self.meho_config(*OWN_RANGES, "--target-networks", LIST)
+
+        self.assertIn(f'  MEHO_TARGET_SSRF_ALLOWLIST: "{LIST}"\n', config)
+        self.assertIn(
+            '  MEHO_TARGET_SSRF_PROTECTED_RANGES: "172.30.0.0/16,172.31.0.0/20"\n', config
+        )
 
 
 if __name__ == "__main__":

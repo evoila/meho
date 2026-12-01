@@ -175,6 +175,7 @@ func TestDiffIsAPreviewAndPrintsCounts(t *testing.T) {
 		`"changed":[],"removed":[]},`+
 		`"bindings":{"added":[],"changed":[],"removed":[{"entry":{"kind":"Operators"}}]},`+
 		`"limits":{"added":[],"changed":[{"key":"personal_agent_up_to","before":"safe","after":"caution"}],"removed":[]},`+
+		`"approvals":{"added":[{"key":"levels.dangerous","value":"Admin"}],"changed":[],"removed":[]},`+
 		`"operations_changed":2}}`, &got)
 	stdout, stderr, err := run(t, "diff", writeFile(t), "--scope", "install", "--backplane", srv.URL)
 	if err != nil {
@@ -190,6 +191,7 @@ func TestDiffIsAPreviewAndPrintsCounts(t *testing.T) {
 		"+ routing: entry={\"approvers\":[\"Admins\"],\"match\":{\"category\":\"network\"}}",
 		"- bindings: entry={\"kind\":\"Operators\"}",
 		"~ limits: after=caution before=safe key=personal_agent_up_to",
+		"+ approvals: key=levels.dangerous value=Admin",
 		"Operations whose values change: 2",
 	} {
 		if !strings.Contains(stdout, want) {

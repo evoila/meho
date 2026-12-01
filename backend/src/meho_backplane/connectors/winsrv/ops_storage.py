@@ -56,7 +56,7 @@ References
 from __future__ import annotations
 
 import string
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
@@ -253,7 +253,20 @@ async def winsrv_disk_format(
     }
 
 
-def _list_op(op_id: str, handler_attr: str, noun: str, cmdlet: str, fields: str) -> WinsrvOp:
+def _list_op(
+    op_id: str,
+    handler_attr: str,
+    noun: str,
+    cmdlet: str,
+    fields: str,
+    *,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
+) -> WinsrvOp:
     """Build one safe storage list op."""
     return WinsrvOp(
         op_id=op_id,
@@ -278,6 +291,12 @@ def _list_op(op_id: str, handler_attr: str, noun: str, cmdlet: str, fields: str)
         tags=("read-only", "storage", "inventory"),
         safety_level="safe",
         requires_approval=False,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         llm_instructions={
             "when_to_use": (
                 f"Call to enumerate {noun} on a Windows Server host (e.g. "
@@ -297,6 +316,12 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         "physical disks",
         "Get-Disk",
         "Number, FriendlyName, PartitionStyle, OperationalStatus, Size, BusType",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _list_op(
         "winsrv.storage.volume.list",
@@ -304,6 +329,12 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         "volumes",
         "Get-Volume",
         "DriveLetter, FileSystemLabel, FileSystem, SizeRemaining, Size",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _list_op(
         "winsrv.storage.iscsi.list",
@@ -311,6 +342,12 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         "iSCSI initiator targets",
         "Get-IscsiTarget",
         "NodeAddress, IsConnected",
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     WinsrvOp(
         op_id="winsrv.storage.iscsi.connect",
@@ -371,6 +408,12 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "storage", "iscsi", "connect"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Attach an iSCSI target to a Windows Server host (e.g. a SQL "
@@ -457,6 +500,12 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         tags=("write", "storage", "disk", "format"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Provision a newly-attached raw disk (e.g. after "

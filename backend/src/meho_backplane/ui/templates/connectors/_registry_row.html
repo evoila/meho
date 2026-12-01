@@ -132,17 +132,6 @@
           <button
             type="button"
             class="btn btn-ghost btn-xs"
-            hx-get="/ui/connectors/registry/{{ row.connector_id }}/enable-reads"
-            hx-target="#connectors-modal-container"
-            hx-swap="innerHTML"
-            hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
-            aria-label="Enable reads for {{ row.connector_id }}"
-          >
-            Enable reads
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-xs"
             hx-get="/ui/connectors/registry/{{ row.connector_id }}/disable"
             hx-target="#connectors-modal-container"
             hx-swap="innerHTML"

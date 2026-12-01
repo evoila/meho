@@ -40,8 +40,13 @@ import (
 // field through a `mapstructure`-style fallback and lose source-line
 // information from the YAML node — the generic map keeps the path
 // open to per-key warnings without bookkeeping at the parser layer.
+//
+// Targets is a pointer so a file without the key differs from an empty
+// list: `meho targets export` of a tenant with no targets writes
+// `targets: []`, and importing it again is a valid import that writes
+// nothing.
 type importDoc struct {
-	Targets []map[string]any `yaml:"targets"`
+	Targets *[]map[string]any `yaml:"targets"`
 }
 
 // knownTopLevel is the set of YAML keys that map 1:1 to columns on
@@ -399,14 +404,15 @@ func parseTargetsYAML(data []byte) ([]map[string]any, error) {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse YAML: %w", err)
 	}
-	if len(doc.Targets) == 0 {
-		return nil, errors.New("parse YAML: no `targets:` list found, or list is empty")
+	if doc.Targets == nil {
+		return nil, errors.New("parse YAML: no `targets:` list found")
 	}
+	targets := *doc.Targets
 	// Validate required-field contract per entry. The API rejects
 	// missing `name`/`product`/`host` with 422, but a local check
 	// here lets us abort before the first HTTP request, which is the
 	// contract the issue body calls out for malformed entries.
-	for i, e := range doc.Targets {
+	for i, e := range targets {
 		name, _ := e["name"].(string)
 		if name == "" {
 			return nil, fmt.Errorf("entry %d: missing or empty `name` field", i)
@@ -428,7 +434,7 @@ func parseTargetsYAML(data []byte) ([]map[string]any, error) {
 			}
 		}
 	}
-	return doc.Targets, nil
+	return targets, nil
 }
 
 // entryToCreateBody maps one YAML entry to a JSON body for
@@ -522,7 +528,9 @@ func mapEntry(entry map[string]any) (map[string]any, []string) {
 			fmt.Sprintf("unknown field %q: not a target column, stored in extras", k))
 	}
 
-	if len(extras) > 0 {
+	// An explicit `extras: {}` is kept: on --update it clears the stored
+	// map, the same as in the settings file.
+	if _, explicit := entry["extras"].(map[string]any); explicit || len(extras) > 0 {
 		body["extras"] = extras
 	}
 	return body, warnings

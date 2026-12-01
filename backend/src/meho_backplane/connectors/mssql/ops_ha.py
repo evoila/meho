@@ -38,6 +38,12 @@ HA_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "ha", "availability-group", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to validate Availability Group topology and per-replica "
@@ -81,6 +87,12 @@ HA_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "ha", "fci", "cluster", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to validate Failover Cluster Instance topology (which "
@@ -113,6 +125,12 @@ HA_OPS: tuple[MssqlOp, ...] = (
         tags=("read-only", "ha", "sync-health", "mssql"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to check per-database AG sync health (is every database "

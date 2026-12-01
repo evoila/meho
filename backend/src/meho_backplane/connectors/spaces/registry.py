@@ -51,6 +51,12 @@ _Spec = tuple[
     Literal["safe", "caution"],  # safety level
     Literal["deletes", "stops", "overwrites"] | None,  # hard to undo
     bool,  # changes rights
+    Literal["read", "change"],  # effect
+    bool,  # deletes
+    bool,  # cannot be undone
+    bool,  # runs caller code
+    bool,  # turns off a safeguard
+    bool,  # interrupts service
 ]
 
 _WRITE_TAGS = ["spaces", "write", "ownership"]
@@ -69,6 +75,12 @@ _SPECS: tuple[_Spec, ...] = (
         "caution",
         None,
         False,
+        "change",
+        False,
+        False,
+        False,
+        False,
+        False,
     ),
     (
         "spaces.unassign",
@@ -82,6 +94,12 @@ _SPECS: tuple[_Spec, ...] = (
         _WRITE_TAGS,
         "caution",
         None,
+        False,
+        "change",
+        True,
+        False,
+        False,
+        False,
         False,
     ),
     (
@@ -97,6 +115,12 @@ _SPECS: tuple[_Spec, ...] = (
         "caution",
         None,
         False,
+        "change",
+        True,
+        False,
+        False,
+        False,
+        False,
     ),
     (
         "spaces.member.disable",
@@ -111,6 +135,12 @@ _SPECS: tuple[_Spec, ...] = (
         _WRITE_TAGS,
         "caution",
         "stops",
+        False,
+        "change",
+        True,
+        True,
+        False,
+        False,
         False,
     ),
     (
@@ -128,6 +158,12 @@ _SPECS: tuple[_Spec, ...] = (
         "caution",
         "overwrites",
         False,
+        "change",
+        False,
+        True,
+        False,
+        False,
+        False,
     ),
     (
         "spaces.overview",
@@ -142,6 +178,12 @@ _SPECS: tuple[_Spec, ...] = (
         ["spaces", "read", "ownership", "health"],
         "safe",
         None,
+        False,
+        "read",
+        False,
+        False,
+        False,
+        False,
         False,
     ),
     (
@@ -158,6 +200,12 @@ _SPECS: tuple[_Spec, ...] = (
         ["spaces", "read", "ownership", "health"],
         "safe",
         None,
+        False,
+        "read",
+        False,
+        False,
+        False,
+        False,
         False,
     ),
 )
@@ -186,6 +234,12 @@ async def register_spaces_operations(
         safety,
         hard_to_undo,
         changes_rights,
+        effect,
+        deletes,
+        cannot_be_undone,
+        runs_caller_code,
+        turns_off_safeguard,
+        interrupts_service,
     ) in _SPECS:
         await register_typed_operation(
             product="spaces",
@@ -204,6 +258,12 @@ async def register_spaces_operations(
             requires_approval=safety != "safe",
             hard_to_undo=hard_to_undo,
             changes_rights=changes_rights,
+            effect=effect,
+            deletes=deletes,
+            cannot_be_undone=cannot_be_undone,
+            runs_caller_code=runs_caller_code,
+            turns_off_safeguard=turns_off_safeguard,
+            interrupts_service=interrupts_service,
             llm_instructions=guidance,
             embedding_service=embedding_service,
         )

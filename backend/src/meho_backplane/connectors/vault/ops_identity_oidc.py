@@ -115,13 +115,11 @@ class VaultOidcKeyInUseError(ConnectorUpstreamError):
     first; the dispatcher copies it into the ``connector_error`` extras.
     """
 
-    def __init__(self, key: str, users_kind: str, users: list[str], upstream: str) -> None:
+    def __init__(self, key: str, users_kind: str, users: list[str]) -> None:
         names = ", ".join(users)
-        super().__init__(
-            f"key {key!r} is still used by these {users_kind}: {names}",
-            http_status=400,
-            upstream_message=upstream,
-        )
+        sentence = f"key {key!r} is still used by these {users_kind}: {names}"
+        # The answer shows this sentence in both fields, never the store's words.
+        super().__init__(sentence, http_status=400, upstream_message=sentence)
         self.users_kind = users_kind
         self.users = users
         if users_kind == "roles":
@@ -159,7 +157,7 @@ def _key_in_use_error(
         match = _KEY_IN_USE.search(message.strip())
         if match:
             users = [part.strip() for part in match.group(2).split(",") if part.strip()]
-            return VaultOidcKeyInUseError(name, match.group(1), users, message)
+            return VaultOidcKeyInUseError(name, match.group(1), users)
     return None
 
 
@@ -325,6 +323,12 @@ def _read_spec(op_id: str, handler: Any, summary: str, description: str) -> dict
         "summary": summary,
         "description": description,
         "tags": ["read-only", "identity", "oidc"],
+        "effect": "read",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "safety_level": "safe",
         "requires_approval": False,
     }
@@ -339,6 +343,12 @@ def _delete_spec(op_id: str, handler: Any, summary: str, description: str) -> di
         "description": description,
         "tags": ["write", "destructive", "identity", "oidc"],
         "hard_to_undo": "deletes",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "safety_level": "dangerous",
         "requires_approval": True,
     }

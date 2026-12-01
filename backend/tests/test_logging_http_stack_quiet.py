@@ -86,9 +86,13 @@ def server(values: dict[str, str]) -> Iterator[str]:
             phrase = f"{values['phrase_start']} {values['phrase_end']}".encode()
             if self.path.startswith("/phrase"):
                 # A status line with a made-up reason phrase; the first hop redirects.
+                # The server closes each connection after one answer. "Connection:
+                # close" tells the client so, so it sends the redirect on a new
+                # connection and not on the one that is about to close.
                 head = b"HTTP/1.1 404 " if self.path == "/phrase/end" else b"HTTP/1.1 307 "
                 self.wfile.write(
-                    head + phrase + b"\r\nLocation: /phrase/end\r\nContent-Length: 0\r\n\r\n"
+                    head + phrase + b"\r\nLocation: /phrase/end\r\nConnection: close\r\n"
+                    b"Content-Length: 0\r\n\r\n"
                 )
                 return
             if self.path.startswith("/broken"):

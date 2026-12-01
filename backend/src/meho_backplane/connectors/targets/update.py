@@ -33,6 +33,9 @@ Approval and role:
   by a person before MEHO uses it. REST ``PATCH`` with a token (``meho
   targets update``) becomes a call of this op; only the web console
   changes a target at once.
+* ``changes_rights=True``: a target's address and sign-in settings decide
+  where MEHO sends its logins, so a change of a target is a change of
+  rights inside MEHO.
 * The role floor is ``tenant_admin``, the same as REST ``PATCH``. It is
   registered below, so the policy gate refuses a person with a lower role
   on every path (``call_operation``, the REST dispatch route, the CLI,
@@ -55,11 +58,11 @@ from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
     _GROUP_WHEN_TO_USE,
-    _http_exception_message,
     _parse_target_id,
     model_params_problem,
     model_refusal,
 )
+from meho_backplane.connectors.targets.service_refusal import service_refusal_text
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.op_classes import declare_hidden_stored_map_values
 from meho_backplane.operations._preview import _redact_echoed_params
@@ -374,10 +377,11 @@ async def targets_update(operator: Operator, target: Any, params: dict[str, Any]
     check failure is a :class:`ValueError`; nothing is changed then.
     """
     target_id = _parse_target_id(params)
+    fields = _update_fields(params)
     try:
-        body = TargetUpdate(**_update_fields(params))
+        body = TargetUpdate(**fields)
     except ValidationError as exc:
-        raise ValueError(model_refusal(exc)) from None
+        raise ValueError(model_refusal(exc, fields)) from None
 
     sessionmaker = get_sessionmaker()
     try:
@@ -393,7 +397,7 @@ async def targets_update(operator: Operator, target: Any, params: dict[str, Any]
             _screen_sent_destination(body, row)
             updated = await apply_target_update(row, body, operator, session)
     except HTTPException as exc:
-        raise ValueError(_http_exception_message(exc)) from exc
+        raise ValueError(service_refusal_text(exc)) from exc
 
     # With extras_changes the answer holds no value of the extras, so a
     # warning names the key, not the realm.
@@ -547,6 +551,12 @@ async def register_targets_update_operation(
         version="1.x",
         impl_id="targets-registry",
         op_id=TARGETS_UPDATE_OP_ID,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         handler=targets_update,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -557,6 +567,7 @@ async def register_targets_update_operation(
         tags=["targets", "write", "registry"],
         safety_level="caution",
         requires_approval=True,
+        changes_rights=True,
         llm_instructions=_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

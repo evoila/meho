@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
 from meho_backplane.policy.agent_rules_plan import agents_plan
+from meho_backplane.policy.approvals_part import approvals_diff
 from meho_backplane.policy.bindings import routing_enabled, shipped_binding_documents
 from meho_backplane.policy.classification import (
     Classification,
@@ -121,11 +122,11 @@ SMALL_TEAM_PROFILE: Final[str] = "small-team.yaml"
 _INSTALL_LOCK_ID: Final[uuid.UUID] = uuid.UUID(int=0)
 
 
-#: Why the export with the switch on wrote no file: the import could not read it.
+#: Why the export wrote no file: the import could not read it.
 POLICY_TOO_LARGE_TO_EXPORT: Final[str] = (
     f"The policy file would be larger than {MAX_POLICY_BYTES // 1024} KiB, the most the import "
-    "reads, so nothing is exported and no part is left out. Remove the risk-level edits you no "
-    "longer need, or shorten their reasons, then export again."
+    "reads, so nothing is exported and no part is left out. Remove entries that you do not "
+    "need, or shorten their texts, then export again."
 )
 
 
@@ -394,7 +395,6 @@ def _build_diff(
     ops: Sequence[KnownOp],
     old_side: _Side,
     new_side: _Side,
-    custom_policy: bool,
 ) -> dict[str, Any]:
     changed = {
         i
@@ -417,7 +417,8 @@ def _build_diff(
         "bindings": _bindings_diff(
             list(old.get("bindings") or []), list(after.get("bindings") or [])
         ),
-        **limits_diff(old, after, custom_policy=custom_policy),
+        **limits_diff(old, after),
+        **approvals_diff(old, after),
         "operations_changed": len(changed),
     }
 
@@ -432,12 +433,9 @@ async def build_plan(
 ) -> PolicyPlan:
     """Check *content* for *scope* and work out what it would change. Writes nothing.
 
-    *custom_policy* says whether the ``CUSTOM_POLICY`` switch is on. With
-    it off, a file that holds ``limits`` or ``agents`` is refused, and the
-    stored parts are ignored: the diff has no ``limits`` or ``agents``
-    section, a file that equals the stored policy apart from those parts
-    is "No change.", and the planned document keeps the stored parts as
-    they are. With it on, the diff also shows the personal agent rules
+    The diff shows the ``limits``, ``agents`` and ``approvals`` parts with
+    any state of the ``CUSTOM_POLICY`` switch (*custom_policy*). With it
+    on, the diff also shows what the personal agent rules let run at once
     (:func:`~meho_backplane.policy.agent_rules_plan.agents_plan`), and a
     ``risk_levels`` part that is not exactly the stored risk-level edits is
     a mistake (:func:`~meho_backplane.policy.risk_levels.risk_levels_mistakes`),
@@ -451,7 +449,7 @@ async def build_plan(
         file_sha256=file_sha256(content),
         based_on=canonical_sha256(before),
     )
-    parsed = parse_policy_file(content, custom_policy=custom_policy, read_risk_levels=custom_policy)
+    parsed = parse_policy_file(content, read_risk_levels=custom_policy)
     part_mistakes = (
         await _part_mistakes(session, content, parsed, scope, tenant_id) if custom_policy else []
     )
@@ -474,7 +472,6 @@ async def build_plan(
             install_document=install_document,
             ops=ops,
             other_entries=other,
-            custom_policy=custom_policy,
         )
     except ValueError as exc:
         plan.mistakes = [f"The install's stored policy is not valid: {exc} Import it again first."]
@@ -492,7 +489,6 @@ async def build_plan(
         notes=plan.warnings,
         name=_stored_name(scope, tenant_id),
     )
-    _keep_switched_parts(document, before, custom_policy=custom_policy)
     plan.document = document
     plan.no_change = canonical_sha256(document) == plan.based_on
     plan.diff = _build_diff(
@@ -502,7 +498,6 @@ async def build_plan(
         ops=ops,
         old_side=old_side,
         new_side=new_side,
-        custom_policy=custom_policy,
     )
     if scope == "install" and routing_enabled():
         plan.diff["routing_floor"] = await tenants_wider(session, document)
@@ -522,17 +517,6 @@ async def build_plan(
     return plan
 
 
-def _keep_switched_parts(
-    document: dict[str, Any], before: dict[str, Any] | None, *, custom_policy: bool
-) -> None:
-    """With the switch off, keep the stored ``limits`` and ``agents`` parts as they are."""
-    if custom_policy or before is None:
-        return
-    for key in ("limits", "agents"):
-        if key in before:
-            document[key] = before[key]
-
-
 def _summary(diff: dict[str, Any]) -> dict[str, int]:
     return {
         f"{section}_{kind}": len(diff[section][kind])
@@ -544,6 +528,7 @@ def _summary(diff: dict[str, Any]) -> dict[str, int]:
             "bindings",
             "limits",
             "agents",
+            "approvals",
         )
         if section in diff
         for kind in ("added", "changed", "removed")
@@ -712,14 +697,14 @@ async def export_policy(
 ) -> str:
     """The stored policy of *scope* as a ``policy: v1`` file (see :func:`_stored_document`).
 
-    The file holds the stored ``limits`` and ``agents`` parts, and the
-    ``risk_levels`` part with the risk-level edits of *scope*
-    (:func:`~meho_backplane.policy.risk_levels.stored_risk_levels`), only
-    when *custom_policy* says the ``CUSTOM_POLICY`` switch is on; with it
-    off, the exported file imports again. The file has no ``risk_levels``
+    The file holds the stored ``limits``, ``agents`` and ``approvals``
+    parts. It holds the ``risk_levels`` part with the risk-level edits of
+    *scope* (:func:`~meho_backplane.policy.risk_levels.stored_risk_levels`)
+    only when *custom_policy* says the ``CUSTOM_POLICY`` switch is on; with
+    it off, the exported file imports again. The file has no ``risk_levels``
     part when *scope* has no risk-level edit. Each text of the part reads
     back exactly as stored (:func:`~meho_backplane.policy.risk_levels.exact_texts`).
-    With the switch on, a file larger than the import reads raises
+    With any state of the switch, a file larger than the import reads raises
     :class:`PolicyExportError` instead (:data:`POLICY_TOO_LARGE_TO_EXPORT`).
     The export only reads.
 
@@ -739,18 +724,14 @@ async def export_policy(
     """
     document = normalise_document(await _stored_document(session, scope, tenant_id))
     head: dict[str, Any] = {"policy": POLICY_VERSION}
-    for key in ("description", "taxonomy", *(("limits",) if custom_policy else ())):
+    for key in ("description", "taxonomy", "limits"):
         if key in document:
             head[key] = document[key]
     routes = list(document.get("routing") or [])
-    end: dict[str, Any] = {}
+    end = _end_parts(document)
     shipped: list[dict[str, Any]] = []
-    if document.get("bindings"):
-        end["bindings"] = list(document["bindings"])
-    elif scope == "tenant" and routing_enabled():
+    if "bindings" not in end and scope == "tenant" and routing_enabled():
         shipped = shipped_binding_documents(get_settings())
-    if custom_policy and document.get("agents"):
-        end["agents"] = document["agents"]
     edits = (
         await stored_risk_levels(session, scope=scope, tenant_id=tenant_id) if custom_policy else []
     )
@@ -771,9 +752,14 @@ async def export_policy(
         if routes:
             body += _noted("routing", routes, route_notes, "Has no effect where wider")
     rest = _dump(end) if end else ""
-    if custom_policy and _room(body, rest) < 0:
+    if _room(body, rest) < 0:
         raise PolicyExportError(POLICY_TOO_LARGE_TO_EXPORT)
     return body + _shipped_bindings_note(shipped, room=_room(body, rest)) + rest
+
+
+def _end_parts(document: dict[str, Any]) -> dict[str, Any]:
+    """The stored ``bindings``, ``agents`` and ``approvals`` parts, in file order."""
+    return {key: document[key] for key in ("bindings", "agents", "approvals") if document.get(key)}
 
 
 def _room(*parts: str) -> int:

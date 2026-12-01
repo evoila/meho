@@ -43,9 +43,16 @@ func Write(path string, data []byte) error {
 		return fmt.Errorf("write %q: the path must name a file", path)
 	}
 	// A link is followed here, so a link to a device or a named pipe
-	// gives the same error as the device or the pipe itself.
-	if fi, serr := os.Stat(path); serr == nil && !fi.Mode().IsRegular() {
+	// gives the same error as the device or the pipe itself. The write
+	// goes on after a failed check only when nothing is at the target.
+	// Any other failure, for example a target in a folder that may not
+	// be searched, stops the write.
+	fi, serr := os.Stat(path)
+	switch {
+	case serr == nil && !fi.Mode().IsRegular():
 		return fmt.Errorf("write %s: %w", path, ErrNotRegularFile)
+	case serr != nil && !errors.Is(serr, fs.ErrNotExist):
+		return fmt.Errorf("write %s: check the path: %w", path, serr)
 	}
 	if dir == "" {
 		dir = "."

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -172,4 +173,21 @@ func TestOwnerOnlyDescriptorHoldsNoPointers(t *testing.T) {
 	if !owner.Equals(user.User.Sid) {
 		t.Errorf("owner is %s, want the current user %s", owner, user.User.Sid)
 	}
+}
+
+func TestLockFileGivesOnlyTheCurrentUserRightsOnWindows(t *testing.T) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	me := user.User.Sid
+	dir := t.TempDir()
+	shareFolderWithEveryone(t, dir, me)
+	path := filepath.Join(dir, "credentials.json")
+	unlock, err := Lock(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	checkOwnerOnly(t, path+".lock", me)
 }

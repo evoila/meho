@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestWriteGivesMode0600(t *testing.T) {
@@ -93,5 +94,75 @@ func TestWriteRefusesALinkToADevice(t *testing.T) {
 	}
 	if info.Mode()&fs.ModeSymlink == 0 {
 		t.Fatalf("the path is %v after the write, want a link", info.Mode())
+	}
+}
+
+func TestLockFileHasMode0600(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	old := syscall.Umask(0)
+	unlock, err := Lock(path, time.Second)
+	syscall.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	info, err := os.Lstat(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); !info.Mode().IsRegular() || perm != 0o600 {
+		t.Fatalf("the lock file is %v, want a regular file with mode 600", info.Mode())
+	}
+}
+
+func TestLockDoesNotFollowALink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "elsewhere")
+	path := filepath.Join(dir, "credentials.json")
+	if err := os.Symlink(target, path+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(path, time.Second); err == nil {
+		t.Fatal("Lock through a link at the lock file returned no error")
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the link target was made: %v", err)
+	}
+}
+
+func TestWriteStopsWhenTheLinkTargetCannotBeChecked(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may search every folder")
+	}
+	dir := t.TempDir()
+	hidden := filepath.Join(dir, "hidden")
+	if err := os.Mkdir(hidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(hidden, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "export.json")
+	if err := os.Symlink(filepath.Join(hidden, "pipe"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(hidden, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(hidden, 0o700) })
+
+	err := Write(link, []byte("secret"))
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("Write through a link into a folder with no search right returned %v, want a permission error", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		t.Fatalf("the path is %v after the write, want the link", info.Mode())
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Fatalf("the folder holds %v (%v), want only the link and the folder", entries, err)
 	}
 }

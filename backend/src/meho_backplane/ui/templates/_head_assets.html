@@ -21,7 +21,9 @@
   below, the theme script; its comment says why.
 -#}
 {# The theme switch's script (meho-ui, P4.2), served out of the
-   installed package by the /ui/static/shell/js mount. It applies the theme
+   installed package by the shell JS mount (see paths.static_mounts; the
+   folder is not spelled out here, because the static-asset test reads
+   every /ui/static address in this file as an asset). It applies the theme
    a person chose in the top bar's user menu -- Light, Dark or Same as my
    computer -- by setting data-theme on the root element. With no saved choice it
    changes nothing, and the page keeps the evoila-system theme it was

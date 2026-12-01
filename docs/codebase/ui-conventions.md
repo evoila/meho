@@ -73,6 +73,13 @@ it itself.
 - Anything drawn by a script (the topology graph's canvas) must redraw
   when the theme changes: on the computer's setting changing, and on
   `data-theme` changing on `<html>` when someone uses the switch.
+- A CodeMirror editor takes the console's look from
+  `static/src/app/editor-theme.js`: load it after the CodeMirror bundle,
+  add `window.mehoEditorTheme(CM).extensions` to the editor and call
+  `.follow(view)`. Without it CodeMirror keeps its light caret, gutter,
+  selection and search panel on a dark page, and its Markdown colours
+  fall to 1.2–2.5:1 there. `tests/test_ui_editor_theme_js.py` checks
+  that every page with the bundle does this.
 - Never write a colour that works in only one of the two themes. Use the
   theme variables (`bg-base-100`, `text-base-content`, …), which have both.
 - The console's own colours (the topology graph, `--meho-graph-*` in

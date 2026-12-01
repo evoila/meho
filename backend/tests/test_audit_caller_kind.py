@@ -21,6 +21,13 @@ A waiting request stores the requester's kind in
 audit API sends ``caller_kind`` for a row that has one and leaves the field
 out for an older row. With the switch off, nothing changes.
 
+``CUSTOM_POLICY`` also turns on the compare of the policy evaluator, and a
+page that asks "may this person approve?" starts a write of its result in
+the background. The test client here closes its event loop at the end of
+each request, and a write cut off in that close can keep the loop from
+stopping. This file tests who the caller is, not those results, so one
+fixture switches that write off for every test.
+
 Fixture values are made up.
 """
 
@@ -42,6 +49,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditEventClass, AuditLog
 from meho_backplane.main import app as main_app
 from meho_backplane.memory.audit import write_internal_audit_row
+from meho_backplane.policy import shadow, shadow_results
 from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as mock_jwks
@@ -71,6 +79,18 @@ _PARAMS: dict[str, Any] = {"owner": "example-org", "repo": "example-repo", "body
 _PERSON = "example-person"
 _CONSOLE_PERSON = "example-console-person"
 _TOOL = "Example Tool"
+
+
+@pytest.fixture(autouse=True)
+def _no_compare_write(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Keep the compare's result write from starting; return each outcome it was asked for."""
+    asked: list[str] = []
+
+    def _keep(_operator: Any, *, outcome: str, **_: Any) -> None:
+        asked.append(outcome)
+
+    monkeypatch.setattr(shadow, "record_soon", _keep)
+    return asked
 
 
 def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
@@ -412,6 +432,36 @@ def test_the_card_names_a_service_login_by_its_stored_name(
     assert modal.status_code == 200, modal.text
     assert "The service agent Alice asked." in modal.text
     assert f"The service agent {account} asked." not in modal.text
+
+
+@pytest.mark.timeout(20, func_only=True)
+def test_opening_a_card_without_a_client_block_starts_no_write(
+    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens, _no_compare_write: list[str]
+) -> None:
+    _switch(monkeypatch, on=True)
+    _seed()
+    started: list[str] = []
+
+    async def _write(_operator: Any, *, outcome: str, **_: Any) -> None:
+        started.append(outcome)
+
+    monkeypatch.setattr(shadow_results, "record", _write)
+    assert tokens.call(_CAUTION_OP, tokens.token(_PERSON))["status"] == "awaiting_approval"
+    (request,) = _requests()
+    _no_compare_write.clear()
+
+    clear_jwks_cache()
+    client, mock, _ = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_CONSOLE_PERSON, role=TenantRole.TENANT_ADMIN
+    )
+    with mock:
+        modal = client.get(f"/ui/approvals/{request.id}")
+    assert modal.status_code == 200, modal.text
+
+    # The compare ran and asked for a write, but no write started on the
+    # request's event loop, which the test client closes right after.
+    assert started == []
+    assert _no_compare_write
 
 
 # ----------------------------------------------------------- the switch off

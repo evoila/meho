@@ -151,6 +151,12 @@ class KeycloakOp:
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -593,6 +599,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "raw Keycloak realm config with secrets redacted."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.list",
@@ -638,6 +650,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "``keycloak.client.get``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.get",
@@ -687,6 +705,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "redacted."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.client_scope.list",
@@ -714,6 +738,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "each scope's ``protocolMappers`` present."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.list",
@@ -759,6 +789,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "``keycloak.role_mapping.get``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.role_mapping.get",
@@ -799,6 +835,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
             "parameter_hints": {"id": "The user's internal UUID, from keycloak.user.list."},
             "output_shape": ("``{role_mappings: {realmMappings: [...], clientMappings: {...}}}``."),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.role.list",
@@ -827,6 +869,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "``name`` is the role name for ``keycloak.role.users``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.role.users",
@@ -868,6 +916,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "total: N}`` — the realm-role members."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.group.list",
@@ -927,6 +981,12 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "``brief=false`` each row carries ``attributes``."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id="keycloak.group.member.list",
@@ -973,5 +1033,11 @@ READ_OPS: tuple[KeycloakOp, ...] = (
                 "total: N}`` — the group's members."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

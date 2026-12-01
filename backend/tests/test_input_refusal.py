@@ -15,14 +15,17 @@ from __future__ import annotations
 
 import json
 import secrets
+import typing
+import uuid
 from typing import Annotated, Any, Literal
 
 import jsonschema
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_core.core_schema import ErrorType
 from sqlalchemy import select
 
 from meho_backplane.api.request_validation import request_validation_exception_handler
@@ -30,15 +33,20 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.targets.ops import (
     TARGETS_REGISTER_OP_ID,
     TARGETS_REGISTRY_CONNECTOR_ID,
+    model_params_problem,
     targets_register,
 )
+from meho_backplane.connectors.targets.service_refusal import service_refusal_text
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.input_refusal import (
+    _KINDS_WITH_SAFE_MESSAGE,
+    _NO_MESSAGE,
     PATH_CAP,
     PATH_PART_CAP,
     FixedMessageError,
+    placed_path,
     refusal_entries,
     refusal_path,
     refusal_text,
@@ -47,6 +55,8 @@ from meho_backplane.mcp.schemas import INVALID_PARAMS
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.meta_tools import call_operation
+from meho_backplane.targets.schemas import TargetCreate
+from meho_backplane.targets.vault_login_extras import VAULT_LOGIN_ROLE_REQUIRES_PLATFORM_ADMIN
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
@@ -502,3 +512,179 @@ def test_error_text_uses_the_rule_for_a_refused_input_only() -> None:
     made = _made()
     assert made not in error_text(_refused(port=made))
     assert error_text(RuntimeError("plain text")) == "plain text"
+
+
+# ------------------------------------------------- the allow list of kinds
+
+
+#: A context with every key a built-in kind needs. A key that must be a number
+#: gets one; every other key holds the made-up value.
+def _context(made: str) -> dict[str, Any]:
+    numbers = (
+        "actual_length decimal_places expected_version max_digits max_length min_length "
+        "tz_actual tz_expected whole_digits"
+    )
+    texts = (
+        "attribute class class_name discriminator encoding encoding_error error expected "
+        "expected_schemes expected_tags field_type ge gt le lt method_name multiple_of "
+        "pattern tag"
+    )
+    return {**dict.fromkeys(texts.split(), made), **dict.fromkeys(numbers.split(), 7)}
+
+
+def _one_error(kind: str, made: str) -> ValidationError:
+    return ValidationError.from_exception_data(
+        "Body", [{"type": kind, "loc": ("field",), "input": made, "ctx": _context(made)}]
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(typing.get_args(ErrorType)))
+def test_every_kind_off_the_allow_list_gets_the_fixed_text(kind: str) -> None:
+    made = _made()
+    exc = _one_error(kind, made)
+
+    text = refusal_text(exc)
+    (entry,) = refusal_entries(exc.errors())
+
+    assert text.startswith("field: ") and text.endswith(f" ({kind})")
+    if kind in _KINDS_WITH_SAFE_MESSAGE:
+        assert entry["msg"] == exc.errors()[0]["msg"]
+    else:
+        assert text == f"field: {_NO_MESSAGE} ({kind})"
+        assert entry["msg"] == _NO_MESSAGE
+        assert "ctx" not in entry
+        assert made not in text
+        assert made not in json.dumps(entry, default=str)
+
+
+def test_the_allow_list_names_only_known_kinds() -> None:
+    assert set(typing.get_args(ErrorType)) >= _KINDS_WITH_SAFE_MESSAGE
+    assert "uuid_parsing" not in _KINDS_WITH_SAFE_MESSAGE
+
+
+def test_a_bad_uuid_is_refused_without_a_character_of_it() -> None:
+    class _WithId(BaseModel):
+        id: uuid.UUID
+
+    made = "§" + _made()
+    with pytest.raises(ValidationError) as caught:
+        _WithId.model_validate({"id": made})
+
+    assert refusal_text(caught.value) == f"id: {_NO_MESSAGE} (uuid_parsing)"
+
+
+# ------------------------------------------- a stored path: keys by place
+
+
+def test_a_stored_path_names_a_sent_map_key_by_its_place() -> None:
+    made = _made()
+    sent = {"labels": {"first": 1, made: "x"}, made + "_extra": 1}
+
+    text = refusal_text(_refused(**sent), sent=sent)
+
+    assert made not in text
+    assert "labels.<key 2>: Input should be a valid integer" in text
+    assert "<key 2>: Extra inputs are not permitted (extra_forbidden)" in text
+
+
+@pytest.mark.parametrize(
+    ("loc", "expected"),
+    [
+        (("items", 1, "name"), "items[1].<key 1>"),
+        (("labels", "k1", "[key]"), "labels.<key 2>.[key]"),
+        (("port",), "port"),
+        (("missing_field",), "missing_field"),
+        ((), "params"),
+    ],
+)
+def test_placed_path_shapes(loc: tuple[Any, ...], expected: str) -> None:
+    sent = {"items": [{}, {"name": "x"}], "labels": {"k0": 1, "k1": 2}, "port": 1}
+
+    assert placed_path(loc, sent) == expected
+
+
+# ------------------------------- the params check of the target operations
+
+
+def test_the_target_params_check_names_a_map_key_by_its_place() -> None:
+    made = _made()
+    key = f"password={made}"
+
+    problem = model_params_problem(
+        TargetCreate,
+        {
+            "name": "new-01",
+            "product": "ssh",
+            "host": "93.184.216.34",
+            "secret_field_map": {"user": "u", key: "p" * 300},
+        },
+    )
+
+    assert problem is not None
+    assert problem["path"] == "secret_field_map.<key 2>"
+    assert made not in json.dumps(problem)
+    assert "password" not in json.dumps(problem)
+
+
+# ------------------------------------------ the target service refusal text
+
+
+async def test_a_refused_realm_names_the_field_not_the_value(_target: TargetORM) -> None:  # noqa: F811
+    made = _made()
+    params = {
+        "name": "kc-01",
+        "product": "keycloak",
+        "host": "93.184.216.34",
+        "extras": {"managed_realm": f"bad/{made}"},
+    }
+    with pytest.raises(ValueError) as caught:
+        await targets_register(_person(), None, params)
+
+    assert str(caught.value) == (
+        "422: extras.managed_realm is not a plain realm name: "
+        "it holds one of the characters / \\ ? # %."
+    )
+
+
+@pytest.mark.parametrize(
+    ("detail", "status", "expected"),
+    [
+        ("target 'MADE' already exists in tenant", 409, "409: name: a target with this name"),
+        ("something that quotes MADE", 422, "422: the target service refused the call"),
+        (
+            {"kind": "extras_too_large", "message": "extras may hold at most 9 values"},
+            422,
+            "422: kind='extras_too_large', extras may hold at most 9 values",
+        ),
+        (
+            {"kind": "target_has_references", "graph_node_refs": 2, "message": "MADE"},
+            409,
+            "409: kind='target_has_references', graph_node_refs=2, send force=true",
+        ),
+        ({"kind": "some_new_kind", "product": "MADE"}, 422, "422: kind='some_new_kind'"),
+        ({"product": "MADE"}, 422, "422: invalid target parameters"),
+    ],
+)
+def test_the_service_refusal_keeps_only_text_without_a_sent_value(
+    detail: Any, status: int, expected: str
+) -> None:
+    text = service_refusal_text(HTTPException(status_code=status, detail=detail))
+
+    assert text.startswith(expected)
+    assert "MADE" not in text
+
+
+def test_a_fixed_service_detail_stays() -> None:
+    exc = HTTPException(status_code=403, detail=VAULT_LOGIN_ROLE_REQUIRES_PLATFORM_ADMIN)
+
+    assert service_refusal_text(exc) == VAULT_LOGIN_ROLE_REQUIRES_PLATFORM_ADMIN
+
+
+def test_the_catalog_refusal_does_not_chain_the_pydantic_error() -> None:
+    from meho_backplane.operations.ingest.catalog import CatalogError, parse_catalog
+
+    with pytest.raises(CatalogError) as caught:
+        parse_catalog(f"entries:\n  - product: [{_made()}]\n")
+
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__ is True

@@ -2921,8 +2921,9 @@ run, not a broken `main`.
   moved to another folder: when its old path is gone and exactly one unit
   test file has the same name, its test ids use the new path. Each unit
   test file name is used once (`tests/test_unit_test_map.py` checks that).
-  Otherwise a test id whose file is gone is dropped. A test id that its file no longer defines picks the
-  whole file, so pytest never gets an id it cannot find.
+  Otherwise a test id whose file is gone is dropped. A test id that its
+  file no longer defines picks the whole file, so pytest never gets an id
+  it cannot find.
 - **Old map.** A map older than 2 days (`STALE_DAYS`) means all the
   shards too: the nightly run made no new map since then (#7103). The tool
   still picks with such a map and keeps its 7-day limit; the step `map`

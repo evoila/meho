@@ -27,6 +27,7 @@ PW: Final = "made-up-pw-4711"
 _USER_PW: Final = "bob" + ":" + PW
 _PASSWORD_IS: Final = "pass" + "word="
 _PUBLIC_KEY_ID: Final = "0x" + "1234ABCD" + "5678EF90"
+_READER: Final = "reader" + ":"
 
 _MARK: Final = "[REDACTED:command_line_secret]"
 _KEY_MARK: Final = "[REDACTED:api_key]"
@@ -483,3 +484,46 @@ def test_a_working_folder_after_a_command_on_the_line_above_stays(brk: str) -> N
     trace, _fired = scrub_content(text)
     for out in (*_answers(text), trace):
         assert out == text
+
+
+#: (line, the whole answer and trace): a word starts a program only in
+#: program position. The option of a wrapper and its value go to the
+#: wrapper; a glued option value, a URL or a host path starts no program.
+_PROGRAM_POSITION: Final[list[tuple[str, str]]] = [
+    (
+        f"kubectl exec -n default pod/curl -- sudo -u root mysql -p{PW}",
+        f"kubectl exec -n default pod/curl -- sudo -u root mysql -p{_MARK}",
+    ),
+    (
+        f"docker exec -u root curl env -u HOME mysql -u root -p{PW} db",
+        f"docker exec -u root curl env -u HOME mysql -u root -p{_MARK} db",
+    ),
+    (
+        f"curl -s https://example.test/a sudo -u root sqlcmd -S h -P {PW}",
+        f"curl -s https://example.test/a sudo -u root sqlcmd -S h -P {_MARK}",
+    ),
+    (f"curl -u{_READER}{PW}/login $URL", f"curl -u{_READER}{_MARK} $URL"),
+    (f"curl -o out.txt -u{_READER}{PW}/ldapsearch", f"curl -o out.txt -u{_READER}{_MARK}"),
+    (f"smbclient //h/s -Uuser%{PW}/mongosh", f"smbclient //h/s -Uuser%{_MARK}"),
+]
+#: Lines where a URL, a host path or a file name ends in a tool name.
+_NO_PROGRAM_HERE: Final[list[str]] = [
+    "curl ${BASE_URL}/ldapsearch -w %{http_code}",
+    "curl https://example.test/mysql -o out.txt -pfoo",
+    "wget https://example.test/sqlcmd -P /tmp/downloads",
+    "+ find mysql -print",
+]
+
+
+@pytest.mark.parametrize(("line", "expected"), _PROGRAM_POSITION)
+def test_only_a_word_in_program_position_starts_a_program(line: str, expected: str) -> None:
+    trace, _fired = scrub_content(line)
+    assert [*_answers(line), trace] == [expected, expected, expected]
+
+
+@pytest.mark.parametrize("line", _NO_PROGRAM_HERE)
+def test_a_url_a_host_path_or_a_file_name_starts_no_program(line: str) -> None:
+    trace, _fired = scrub_content(line)
+    on_main = _main_answers(line)
+    assert _answers(line) == on_main
+    assert trace == on_main[1] == line

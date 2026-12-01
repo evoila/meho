@@ -203,6 +203,12 @@ def test_a_200000_character_line_is_read_in_under_a_second(unit: str) -> None:
         assert t400 <= 3 * t200 + 0.05
 
 
+def test_a_line_of_4000_different_tool_names_is_read_in_under_a_second() -> None:
+    text = " ".join(f"mysql{number} value" for number in range(4000))
+    for read in (lambda t: redact(t, get_default_policy()), scrub_content):
+        assert _seconds(read, text) < wallclock_limit(1.0)
+
+
 _BS: Final = chr(92)
 _SQ: Final = chr(39)
 _DQ: Final = chr(34)

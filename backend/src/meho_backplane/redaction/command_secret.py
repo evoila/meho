@@ -27,21 +27,23 @@ Hidden is a value that is one plain shell word (no quote, no ``\\``):
 * after an environment-style name that ends in ``_PASS``, ``_PWD``,
   ``_PASSWORD``, ``_SECRET``, ``_TOKEN`` or ``_KEY`` and ``=``.
 
-A tool counts only where it is the program that runs: at the start of a
+A word starts a program only in program position: at the start of a
 command, after a command that runs the next one (``sudo -u root``,
 ``nice -n 5``, ``timeout 5``, ``env LANG=C``), after ``--``, or after the
-words of a log line or a process list. It does not count as a file or a
-name of another command (``find mysql -print``), as the value of an option
-(``docker run --name mysql``) or as a container name (``docker exec
-mysql``).
+words of a log line or a process list. A word does not start a program
+when it is a file or a name of another command (``find mysql -print``),
+the value of an option, glued to it or not (``docker run --name mysql``,
+``curl -ureader:VALUE/login``), a container name (``docker exec mysql``),
+or a URL or a host path (``https://h/login``, ``${BASE_URL}/ldapsearch``,
+``example.test/mysql``, ``//h/mysql``). A path such as ``/bin/login``,
+``./mysql`` or ``pod/curl`` names a program by its last part.
 
 Every tool that starts as a program keeps its options to the end of the
-command. A later program does not end them: in ``curl https://h/login -u
-...`` the ``-u`` of ``curl`` counts, also when ``login`` counts as a
-program, and in ``kubectl exec pod/curl -- mysql -p...`` the ``-p`` of
-``mysql`` counts. ``curl`` and ``smbclient`` do not stop a later word from
-starting a program. The options of the tools read so far also count while
-a wrapper waits for its program.
+command. A later program does not end them: in ``kubectl exec pod/curl --
+mysql -p...`` the ``-p`` of ``mysql`` counts. ``curl`` and ``smbclient``
+do not stop a later word from starting a program. The options of the tools
+read so far also count while a wrapper waits for its program, except on
+the options of that wrapper and their values (``sudo -u root``).
 
 These stay: a port or a folder after ``-p`` (``ssh -p 22``, ``mkdir -p``),
 ``-pthread``, paging tokens (``--next-token``, ``NEXT_TOKEN``), option
@@ -51,7 +53,8 @@ starts with ``-``, a shell variable (``$DB_PASS``), and a value that an
 earlier rule hid (a ``[REDACTED...]`` mark, ``***REDACTED***``, or only
 mask characters).
 
-Each line is read once, word by word, so the time grows in step with the
+Each line is read once, word by word, and each word gets a fixed number of
+checks, however many tools start. So the time grows in step with the
 length of the text.
 """
 
@@ -207,8 +210,18 @@ def _not_a_password(value: str) -> bool:
 
 
 def _program_name(word: str) -> str:
-    """The program a plain word names (a path by its last part), or ``""``."""
-    if "=" in word or not _PLAIN_WORD.fullmatch(word):
+    """The program a plain word names (a path by its last part), or ``""``.
+
+    An option (``-u...``), a URL (``https://h/login``), a word with a shell
+    variable (``${BASE_URL}/ldapsearch``) and a host path (``//h/mysql``,
+    ``example.test/mysql``) name no program.
+    """
+    if "=" in word or not _PLAIN_WORD.fullmatch(word) or word.startswith(("-", "//")):
+        return ""
+    if ":" in word or "$" in word:
+        return ""
+    head, slash, _rest = word.partition("/")
+    if slash and "." in head and head not in (".", ".."):
         return ""
     return word.rsplit("/", 1)[-1]
 
@@ -228,7 +241,9 @@ class _Command:
     skip_value: bool = False
     fixed_words: int = 0
     last_program: str = ""
-    #: Every tool that started as a program in this command, in order.
+    #: A program that takes a password after ``-p`` started in this command.
+    glued_p: bool = False
+    #: Every tool with its own options that started in this command, once each, in order.
     tools: list[str] = field(default_factory=list)
     #: A secret option waits for its value: the mark after which it starts.
     pending: str | None = None
@@ -244,11 +259,18 @@ class _Command:
                 return
         if not self._labelled(start, word):
             if self.want:
-                self._tool_options(start, word)
+                if not self._wrapper_word(word):
+                    self._tool_options(start, word)
                 self._program_word(start, word)
             else:
                 self._argument_word(start, word)
         self._shift(word)
+
+    def _wrapper_word(self, word: str) -> bool:
+        """True for an option of the waiting wrapper (any option of ``sshpass``), or its value."""
+        if self.skip_value or self.wrapper == _SSHPASS:
+            return self.skip_value or word.startswith("-")
+        return word in _WRAPPERS.get(self.wrapper, frozenset())
 
     def _shift(self, word: str) -> None:
         self.prev2, self.prev = self.prev, word
@@ -315,17 +337,22 @@ class _Command:
             return
         self.want, self.wrapper = False, ""
         self.last_program = name
-        if _is_tool(name) and name not in self.tools:
+        if takes_password_after_p(name):
+            self.glued_p = True
+        if name in _TOOL_OPTIONS and name not in self.tools:
             self.tools.append(name)
 
     def _argument_word(self, start: int, word: str) -> None:
         name = _program_name(word)
-        if (_is_tool(name) or name in _WRAPPERS or name == _SSHPASS) and self._runs_here(name):
+        starts = _is_tool(name) or name in _WRAPPERS or name in _ARGUMENT_COMMANDS
+        if (starts or name == _SSHPASS) and self._runs_here(name):
             self._start(name)
             return
         self._tool_options(start, word)
 
     def _tool_options(self, start: int, word: str) -> None:
+        if self.glued_p and word.startswith("-p") and word != "-pthread":
+            self._value(start, word, 2)
         for tool in self.tools:
             self._tool_option(tool, start, word)
 
@@ -344,9 +371,6 @@ class _Command:
         return self.last_program not in _ARGUMENT_COMMANDS
 
     def _tool_option(self, tool: str, start: int, word: str) -> None:
-        if takes_password_after_p(tool) and word.startswith("-p") and word != "-pthread":
-            self._value(start, word, 2)
-            return
         for option, mark in _TOOL_OPTIONS.get(tool, {}).items():
             if word == option:
                 self.pending = mark

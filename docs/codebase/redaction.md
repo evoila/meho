@@ -323,13 +323,18 @@ Hidden forms:
 * an environment-style name that ends in `_PASS`, `_PWD`, `_PASSWORD`,
   `_SECRET`, `_TOKEN` or `_KEY`, then `=` and the value.
 
-A tool counts only where it is the program that runs: at the start of a
+A word starts a program only in program position: at the start of a
 command, after a command that runs the next one (`sudo -u root`,
 `nice -n 5`, `timeout 5`, `env LANG=C`, `exec`), after `--`, or after the
-words of a log line or a process list. It does not count as an argument of
-a command that takes files or names (`find mysql -print`, `sudo du mysql`),
-as the value of an option (`docker run --name mysql`), or as the container
-after `docker exec`.
+words of a log line or a process list. It does not start a program as an
+argument of a command that takes files or names (`find mysql -print`,
+`sudo du mysql`), as the value of an option, glued to it or not
+(`docker run --name mysql`, `curl -ureader:VALUE/login`), as the container
+after `docker exec`, or inside a URL or a host path
+(`https://example.test/login`, `${BASE_URL}/ldapsearch`,
+`example.test/mysql`, `//h/mysql`). The option of a wrapper and its value
+(`sudo -u root`) belong to the wrapper only. Each word gets a fixed number
+of checks, however many tool names a line holds.
 
 These stay as they are: a port or a folder after `-p` (`ssh -p 22`,
 `mkdir -p a/b`), `-pthread`, paging tokens (`--next-token`, `NEXT_TOKEN`),

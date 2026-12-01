@@ -1014,12 +1014,13 @@ async def test_approve_and_reject_reason_payloads_are_symmetric(
     assert reject_payload["decision"] == "rejected"
     assert approve_payload["reason"] == "why-approve"
     assert reject_payload["reason"] == "why-reject"
-    # Same key set up to the decision-specific value, plus the two
-    # approval-only fields (#3328).
+    # Same key set up to the decision-specific value, plus the
+    # approval-only fields.
     assert set(approve_payload) == set(reject_payload) | {
         "self_approved",
         "approval_rule",
         "approver_may_approve_high_risk",
+        "approver_platform_admin",
     }
 
 

@@ -378,6 +378,12 @@ _SERVICE_STATUS_OP = LinuxOp(
             "systemd's ``active`` / ``inactive`` / ``failed`` verdict."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 
@@ -427,6 +433,12 @@ _SYSCTL_READ_OP = LinuxOp(
         "parameter_hints": {"key": "A single sysctl key, dotted or slashed."},
         "output_shape": "``{key, value}``; ``value`` is ``null`` for an unknown key.",
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 
@@ -505,6 +517,12 @@ _DNS_LOOKUP_OP = LinuxOp(
             "servers the host uses. If found is true, the host's DNS works."
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 

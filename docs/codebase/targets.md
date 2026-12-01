@@ -297,6 +297,75 @@ key with the value the request would store:
 the operation answers with an invalid-parameters error that names the
 403 detail.
 
+## The high risk mark
+
+Every target stores `high_risk` (yes or no) and `high_risk_source`:
+who set the mark, `meho` or `admin`. Migration `0199` adds both
+columns; a CHECK allows only `meho`, `admin` or `NULL` as the source.
+The code is in `targets/high_risk.py`. No decision reads the mark yet.
+
+**MEHO marks its own components by itself**, with the source `meho`
+(`meho_own_reason`):
+
+- `secret_store`: every target with product `vault`. The secret-store
+  connector always uses MEHO's own `VAULT_ADDR`, so every such target
+  is MEHO's own secret store.
+- `login_system`: a `keycloak` target whose `host`, `fqdn` or
+  `tls_server_name` is the host of `KEYCLOAK_ISSUER_URL`,
+  `KEYCLOAK_ADMIN_URL` or `KEYCLOAK_DISCOVERY_URL`.
+- `database`: a `postgres` target whose `host`, `fqdn` or
+  `tls_server_name` is a host of `DATABASE_URL`. Every host counts: each
+  host of a host list (`@db1:5432,db2:5432/meho`) and each value of a
+  `host` or `hostaddr` query parameter (`?host=db1:5432&host=db2:5432`,
+  or `?host=db1,db2`). A socket path is no host.
+
+Addresses are compared in lower case, without a trailing dot and
+without a port. A name is never resolved to an IP, or an IP to a name.
+When MEHO cannot read its settings, every Keycloak target counts as its
+login system, and every `postgres` target as its database (fail closed).
+
+**When MEHO checks.** `create_target` and `apply_target_update` call
+`mark_after_write` after the change. The REST routes, the web console,
+the settings file, `targets.register` and `targets.update` all go
+through these two functions. `apply_target_update` also calls
+`mark_meho_own` before the change, so a row from before the mark keeps
+its `meho` mark when its address changes.
+
+- A `meho` mark is never taken off, also when the address changes later.
+- A target at the same `host` or `fqdn` as a high-risk live target of
+  the same tenant gets the mark with the source `admin`. A high-risk
+  target here has the stored mark, or is one of MEHO's own components by
+  the settings MEHO reads now, also when its row has no stored mark yet.
+  A fail-closed answer does not count here.
+- A fail-closed answer is not stored: a stored `meho` mark never goes
+  away, and the reader gives the fail-closed answer by itself.
+
+**A target change never sets or clears the mark.** `high_risk` and
+`high_risk_source` are not fields of `TargetCreate` or `TargetUpdate`,
+so a body that sends them gets 422. The two names are refused as keys
+of `extras` and `extras_changes` too (`refuse_mark_keys`).
+
+**Reading the mark.** `is_high_risk(target)` says yes when the stored
+mark is yes, or when `meho_own_reason` says yes now. The read surfaces
+show `high_risk_view(target)`: the same answer, and its source (`meho`
+for a component of MEHO that has no stored mark yet). They are
+`GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
+`list_targets`, `meho targets list` (column `HIGH RISK`),
+`meho targets describe` (line `high_risk:`) and the console target
+list (a "high risk" badge next to the name).
+
+**What an agent reads.** The rows of MCP `list_targets`, and the
+near-miss rows of a `no_target` / `ambiguous_target` answer of
+`call_operation`, carry `high_risk` and `high_risk_source` only while
+the switch `AGENT_TARGET_HIGH_RISK` is on (off by default,
+`Settings.agent_target_high_risk`, `agent_sees_mark`). With the switch
+off, these answers are as before.
+
+**Existing rows.** The data step of migration `0199` marks every live
+`vault` row, a `postgres` row at the host of the database it runs on,
+and a `keycloak` row at the host of the Keycloak addresses in its
+environment.
+
 ## Control flow — listing targets
 
 ### REST and CLI: `GET /api/v1/targets`
@@ -324,8 +393,11 @@ context window, which the REST front does not feed.
    exists or not, and MEHO reads no tenant row but the caller's own. A
    platform admin naming a tenant that does not exist gets
    `no tenant matches`.
-2. **One query.** A single SELECT of the five projected columns —
-   `id`, `name`, `aliases`, `product`, `host` — keyset on `name`,
+2. **One query.** A single SELECT of the projected columns —
+   `id`, `name`, `aliases`, `product`, `host`, plus `fqdn`,
+   `tls_server_name`, `high_risk` and `high_risk_source` for the high
+   risk mark (see "The high risk mark"; the rows carry it only while
+   `AGENT_TARGET_HIGH_RISK` is on) — keyset on `name`,
    `limit` default 100 / max 500, optionally narrowed by the product
    component of `connector_id`. No joins, no per-row follow-up query,
    and the `fingerprint` / `extras` JSON and CA pin are never loaded.
@@ -622,6 +694,12 @@ params={"target_id": "<target-uuid>"})`. It is the opposite of
 - **Approval.** `dangerous` with `requires_approval=True`; the name ends in
   `.remove`, so the delete rules apply. A second person must approve every
   call. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
+- **A change of rights.** A removal counts as a change of rights inside
+  MEHO (`changes_rights=True`): a target's address and sign-in settings
+  decide where MEHO sends its logins. With the switch `CUSTOM_POLICY` on,
+  the fixed rule `target_rights_waits` holds it. In sandbox mode a live
+  delete grant still lets a service login run it at once, also with the
+  switch on; a person's call and an agent's call still wait.
 - **Preview.** `preview_operation` shows the target (id, name, host), its
   product and the `graph_node` count, and says whether the call would
   remove the target, fail, or return `unchanged`.
@@ -698,6 +776,12 @@ with the operator-plane MCP tool `meho_targets_update`. People also have
 `meho targets update` on the CLI, which calls `PATCH`. A `PATCH` made
 with a token becomes a call of this op.
 
+- **A change of rights.** A change of a target counts as a change of
+  rights inside MEHO (`changes_rights=True`): its address and sign-in
+  settings decide where MEHO sends its logins. With the switch
+  `CUSTOM_POLICY` on, the fixed rule `target_rights_waits` holds it, also
+  in sandbox mode: no grant covers it there either. Only the removal of a
+  target keeps the delete grant of sandbox mode.
 - **One code path.** The handler finds the target by id in the caller's
   tenant (`resolve_target_by_id` with `for_update=True`, which locks the
   row until the change commits) and hands that row to
@@ -721,7 +805,10 @@ with a token becomes a call of this op.
   map from a key to a value. A value sets or replaces that key and keeps
   its JSON type (text, number, `true` or `false`, list, map). `null`
   removes the key. A key that is not named keeps its value and its type.
-  `extras` replaces the whole map, and a body with both is refused
+  `extras` replaces the whole map. A `null` for either field,
+  `{"extras": null}` or `{"extras_changes": null}`, is refused with 422
+  and changes nothing: send `{"extras": {}}` to remove every key. A body
+  with both fields is refused
   (`TargetUpdate`, and for `targets.update` a params check before the call
   can wait for approval, so no approval request is stored). The merge (`targets/extras_changes.py`) runs when the
   change runs, on the map stored then, so a key added while the call
@@ -754,7 +841,14 @@ with a token becomes a call of this op.
   repeatable. To correct the realm of a Keycloak target:
   `meho targets update <target> --set-extra managed_realm=<realm>`.
 - **Fields.** Every field of `TargetUpdate` except `name`. Only the sent
-  fields change; an explicit `null` clears a nullable field. A call with
+  fields change; an explicit `null` clears a nullable field. A `null` for
+  a field that must have a value (`aliases`, `product`, `host`,
+  `auth_model`, `vpn_required`, `verify_tls`, `extras`, `extras_changes`)
+  is refused with 422 that names the field, and nothing changes. This holds
+  for `PATCH` too, before a call can wait for approval. The published
+  schema of `TargetUpdate` has `null` in the type of a field only when
+  `null` clears it (`_null_refused` in `targets/schemas.py`;
+  `tests/test_targets_update_null_fields.py` pins every field). A call with
   no field besides `target_id` is refused, and nothing changes.
 - **Role.** The role floor is `tenant_admin`, like `PATCH`. A person with
   the `operator` role is refused on every path, also through

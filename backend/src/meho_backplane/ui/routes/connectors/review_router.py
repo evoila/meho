@@ -52,14 +52,21 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.auth.middleware import (
+    UISessionContext,
+    require_ui_operator,
+    require_ui_session,
+)
 from meho_backplane.ui.reason import MAX_REASON_CHARS
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_operator_or_403,
     resolve_role_probe,
 )
+from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
 from meho_backplane.ui.routes.connectors.review_drawer import (
+    CONNECTOR_ID_MAX,
+    GROUP_KEY_MAX,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -75,6 +82,8 @@ _CUSTOM_DESCRIPTION_MAX = 4096
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_operator_dep = Depends(require_ui_operator)
+#: The review routes check the role once the scope of the import is known.
+_require_session_dep = Depends(require_ui_session)
 _role_probe_dep = Depends(resolve_role_probe)
 _require_admin_dep = Depends(resolve_operator_or_403)
 
@@ -82,7 +91,7 @@ _require_admin_dep = Depends(resolve_operator_or_403)
 async def _drawer_handler(
     request: Request,
     connector_id: str,
-    session_ctx: UISessionContext = _require_operator_dep,
+    session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review`` -- the drawer shell (lazy accordion)."""
@@ -100,7 +109,7 @@ async def _group_body_handler(
     request: Request,
     connector_id: str,
     group_key: str,
-    session_ctx: UISessionContext = _require_operator_dep,
+    session_ctx: UISessionContext = _require_session_dep,
     role_probe: OperatorRoleProbe = _role_probe_dep,
 ) -> HTMLResponse:
     """``GET .../{connector_id}/review/groups/{group_key}`` -- one group's ops."""
@@ -162,6 +171,37 @@ async def _edit_handler(
     )
 
 
+async def _confirm_handler(
+    request: Request,
+    connector_id: str,
+    group_key: str,
+    session_ctx: UISessionContext = _require_session_dep,
+    role_probe: OperatorRoleProbe = _role_probe_dep,
+) -> HTMLResponse:
+    """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
+
+    "Confirm as suggested": on success the group body renders again with
+    the new mark; otherwise a panel says why nothing was stored. The REST
+    handler checks the role against the group's scope.
+    """
+    operator = await _resolve_operator(session_ctx)
+    if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
+        raise HTTPException(status_code=404, detail="group not found")
+    panel = await submit_confirm(
+        request, connector_id=connector_id, group_key=group_key, operator=operator
+    )
+    if panel is not None:
+        return panel
+    return await render_group_body(
+        request,
+        connector_id=connector_id,
+        group_key=group_key,
+        session_ctx=session_ctx,
+        operator=operator,
+        is_tenant_admin=role_probe.is_tenant_admin,
+    )
+
+
 def _parse_flag(value: str | None, *, submitted: bool, field: str) -> bool | None:
     """Turn a toggle's submitted text into a flag; an omitted field is ``None``.
 
@@ -211,6 +251,13 @@ def build_review_router() -> APIRouter:
         _group_body_handler,
         methods=["GET"],
         name="ui_connectors_registry_review_group",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes",
+        _confirm_handler,
+        methods=["POST"],
+        name="ui_connectors_registry_review_group_confirm",
         response_class=HTMLResponse,
     )
     router.add_api_route(

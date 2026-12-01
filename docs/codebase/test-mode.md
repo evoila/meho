@@ -107,7 +107,7 @@ A REST or CLI approve builds its proof with
 `check_fresh_approval_sign_in`, which never marks a proof as a robot
 proof. So test mode changes nothing on those paths. The guard test
 `test_no_approve_path_outside_the_console_reads_test_mode` in
-`backend/tests/test_yolo_mode.py` fails when a REST route, an MCP tool or
+`backend/tests/cross/test_yolo_mode.py` fails when a REST route, an MCP tool or
 a CLI command that approves names test mode.
 
 A start:

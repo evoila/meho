@@ -24,7 +24,7 @@ installs only the ``docs`` dependency group (``uv sync --locked
 mkdocs hook importing ``meho_backplane`` would drag the whole backend
 dependency tree into every docs build and tag deploy. Instead this script
 regenerates the pages inside the backend env, and the freshness gate in
-:mod:`tests.test_reference_docs_drift` fails the unit lane whenever a
+:mod:`tests.cross.test_reference_docs_drift` fails the unit lane whenever a
 committed page and its registry disagree — the same committed-derived-
 artifact shape as ``docs-site/reference/maturity.md`` /
 ``backend/scripts/generate_maturity_index.py`` and ``cli/api/openapi.json``.
@@ -402,7 +402,7 @@ def render_connector_index() -> str:
 
     lines = _generated_header(
         "uv run python scripts/generate_reference_docs.py",
-        "The freshness gate in backend/tests/test_reference_docs_drift.py "
+        "The freshness gate in backend/tests/cross/test_reference_docs_drift.py "
         "fails CI when this page and the registry disagree.",
     )
     lines += [
@@ -591,7 +591,7 @@ def render_mcp_tool_index() -> str:
 
     lines = _generated_header(
         "uv run python scripts/generate_reference_docs.py",
-        "The freshness gate in backend/tests/test_reference_docs_drift.py "
+        "The freshness gate in backend/tests/cross/test_reference_docs_drift.py "
         "fails CI when this page and the registry disagree.",
     )
     lines += [

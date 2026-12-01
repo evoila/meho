@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -130,48 +131,65 @@ func TestDoctor_ReportsAnUnboundApprovalSignIn(t *testing.T) {
 	}
 }
 
+// secondAdminLine runs the doctor against a backplane whose platform admins
+// route answers with body (empty: no route) or with the HTTP status code.
+func secondAdminLine(t *testing.T, body string, code int) *doctorReport {
+	t.Helper()
+	xdg := withTempXDG(t)
+	stub := &mcpStub{liveStatus: 200, tools: []string{"meho_status"}, listed: []string{"meho_status"},
+		platformAdmins: body, platformAdminsStatus: code}
+	srv := httptest.NewServer(stub.handler(t))
+	t.Cleanup(srv.Close)
+	seedCreds(t, xdg, srv.URL, auth.StoredToken{BackplaneURL: srv.URL, AccessToken: jwtMarker, Expiry: time.Now().Add(time.Hour)})
+	return runAuthed(t, srv.URL, onlineDeps(t))
+}
+
 func TestSecondAdminCheck(t *testing.T) {
-	count := func(n int) *api.HealthResponse {
-		return &api.HealthResponse{Approvals: &api.ApprovalsStatus{RightsChangeAdmins: &n}}
+	for name, body := range map[string]string{
+		"one platform admin (one tenant admin next to it)": `{"platform_admins":1}`,
+		"no platform admin": `{"platform_admins":0}`,
+	} {
+		t.Run(name+" warns with the full texts", func(t *testing.T) {
+			r := secondAdminLine(t, body, 0)
+			c := findCheck(t, r, secondAdminCheckName)
+			if c.Layer != layerAuthed || c.Status != doctorWarn {
+				t.Errorf("layer/status = %s/%s, want %s/%s", c.Layer, c.Status, layerAuthed, doctorWarn)
+			}
+			want := "Some changes of rights in MEHO's own login realm need a platform admin " +
+				"other than the person who asked."
+			if c.Detail != want {
+				t.Errorf("detail = %q, want %q", c.Detail, want)
+			}
+			if c.Hint != "add a platform admin other than the person who asks" {
+				t.Errorf("hint = %q", c.Hint)
+			}
+		})
 	}
-	t.Run("one admin warns with the full texts", func(t *testing.T) {
-		r := &doctorReport{}
-		addSecondAdminCheck(r, count(1))
+	t.Run("two platform admins is ok", func(t *testing.T) {
+		c := findCheck(t, secondAdminLine(t, `{"platform_admins":2}`, 0), secondAdminCheckName)
+		if c.Status != doctorOK || c.Detail != "2 platform admins in this tenant" || c.Hint != "" {
+			t.Errorf("status/detail/hint = %s/%q/%q, want ok with 2 platform admins", c.Status, c.Detail, c.Hint)
+		}
+	})
+	t.Run("a caller who is not an admin gets the not checked line", func(t *testing.T) {
+		r := secondAdminLine(t, "", http.StatusForbidden)
 		c := findCheck(t, r, secondAdminCheckName)
-		if c.Layer != layerAuthed || c.Status != doctorWarn {
-			t.Errorf("layer/status = %s/%s, want %s/%s", c.Layer, c.Status, layerAuthed, doctorWarn)
-		}
-		want := "This tenant has only one admin. Some changes of rights in MEHO's own login realm " +
-			"need a platform admin other than the person who asked."
-		if c.Detail != want {
-			t.Errorf("detail = %q, want %q", c.Detail, want)
-		}
-		wantHint := "add a second platform admin in Keycloak (in MEHO-Platform-Admins); see " +
-			"https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights-need-another-admin"
-		if c.Hint != wantHint {
-			t.Errorf("hint = %q, want %q", c.Hint, wantHint)
+		if c.Status != doctorSkip || c.Detail != "not checked: needs an admin login" {
+			t.Errorf("status/detail = %s/%q, want skip with the not checked text", c.Status, c.Detail)
 		}
 		if doctorExitCode(r) != 0 {
-			t.Errorf("exit code = %d, want 0: the line is a warning", doctorExitCode(r))
+			t.Errorf("exit code = %d, want 0: the line does not fail", doctorExitCode(r))
 		}
 	})
-	t.Run("two admins is ok", func(t *testing.T) {
-		r := &doctorReport{}
-		addSecondAdminCheck(r, count(2))
-		c := findCheck(t, r, secondAdminCheckName)
-		if c.Status != doctorOK || c.Detail != "2 admins in this tenant" || c.Hint != "" {
-			t.Errorf("status/detail/hint = %s/%q/%q, want ok with 2 admins", c.Status, c.Detail, c.Hint)
-		}
-	})
-	for name, h := range map[string]*api.HealthResponse{
-		"older backplane":             {},
-		"count not known (no number)": {Approvals: &api.ApprovalsStatus{}},
+	for name, body := range map[string]string{
+		"count not known": `{"platform_admins":null}`,
+		"older backplane": "",
 	} {
 		t.Run(name+" gives no line", func(t *testing.T) {
-			r := &doctorReport{}
-			addSecondAdminCheck(r, h)
-			if len(r.Checks) != 0 {
-				t.Errorf("got a line: %v", r.Checks)
+			for _, c := range secondAdminLine(t, body, 0).Checks {
+				if c.Name == secondAdminCheckName {
+					t.Errorf("got a line: %+v", c)
+				}
 			}
 		})
 	}

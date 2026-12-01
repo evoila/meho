@@ -36,7 +36,6 @@ from fastapi.testclient import TestClient
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors.policy.apply import IMPORT_NEEDS_PERSON, POLICY_APPLY_OP_ID
-from meho_backplane.policy.agent_rules import AGENTS_NEED_CUSTOM_POLICY
 from meho_backplane.policy.service import NO_CHANGE
 from meho_backplane.settings import get_settings
 
@@ -131,20 +130,19 @@ async def test_a_token_import_waits_for_a_click_then_export_and_import_again_is_
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-@pytest.mark.parametrize("caller", ["person", "service_agent"])
-async def test_a_caller_of_a_later_version_is_refused_with_its_place(
-    client: TestClient, embedding: AsyncMock, caller: str
+async def test_a_rule_for_a_person_is_refused_with_its_place(
+    client: TestClient, embedding: AsyncMock
 ) -> None:
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
-    content = a.FILE_A.replace("personal_agent", caller)
-    key = make_rsa_keypair(f"kid-agents-{caller}")
+    content = a.FILE_A.replace("personal_agent", "person")
+    key = make_rsa_keypair("kid-agents-person")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = h.post(client, "import", a.tenant_admin(key), content)
     assert resp.status_code == 422, resp.text
     (mistake,) = resp.json()["mistakes"]
-    assert mistake.startswith(f"`agents[0].caller` is `{caller}`, which is not in this version")
+    assert mistake.startswith("`agents[0].caller` is `person`, which has no rules")
     await _assert_refused("POST", "/api/v1/policy/import", "tenant-admin-a", 422)
     assert await h.requests() == []
     assert await a.stored_tenant() is None
@@ -274,7 +272,7 @@ async def test_a_hosted_agent_run_is_refused_before_anything_waits(embedding: As
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_agents_needs_custom_policy(
+async def test_with_the_switch_off_agents_is_checked_and_shown(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("CUSTOM_POLICY", raising=False)
@@ -285,20 +283,21 @@ async def test_with_the_switch_off_agents_needs_custom_policy(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         bearer = a.tenant_admin(key)
+        above = h.post(client, "validate", bearer, a.FILE_A)
+        await a.set_limit("dangerous")
         checked = h.post(client, "validate", bearer, a.FILE_A)
         preview = h.post(client, "import", bearer, a.FILE_A, preview="true")
-        resp = h.post(client, "import", bearer, a.FILE_A)
-    assert checked.json()["mistakes"] == [AGENTS_NEED_CUSTOM_POLICY]
-    assert preview.json()["mistakes"] == [AGENTS_NEED_CUSTOM_POLICY]
-    assert resp.status_code == 422, resp.text
-    assert resp.json()["mistakes"] == [AGENTS_NEED_CUSTOM_POLICY]
-    await _assert_refused("POST", "/api/v1/policy/import", "tenant-admin-a", 422)
-    assert await h.requests() == []
+    assert len(above.json()["mistakes"]) == 1
+    assert "above the outer limit for personal agents" in above.json()["mistakes"][0]
+    assert checked.json()["mistakes"] == []
+    diff = preview.json()["diff"]
+    assert [item["entry"]["name"] for item in diff["agents"]["added"]] == ["helper"]
+    assert "runs_at_once" not in diff
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_with_the_switch_turned_off_again_a_stored_part_is_ignored(
+async def test_with_the_switch_turned_off_again_a_stored_part_is_kept_and_shown(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await h.setup_ops(embedding)
@@ -317,10 +316,11 @@ async def test_with_the_switch_turned_off_again_a_stored_part_is_ignored(
         again = h.post(client, "import", bearer, exported.text)
         edited = h.post(client, "import", bearer, a.FILE_NO_RULES, preview="true")
     assert exported.status_code == 200
-    assert "agents" not in exported.text
+    assert "agents:" in exported.text
     assert "inslim-1.x" in exported.text
     assert again.json()["message"] == NO_CHANGE, again.text
-    assert "agents" not in again.json()["diff"]
     assert "runs_at_once" not in again.json()["diff"]
-    assert "agents" not in edited.json()["diff"]
+    assert [item["entry"]["name"] for item in edited.json()["diff"]["agents"]["removed"]] == [
+        "helper"
+    ]
     assert await a.stored_tenant() == stored

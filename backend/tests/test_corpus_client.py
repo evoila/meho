@@ -590,13 +590,15 @@ def test_unresolved_name_is_refused_at_connect_time(monkeypatch: pytest.MonkeyPa
     assert isinstance(exc.value, httpx.ConnectError)
     assert "corpus.test" not in str(exc.value)
 
-    # A name listed verbatim on the allowlist is still dialed by name.
+    # A name listed verbatim on the allowlist is refused too: the client
+    # would look it up again, and that answer would not be checked.
     monkeypatch.setattr(
         guard_mod,
         "_parse_allowlist",
         lambda: guard_mod._Allowlist((), frozenset({"corpus.test"}), (), frozenset()),
     )
-    assert corpus_mod._pin_corpus_addresses("corpus.test") is None
+    with pytest.raises(CorpusDialBlockedError):
+        corpus_mod._pin_corpus_addresses("corpus.test")
 
 
 class _NoSocketBackend(httpcore.AsyncNetworkBackend):

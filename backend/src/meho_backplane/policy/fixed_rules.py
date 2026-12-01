@@ -27,7 +27,8 @@ The function wraps today's checks and does not copy them:
 * a delete sign:
   :func:`~meho_backplane.operations.service_grants.delete_grant_reason`;
 * with the switch ``CUSTOM_POLICY`` on, a change of rights in a target
-  system (the field ``changes_rights`` of the operation).
+  system (the field ``changes_rights`` of the operation, read by
+  :func:`changes_rights_in_force`).
 
 These are the kinds of :func:`~meho_backplane.operations.service_grants.never_covered_reason`
 that are fixed rules. Per-call approval and "always wait" stay their own
@@ -77,6 +78,7 @@ __all__ = [
     "ROOT_SHELL_WAITS",
     "TARGET_RIGHTS_WAITS",
     "FixedRuleId",
+    "changes_rights_in_force",
     "fixed_rule_for",
     "fixed_rule_of_operation",
     "root_shell_rule",
@@ -133,8 +135,10 @@ FIXED_RULES: Final[Mapping[FixedRuleId, str]] = MappingProxyType(
             "approval covers it; a standing grant made for the operation may."
         ),
         TARGET_RIGHTS_WAITS: (
-            "With the switch CUSTOM_POLICY on, a change of rights in a target system "
-            "waits for approval, and no standing grant and no run approval covers it."
+            "With the switch CUSTOM_POLICY on, a change of rights in a target system, or a "
+            "change or removal of a target inside MEHO, waits for approval, and no standing "
+            "grant and no run approval covers it; in sandbox mode a delete grant may cover "
+            "the removal of a target."
         ),
     }
 )
@@ -166,6 +170,18 @@ def _rights_rule(op_id: str, caller: Operator) -> FixedRuleId | None:
     return POLICY_CHANGE_WAITS if op_id in POLICY_CHANGE_OPS else RIGHTS_CHANGE_WAITS
 
 
+def changes_rights_in_force(descriptor: object) -> bool:
+    """True when a decision counts *descriptor* as a change of rights in a target system.
+
+    Only the code of a typed operation sets this today. The answer a person
+    or a pack confirmed for an imported operation is stored, but no decision
+    reads it yet, so an imported row counts as no change of rights.
+    """
+    if getattr(descriptor, "source_kind", None) == "ingested":
+        return False
+    return bool(getattr(descriptor, "changes_rights", None))
+
+
 def _operation_rule(descriptor: EndpointDescriptor) -> FixedRuleId | None:
     """The rule that holds for every caller of *descriptor*, without the change of rights."""
     from meho_backplane.operations.service_grants import (
@@ -175,7 +191,7 @@ def _operation_rule(descriptor: EndpointDescriptor) -> FixedRuleId | None:
     )
 
     settings = get_settings()
-    if custom_policy_on(settings) and getattr(descriptor, "changes_rights", None):
+    if custom_policy_on(settings) and changes_rights_in_force(descriptor):
         return TARGET_RIGHTS_WAITS
     if descriptor_credential_reason(descriptor) is not None:
         return CREDENTIAL_WAITS

@@ -38,7 +38,6 @@ from fastapi.testclient import TestClient
 from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import TenantPolicy
-from meho_backplane.policy.agent_rules import AGENTS_NEED_CUSTOM_POLICY
 from meho_backplane.policy.limits import not_read_mistake
 from meho_backplane.policy.service import build_plan
 from meho_backplane.settings import get_settings
@@ -162,24 +161,19 @@ async def test_a_stored_rule_with_a_name_that_is_not_text_never_blocks_an_import
 
 
 # ---------------------------------------------------------------------------
-# The switch off: every refusal names ``agents``
+# The switch off: ``agents`` is no mistake, the other refusals stay
 # ---------------------------------------------------------------------------
 
 _RULE_LINE = "agents:\n  - {name: helper, caller: personal_agent, roles: [Admin], up_to: safe}\n"
 _OFF_CASES = {
-    "agents-alone": ("", []),
     "unknown-key": ("zzunknown: 1\n", ["`zzunknown` is not a known key."]),
     "approvers": ("approvers: []\n", [not_read_mistake("approvers")]),
-    "unknown-category": (
-        "classifications:\n  - {match: {connector: inslim-1.x}, category: zzcat}\n",
-        [],
-    ),
 }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", list(_OFF_CASES))
-async def test_with_the_switch_off_every_refusal_names_agents(
+async def test_with_the_switch_off_only_the_other_refusals_show(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     monkeypatch.delenv("CUSTOM_POLICY", raising=False)
@@ -187,7 +181,7 @@ async def test_with_the_switch_off_every_refusal_names_agents(
     get_settings.cache_clear()
     await h.setup_ops(embedding)
     extra, others = _OFF_CASES[case]
-    expected = [AGENTS_NEED_CUSTOM_POLICY, *others]
+    expected = others
 
     checked, preview, asked = _three(client, f"policy: v1\n{extra}{_RULE_LINE}")
 

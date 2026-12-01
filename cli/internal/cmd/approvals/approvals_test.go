@@ -1437,6 +1437,55 @@ func TestPrintDecisionOkRunHasNoGuidance(t *testing.T) {
 	}
 }
 
+// TestPrintDecisionStepWaitsIsNotAFailure: a run in which a step made an
+// approval request of its own did not fail. It says what waits and where
+// to find the request.
+func TestPrintDecisionStepWaitsIsNotAFailure(t *testing.T) {
+	d := newApprovalView(t, "approved", "T-test")
+	failed := api.ApprovalResultStateFailed
+	resultStatus := "awaiting_approval"
+	d.ResultState = &failed
+	d.ResumeOutcome = &api.ApprovalResumeOutcomeView{ResultStatus: &resultStatus}
+	var buf bytes.Buffer
+	printDecision(&buf, stubID, &d, nil)
+	out := buf.String()
+	if strings.Contains(out, "FAILED") {
+		t.Errorf("a waiting step printed FAILED:\n%s", out)
+	}
+	for _, w := range []string{
+		"Run:          a step asked for its own approval",
+		"Next step:    open the request of that step to see where it is. Find it with: meho approvals list --status all",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("missing %q in:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "waits for") || strings.Contains(out, "needs its own approval") {
+		t.Errorf("the words go untrue once the step's request is decided:\n%s", out)
+	}
+	if got := viewRunLabel(&d); got != "step-asked" {
+		t.Errorf("list RUN label: got %q want step-asked", got)
+	}
+}
+
+// TestPrintDecisionFailedRunStillSaysFailed: a run that really failed
+// keeps its FAILED line.
+func TestPrintDecisionFailedRunStillSaysFailed(t *testing.T) {
+	d := newApprovalView(t, "approved", "T-test")
+	failed := api.ApprovalResultStateFailed
+	resultStatus := "error"
+	d.ResultState = &failed
+	d.ResumeOutcome = &api.ApprovalResumeOutcomeView{ResultStatus: &resultStatus}
+	var buf bytes.Buffer
+	printDecision(&buf, stubID, &d, nil)
+	if out := buf.String(); !strings.Contains(out, "Run:          FAILED") {
+		t.Errorf("a failed run lost its FAILED line:\n%s", out)
+	}
+	if got := viewRunLabel(&d); got != "FAILED" {
+		t.Errorf("list RUN label: got %q want FAILED", got)
+	}
+}
+
 // ---------- approve answers at once; --wait; a lost answer (#5110) ----------
 
 const stubRunID = "33333333-3333-3333-3333-333333333333"
@@ -1449,7 +1498,7 @@ func runApprove(t *testing.T, routes map[string]mockHandler, opts decisionOpts) 
 	old := waitPollInterval
 	waitPollInterval = time.Millisecond
 	t.Cleanup(func() { waitPollInterval = old })
-	srv := mockBackplane(t, routes)
+	srv := mockBackplane(t, withPendingFirstRead(t, routes))
 	t.Cleanup(srv.Close)
 	stubSignIn(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -1469,6 +1518,31 @@ func runApprove(t *testing.T, routes map[string]mockHandler, opts decisionOpts) 
 	opts.BackplaneOverride = srv.URL
 	err = runDecision(cmd, stubID, "approve", "", opts)
 	return stdout.String(), stderr.String(), err
+}
+
+// withPendingFirstRead makes the first read of the request answer a plain
+// pending request without a script: a one-id approve reads the request
+// before it decides. Later reads go to the handler of the test.
+func withPendingFirstRead(t *testing.T, routes map[string]mockHandler) map[string]mockHandler {
+	key := "GET /api/v1/approvals/" + stubID
+	out := make(map[string]mockHandler, len(routes)+1)
+	for k, v := range routes {
+		out[k] = v
+	}
+	inner, first := out[key], true
+	out[key] = func(w http.ResponseWriter, r *http.Request) {
+		if first {
+			first = false
+			writeJSON(t, w, http.StatusOK, newApprovalView(t, "pending", ""))
+			return
+		}
+		if inner == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		inner(w, r)
+	}
+	return out
 }
 
 // acceptedDecide answers the approve with HTTP 202: the operation runs

@@ -212,6 +212,10 @@
         {#- Approved, but the run failed (#3543): not a success banner. -#}
         {% set decision_alert = "alert-error" %}
         {% set decision_verb = "Approved" %}
+      {% elif request.status == "approved" and request.result_state == "waits_for_step_approval" %}
+        {#- Approved; a step of the run asked for its own approval. -#}
+        {% set decision_alert = "alert-info" %}
+        {% set decision_verb = "Approved" %}
       {% elif request.status == "approved" and request.result_state == "uncertain" %}
         {#- Approved, but MEHO does not know if the change happened (#5025). -#}
         {% set decision_alert = "alert-warning" %}
@@ -274,6 +278,16 @@
             <p class="text-sm font-semibold" data-testid="approval-run-refused" data-error-code="{{ request.outcome.error_code }}">{{ request.outcome.refused_message }}</p>
           {% elif request.result_state == "failed" %}
             <p class="text-sm font-semibold">The approved operation ran, but it did not succeed. Open the audit row to see why.</p>
+          {% elif request.result_state == "waits_for_step_approval" %}
+            <p class="text-sm font-semibold" data-testid="approval-run-waits-for-step">
+              A step of the run asked for its own approval.
+              {% if request.outcome and request.outcome.waiting_request_href %}
+                Open that request to see where it is.
+                <a class="link" href="{{ request.outcome.waiting_request_href }}" hx-get="{{ request.outcome.waiting_request_href }}" hx-target="#meho-approvals-modal-container" hx-swap="innerHTML" data-testid="approval-run-next-request">Open the request of that step</a>.
+              {% else %}
+                Find that request in the <a class="link" href="/ui/approvals?tab=all" data-testid="approval-run-all-list">list of all requests</a>.
+              {% endif %}
+            </p>
           {% elif request.result_state == "uncertain" %}
             <p class="text-sm font-semibold" data-testid="approval-run-uncertain">MEHO does not know if the approved change happened. Do not run it again. Check the target first.</p>
           {% endif %}

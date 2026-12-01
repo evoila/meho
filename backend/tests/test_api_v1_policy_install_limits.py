@@ -54,10 +54,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
-from meho_backplane.policy.limits import (
-    LIMITS_NEED_CUSTOM_POLICY,
-    install_personal_agent_limit,
-)
+from meho_backplane.policy.limits import install_personal_agent_limit
 from meho_backplane.policy.service import NO_CHANGE
 from meho_backplane.policy.store import connector_id_of, load_classification
 from meho_backplane.settings import get_settings
@@ -164,7 +161,7 @@ async def test_the_audit_row_of_the_import_names_the_platform_admin(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_with_the_switch_turned_off_again_a_stored_limit_is_ignored(
+async def test_with_the_switch_turned_off_again_a_stored_limit_is_kept_and_shown(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await h.setup_ops(embedding)
@@ -181,11 +178,10 @@ async def test_with_the_switch_turned_off_again_a_stored_limit_is_ignored(
         again = h.post(client, "import", token, exported.text, scope="install")
         refused = h.post(client, "validate", token, h.FILE_L, scope="install")
     assert exported.status_code == 200
-    assert "limits" not in exported.text
+    assert "limits:\n  personal_agent_up_to: dangerous\n" in exported.text
     assert "inslim-1.x" in exported.text
     assert again.json()["message"] == NO_CHANGE, again.text
-    assert "limits" not in again.json()["diff"]
-    assert refused.json()["mistakes"] == [LIMITS_NEED_CUSTOM_POLICY]
+    assert refused.json()["mistakes"] == []
     async with get_sessionmaker()() as session:
         taxonomy, entries = await load_classification(session, None)
         off = await install_personal_agent_limit(session, custom_policy=False)
@@ -423,7 +419,7 @@ async def test_a_limit_that_cannot_be_read_is_the_strictest_and_changes_no_answe
 async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)

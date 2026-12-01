@@ -19,6 +19,7 @@ import (
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/backplane"
 	"github.com/evoila/meho/cli/internal/output"
+	"github.com/evoila/meho/cli/internal/privatefile"
 )
 
 const yamlContentType = "application/yaml"
@@ -213,7 +214,7 @@ func printPlan(w io.Writer, answer planAnswer, validateOnly bool) {
 // printDiff prints each section's added, changed and removed items.
 func printDiff(w io.Writer, diff map[string]any) {
 	for _, section := range []string{
-		"description", "taxonomy", "classifications", "routing", "bindings", "limits",
+		"description", "taxonomy", "classifications", "routing", "bindings", "limits", "approvals",
 	} {
 		parts, _ := diff[section].(map[string]any)
 		for _, kind := range []string{"added", "changed", "removed"} {
@@ -359,9 +360,9 @@ func runExport(cmd *cobra.Command, opts fileOptions, outPath string) error {
 		_, err = cmd.OutOrStdout().Write(resp.Body)
 		return err
 	}
-	if err := os.WriteFile(outPath, resp.Body, 0o600); err != nil {
+	if err := privatefile.Write(outPath, resp.Body); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),
-			output.Unexpected(fmt.Sprintf("write %s: %v", outPath, err)), opts.JSONOut)
+			output.Unexpected(privatefile.StdoutHint(outPath, err, "--output")), opts.JSONOut)
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "wrote the policy to %s\n", outPath)
 	return nil

@@ -21,7 +21,11 @@ Two commands:
     coverage shard. Writes the map as JSON. Needs ``coverage``. Makes no
     map when a shard did not finish (its junit file reports a crashed
     worker) or did not save its coverage (none of its tests is in the
-    data): a map from partial data would pick too few tests.
+    data): a map from partial data would pick too few tests. With
+    ``--reads`` it also reads what ``tests/_test_map_reads.py`` recorded:
+    which other files (templates, data files, files outside ``backend/``)
+    each test read. When a worker of a shard wrote no such record, the map
+    has no record of these files, and they mean the full suite as before.
 
 ``pick`` (the ``changes`` job)
     Reads the changed files of a pull request (one path per line, relative
@@ -37,7 +41,8 @@ The rules of ``pick``. Any doubt means the full suite:
 
 * no changed files, no map, a map older than :data:`MAX_AGE_DAYS` days,
   a map of another format, or any error;
-* a changed docs file (``docs/`` or ``*.md``) picks nothing;
+* a changed docs file (``docs/`` or ``*.md``) or timing file
+  (:data:`TIMING_FILES`) picks nothing;
 * a changed test file (``test_*.py``) picks its own tests; one under
   ``tests/integration/`` or ``tests/migrations/`` picks nothing, because
   other jobs run those;
@@ -52,10 +57,27 @@ The rules of ``pick``. Any doubt means the full suite:
   time, so it means the full suite. Import analysis does not follow
   ``conftest.py`` files any further: the main ``conftest.py`` imports the
   app, so almost every file would pick the full suite;
-* every other changed file means the full suite: a migration, a template
-  or other data file, a ``conftest.py`` or test helper, ``pyproject.toml``,
-  ``uv.lock``, a workflow, the Go CLI, and a source file the map does not
-  know that is also gone from the tree (a deleted new file);
+* a changed file that is not Python (a template, a data file, a snapshot,
+  the Dockerfile, a file outside ``backend/``) picks the tests that read
+  it in the nightly run (the record of ``tests/_test_map_reads.py``):
+  the tests that looked it up as a Jinja template, the test files whose
+  own code read it, the tests that started a program on it or on a
+  folder above it, the tests that listed its folder or a folder above
+  it, and every test that started a program (:data:`PROGRAMS`: what a
+  program reads by itself is not known). A file with no record means the
+  full suite, and so does a file that other code read (a ``conftest.py``,
+  a helper, the source, at import), or whose folder or a folder above it
+  other code listed or started a program on. A file under a folder of
+  :data:`NO_PROGRAM_FOLDERS` with no record picks only the tests that
+  listed its folder or a folder above it, and means the full suite when
+  there is no record of those folders either: no unit test starts a
+  program there, so the record sees every read;
+* every other changed file means the full suite: a migration, a
+  ``conftest.py`` or other Python file under ``backend/tests/`` that is
+  not a test, a Python file outside ``backend/src/``, a file of the Python
+  setup (:data:`SETUP_FILES`), a workflow (``.github/workflows/``), and a
+  source file the map does not know that is also gone from the tree (a
+  deleted new file);
 * :data:`MAX_TESTS` or more picked tests means the full suite: one job
   would take too long. The map says how many test items each test runs.
   A test file the pull request changed, or that the map does not know,
@@ -73,9 +95,13 @@ The rules of ``pick``. Any doubt means the full suite:
   bare decorator name from another file (it may hold a parametrize mark).
 
 A test id from the map can be out of date: the map may be days old, and
-the pull request may rename a test. A test id whose file is gone is
-dropped. A test id that the file no longer defines picks the whole file
-instead, so pytest never gets an id it cannot find.
+the pull request may rename a test. A test file the map names can have
+moved to another folder: when its old path is gone and exactly one unit
+test file under ``tests/`` has the same name, its test ids use the new
+path (test file names are unique, ``tests/test_unit_test_map.py`` checks
+that). Otherwise a test id whose file is gone is dropped. A test id that
+the file no longer defines picks the whole file instead, so pytest never
+gets an id it cannot find.
 
 This is CI tooling, not a test (the leading underscore keeps pytest from
 collecting it). Its tests are in ``tests/test_unit_test_map.py``.
@@ -91,7 +117,7 @@ import sys
 import zipfile
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeGuard
@@ -112,6 +138,23 @@ MAX_TESTS = 2000
 OTHER_SUITES = ("tests/integration/", "tests/migrations/")
 
 _DOCS = re.compile(r"(^docs/|\.md$)")
+
+# The measured test times of the shards. Only the shard split reads them, and a
+# wrong time moves a test to another shard; it breaks no test.
+TIMING_FILES = frozenset(
+    {"backend/tests/_unit_shard_durations.json", "backend/tests/_integration_shard_durations.json"}
+)
+
+# Files that set up the Python environment or the test run: every test can change.
+SETUP_FILES = frozenset({"pyproject.toml", "uv.lock", ".python-version", "alembic.ini"})
+
+# Top-level folders where no unit test starts a program (guarded by
+# test_unit_test_map.py::test_no_unit_test_starts_a_program_in_cli). The test
+# process opens every file there that a test reads, so the record sees it.
+NO_PROGRAM_FOLDERS = ("cli/",)
+
+# The key of the record that holds who started a program (tests/_test_map_reads.py).
+PROGRAMS = "<programs>"
 
 
 # --- build -------------------------------------------------------------------
@@ -233,7 +276,11 @@ def coverage_contexts(data_file: str) -> dict[str, set[str]]:
 
 
 def build_map(
-    contexts: dict[str, set[str]], shards: Iterable[Shard], commit: str, made_at: datetime
+    contexts: dict[str, set[str]],
+    shards: Iterable[Shard],
+    commit: str,
+    made_at: datetime,
+    reads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return the map: every measured source file -> the tests that ran it.
 
@@ -243,7 +290,12 @@ def build_map(
     is in the map with an empty list, so ``pick`` can tell it from a file
     the map does not know. Raises ``ValueError`` when a shard did not
     finish or did not save its coverage (:func:`_check_shard`).
+
+    ``reads`` are the records of ``tests/_test_map_reads.py``. When every
+    worker of every shard wrote one, the map gets ``reads``
+    (:func:`reads_record`); else it gets ``reads_missing``, the reason.
     """
+    shards = list(shards)
     recorded = set[str]().union(*contexts.values())
     items: list[str] = []
     for shard in shards:
@@ -258,7 +310,7 @@ def build_map(
         path: sorted(index[name] for name in names if name in index)
         for path, names in sorted(contexts.items())
     }
-    return {
+    result: dict[str, Any] = {
         "format": MAP_FORMAT,
         "commit": commit,
         "made_at": made_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -266,6 +318,81 @@ def build_map(
         "tests": [[function, counts[function]] for function in tests],
         "files": files,
     }
+    if reads is not None:
+        numbers = {function: number for number, function in enumerate(tests)}
+        try:
+            result["reads"] = reads_record(shards, reads, numbers)
+        except ValueError as reason:
+            result["reads_missing"] = str(reason)
+    return result
+
+
+def read_reads(folder: Path) -> list[dict[str, Any]]:
+    """Read every record that ``tests/_test_map_reads.py`` wrote into ``folder``.
+
+    A record that is broken or cut off becomes ``{"broken": <file name>}``:
+    :func:`reads_record` then keeps no record of read files, and the map of
+    the Python files is still made.
+    """
+    records: list[dict[str, Any]] = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
+        if not _is_record(record):
+            record = {"broken": path.name}
+        records.append(record)
+    return records
+
+
+def _is_record(record: Any) -> bool:
+    """Tell whether ``record`` has ``reads``: each value a list of strings."""
+    if not isinstance(record, dict) or not isinstance(record.get("reads"), dict):
+        return False
+    return all(
+        isinstance(readers, list) and all(isinstance(reader, str) for reader in readers)
+        for readers in record["reads"].values()
+    )
+
+
+def reads_record(
+    shards: list[Shard], reads: list[dict[str, Any]], numbers: dict[str, int]
+) -> dict[str, list[int | str]]:
+    """Return the record of the files that are not Python: repo path -> who read it.
+
+    Each entry is a list: the numbers of the tests that read the file, then
+    the test files that read it while pytest collected them, then ``""``
+    when other code read it outside a test. A key that ends in ``/`` is a
+    folder whose list of files a test read; one that ends in ``/**`` is a
+    folder a program a test started could read. Tests that the map does
+    not hold (``tests/integration/``, ``tests/migrations/``) are left out.
+    Raises ``ValueError`` when a record is broken or a worker of a shard
+    wrote none: then the reads of its tests are not known.
+    """
+    for record in reads:
+        if not _is_record(record):
+            raise ValueError(f"the record {record.get('broken', '')} is broken or cut off")
+    have = {(str(record.get("junit", "")), str(record.get("worker", ""))) for record in reads}
+    for shard in shards:
+        for worker in sorted(shard.workers):
+            if (shard.name, worker) not in have:
+                raise ValueError(
+                    f"{shard.name}: worker {worker} wrote no record of the files its tests read"
+                )
+    owners: dict[str, set[str]] = defaultdict(set)
+    for record in reads:
+        for path, readers in record["reads"].items():
+            owners[str(path)].update(str(reader) for reader in readers)
+    result: dict[str, list[int | str]] = {}
+    for path, readers in sorted(owners.items()):
+        tests = sorted({numbers[r] for r in readers if r in numbers})
+        files = sorted(r for r in readers if r and "::" not in r and not r.startswith(OTHER_SUITES))
+        entry: list[int | str] = [*tests, *files]
+        if "" in readers:
+            entry.append("")
+        result[path] = entry
+    return result
 
 
 # --- pick --------------------------------------------------------------------
@@ -282,6 +409,8 @@ class TestMap:
     total_tests: int
     tests: list[tuple[str, int]]
     files: dict[str, list[int]]
+    # Files that are not Python -> who read them (see reads_record). None: no record.
+    reads: dict[str, list[int | str]] | None = None
 
     @classmethod
     def load(cls, path: Path, now: datetime) -> TestMap:
@@ -306,6 +435,14 @@ class TestMap:
             total_tests=int(raw["total_tests"]),
             tests=[(str(test), int(count)) for test, count in raw["tests"]],
             files={str(path): [int(i) for i in ids] for path, ids in raw["files"].items()},
+            reads=(
+                {
+                    str(path): [r if isinstance(r, str) else int(r) for r in readers]
+                    for path, readers in raw["reads"].items()
+                }
+                if isinstance(raw.get("reads"), dict)
+                else None
+            ),
         )
 
 
@@ -623,16 +760,61 @@ class Picked:
     warning: str = ""
 
 
-def _full_reason(path: str) -> str:
-    """Return why the changed ``path`` needs the full suite, or ``""``."""
+def _kind(path: str) -> str:
+    """Return how ``pick`` judges a changed file: ``test``, ``source`` or ``record``.
+
+    Raises :class:`FullSuiteError` when the file means the full suite.
+    """
     rel = PurePosixPath(path)
     if path.startswith("backend/alembic/"):
-        return f"a migration changed ({path})"
+        raise FullSuiteError(f"a migration changed ({path})")
+    if path.startswith("backend/") and rel.name in SETUP_FILES:
+        raise FullSuiteError(f"the Python setup changed ({path})")
+    if path.startswith(".github/workflows/"):
+        raise FullSuiteError(f"a workflow changed ({path})")
+    if path.startswith("backend/tests/") and _is_test_file(rel):
+        return "test"
+    if rel.suffix != ".py":
+        return "record"
     if path.startswith("backend/tests/"):
-        return "" if _is_test_file(rel) else f"a test helper or test data changed ({path})"
-    if path.startswith("backend/src/") and rel.suffix == ".py":
-        return ""
-    return f"the test map cannot judge {path}"
+        raise FullSuiteError(f"a test helper changed ({path})")
+    if path.startswith("backend/src/"):
+        return "source"
+    raise FullSuiteError(f"the test map cannot judge {path}")
+
+
+def _read_by(path: str, test_map: TestMap) -> tuple[set[int], set[str]]:
+    """Return the tests and test files that read ``path``, a file that is not Python.
+
+    The tests that started a program are always added: the files a program
+    reads by itself are not known. Raises :class:`FullSuiteError` when the
+    record does not know the file, or when other code read it, listed its
+    folder or a folder above it, or started a program on one of them.
+    """
+    reads = test_map.reads
+    if reads is None:
+        raise FullSuiteError(f"the test map has no record of the files tests read ({path})")
+    entry = reads.get(path)
+    if entry is None and not path.startswith(NO_PROGRAM_FOLDERS):
+        raise FullSuiteError(f"the test map has no record of {path}")
+    if entry is not None and "" in entry:
+        raise FullSuiteError(f"{path} is read outside a test")
+    parts = path.split("/")[:-1]
+    folders = {"/".join(parts[:depth]) + "/" for depth in range(1, len(parts) + 1)}
+    readers = list(entry or ())
+    folder_known = False
+    for key, more in reads.items():
+        if key in folders or (key.endswith("/**") and key[:-2] in folders):
+            if "" in more:
+                raise FullSuiteError(f"{key} is read outside a test ({path})")
+            readers += more
+            folder_known = True
+    if entry is None and not folder_known:
+        raise FullSuiteError(f"the test map has no record of {path} or a folder above it")
+    readers += reads.get(PROGRAMS, [])
+    numbers = {r for r in readers if isinstance(r, int)}
+    files = {r for r in readers if isinstance(r, str) and r}
+    return numbers, files
 
 
 def _resolve(test_map: TestMap, numbers: set[int], files: set[str], backend: Path) -> list[str]:
@@ -711,8 +893,63 @@ def pick(changed: Iterable[str], map_path: Path, repo_root: Path, now: datetime)
     return picked
 
 
+def unit_test_files(backend: Path) -> list[str]:
+    """Return the unit test files (``test_*.py``), relative to ``backend``.
+
+    Leaves out the folders of :data:`OTHER_SUITES`.
+    """
+    return sorted(
+        rel
+        for path in (backend / "tests").rglob("test_*.py")
+        if not (rel := path.relative_to(backend).as_posix()).startswith(OTHER_SUITES)
+    )
+
+
+def follow_moved_tests(test_map: TestMap, backend: Path) -> TestMap:
+    """Return ``test_map`` with the moved test files on their new path.
+
+    This holds for the test ids and for the test files that the record of
+    read files (``reads``) names. A test file the map names is moved when
+    its old path is gone and exactly one unit test file has the same name.
+    No such file, or more than one, keeps the old path: :func:`_resolve`
+    and :func:`_pick` then drop it.
+    """
+    named = {test_id.split("::", 1)[0] for test_id, _ in test_map.tests}
+    for readers in (test_map.reads or {}).values():
+        named.update(r for r in readers if isinstance(r, str) and r and "::" not in r)
+    gone = {
+        file
+        for file in named
+        if not file.startswith(OTHER_SUITES) and not (backend / file).is_file()
+    }
+    if not gone:
+        return test_map
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for rel in unit_test_files(backend):
+        by_name[PurePosixPath(rel).name].append(rel)
+    moved = {
+        file: by_name[name][0]
+        for file in gone
+        if len(by_name.get(name := PurePosixPath(file).name, [])) == 1
+    }
+    if not moved:
+        return test_map
+    tests = []
+    for test_id, count in test_map.tests:
+        file, sep, rest = test_id.partition("::")
+        tests.append((f"{moved.get(file, file)}{sep}{rest}", count))
+    reads = test_map.reads
+    if reads is not None:
+        reads = {
+            path: [moved.get(r, r) if isinstance(r, str) else r for r in readers]
+            for path, readers in reads.items()
+        }
+    return replace(test_map, tests=tests, reads=reads)
+
+
 def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
     backend = repo_root / "backend"
+    test_map = follow_moved_tests(test_map, backend)
     numbers: set[int] = set()
     files: set[str] = set()
     changed_tests: set[str] = set()
@@ -722,13 +959,15 @@ def _pick(changed: Iterable[str], test_map: TestMap, repo_root: Path) -> Picked:
     if not paths:
         raise FullSuiteError("no changed files")
     for path in paths:
-        if _DOCS.search(path):
+        if _DOCS.search(path) or path in TIMING_FILES:
             continue
-        reason = _full_reason(path)
-        if reason:
-            raise FullSuiteError(reason)
+        kind = _kind(path)
         inner = path.removeprefix("backend/")
-        if path.startswith("backend/tests/"):
+        if kind == "record":
+            read_numbers, read_files = _read_by(path, test_map)
+            numbers.update(read_numbers)
+            files.update(name for name in read_files if (backend / name).is_file())
+        elif kind == "test":
             if not inner.startswith(OTHER_SUITES) and (backend / inner).is_file():
                 files.add(inner)
                 changed_tests.add(inner)
@@ -788,6 +1027,9 @@ def _main(argv: list[str] | None = None) -> int:
     build_parser.add_argument("--commit", required=True)
     build_parser.add_argument("--out", type=Path, required=True)
     build_parser.add_argument("--backend-root", type=Path, default=Path("."))
+    build_parser.add_argument(
+        "--reads", type=Path, help="folder with the records of tests/_test_map_reads.py"
+    )
     build_parser.add_argument("junit", nargs="+", type=Path, help="pytest junit files")
     pick_parser = sub.add_parser("pick", help="pick the unit tests of a pull request")
     pick_parser.add_argument(
@@ -803,8 +1045,9 @@ def _main(argv: list[str] | None = None) -> int:
     now = datetime.now(UTC)
     if args.command == "build":
         shards = [read_junit(path, args.backend_root) for path in args.junit]
+        reads = read_reads(args.reads) if args.reads else None
         try:
-            result = build_map(coverage_contexts(args.data), shards, args.commit, now)
+            result = build_map(coverage_contexts(args.data), shards, args.commit, now, reads)
         except ValueError as reason:
             print(f"no test map: {reason}", file=sys.stderr)
             return 1
@@ -814,6 +1057,10 @@ def _main(argv: list[str] | None = None) -> int:
             f"test map: {len(result['tests'])} test functions ({result['total_tests']} tests),"
             f" {linked} of {len(result['files'])} source files linked to a test"
         )
+        if "reads" in result:
+            print(f"record of read files: {len(result['reads'])} files and folders")
+        elif "reads_missing" in result:
+            print(f"no record of read files: {result['reads_missing']}")
         return 0
 
     try:

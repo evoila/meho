@@ -734,7 +734,7 @@ would push the summary over moves out like any other, is counted under
 `credential_use`) get no
 default copy: for them the hint is still the only path, so a secret-shaped
 scalar is never copied by accident. The registry sweep in
-`tests/test_operations_jsonflux_conformance.py` fails the build when a
+`tests/cross/test_operations_jsonflux_conformance.py` fails the build when a
 typed "one list + scalars" op would drop a scalar on reduction.
 
 ### Bounded object identity — `result_objects` (#3425)
@@ -797,7 +797,7 @@ read returns it whole; a moved projection also drops its
 `result_object_truncations` entry, since nothing of it is cut any more. Only the
 reducer's own keys never move. Credential-class ops keep the old rule: no part is
 copied or stored without their own hint. The registry sweep in
-`tests/test_operations_jsonflux_conformance.py` reduces a large sample for every
+`tests/cross/test_operations_jsonflux_conformance.py` reduces a large sample for every
 typed and multi-step op whose declared answer has rows plus parts and fails
 when a part is lost.
 

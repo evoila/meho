@@ -295,13 +295,11 @@ With `RESULT_QUERY_SMALL_FORM=true`, the MCP tool changes like this
 (`mcp/tools/_result_query_small_form.py`):
 
 - **An error names the wrong place** as a path. Examples:
-  `query.filter[0].field: unknown field 'state': ...`,
-  `query.filter[0]: Additional properties are not allowed ('column' was
-  unexpected)`, `query.path: ...`. The compiler keeps the place on
-  `QueryContractError.loc`, beside the text, so the REST text does not
-  change. The `tools/call` input check adds the path only for a tool whose
-  `ToolDefinition.input_error_path` is true; only `result_query` sets it,
-  and only while the switch is on.
+  `query.filter[0].field: unknown field 'state': ...`, `query.path: ...`.
+  The compiler keeps the place on `QueryContractError.loc`, beside the
+  text, so the REST text does not change. The `tools/call` input check
+  names the path for every tool, with the switch on or off
+  (`input_refusal.py`, see `error-message-shape.md`).
 - **A filter that matches no row** adds `no_match` to the answer:
   `values` has up to 10 values each filter field has in the stored rows,
   in stored order (longer texts cut to 64 characters), and `note` says
@@ -786,7 +784,7 @@ expected value on purpose and say why in the commit.
    make -C cli cli-docs
    git diff --exit-code docs-site/reference/connectors.md \
      docs-site/reference/mcp-tools.md docs-site/reference/cli.md
-   cd backend && uv run pytest tests/test_reference_docs_drift.py -q
+   cd backend && uv run pytest tests/cross/test_reference_docs_drift.py -q
    ```
 
 2. Seeded property tests over many row orders:
@@ -809,7 +807,7 @@ expected value on purpose and say why in the commit.
      tests/test_mcp_tool_result_query.py \
      tests/test_mcp_output_schema_conformance.py \
      tests/test_mcp_structured_content.py \
-     tests/test_mcp_surface_conformance.py -q
+     tests/cross/test_mcp_surface_conformance.py -q
    ```
 
 4. Optional smoke against a real deployment. **Read-only:** use a list

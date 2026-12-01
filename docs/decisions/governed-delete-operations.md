@@ -327,7 +327,7 @@ ships an un-parkable op, silently broken until first use. The conformance tests
 this decision's requirement 3 named (§"conformance tests proving no agent path,
 no grant path, …") scoped to **access-control invariants** only. #3312 adds a
 new, orthogonal conformance sweep
-(`tests/test_destructive_builder_conformance.py`): it enumerates every registered
+(`tests/cross/test_destructive_builder_conformance.py`): it enumerates every registered
 `destructive` descriptor from the real typed-op registrars (every connector, both
 source kinds) and fails the build if any resolves no registered proposed-effect
 builder. A promotion without a builder now fails CI, not first use.

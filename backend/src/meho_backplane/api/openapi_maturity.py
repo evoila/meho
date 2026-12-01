@@ -31,7 +31,7 @@ only (``health``, ``version``, ``mcp`` — the transport, whose tools
 carry their own per-tool labels, ``discovery``'s untagged siblings
 ``/`` and ``/metrics``). The BFF ``/ui*`` tags are excluded wholesale
 — the console's maturity surface is the #2677 badge chips, and the
-#2678 drift guard (:mod:`tests.test_maturity_surface_drift`) excludes
+#2678 drift guard (:mod:`tests.cross.test_maturity_surface_drift`) excludes
 ``/ui/*`` by prefix until the #2662 public/BFF split lands. Every
 other tag must map here — the drift guard is red otherwise, naming
 this module as the file to edit. The #2678 decisions for the two tags

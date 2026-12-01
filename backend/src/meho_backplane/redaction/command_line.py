@@ -18,7 +18,13 @@ words stay, so the approver still reads what runs. Hidden are:
 * the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that
   are not one of the labels above, wherever they are: vendor access tokens
   with a clear prefix (``ghp_...``, ``AKIA...``), signed tokens, private
-  key blocks and password hashes.
+  key blocks, password hashes and BIND key secrets (a script that writes a
+  ``named.conf`` or an rndc key file holds one). A BIND value is hidden only
+  inside a ``key "<name>" { ... }`` block or after ``cookie-secret``, so
+  ``kubectl delete secret "name";`` keeps the name. The whole value of a BIND
+  key is hidden before the word-by-word rules below run, so a ``NAME=``
+  inside the value (base64 can hold ``pwd`` and ends in ``=``) never leaves
+  the head of the key readable.
 
 :func:`hide_shell_script` runs all of these over a whole shell script. There
 ``-p`` is a secret flag only in a command that takes a password with it
@@ -91,7 +97,7 @@ _URL_PASSWORD = re.compile(
 
 #: The shapes of the one list that the command preview leaves out, with the
 #: reason. Every other shape (vendor tokens, signed tokens, key blocks,
-#: password hashes) is hidden wherever it is.
+#: password hashes, BIND key secrets) is hidden wherever it is.
 _LABEL_STAYS = "its match holds the label too, and the approver must read the label"
 _COMMAND_LEAVES_OUT: Final[dict[str, str]] = {
     "url_secret": "the link password has its own rule here, which keeps the user readable",
@@ -100,13 +106,19 @@ _COMMAND_LEAVES_OUT: Final[dict[str, str]] = {
     "bearer_token": _LABEL_STAYS,
     "ceph_key": _LABEL_STAYS,
     "kubeconfig": "its match runs to the next blank line, over the commands after it",
-    "bind_key_secret": "it reads BIND config, and a shell script is not BIND config",
     "pem_private_key_tail": ("a command is shown whole, so a key in it starts with its BEGIN line"),
     "command_line_secret": "this text has its own word-by-word rule for options",
 }
 
 #: The patterns of the one list that run over the whole command text.
 _ANYWHERE_PATTERNS: Final[tuple[str, ...]] = listed_patterns(_COMMAND_LEAVES_OUT)
+
+#: How far before a BIND value the preview looks for its key block or keyword.
+_BIND_LOOK_BACK: Final[int] = 256
+#: ``cookie-secret`` right before a BIND value.
+_COOKIE_SECRET = re.compile(r"(?<![\w-])cookie-secret\s*$", re.IGNORECASE)
+#: The head of a BIND key block, ``key "<name>"``, right before its ``{``.
+_BIND_KEY_HEAD = re.compile(r'(?<![\w-])key\s+(?:"[^"]*"|[^\s{};"]+)\s*$', re.IGNORECASE)
 
 #: A command-line flag: ``-u``, ``--password``.
 _FLAG = re.compile(r"^--?(?P<name>[A-Za-z][A-Za-z0-9_-]*)$")
@@ -153,11 +165,29 @@ def hide_in_text(text: str) -> str:
     return text
 
 
+def _in_bind_config(text: str, start: int) -> bool:
+    """Whether the value at *start* sits in a ``key ... { }`` block or after ``cookie-secret``.
+
+    A command such as ``kubectl delete secret "name";`` is not BIND config,
+    so the name of the object stays readable.
+    """
+    if _COOKIE_SECRET.search(text, max(0, start - _BIND_LOOK_BACK), start):
+        return True
+    brace = text.rfind("{", 0, start)
+    return (
+        brace >= 0
+        and text.find("}", brace, start) < 0
+        and _BIND_KEY_HEAD.search(text, max(0, brace - _BIND_LOOK_BACK), brace) is not None
+    )
+
+
 def _replace_spans(text: str, name: str) -> str:
     """*text* with each span of the named pattern replaced by :data:`HIDDEN`."""
     pieces: list[str] = []
     last = 0
     for start, end in secret_spans(get_pattern(name), text):
+        if name == "bind_key_secret" and not _in_bind_config(text, start):
+            continue
         pieces.append(text[last:start])
         pieces.append(HIDDEN)
         last = end

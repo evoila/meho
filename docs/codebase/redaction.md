@@ -244,11 +244,21 @@ one list of secret shapes. These places use it:
   `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
   names it there, with the reason. The command preview leaves out the shapes
   whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
-  the link rule (it has its own, which keeps the user), `kubeconfig` and
-  `bind_key_secret`, and `pem_private_key_tail` (a command is shown whole, so a
-  key in it starts with its `BEGIN` line). The knowledge page check leaves out
-  `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it
-  follows the `BEGIN` and `END` lines of a key over the parts of a file itself.
+  the link rule (it has its own, which keeps the user), `kubeconfig`, and
+  `pem_private_key_tail` (a command is shown whole, so a key in it starts with
+  its `BEGIN` line). A script that writes a `named.conf` or an rndc key file
+  can hold a BIND key secret. The preview puts one marker in place of the
+  whole value in these two forms, before its word-by-word rules run:
+  * the value after `secret` in a `key "<name>" {` block, when no other `{`
+    and no `}` stand between the `{` of the block and the value;
+  * the value after `cookie-secret`.
+
+  So a `NAME=` inside the base64 value never leaves the head of the key
+  readable. A command such as `kubectl delete secret "name";`, also after a
+  closed key block, keeps the name. The knowledge page check refuses a page
+  with a BIND key secret and names the rule and the line. It leaves out
+  `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
+  `END` lines of a key over the parts of a file itself.
   All three leave out `command_line_secret`: the command preview has its own
   word-by-word rule for options, product pages show example commands, and the
   Go copy of the session upload check has no copy of this finder;
@@ -294,6 +304,10 @@ table test checks every shape in every place (hidden, and refused or not,
 and for the command preview, the knowledge page check and the session upload
 check, caught or not): alone, inside a sentence, and after a secret-like
 label. It also checks that every rule of the default policy has a row.
+The made-up values come from one fixed seed, set again before each test, so
+every run checks the same values. Fixed rows
+keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
+algorithm BIND knows, in every place.
 
 ## A password on a command line
 

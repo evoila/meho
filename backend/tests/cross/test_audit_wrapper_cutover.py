@@ -96,6 +96,7 @@ from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.ingest.boot_stamp import BOOT_STAMP_OPERATOR_SUB
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
+from tests._request_usage_helpers import read_usage_events
 from tests._rest_write_helpers import run_writes_at_once
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -105,8 +106,6 @@ from tests.mcp_test_fixtures import (
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
     seed_doc_collection,
 )
-
-from ._request_usage_helpers import read_usage_events
 
 _SRC_ROOT = Path(meho_backplane.__file__).resolve().parent
 _TENANT = OPERATOR_TENANT_ID

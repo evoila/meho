@@ -40,6 +40,8 @@ TESTS_DIR = Path(__file__).resolve().parent
 
 # Paths are relative to backend/, sorted.
 LIGHT_TESTS: tuple[str, ...] = (
+    "tests/cross/test_light_tests.py",
+    "tests/cross/test_people_behind_docs.py",
     "tests/retrieval_eval/test_ci_run_eval_gate.py",
     "tests/test_chart_approval_handoff.py",
     "tests/test_chart_bring_your_own_render.py",
@@ -100,8 +102,6 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_ci_upgrade_release_lookup.py",
     "tests/test_consumer_doc_tool_names.py",
     "tests/test_consumer_routing_render.py",
-    "tests/test_light_tests.py",
-    "tests/test_people_behind_docs.py",
     "tests/test_policy_plan_tables.py",
     "tests/test_release_security_sheet.py",
     "tests/test_shared_lists_only_shrink.py",

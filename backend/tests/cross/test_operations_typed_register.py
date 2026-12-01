@@ -135,14 +135,16 @@ def sync_handler() -> dict[str, Any]:  # pragma: no cover - rejected before call
 def test_derive_handler_ref_module_level_function() -> None:
     """Module-level async function -> ``module.qualname``."""
     ref = derive_handler_ref(sample_module_level_handler)
-    assert ref == ("tests.test_operations_typed_register.sample_module_level_handler")
+    assert ref == ("tests.cross.test_operations_typed_register.sample_module_level_handler")
 
 
 def test_derive_handler_ref_bound_method() -> None:
     """Bound async method -> ``module.Class.method``."""
     instance = SampleHandlerClass()
     ref = derive_handler_ref(instance.bound_method_handler)
-    assert ref == ("tests.test_operations_typed_register.SampleHandlerClass.bound_method_handler")
+    assert ref == (
+        "tests.cross.test_operations_typed_register.SampleHandlerClass.bound_method_handler"
+    )
 
 
 def test_derive_handler_ref_rejects_lambda() -> None:
@@ -231,7 +233,9 @@ async def test_register_first_call_inserts_descriptor_with_every_field(
     assert row.source_kind == "typed"
     assert row.method is None
     assert row.path is None
-    assert row.handler_ref == ("tests.test_operations_typed_register.sample_module_level_handler")
+    assert row.handler_ref == (
+        "tests.cross.test_operations_typed_register.sample_module_level_handler"
+    )
     assert row.summary == "Read a KV v2 secret."
     assert row.description.startswith("Read a secret from Vault's KV v2")
     assert row.tags == ["read-only", "secrets"]
@@ -729,7 +733,7 @@ async def test_register_accepts_module_level_handler_via_import_round_trip(
     Pairs with the rejection test above so the guard's positive path
     is also pinned: ``sample_module_level_handler`` lives in this test
     module, ``derive_handler_ref`` produces the dotted path
-    ``tests.test_operations_typed_register.sample_module_level_handler``,
+    ``tests.cross.test_operations_typed_register.sample_module_level_handler``,
     and :func:`import_handler` round-trips that ref to the same
     callable -- the registration proceeds normally.
     """
@@ -757,7 +761,9 @@ async def test_register_accepts_module_level_handler_via_import_round_trip(
                 select(EndpointDescriptor).where(EndpointDescriptor.op_id == "vault.kv.read")
             )
         ).scalar_one()
-        assert row.handler_ref == "tests.test_operations_typed_register.sample_module_level_handler"
+        assert row.handler_ref == (
+            "tests.cross.test_operations_typed_register.sample_module_level_handler"
+        )
 
 
 @pytest.mark.asyncio
@@ -801,7 +807,7 @@ async def test_register_accepts_bound_method_handler_via_import_round_trip(
         ).scalar_one()
         assert (
             row.handler_ref
-            == "tests.test_operations_typed_register.SampleHandlerClass.bound_method_handler"
+            == "tests.cross.test_operations_typed_register.SampleHandlerClass.bound_method_handler"
         )
 
 
@@ -911,7 +917,7 @@ async def test_register_bound_method_handler_ref(
         )
         row = result.scalar_one()
     assert row.handler_ref == (
-        "tests.test_operations_typed_register.SampleHandlerClass.bound_method_handler"
+        "tests.cross.test_operations_typed_register.SampleHandlerClass.bound_method_handler"
     )
 
 

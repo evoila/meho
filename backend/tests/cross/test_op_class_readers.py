@@ -21,7 +21,7 @@ import ast
 from dataclasses import dataclass
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 #: File (relative to ``src/meho_backplane``) -> why a call on the op id alone is right there.
 _ALLOWED: dict[str, str] = {

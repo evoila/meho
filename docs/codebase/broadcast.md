@@ -246,7 +246,7 @@ CSP does not allow.
   its error texts hide the values). `broadcast/events.py` keeps lists
   only for the core connectors (`vault`, `keycloak`, `secret`,
   `targets`, `topology` and the checks plane);
-  `tests/test_op_classes.py` fails when another connector's op id lands
+  `tests/cross/test_op_classes.py` fails when another connector's op id lands
   there, and `tests/test_op_class_fixture.py` checks that no known
   operation changed its class in the move.
 
@@ -339,7 +339,7 @@ CSP does not allow.
   aggregate-only. Config scalars under secret-ish names
   (`bind_secret_id: true`, `secret_id_ttl: 3600`) are exempt so
   vetted Vault AppRole config writes keep their full mutation signal.
-  The static companion is `tests/test_broadcast_classifier_coverage.py`,
+  The static companion is `tests/cross/test_broadcast_classifier_coverage.py`,
   which enumerates every registered typed/composite op and fails CI
   when an op whose parameter schema declares a secret-shaped property
   still classifies to `write` / `other` — allowlist drift now breaks

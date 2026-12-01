@@ -362,10 +362,10 @@ operator raised by hand.
    [`catalog.yaml`](../../backend/src/meho_backplane/operations/ingest/catalog.yaml).
 2. Set `requires_connector_class` to a class that is actually registered
    (`all_connectors_v2()`), or the regression test
-   (`backend/tests/test_operations_ingest_catalog.py`) fails.
+   (`backend/tests/cross/test_operations_ingest_catalog.py`) fails.
 3. Populate `spec_info_version` / `sha256` only from a real
    MEHO-verified ingest of that spec.
-4. Run `uv run pytest tests/test_operations_ingest_catalog.py` from
+4. Run `uv run pytest tests/cross/test_operations_ingest_catalog.py` from
    `backend/`.
 
 ## References

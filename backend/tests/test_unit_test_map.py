@@ -1268,6 +1268,70 @@ def test_test_of_a_deleted_test_file_is_dropped(repo: Path) -> None:
     assert picked.tests == [CONTRACT]
 
 
+def _move(repo: Path, old: str, new: str) -> None:
+    (repo / "backend" / new).parent.mkdir(parents=True, exist_ok=True)
+    (repo / "backend" / old).rename(repo / "backend" / new)
+
+
+def test_moved_test_file_keeps_its_tests_on_the_new_path(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT, "tests/cross/test_core.py::test_core"]
+    assert picked.line == "test map from 2026-11-02 (commit abc1234): 4 of 10 tests"
+
+
+def test_data_file_whose_reading_test_file_moved_picks_it_on_the_new_path(repo: Path) -> None:
+    """The record of read files names the whole test file: it follows the move too."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
+def test_moved_test_file_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _write_tree(repo, {"backend/tests/other/test_core.py": "def test_core():\n    pass\n"})
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT]
+
+
+def test_reader_in_the_record_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    """The reader whose name is twice is dropped; the one moved once still follows."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py", "tests/test_unrelated.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _move(repo, "tests/test_unrelated.py", "tests/cross/test_unrelated.py")
+    _write_tree(repo, {"backend/tests/other/test_unrelated.py": "def test_u():\n    pass\n"})
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
+def test_test_file_moved_to_another_suite_is_dropped(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/integration/test_core.py")
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT]
+
+
+def test_unit_test_file_names_are_unique() -> None:
+    """The picker follows a moved test file by its name, so each name is used once."""
+    names: dict[str, list[str]] = {}
+    for rel in test_map.unit_test_files(BACKEND_DIR):
+        names.setdefault(Path(rel).name, []).append(rel)
+
+    assert {name: paths for name, paths in names.items() if len(paths) > 1} == {}
+
+
 def test_too_many_tests_means_the_full_suite(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_map, "MAX_TESTS", 4)
 

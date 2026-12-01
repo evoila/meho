@@ -94,7 +94,7 @@ _RAW_TIME_COMPARE = re.compile(rf"^\s*assert\b[^#]*{_MEASURED}[^#,]*?<=?\s*{_LIM
 _RAW_TIME_COMPARES_LEFT: dict[str, int] = {
     "integration/test_topology_g91_acceptance.py": 4,
     "integration/test_topology_query.py": 3,
-    "test_api_v1_connectors_ingest.py": 1,
+    "cross/test_api_v1_connectors_ingest.py": 1,
     "test_api_v1_gateway.py": 1,
     "test_api_v1_operation_runs.py": 1,
     "test_apply_with_secret_values_waits.py": 1,

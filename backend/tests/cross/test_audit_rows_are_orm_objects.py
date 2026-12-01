@@ -16,7 +16,7 @@ import ast
 import re
 from pathlib import Path
 
-_SRC = Path(__file__).resolve().parent.parent / "src" / "meho_backplane"
+_SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 _RAW_INSERT = re.compile(r"INSERT\s+INTO\s+audit_log", re.IGNORECASE)
 

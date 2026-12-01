@@ -24,8 +24,8 @@ from tests import _light_tests as light
 from tests import _outside_backend_tests as outside
 from tests import _unit_shard_split as splitter
 
-# backend/tests/<this> -> parents[2] == repo root
-_REPO_ROOT = Path(__file__).resolve().parents[2]
+# backend/tests/cross/<this> -> parents[3] == repo root
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_DIR = _REPO_ROOT / "backend"
 TESTS_DIR = BACKEND_DIR / "tests"
 CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -89,7 +89,7 @@ def test_six_shards_plus_the_light_set_hold_every_unit_file_once() -> None:
 
 # --- The scan rule -----------------------------------------------------------
 
-_READS_ROOT = "from pathlib import Path\nROOT = Path(__file__).resolve().parents[2]\n"
+_READS_ROOT = "from pathlib import Path\nROOT = Path(__file__).resolve().parents[3]\n"
 
 
 def _fake_backend(tmp_path: Path, files: dict[str, str]) -> Path:

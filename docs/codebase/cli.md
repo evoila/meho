@@ -1518,9 +1518,9 @@ With an older backplane there is no header: the text output has no
 receipt line and `audit_id` is `null`.
 
 `meho audit query --audit-id <id>` returns the row the receipt names.
-`backend/tests/test_audit_wrapper_cutover.py` proves this with the
+`backend/tests/cross/test_audit_wrapper_cutover.py` proves this with the
 wrapper-row cutover on and off, and
-`backend/tests/test_api_v1_connectors_ingest.py` for `edit-group` and
+`backend/tests/cross/test_api_v1_connectors_ingest.py` for `edit-group` and
 `enable`.
 
 ## Doctor flow (`meho doctor`, #3666)

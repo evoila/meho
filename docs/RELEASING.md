@@ -1004,7 +1004,7 @@ merge-queue run of `$RC_SHA` (`--event merge_group`), plus the nightly run; canc
     **and** the OpenAPI schema the CLI is generated from),
     `backend/tests/test_mcp_tools_list_shape_conventions.py`
     (`tools/list` `inputSchema` parity pins), and
-    `backend/tests/test_maturity_surface_drift.py` (#2678: every MCP
+    `backend/tests/cross/test_maturity_surface_drift.py` (#2678: every MCP
     tool / public REST operation / CLI command / `/ui` area resolves to
     a maturity tier, and `docs-site/reference/maturity.md` regenerates
     clean).

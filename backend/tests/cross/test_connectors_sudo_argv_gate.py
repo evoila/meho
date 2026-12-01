@@ -47,9 +47,7 @@ def test_sudo_is_only_referenced_via_the_safe_primitive() -> None:
     a looser ``\\bsudo\\b`` would false-positive on every docstring
     mention, a stricter ``\\bsudo\\s+`` would miss the list form.
     """
-    connectors_root = (
-        Path(__file__).resolve().parent.parent / "src" / "meho_backplane" / "connectors"
-    )
+    connectors_root = Path(__file__).resolve().parents[2] / "src" / "meho_backplane" / "connectors"
     # Narrow whitelist: only the files that own a sanctioned safe-sudo
     # primitive. ops_*.py files reference sudo only via docstrings /
     # error messages / the ``"sudo_password"`` dict key — all of which

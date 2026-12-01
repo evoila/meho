@@ -245,7 +245,7 @@ async def test_in_sandbox_mode_only_the_removal_of_a_target_is_freed_from_the_ho
     stays held also when it declares a delete sign: the exception names
     ``targets.remove`` alone.
     """
-    from tests.test_approval_table_snapshot import _use_built_in_settings
+    from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
     turn_sandbox_mode_on(monkeypatch)

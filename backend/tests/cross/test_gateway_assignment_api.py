@@ -59,14 +59,14 @@ from meho_backplane.runner.package_set import (
 )
 
 # Autouse fixtures (settings env, JWKS cache reset, connector-registry reset).
-from ._oidc_jwt_helpers import (
+from tests._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
     make_rsa_keypair,
     mint_token,
     mock_discovery_and_jwks,
     public_jwks,
 )
-from ._targets_helpers import (
+from tests._targets_helpers import (
     _empty_connector_registry,  # noqa: F401  (autouse)
     _isolated_jwks_cache,  # noqa: F401  (autouse)
     _operator_token,
@@ -438,7 +438,7 @@ async def test_wire_models_shared(client: TestClient) -> None:
     assert parsed.items[0].target_descriptor is not None
 
     # ``ResolvedTargetDescriptor`` is defined in exactly one file (no fork).
-    src_root = Path(__file__).resolve().parent.parent / "src" / "meho_backplane"
+    src_root = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
     hits = [
         p
         for p in src_root.rglob("*.py")

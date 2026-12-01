@@ -301,7 +301,7 @@ def test_ingest_tool_schemas_are_strict_and_describe_async(
     # on BOTH the MCP tool and the REST endpoint (which accepts the same
     # optional body field), and an explicit cross-scope re-ingest
     # shadow-copies (the cross-surface parity itself is pinned in
-    # tests/test_api_v1_connectors_ingest.py).
+    # tests/cross/test_api_v1_connectors_ingest.py).
     ingest_desc = tools[_INGEST_TOOL]["description"]
     assert "tenant_id" in ingest_desc
     assert "/api/v1/connectors/ingest" in ingest_desc

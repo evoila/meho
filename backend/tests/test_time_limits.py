@@ -13,7 +13,13 @@ from typing import Any, cast
 import pytest
 import yaml
 
-from tests._time_limits import check_time_limit, coverage_time_limit, wallclock_limit
+from tests import _time_limits
+from tests._time_limits import (
+    check_time_limit,
+    coverage_time_limit,
+    fastest_times,
+    wallclock_limit,
+)
 
 _TESTS_DIR = Path(__file__).resolve().parent
 _WORKFLOW = _TESTS_DIR.parents[1] / ".github" / "workflows" / "ci.yml"
@@ -111,6 +117,45 @@ def test_a_run_of_two_and_a_half_times_the_limit_passes_only_with_factor_three(
     limit = 2.0
     measured = 2.5 * limit  # a stand-in for a run on a busy runner
     assert (measured < wallclock_limit(limit)) is passes
+
+
+def _fake_clock(monkeypatch: pytest.MonkeyPatch, durations: list[float]) -> None:
+    """Make each timed run take the next of ``durations`` seconds."""
+    readings: list[float] = []
+    now = 0.0
+    for duration in durations:
+        readings += [now, now + duration]
+        now += duration
+    clock = iter(readings)
+    monkeypatch.setattr(_time_limits.time, "perf_counter", lambda: next(clock))
+
+
+def test_fastest_times_times_quick_code_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_clock(monkeypatch, [0.1, 0.2])
+    calls: list[str] = []
+    times = fastest_times(
+        [lambda: calls.append("a"), lambda: calls.append("b")], lambda t: t[1] <= 3 * t[0]
+    )
+    assert times == pytest.approx([0.1, 0.2])
+    assert calls == ["a", "b"]
+
+
+def test_fastest_times_keeps_the_fastest_time_after_a_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first round of the short text is paused, so the times look out of step.
+    _fake_clock(monkeypatch, [0.1, 0.5, 0.1, 0.2])
+    times = fastest_times([lambda: None, lambda: None], lambda t: t[1] <= 3 * t[0])
+    assert times == pytest.approx([0.1, 0.2])
+
+
+def test_fastest_times_stops_after_the_last_try(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Code that is really slow is timed three times, and the caller's check fails.
+    _fake_clock(monkeypatch, [2.0, 3.0, 2.5])
+    calls: list[int] = []
+    [seconds] = fastest_times([lambda: calls.append(1)], lambda t: t[0] < 1.0)
+    assert seconds == pytest.approx(2.0)
+    assert len(calls) == 3
 
 
 # The forms of "a measured time compared with a number" the guard finds, on

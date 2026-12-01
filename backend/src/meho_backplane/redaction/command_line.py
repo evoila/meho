@@ -15,16 +15,17 @@ words stay, so the approver still reads what runs. Hidden are:
   ``-p x``);
 * the password in ``user:password`` after ``-u`` or ``--user``;
 * the password in a URL that carries a user and password;
-* the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that
-  are not one of the labels above, wherever they are: vendor access tokens
-  with a clear prefix (``ghp_...``, ``AKIA...``), signed tokens, private
-  key blocks, password hashes and BIND key secrets (a script that writes a
-  ``named.conf`` or an rndc key file holds one). A BIND value is hidden
-  inside a ``key "<name>" { ... }`` block, after ``cookie-secret``, and
-  wherever it is base64 of a BIND key size, so ``kubectl delete secret
-  "name";`` keeps the name. BIND comments may stand between ``key "<name>"``
-  and its ``{`` and between ``cookie-secret`` and its value. The whole value
-  of a BIND key, and the whole value of a Ceph key, is hidden before the
+* the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that are
+  not one of the labels above, wherever they are: vendor access tokens with a
+  clear prefix (``ghp_...``, ``AKIA...``), signed tokens, private key blocks,
+  password hashes and BIND key secrets (a script that writes a ``named.conf``
+  or an rndc key file holds one). A BIND value is hidden inside a ``key
+  "<name>" { ... }`` block, after ``cookie-secret``, and after ``secret`` as a
+  word of its own when it is base64 of a BIND key size, so ``kubectl delete
+  secret "name";`` keeps the name. BIND comments may stand between ``key
+  "<name>"`` and its ``{`` and between ``cookie-secret`` and its value, within
+  256 characters. In these forms the whole value of a BIND key, and the whole
+  value of a Ceph key that ``ceph_key`` finds, is hidden before the
   word-by-word rules below run, so a ``NAME=`` inside the value (base64 can
   hold ``pwd`` and ends in ``=``) never leaves the head of the key readable.
   The label of a Ceph key (``key = ``) stays.

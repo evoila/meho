@@ -76,6 +76,17 @@
         data-target-scoped-values="{{ target_scoped_values | join(',') }}"
         class="space-y-3 py-2"
         aria-labelledby="memory-create-modal-title"
+        {#- This form answers a failed submit itself, in the banner below, so
+            the shared message bar must stay out of it -- and the opt-out
+            has to be this attribute, not a cancelled event. htmx dispatches
+            an error twice: the camelCase ``htmx:responseError`` first, then
+            a *separate* ``htmx:response-error`` object, which is the one an
+            ``hx-on::`` attribute can name (HTML lowercases attribute names,
+            so the camelCase spelling cannot be written as one). Cancelling
+            the second does nothing to the first, which the bar has already
+            acted on. The attribute is read from the requesting element and
+            needs no event at all. -#}
+        data-meho-error-bar="off"
         hx-on::before-request="this.querySelector('[data-create-error]').classList.add('hidden')"
         hx-on::response-error="window.memoryCreateShowError(this, event)"
       >
@@ -279,15 +290,6 @@ Markdown body. Bare URLs (https://example.com) are linkified."
     }
     message.textContent = text;
     banner.classList.remove('hidden');
-    // This banner is the message for this failure: it names the status,
-    // sits beside the fields and keeps what was typed. Cancelling the
-    // event keeps the shared message bar from saying the same thing a
-    // second time, in a less useful place. Only after the banner is
-    // actually shown -- the early returns above leave the event alone,
-    // so the bar still speaks when this form cannot.
-    if (event && typeof event.preventDefault === 'function') {
-      event.preventDefault();
-    }
   };
 </script>
 

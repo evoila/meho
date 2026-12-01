@@ -391,13 +391,46 @@ def test_no_page_answers_a_failed_request_without_cancelling_it() -> None:
 
 
 @pytest.mark.parametrize("name", sorted(_ANSWERS_FOR_ITSELF))
-def test_a_page_that_answers_for_itself_cancels_the_event(name: str) -> None:
-    """Otherwise its own message and the shared bar both appear."""
+def test_a_page_that_answers_for_itself_holds_the_bar_back_by_attribute(
+    name: str,
+) -> None:
+    """And by the attribute, because cancelling the event cannot work here.
+
+    htmx dispatches an error twice: the camelCase ``htmx:responseError``
+    first, then a **separate** ``htmx:response-error`` object. An
+    ``hx-on::`` attribute can only name the second -- HTML lowercases
+    attribute names, so the camelCase spelling is not writable as an
+    attribute at all -- and cancelling the second does nothing to the
+    first, which the bar has already acted on.
+
+    So a page that answers for itself opts out by attribute. That is read
+    off the requesting element and needs no event.
+    ``test_ui_error_bar_js`` proves the difference by running the real
+    script against both dispatches.
+    """
     markup = _markup(_TEMPLATES / name)
-    assert "preventDefault()" in markup, (
-        f"{name} shows its own message for a failed request but does not "
-        "cancel the event, so the shared bar says it again"
+    form = re.search(r"<form\b[^>]*hx-on::response-error[^>]*>", markup, re.S)
+    assert form, f"{name} no longer answers a failed request itself"
+    assert _OPT_OUT in form.group(0), (
+        f"{name} shows its own message for a failed request without holding "
+        "the shared bar back, so the operator is told twice"
     )
+
+
+def test_no_template_tries_to_silence_the_bar_by_cancelling() -> None:
+    """A cancelled ``hx-on::`` error event never reaches the bar in time.
+
+    It is the hyphenated event, dispatched second; the bar acted on the
+    camelCase one before it. A template that relies on it looks right and
+    does nothing, which is how this repo shipped two messages for one
+    failure for the length of a commit.
+    """
+    for path in _templates():
+        for handler in re.findall(r'hx-on::[a-z-]*error="([^"]*)"', _markup(path), re.S):
+            assert "preventDefault" not in handler, (
+                f"{path.name} cancels a hyphenated htmx error event to quiet the "
+                'bar; that cannot work -- use data-meho-error-bar="off"'
+            )
 
 
 def test_a_swapped_in_error_body_also_clears_the_error_flag() -> None:

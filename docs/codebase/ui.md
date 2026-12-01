@@ -684,20 +684,34 @@ separately for exactly this reason.
 
 A page may answer a failed request itself — the memory create form does,
 with a banner that names the status, sits beside the fields and keeps what
-was typed, which is more use than the shared bar. It then calls
-`event.preventDefault()`, which is the bar's second opt-out, so the
-operator is told once rather than twice.
+was typed, which is more use than the shared bar. It then has to hold the
+bar back, and **the only thing that works is `data-meho-error-bar="off"`
+on the form.**
 
-Two spellings matter here. htmx accepts `hx-on::response-error` in markup
-as well as the camelCase event name a script listens for, and a scan for
-one walks straight past the other — which is how that form came to show
-its banner *and* the bar for the same 422.
+Cancelling the event does not, and the reason is worth knowing because the
+broken version looks right. htmx's `triggerEvent` dispatches an error
+twice:
 
-The eight forms that swap their own 4xx body in with
-`hx-on::before-swap` are fine, and for a precise reason: each sets
-`event.detail.isError = false`, which stops htmx firing the error event at
-all. A handler that set `shouldSwap` without it would render the field
-error and the bar together.
+```js
+let o = e.dispatchEvent(r);      // camelCase htmx:responseError, FIRST
+const i = Bt(t);                 // the hyphenated name
+if (o && i !== t) {              // only if the first was not cancelled
+  const s = Xt(i, r.detail);     // a NEW event object
+  o = o && e.dispatchEvent(s);   // htmx:response-error, second
+}
+```
+
+An `hx-on::` attribute can only name the hyphenated one — HTML lowercases
+attribute names, so the camelCase spelling cannot be written as an
+attribute at all. A form cancelling its `hx-on::response-error` therefore
+cancels the *second* object, after the bar has already acted on the first,
+and the operator reads both messages. The attribute is read off the
+requesting element and needs no event, so the dispatch order cannot
+defeat it.
+
+The eight forms that swap their own 4xx body in with `hx-on::before-swap`
+are fine for a different reason: each sets `event.detail.isError = false`,
+which stops htmx firing the error event at all.
 
 `tests/test_ui_error_bar.py` holds every half of this: each plain poll
 must carry the opt-out; each conditional one must carry it inside the
@@ -705,8 +719,14 @@ branch and nowhere else, checked by rendering both states of the real
 template; the timer-driven elements must carry it, and a third listener on
 the timer event fails rather than quietly raising bars; the two loud
 exceptions must still contain something driven by a click; a template that
-answers for itself must cancel the event; and a `before-swap` handler that
-swaps a 4xx body must clear `isError`.
+answers for itself must hold the bar back by attribute, and none may try
+to do it by cancelling; and a `before-swap` handler that swaps a 4xx body
+must clear `isError`.
+
+`tests/test_ui_error_bar_js.py` runs the real `meho-error-bar.js` under
+node against both of htmx's dispatches, and shows the difference directly:
+with the attribute, one message; without it, two — even though the form
+cancels.
 
 **`session-expiry.js` does not collide with it.** It cancels at
 `htmx:beforeOnLoad`, which stops htmx's response processing before any

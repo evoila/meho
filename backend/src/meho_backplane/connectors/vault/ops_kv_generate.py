@@ -31,13 +31,13 @@ hides values under such keys.
 
 from __future__ import annotations
 
-import asyncio
 import secrets
 import string
 from dataclasses import dataclass
 from typing import Any
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops import (
     _DEFAULT_KV_MOUNT,
     _MOUNT_PROPERTY,
@@ -286,7 +286,7 @@ async def vault_kv_generate(
         rotate=rotate,
     )
     async with vault_client_for_target(operator, target) as client:
-        outcome = await asyncio.to_thread(_generate_sync, client, plan, rules, operator)
+        outcome = await to_thread_checked(_generate_sync, client, plan, rules, operator)
     return {
         "mount": mount,
         "path": plan.path,
@@ -468,6 +468,12 @@ async def register_vault_kv_generate_operation(
         when_to_use=when_to_use,
         embedding_service=embedding_service,
         op_id=GENERATE_OP_ID,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=vault_kv_generate,
         summary="Make a random password that meets given rules and store it in a KV v2 field.",
         description=(

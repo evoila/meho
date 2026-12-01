@@ -194,6 +194,10 @@ not need the URL re-typed. That file holds **only** the backplane URL —
 no secret; the token lives in the keyring, or in a `0600`-mode
 `credentials.json` sibling on headless hosts where no keyring is
 available.
+If `meho login` cannot read that file (for example it is not valid
+JSON), it prints a warning and leaves the file as it is. The login
+itself still works.
+To repair such a file, fix or delete it, then run `meho login` again.
 
 ### Several logins at once (profiles)
 

@@ -14,7 +14,7 @@ class.
 The fixture is frozen on purpose. A new operation does not go in here:
 it declares its class in its own connector, and the class of a new
 operation is checked by ``tests/test_operation_op_class.py`` and
-``tests/test_broadcast_classifier_coverage.py``. Only a conscious change
+``tests/cross/test_broadcast_classifier_coverage.py``. Only a conscious change
 of an existing class edits this file.
 
 The file lives under ``tests/snapshots/``, not ``tests/data/``: it is the
@@ -25,7 +25,7 @@ ids such as ``keycloak.user.reset_password`` as a secret-named field.
 To take the snapshot again (for example after such a change), run from
 ``backend/``::
 
-    uv run python -c "import json, sys; sys.path.insert(0, 'tests'); \\
+    uv run python -c "import json, sys; sys.path.insert(0, 'tests/cross'); \\
     from test_broadcast_classifier_coverage import _capture_registered_ops; \\
     from meho_backplane.broadcast.events import classify_op; \\
     old = json.load(open('tests/snapshots/op_class_fixture.json')); \\

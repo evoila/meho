@@ -476,23 +476,34 @@ Two kinds of rows carry a keyed hash of a call's params:
     because the hash covers it. Example: an object read from MEHO and
     passed back unchanged, like the `expected_before` of a FortiGate
     interface update. Such params run as sent.
-  - A step of a multi-step operation also keeps the params of its parent
-    (`resume_parent["params"]`): on the row, or only in the one-time
-    handoff for the calls listed above. When the step's request is
-    stored, MEHO keeps a keyed hash of these params in
-    `approval_request.resume_parent_params_hash` (migration `0197`).
-    Before the step runs after approval, MEHO checks the parent's params
-    it is about to run against that hash, on both resume paths, after the
-    run claim (`refuse_resume_if_parent_params_changed`). Only the keyed
-    hash counts; a plain SHA-256 in this column does not match. Params
-    that do not match, a parent with no params, a request that has the
-    hash but no parent, and a step request with no hash (a request stored
-    before migration `0197`) never run: the resume ends
-    with `approval_resume_params_unavailable`, one audit row records the
-    refusal, and nothing reaches the vendor. The log line
-    `approval_parent_params_do_not_match` holds the request id, the op
-    ids and whether the row has a hash, no values.
-    The saved `state` of the parent is not part of this hash.
+  - A step of a multi-step operation also keeps its parent
+    (`resume_parent`): the parent's `op_id` and `params`, and when they
+    exist the saved `state`, the `after_main_effect` mark, the saved
+    `steps` and the `request_sent` mark. All of it is on the row, or only
+    `op_id` and `request_sent` are on the row and the rest is in the
+    one-time handoff for the calls listed above. When the step's request
+    is stored, MEHO keeps one keyed check value over the whole parent in
+    `approval_request.resume_parent_params_hash` (migration `0197`,
+    `operations/approval_parent_check.py`). The value is made from the
+    parent in the form a JSON column gives it back: a whole-number float
+    such as `1e20`, which PostgreSQL JSONB gives back as an int, gives the
+    same value. Before the step runs after approval, MEHO checks the parent
+    it is about to re-enter against that value, on both resume paths,
+    after the run claim (`refuse_resume_if_parent_changed`). When the
+    parent comes from the handoff, the `op_id` and `request_sent` on the
+    row must also be the ones of the parent from the handoff. Only the
+    keyed value counts; a plain SHA-256 in this column does not match, and
+    a value over the parent's params only (made by the version that added
+    the column) does not match either. A parent with any field changed,
+    added or removed, a request that has the value but no parent, and a
+    step request with no value (a request stored before migration `0197`)
+    never run: the resume ends with `approval_resume_params_unavailable`,
+    one audit row records the refusal, and nothing reaches the vendor. The
+    log line `approval_parent_does_not_match` holds the request id, the op
+    ids, whether the row has a value and whether the parent came from the
+    handoff, no values. The value uses the params hash key, so a step that
+    waits while `PARAMS_HASH_KEY` is set or changed does not run and must
+    be asked again.
     The direct call of the in-process agent waiter runs the agent's own
     call arguments from memory; they are not read from a stored copy.
   - For a `credential_write` operation they are not on the request row.
@@ -1082,6 +1093,13 @@ step's `approval.request` audit row) names the rule:
 own approval (floor:rights_change_waits)`. A fixed rule is named as
 `floor:<rule id>`; otherwise the reason ends in `(requires_approval)`,
 `(no_run_approval_covers_it)` or `(approver_may_not_approve_step_level)`.
+
+A direct call of a service login names the fixed rule too. With the switch
+on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
+`wait_reason` of its `approval.request` audit row, right after the reason
+of the policy answer and before any note the gate adds after it (for
+`targets.update` the note that it connects to an address the caller
+gives). With the switch off, the reason stays as it was.
 
 One exception: a credential read that the run sent at once before the
 wait, and that a resume sends again, is sent again with no new wait, so
@@ -1952,8 +1970,10 @@ there.
 - `meho doctor` reads that route for its line "second admin"
   (`cli/internal/cmd/doctor_approval.go`). With zero or one platform admin it
   warns "Some changes of rights in MEHO's own login realm need a platform
-  admin other than the person who asked." Its fix says "add a platform admin
-  other than the person who asks". Two or more platform admins give an ok
+  admin other than the person who asked." Its fix says "add a second person
+  to the Keycloak group MEHO-Platform-Admins; MEHO counts only the platform
+  admins who get the rights from a group". The group name comes from
+  `keycloak.PlatformAdminGroupName`. Two or more platform admins give an ok
   line. A caller who may not call the route (403) gets a skipped line "not
   checked: needs an admin login", and the doctor does not fail. A count that
   is not known, and a backplane without the route (404), give no line.
@@ -2048,9 +2068,10 @@ With the `POLICY_ENGINE_SHADOW` switch on (off by default), every "may I
 approve this?" answer (`approve_right`) and every approve also run the
 policy evaluator's `may_approve` (`policy/approve.py`). When the two
 answers differ, MEHO logs `policy_shadow_mismatch` with `kind=approval`
-and counts the metric `policy_shadow_mismatch_total`. Today's answer still
+and counts the metric `policy_shadow_mismatch_total`. It also stores the
+difference and counts every compare in the database. Today's answer still
 decides. Run approvals are not compared. See
-[policy-evaluator.md](policy-evaluator.md).
+[policy-evaluator.md](policy-evaluator.md), "How to read a shadow run".
 
 ### The policy rule on the request (#6044)
 
@@ -2349,19 +2370,14 @@ after a decision (`project_request_to_view(row, delegation)`).
 `work_ref` is unchanged: it stays the requester-side change ref. The
 `Refs:` values may match it, but they do not have to.
 
-### Delegated decisions are allowed only on lab-class deployments (#3693)
+### Delegated decisions are allowed only while test mode is on (#3693)
 
-On production, an approve or reject must be the approver's own call.
-A decision made on someone else's instruction is allowed only on a
-lab-class deployment. MEHO has no environment object, so the deployment
-says which class it is with one boot switch, like the self-approval
-switch:
+On every install, an approve or reject must be the approver's own call.
+A decision made on someone else's instruction is allowed only while test
+mode (`YOLO_MODE`, see [test-mode.md](test-mode.md)) is on. The old
+switch `APPROVAL_ALLOW_DELEGATED_DECISION` is gone.
 
-| Setting | Env var | Helm value | Default |
-|---|---|---|---|
-| `Settings.approval_allow_delegated_decision` | `APPROVAL_ALLOW_DELEGATED_DECISION` | `config.approvalAllowDelegatedDecision` | `false` (production) |
-
-The switch is read from the environment at boot. No request field,
+Test mode is read from the environment at boot. No request field,
 header, or parameter can change it.
 
 How the check runs (`_check_delegated_allowed` in
@@ -2371,15 +2387,15 @@ How the check runs (`_check_delegated_allowed` in
   `parse_delegation`, before any state change. So it covers REST, CLI,
   and console at once. There is no MCP decision path.
 - An ordinary decision (no `Instructed-by:` line) always passes, on
-  every deployment.
+  every install.
 - An incomplete delegation block is still a 422 (`delegated_reason_invalid`),
   checked first.
-- A valid delegation block with the switch off raises
+- A valid delegation block with test mode off raises
   `DelegatedDecisionForbiddenError`. The row stays `pending` and no
   decision audit row is written. MEHO logs the WARNING event
   `approval_delegated_decision_refused` (`approval_request_id`, `op_id`,
   `decision`, `operator_sub`, `instructed_by`, `tenant_id`).
-- With the switch on, the decision goes through and is recorded as
+- With test mode on, the decision goes through and is recorded as
   described above.
 
 How a refusal reads:
@@ -2390,10 +2406,10 @@ How a refusal reads:
 | Console approve / deny | the modal re-renders with a 403 banner |
 | CLI `meho approvals approve` / `reject --reason` | posts to `/decide`; prints the 403 body |
 
-`GET /ready` shows the stance in
-`features.approval_queue.delegated_decision_posture`:
-`"production_own_hand_only"` (switch off) or
-`"lab_class_delegation_allowed"` (switch on).
+`GET /api/v1/health` shows the stance in
+`approvals.delegated_decision_posture`: `"production_own_hand_only"`
+(test mode off) or `"lab_class_delegation_allowed"` (test mode on).
+`GET /ready` shows test mode itself in `features.approval_queue.yolo_mode`.
 
 ## The sender withdraws its own request (#4987)
 
@@ -2579,7 +2595,7 @@ it may approve the list only when `may_self_approve` is true; nobody
 known: only an admin; a change of rights: never a person behind it. The
 policy evaluator (`policy/approve.py`) gets the same facts on
 `ApprovalAsk` (`people_behind`, `requester_unknown`), so shadow mode
-reports no difference. `tests/test_people_behind_doors_guard.py` lists
+reports no difference. `tests/cross/test_people_behind_doors_guard.py` lists
 every door and fails when a new function writes an approval without the
 check.
 
@@ -2837,9 +2853,12 @@ for the person who asked, not a run. The code is in
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
   request may change something when it runs (`is_write_reveal`). Only
-  an op of class `read` or `credential_read` counts as a read. Every
-  other class counts as a change: a credential write, a token create,
-  and also class `other` (for example an apply, a scale or a reboot).
+  an op of class `read` or `credential_read` counts as a read, and both
+  the class of its op id and the class stored on the request must say
+  so. Every other class counts as a change: a credential write, a token
+  create, and also class `other` (for example an apply, a scale or a
+  reboot). So a hand-written `safe` operation whose op id says `other`
+  counts as a change, also when its request stores `read`.
   The console in-order page and `meho approvals approve --in-order` stop
   at such a step, so the steps after it do not run before it. After a
   read they go on: a read changes nothing. On a later in-order run, a
@@ -2899,7 +2918,11 @@ for the person who asked, not a run. The code is in
   `secret_reveal` in the reducer context, and the reducer returns the
   answer whole, with no handle, also when it is over the JSONFlux limit.
   The audit row of the run keeps
-  fingerprints only, as for every reveal. Each fetch attempt writes one
+  fingerprints only, as for every reveal. The same holds for every
+  approved run of a `credential_mint` operation (its class stored on the
+  row or given by its op id), also without `reveal_secret`: the person
+  who approved gets the new credential in the answer of the run, and
+  `resume_result` has no answer (`persist_resume_result`). Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code).
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
@@ -3883,8 +3906,9 @@ Three invariants make the hook safe to wire on the park path:
    previewable from these params) still collapses to the identifier-only
    default with no marker, as do connector-resolution faults outside
    the hook.
-3. **Redaction-safe.** `build_proposed_effect` classifies the op via
-   `classify_op` (the same single-sourced sensitivity classification used
+3. **Redaction-safe.** `build_proposed_effect` classifies the op with
+   `descriptor_op_class` (`operations/op_class_of.py`: the row first, then
+   `classify_op`, the same single-sourced sensitivity classification used
    for broadcast/audit redaction, #1401) and **suppresses the generic
    params-echo default** for any credential class (`credential_read` /
    `credential_mint` / `credential_write` / `credential_use`) — the generic echo can only do
@@ -3894,7 +3918,14 @@ Three invariants make the hook safe to wire on the park path:
    ingested op, the class stored on its row by a connector floor counts
    too (`resolve_op_class`): a stored `credential_read` hides the
    parameters, and the request and its audit row carry that class
-   ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)). A **bespoke
+   ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)).
+   So for an operation with a stored secret class (`credential_read`,
+   `credential_mint`, `credential_write`) the approval request shows the
+   operation and the target, and no body of the call. The `op_class` of
+   the request is the class of the run, so a new request of a
+   hand-written operation says `read` or `write`, not `other`. It is a
+   label only: no rule reads it alone (the in-order check reads the op id
+   class too, `is_write_reveal`). A **bespoke
    builder is the deliberate exception (#1857)**: like the
    permission-preflight hook, it is trusted to own its own field
    discipline and runs even for a credential-class op (e.g. the keycloak
@@ -3926,6 +3957,15 @@ Three invariants make the hook safe to wire on the park path:
    tenant, op)` pipeline the response path and the dispatch-request
    preview run) catches secret *value* shapes (JWTs, bearer tokens,
    kubeconfig blobs, labelled `key=value` strings in a single leaf).
+
+   Each reader runs the key-name pass again when it reads a card. The
+   REST approvals routes, the MCP approval tools and the console pass a
+   stored card through `card_for_reader`
+   (`operations/platform_admin_card.py`). It runs
+   `card_with_params_echo_hidden` (`operations/_preview.py`) over the
+   card's `params_echo` and over the `params_echo` inside its `preview`.
+   So a card stored under an older rule (a number under `password`)
+   shows the value hidden. The stored row is not changed.
 
 The only builder wired in #1437 is **`k8s.apply`**: it re-invokes the
 `k8s_apply` handler with `dry_run="server"` forced on (the API's
@@ -4166,7 +4206,7 @@ no network calls. The builders live next to their connectors:
 `vmware_rest/composites/_guest_file_read_preview.py` and
 `secret/handoff_preview.py`.
 
-**CI keeps it that way.** `tests/test_credential_write_preview_conformance.py`
+**CI keeps it that way.** `tests/cross/test_credential_write_preview_conformance.py`
 runs every typed-op registrar. It takes each registered op that
 classifies `credential_write` and can wait for approval (`requires_approval`,
 or a `safety_level` above `safe`), and fails when the op has no builder.
@@ -4198,6 +4238,10 @@ operation. The edit is refused for a destructive operation
 (`approval_off_destructive`), for an operation with a caller-address
 parameter (`approval_off_caller_address`), and for a change of rights
 (`approval_off_rights_change`).
+With the switch `CUSTOM_POLICY` on, the edit for `targets.update` is
+refused with `approval_off_fixed_rule`, because the fixed rule
+`target_rights_waits` holds it. With the switch off, the checks of today
+decide.
 An operation that writes or makes a credential, for example `harbor.robot.create`
 or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
 wait. The edit
@@ -4584,7 +4628,7 @@ fail-closed. That refusal is **runtime-only**, though: a posture sweep that
 promotes an op to `destructive` without adding its builder ships an
 un-parkable op that is green in CI and only breaks on first use. #3312 adds
 the registry-driven CI conformance sweep
-(`tests/test_destructive_builder_conformance.py`) that enumerates every
+(`tests/cross/test_destructive_builder_conformance.py`) that enumerates every
 registered `destructive` descriptor (every connector, both source kinds) and
 fails the build if any lacks a registered proposed-effect builder — moving
 the failure from first-use to CI. The console modal
@@ -5053,7 +5097,8 @@ CLI) the token must prove it:
     with `max_age=300`;
   - the sign-in must not have approved anything else, and must not have
     removed the person's own block (`principal.unblock` audit row with the
-    same sign-in key; `auth/sign_in_use.py` reads both kinds of row); else
+    same sign-in key; `auth/sign_in_use.py` reads both kinds of row; a
+    reject row is no use); else
     `ApprovalSignInReusedError`, mapped to 401
     `fresh_sign_in_already_used:` with `max_age=300`;
   - after it, that sign-in approves nothing more: its audit row carries
@@ -5236,14 +5281,35 @@ an HTML page), the command stops with an error and sends no decision. The
 same holds when the answer does not carry the asked id or a known status
 (for example `{}`).
 
-The same rule holds on the two other approve paths (`askScript` in
-`approve_script_check.go`). With several ids, and at each step of
-`--in-order`, a request that runs a script is shown with its SHA-256 and
-the question "Type yes, or the script's SHA-256, to approve request N of
-M" (or "step N"). `yes` counts only from a terminal; the matching SHA-256
-counts from a terminal or a pipe. A refused answer skips that request
-(several ids) or stops the run (`--in-order`), with the reason. A request
-without a script still takes a plain `yes`, also from a pipe.
+**A script request is approved on its own.** One function,
+`scriptRequest` in `approve_script_check.go`, decides on every approve
+path (one id, several ids, `--in-order`) whether a request runs a script:
+its operation is `linux.script.run`, or its preview holds a script. With
+`--in-order` the list row or the read of the step can say so. Only the
+one-id path asks about a script request. With several ids and with
+`--in-order`, the CLI never asks about it and never sends a decision for
+it. It prints "request <id> runs a script. Approve this request on its
+own, with `meho approvals approve <id>`" (`onItsOwn`). `--in-order`
+stops at that step, as at a refusal. With several ids from a terminal the
+CLI goes on with the other ids, and also after a request that is not
+pending. When the input is not a terminal (a pipe or a file), a run with
+several ids stops at the first request it cannot ask: a script request
+(pending or not), a request that is not pending, or a read that fails
+(`manyPipeStop`). The CLI prints every result so far (also with `--json`)
+and sends no decision for that request or the ids after it. Answers on a
+pipe come in a fixed order, so going on would give the line meant for the
+skipped request to the next request.
+A request that is not a script still takes a plain `yes`, also from a
+pipe.
+
+On these two paths a read of a request counts only when it gives the
+asked id and a known status. A read that fails, or that gives no request,
+another id or an unknown status (for example `{}`), sends no decision for
+that id. With several ids the CLI stops there: it prints every result so
+far (also with `--json`), says that no decision was sent for that id and
+the ids after it, and exits with the error of the read (a connection
+failure exits as `unreachable`). With `--in-order` the run stops at that
+step and prints the steps it already approved, also with `--json`.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no
@@ -6722,7 +6788,7 @@ operation id and then connector id. It is the built-in default only: no
 install override, no tenant policy row, no connector package outside this
 repository, no operation made from an API file at run time.
 
-- **The test.** `backend/tests/test_approval_table_snapshot.py` registers all
+- **The test.** `backend/tests/cross/test_approval_table_snapshot.py` registers all
   typed operations (as `test_credential_calls_always_wait.py` does), builds
   the table with `backend/tests/approval_table.py` and compares it with the
   file. On a difference it names the new, removed and changed rows, and in
@@ -6732,7 +6798,7 @@ repository, no operation made from an API file at run time.
   `SERVICE_GRANT_DELETE_SHAPED_PATTERNS`, so local grant rules never reach
   the file. The short test run of a one-connector pull request runs it too.
 - **Write the file again.** From `backend/`:
-  `MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed tests/test_approval_table_snapshot.py`.
+  `MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed tests/cross/test_approval_table_snapshot.py`.
   Only the value `1` writes. Commit the file.
 - **The CI job.** The step "Judge the approval table against the base
   branch" of the job "Secret hiding compared with the base branch" runs

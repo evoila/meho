@@ -132,6 +132,7 @@ from meho_backplane.operations.unpriced_model import is_model_priced
 from meho_backplane.sandbox_mode import sandbox_mode_label
 from meho_backplane.settings import get_settings
 from meho_backplane.version import build_git_sha
+from meho_backplane.yolo_mode import yolo_mode_active, yolo_mode_label
 
 __all__ = ["build_health_response", "router"]
 
@@ -358,9 +359,11 @@ class ApprovalsStatus(BaseModel):
     second person must approve (``four_eyes_enforced``) or one operator
     may approve their own request (``single_operator_break_glass``).
     ``delegated_decision_posture`` says whether a decision made on
-    someone else's instruction is allowed. The three values come from
-    :func:`meho_backplane.features.build_features_block`; they are state
-    words only, never a key value. ``sign_in`` is the state of the
+    someone else's instruction is allowed: ``lab_class_delegation_allowed``
+    only while test mode (``YOLO_MODE``) is on, else
+    ``production_own_hand_only``. The first two values come from
+    :func:`meho_backplane.features.build_features_block`; all three are
+    state words only, never a key value. ``sign_in`` is the state of the
     approval client's own login flow in Keycloak
     (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
     is the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,
@@ -594,6 +597,11 @@ class HealthResponse(BaseModel):
     by a service principal. ``meho status`` prints one line when it is on.
     The default ``"off"`` keeps older response decoders working.
 
+    ``yolo_mode`` is ``"on"`` or ``"off"``: whether test mode
+    (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this
+    install. With it on, one robot login approves waiting requests in the
+    web console. ``meho status`` and ``meho login`` print a warning then.
+
     ``readiness``, ``approvals`` and ``features`` (#4830) let an operator
     confirm an upgrade through MEHO: the same checks ``/ready`` returns
     (:class:`ReadinessStatus`), the approval settings in force
@@ -636,6 +644,7 @@ class HealthResponse(BaseModel):
     granted_scopes: list[str] = []
     surface_summary: SurfaceSummary = SurfaceSummary()
     sandbox_mode: str = "off"
+    yolo_mode: str = "off"
     readiness: ReadinessStatus | None = None
     approvals: ApprovalsStatus | None = None
     features: list[FeatureStatus] = []
@@ -1030,7 +1039,11 @@ def _approvals_and_features() -> tuple[ApprovalsStatus, list[FeatureStatus]]:
     approvals = ApprovalsStatus(
         custody=block["approval_custody"]["custody"],
         effective_posture=block["approval_queue"]["effective_posture"],
-        delegated_decision_posture=block["approval_queue"]["delegated_decision_posture"],
+        delegated_decision_posture=(
+            "lab_class_delegation_allowed"
+            if yolo_mode_active(settings)
+            else "production_own_hand_only"
+        ),
         sign_in_level=settings.approval_sign_in_level,
     )
     features = [
@@ -1110,6 +1123,7 @@ async def build_health_response(operator: Operator) -> HealthResponse:
         granted_scopes=sorted(operator.scopes),
         surface_summary=await _surface_summary(operator),
         sandbox_mode=sandbox_mode_label(),
+        yolo_mode=yolo_mode_label(),
         readiness=await _readiness_status(),
         approvals=approvals,
         features=features,
@@ -1137,7 +1151,7 @@ async def _tenant_not_chosen_response(operator: Operator) -> HealthResponse:
     It lists the person's tenants with the role in each, plus the database
     state. It runs no tenant work: no credential check, no add-on
     pairings, no tool list. The ``vault`` detail says why the check was
-    skipped.
+    skipped. ``yolo_mode`` says whether test mode is on, as in the full answer.
     """
     db_state = await db_migration_status()
     return HealthResponse(
@@ -1148,6 +1162,7 @@ async def _tenant_not_chosen_response(operator: Operator) -> HealthResponse:
         db=_db_status(db_state),
         mcp_session_id_capture=mcp_session_id_capture_mode(),
         server_time=_server_time(),
+        yolo_mode=yolo_mode_label(),
     )
 
 

@@ -34,6 +34,10 @@ Per-pod leader election is deliberately omitted (same calculus as the topology
 prune): under N replicas the worst case is N identical bounded DELETEs in the
 same second targeting rows already gone from the previous winner -- idempotent
 and below the noise floor. The ``max_per_tick`` LIMIT bounds each statement.
+
+Each tick also removes the stored results of the policy evaluator's shadow
+run that are older than 30 days
+(:func:`meho_backplane.policy.shadow_results.delete_older_than`).
 """
 
 from __future__ import annotations
@@ -51,6 +55,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, DispatchTrace, DispatchTraceSpan
 from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
 from meho_backplane.metrics import note_loop_tick
+from meho_backplane.policy.shadow_results import delete_older_than as delete_old_shadow_results
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -160,6 +165,9 @@ async def _write_prune_audit_row(
 async def _run_one_reap_tick() -> None:
     """One retention sweep: delete expired traces + audit a non-empty sweep.
 
+    Last, it removes the shadow-run results older than 30 days; a failure
+    there is logged and changes nothing of the trace sweep.
+
     ``cutoff`` is the current wall-clock time; every trace whose stamped
     ``expires_at`` is in the past is expired. On an empty sweep the function
     logs a heartbeat and returns without an audit row (hourly ``dropped=0``
@@ -173,6 +181,7 @@ async def _run_one_reap_tick() -> None:
     dropped_headers, dropped_spans = await _reap_expired(cutoff, limit)
     if dropped_headers == 0:
         _log.debug("flight_recorder_retention_tick_clean")
+        await _delete_old_shadow_results(cutoff)
         return
     duration_ms = (time.perf_counter() - tick_started) * 1000.0
     _log.info(
@@ -188,6 +197,18 @@ async def _run_one_reap_tick() -> None:
         cutoff=cutoff,
         duration_ms=duration_ms,
     )
+    await _delete_old_shadow_results(cutoff)
+
+
+async def _delete_old_shadow_results(cutoff: datetime) -> None:
+    """Remove old shadow-run results. Never raises, so the trace sweep is never affected."""
+    try:
+        dropped_shadow = await delete_old_shadow_results(cutoff)
+    except Exception:
+        _log.exception("policy_shadow_retention_failed")
+        return
+    if dropped_shadow:
+        _log.info("policy_shadow_retention_done", dropped_rows=dropped_shadow)
 
 
 async def _reap_loop() -> None:

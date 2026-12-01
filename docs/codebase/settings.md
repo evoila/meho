@@ -183,8 +183,12 @@ spec:
   `secret_field_map` (#3711) maps the field names a connector reads to the
   field names in the secret; names only, never values. The file holds the
   whole map: an import removes stored entries the file leaves out, and an
-  empty map clears it. The product, `preferred_impl_id`, SSRF and TLS checks
-  of the target routes all apply.
+  empty map clears it. The checks of the target routes all apply. For a new
+  target, the preview and the apply run the same checks, in one function
+  (`_validate_create_body_fields` in `api/v1/targets.py`): the product,
+  `preferred_impl_id`, the Keycloak realm, the Vault login mount, and the
+  rule that only a platform admin may set the Vault login role
+  (`vault_role`, `vault_mount`).
 
 ### What an import does with each key
 
@@ -285,7 +289,10 @@ secret check and the CI check (below) catch secret-shaped values anywhere.
 - Fields the server manages: `id` (of a target or convention), `tenant_id`,
   `fingerprint`, `created_at`, `updated_at`, `deleted_at`.
 - Settings that exist only as environment variables (the per-tenant maps,
-  `APPROVAL_ALLOW_SELF_APPROVAL`).
+  `APPROVAL_ALLOW_SELF_APPROVAL`, and test mode: `YOLO_MODE` and
+  `YOLO_MODE_ROBOT_SUB`, see [test-mode.md](test-mode.md)). Test mode is an
+  install variable on purpose: a file from a test install must never turn
+  it on somewhere else.
 
 ## Moving the login setup
 

@@ -94,6 +94,7 @@ _FIND = re.compile(r"\bfind\s+([^\s)]+)\s+-name\s+'([^']+)'((?:\s+-not\s+-path\s
 _NOT_PATH = re.compile(r"-not\s+-path\s+'([^']+)'")
 _GREP = re.compile(r"\bgrep\s+-rl\s+--include='([^']+)'\s+'([^']+)'\s+([^\s)]+)")
 _LIST_SCRIPT = re.compile(r"\bpython\s+(tests/_outside_backend_tests\.py)\b")
+_LIGHT_SCRIPT = re.compile(r"\bpython\s+tests/_light_tests\.py\b")
 _COPY = re.compile(r"\bcp\s+-r\s+(\S+)\s+(\S+)")
 _EVENT_IS = re.compile(r"github\.event_name\s*==\s*'(\w+)'")
 
@@ -442,12 +443,14 @@ def _pytest_paths(text: str, folder: Path, copies: dict[str, Path]) -> set[Path]
 def files_of_job(job: dict[str, Any]) -> set[Path] | None:
     """The test files that *job* runs, or ``None`` when it runs no pytest.
 
-    It reads the ``find``, ``grep -rl`` and ``tests/_outside_backend_tests.py``
-    lists and the paths on the pytest command line of every step. A pytest
-    step whose files it cannot read raises ``ValueError``, so a new form of
-    step makes the check fail instead of going unread.
+    It reads the ``find``, ``grep -rl``, ``tests/_outside_backend_tests.py``
+    and ``tests/_light_tests.py`` lists and the paths on the pytest command
+    line of every step. A pytest step whose files it cannot read raises
+    ``ValueError``, so a new form of step makes the check fail instead of
+    going unread.
     """
-    from tests._outside_backend_tests import OUTSIDE_BACKEND_TESTS
+    from tests._light_tests import LIGHT_TESTS
+    from tests._outside_backend_tests import scan as outside_backend_scan
 
     copies: dict[str, Path] = {}
     files: set[Path] | None = None
@@ -464,7 +467,9 @@ def files_of_job(job: dict[str, Any]) -> set[Path] | None:
         for pattern, needle, root in _GREP.findall(text):
             found |= {p for p in _found(folder, root, pattern, []) if needle in p.read_text()}
         if _LIST_SCRIPT.search(text):
-            found |= {BACKEND / name for name in OUTSIDE_BACKEND_TESTS}
+            found |= {BACKEND / name for name in outside_backend_scan()}
+        if _LIGHT_SCRIPT.search(text):
+            found |= {BACKEND / name for name in LIGHT_TESTS}
         if not found:
             raise ValueError(f"cannot tell which test files this step runs: {step.get('name')}")
         files = (files or set()) | found

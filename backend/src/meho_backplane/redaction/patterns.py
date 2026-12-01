@@ -33,9 +33,10 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. Four named patterns, ``bind_key_secret``,
-``url_secret``, ``pem_private_key`` and ``pem_private_key_tail``, are
-not a regex: each is a :class:`SecretFinder`. ``bind_key_secret`` (see :mod:`.bind_secret`)
+operator-facing signal. Five named patterns, ``bind_key_secret``,
+``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
+``command_line_secret``, are not a regex: each is a :class:`SecretFinder`.
+``bind_key_secret`` (see :mod:`.bind_secret`)
 reads BIND config text the way BIND does and reports only the value
 spans, so the keyword and the comments around them stay readable.
 
@@ -53,6 +54,7 @@ import re
 from typing import Final, Protocol
 
 from meho_backplane.redaction.bind_secret import BIND_KEY_SECRET
+from meho_backplane.redaction.command_secret import COMMAND_SECRET, MASK_CHARS
 from meho_backplane.redaction.url_secret import URL_SECRET
 
 __all__ = [
@@ -184,10 +186,8 @@ _JWT = re.compile(
 # and ``\b`` would see no boundary between ``DB_`` and ``PASSWORD``. A
 # label glued to letters (``mypassword=``) still does not match.
 _NOT_A_PLACEHOLDER: Final[str] = r"(?!\[REDACTED:[^\]\s'\"]+\](?!" + _VALUE_CHARS + "))"
-#: The characters a tool prints in place of a typed password: ``*``, the
-#: bullets ``\u2022`` and ``\u25cf``, and the middle dot ``\u00b7``. A value
-#: made only of them is not a secret. Safe inside a regex ``[...]`` class.
-MASK_CHARS: Final[str] = "*\u2022\u25cf\u00b7"
+# ``MASK_CHARS`` (the characters a tool prints in place of a typed password)
+# is defined in :mod:`.command_secret`, which this module imports.
 # A value made only of mask characters is not a secret either. A tool that
 # reads a password prints just ``*`` for each key, and the label ends the
 # line before it (``Enter SYS user password:`` then ``*****``). The match
@@ -502,6 +502,7 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "jwt": _JWT,
     "api_key": _API_KEY,
     "vendor_token": _VENDOR_TOKEN,
+    "command_line_secret": COMMAND_SECRET,
     "kubeconfig": _KUBECONFIG,
     "pem_private_key": _PEM_PRIVATE_KEY,
     "pem_private_key_tail": _PEM_PRIVATE_KEY_TAIL,
@@ -542,7 +543,8 @@ def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tup
 
     A regex reports its whole matches. A :class:`SecretFinder`
     (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
-    ``pem_private_key_tail``) reports only the secret part, so the text around it stays readable.
+    ``pem_private_key_tail``, ``command_line_secret``) reports only the
+    secret part, so the text around it stays readable.
     The engine replaces exactly these spans.
     """
     if isinstance(pattern, re.Pattern):

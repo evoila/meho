@@ -39,8 +39,9 @@ names.
   (`groups`, `search`, `call`, `preview`, `result-query`, `subops`).
 - `meho connector ...` — spec-ingestion + review
   workflow (`ingest`, `ingest-status`, `list`, `catalog`, `review`,
-  `edit-group`, `edit-op`, `overrides`, `remove-override`, `enable`,
-  `enable-reads`, `disable`, `delete`, `tenant-setting`).
+  `edit-group`, `edit-op`, `confirm-group`, `overrides`, `remove-override`,
+  `enable`, `enable-reads` (always refused), `disable`, `delete`,
+  `tenant-setting`).
 - `meho audit ...` (G8.1-T3 #467) — audit-log query surface
   (`query`, `recent`, `show`, `who-touched`, `my-recent`) wrapping
   the four `/api/v1/audit/*` routes shipped by G8.1-T2 (#466). G8.2-T5
@@ -182,6 +183,7 @@ cli/
     ├── api/
     │   ├── client.gen.go      # generated typed client (oapi-codegen v2.5).
     │   ├── client.go          # auth-aware wrapper; NewAuthedClient + GetHealth.
+    │   ├── redirect.go        # redirect rule of the MEHO API client: the Authorization header goes only to the scheme, host and port of the first request.
     │   ├── validation_error.go # HTTPValidationError.UnmarshalJSON: a 422 `detail` may be a string or a list (#5134).
     │   ├── workref.go         # Meho-Work-Ref header + MEHO_WORK_REF env names, work-ref shape check, context helpers (#3804).
     │   ├── tenant.go          # Meho-Tenant header + MEHO_TENANT env names, context helpers (#5241).
@@ -197,6 +199,13 @@ cli/
     │   ├── store_test.go      # file-fallback round-trip + 0600-mode test.
     │   ├── config.go          # config file ($XDG/meho/config.json): backplane URL + the tenant from `meho tenants use` (#5241).
     │   └── config_test.go     # roundtrip + 0600/0700 mode test.
+    ├── privatefile/
+    │   ├── privatefile.go     # Write / WriteIn: the one way the CLI writes a private file (new file, then rename).
+    │   ├── lock.go            # Lock: one meho command at a time reads, changes and writes a file (lock file <path>.lock).
+    │   ├── lock_other.go      # Linux and macOS: flock on the lock file, which has mode 0600.
+    │   ├── lock_windows.go    # Windows: LockFileEx on the lock file, which has the owner-only access list.
+    │   ├── create_other.go    # Linux and macOS: the file is made with mode 0600.
+    │   └── create_windows.go  # Windows: the file is made with one access entry, full rights for the current user, and no entries from its folder.
     ├── cmd/
     │   ├── root.go            # cobra root + dynamic-discovery hook + global --work-ref pre-run (#3804).
     │   ├── tenant_header.go   # root pre-run that picks the tenant (MEHO_TENANT, else the stored choice) for the Meho-Tenant header (#5241).
@@ -279,14 +288,15 @@ cli/
     │   │   ├── overrides.go      # `meho connector overrides [--reduced-approval]` (GET /api/v1/connectors/operation-overrides, #4711) — lists operator changes to risk levels and approval; `--reduced-approval` lists the operations running with approval turned off. The scope column shows the tenant id.
     │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — removes one tenant's or the install-wide change; ending approval needs platform_admin, a reason and a fresh sign-in.
     │   │   ├── enable.go         # `meho connector enable <id>`  + shared transition factory + `disable` + `delete`.
-    │   │   ├── enable_reads.go   # `meho connector enable-reads <id>` (POST /enable-reads, G0.25-T7 #1749) — bulk-enable GET/HEAD ingested ops; writes stay default-deny. Renders the ops_enabled count; idempotent. Takes the same `--prefer tenant|builtin|legacy` flag as `review` (#3799, #4889).
+    │   │   ├── confirm_group.go  # `meho connector confirm-group <id> <group> (--as-suggested | --file <answers.json>)` (POST /{id}/groups/{group}/confirm-attributes, #7327) — a person confirms the nine attributes of every imported operation of the group; a file's answers go out as they are, so the backplane refuses a missing one.
+    │   │   ├── enable_reads.go   # `meho connector enable-reads <id>` — refused by the CLI itself; it sends no request (an older backplane would still switch on the reads), shows the refusal text and exits non-zero.
     │   │   ├── disable.go        # `meho connector disable <id>` (constructor only; logic in enable.go).
     │   │   ├── delete.go         # `meho connector delete <id>` (DELETE /api/v1/connectors/{id}, #4889) — removes the connector's operations and groups from the operator's own tenant; the built-in copy stays. Constructor only; logic in enable.go. The verb the list `next_step` and the `connector_legacy_tenant_copy` message name.
     │   │   ├── delete_test.go    # `delete` wiring, 204 --json envelope, 404 render.
     │   │   ├── tenant_setting.go # `meho connector tenant-setting show|set|set-group` (#5029) — GET /{id}/tenant-settings, PUT /{id}/tenant-settings/operations/{op} and /groups/{key} with `--on|--off|--default`; turns built-in ops on or off for one tenant only. `--tenant-id` acts on another tenant (platform_admin). `review` prints the tenant setting in its `ten` column.
     │   │   ├── tenant_setting_test.go # wire body (`enabled` true/false/null), `?tenant_id`, both values in the render.
     │   │   ├── connector_test.go # pure-function + typed-client mocked HTTP contract tests.
-    │   │   └── prefer_test.go    # `--prefer` on review / enable-reads + the 409 connector_scope_ambiguous CLI error (#3799).
+    │   │   └── prefer_test.go    # `--prefer` on review + the 409 connector_scope_ambiguous CLI error (#3799).
     │   ├── operation/         # G0.6-T13 #481 — `meho operation …` meta-tool surface.
     │   │   ├── operation.go      # NewRootCmd + operationsAPI seam + apiResponseError sentinel + loadParamsFlag (G0.12-T2 #1260).
     │   │   ├── groups.go         # `meho operation groups` (GET /api/v1/operations/groups) — typed via api.GetGroupsApiV1OperationsGroupsGetParams.
@@ -712,10 +722,64 @@ implementations. `NewTokenStore` picks the backend at runtime:
   runners, sshed hosts without a D-Bus session, operators who set
   the `MEHO_KEYRING_DISABLE` escape hatch), the CLI writes to
   `$XDG_CONFIG_HOME/meho/credentials.json` (default:
-  `~/.config/meho/credentials.json`). The file is created mode
-  `0600` and its parent directory mode `0700` via an atomic
-  tmpfile-then-rename so a partial flush can never truncate
-  existing credentials.
+  `~/.config/meho/credentials.json`). The file is written by
+  `privatefile.Write` (see "Private files" below), and its parent
+  directory has mode `0700`. The write goes to a new file first and
+  then replaces the old one, so a partial flush can never truncate
+  existing credentials. A save or delete holds the lock of the file
+  (`privatefile.Lock`) from the read to the write, so two commands
+  that save a login at the same time both keep their login.
+
+### Private files
+
+Every file the CLI writes for one person only goes through
+`internal/privatefile`: the token file, the config file, the
+migration marker, `settings export --out`, `targets export --out`,
+`dashboard export`, `policy export`, `sessions get`, the receipt of
+`sessions push` (`meho-receipt.json`) and
+`connector ingest --save-converted`.
+
+- `privatefile.Write(path, data)` makes a new file with a random name
+  next to `path`, writes and syncs the data, and renames the file over
+  `path`. `privatefile.WriteIn(root, name, data)` does the same inside
+  an `os.Root`, so every step stays inside that folder.
+- The new file is owner-only from the moment it exists, before any
+  data is in it. On Linux and macOS it has mode `0600` (set exactly,
+  whatever the umask is). On Windows the CLI gives `NtCreateFile` a
+  security descriptor: the current user is the owner, the access list
+  has one entry with full rights for that user, and it is protected,
+  so the file takes no entries from its folder.
+- If the rights cannot be set, the write fails with an error and no
+  new file is left behind. An existing file at `path` stays as it was.
+- `path` must be a regular file, a link, or a missing name. An empty
+  path, a path that ends with a separator, or a path that is another
+  kind of file (a named pipe, or a device such as `/dev/stdout`) gives
+  an error and nothing is changed. The export commands then say that
+  leaving out `--out` (or `--output`) prints the file to standard output.
+- A link at `path` is checked through to its target. The write goes on
+  when the target does not exist. Any other failure of that check (for
+  example a target in a folder the person may not search) gives an
+  error, and the link stays as it is.
+- `privatefile.Lock(path, wait)` takes the lock of `path`, for a
+  command that reads a file, changes it and writes it again. The lock
+  is on the lock file `<path>.lock`: `flock` on Linux and macOS,
+  `LockFileEx` on Windows. The lock file holds no data, is made
+  owner-only like a private file, and is not followed when it is a
+  link. Both kinds of lock end with the process, so a command that
+  stopped does not block the next one. A command that waits longer
+  than `wait` gets an error that wraps `privatefile.ErrLocked`, and
+  changes nothing. The credentials file and the config file use it,
+  with a wait of five seconds; `auth.UpdateConfig` is the locked read,
+  change and write of the config file (`meho login`, `meho tenants use`).
+  When `meho login` waits longer than that for the credentials file, it
+  stops with an error. When it waits longer for the config file, the
+  token is already stored: the login prints a warning, leaves the config
+  file as it is, and still ends with success.
+- Files that are meant to be shared (for example `kb export`, mode
+  `0644`) do not use it.
+- The tests in `privatefile_windows_test.go` build only for Windows:
+  they give a folder read rights for everyone and check that a written
+  file names only the current user.
 * **Profiles.** The global `--profile` flag (or `MEHO_PROFILE`; flag
   wins) picks a named login. `applyProfile` (`internal/cmd/profile.go`)
   puts the name on the command context; `auth.KeyForContext` turns it
@@ -738,7 +802,13 @@ implementations. `NewTokenStore` picks the backend at runtime:
   reports a named profile as `Profile: <name>` (JSON: `profile`), and
   its hints follow the same rule. All profiles share the saved
   backplane URL; `meho login` prints one line when it replaces that URL
-  (`printBackplaneChange`).
+  (`saveLoginConfig`). It builds the line from the config it read under
+  the lock, and prints it only after the write worked. Only a missing
+  config file counts as an empty config: on any other read error the
+  login prints a warning and leaves the file as it is, so its settings
+  (tenant, CA file) are kept. The token is still stored. To repair such
+  a file, the person fixes or deletes it, then runs `meho login` again;
+  the hint of `meho tenants use` says the same (`configReadError`).
 
 The escape hatch (`MEHO_KEYRING_DISABLE=1`) is documented for
 shared dev hosts where the local keyring belongs to a different
@@ -1051,9 +1121,13 @@ lines (indented JSON, an error message) and keeps the line breaks.
   yes, or the script's SHA-256, to approve." From a terminal `yes`
   approves; on a pipe only the matching SHA-256 approves. A wrapper script
   can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
-  There is no `--yes` flag. With several ids and with `--in-order`, a
-  request that runs a script gets the same rule; there a refused answer
-  skips the request or stops the run. An id given twice is refused. A
+  There is no `--yes` flag. A request that runs a script (operation
+  `linux.script.run`, or a preview with a script) is approved on its own,
+  with one id: with several ids and with `--in-order`, approve never asks
+  about it and sends no decision for it, says to approve it with its id,
+  and skips it or stops the run. With answers from a pipe, a run with
+  several ids stops at the first request it cannot ask. An id given twice
+  is refused. A
   request without a script and `reject` are unchanged (#6630).
 - The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
   `who-touched`, `replay`, `trace show`) pass every server string of the
@@ -1412,8 +1486,8 @@ things are specific to the CLI:
   decoded with `json.Number`, so a large integer prints exactly. The rows are
   the rows of the console page (`render.go`, tested against the same files in
   `testdata/` as the backend's `diff_rows`).
-- `--out` of both exports goes through `settings.WriteOwnerOnly`: a new file
-  with mode 0600 in the same folder, renamed over the old one.
+- `--out` of both exports goes through `privatefile.Write` (see "Private
+  files"): a new owner-only file in the same folder, renamed over the old one.
 - `targets export` imports this package and cuts `targets:` out of the settings
   export on YAML nodes, so key order and the quoting of `version: "8.0"` survive.
   An exported `version: null` and `extras: {}` read back through `targets import`.
@@ -1459,9 +1533,9 @@ With an older backplane there is no header: the text output has no
 receipt line and `audit_id` is `null`.
 
 `meho audit query --audit-id <id>` returns the row the receipt names.
-`backend/tests/test_audit_wrapper_cutover.py` proves this with the
+`backend/tests/cross/test_audit_wrapper_cutover.py` proves this with the
 wrapper-row cutover on and off, and
-`backend/tests/test_api_v1_connectors_ingest.py` for `edit-group` and
+`backend/tests/cross/test_api_v1_connectors_ingest.py` for `edit-group` and
 `enable`.
 
 ## Doctor flow (`meho doctor`, #3666)
@@ -1830,6 +1904,18 @@ the API surface re-run `make generate`.
 * **Persistence.** On a successful refresh the new token is written
   back to the same `TokenStore` the CLI loaded it from
   (best-effort: a save failure doesn't break the in-flight request).
+* **Redirects.** `NewAuthedClient` uses a copy of the given
+  `http.Client` (`withSameAddressRedirects` in `redirect.go`). The
+  `Authorization` header goes only to the scheme, host and port of
+  the first request of a call. When a redirect goes to another
+  scheme, host or port (also a sub-domain) and would carry the
+  header, the call stops with an error that names both addresses.
+  It does not go on without the token: that request would get a 401
+  and start a token refresh that cannot help. A redirect to the same
+  address keeps the token. A missing port counts as the default port
+  of the scheme. The caller's own redirect policy runs after this
+  check; without one, up to ten redirects are followed. Requests a
+  command builds by hand on `HTTPClient()` follow the same rule.
 
 The refresh path is exercised end to end in `status_test.go`'s
 401 scenarios (the no-refresh-token branch surfaces `auth_expired`;

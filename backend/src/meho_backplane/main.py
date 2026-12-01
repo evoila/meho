@@ -79,6 +79,7 @@ from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
 from meho_backplane.api.v1.audit_counts import router as api_v1_audit_counts_router
+from meho_backplane.api.v1.audit_policy_shadow import router as api_v1_audit_policy_shadow_router
 from meho_backplane.api.v1.audit_reflex import router as api_v1_audit_reflex_router
 from meho_backplane.api.v1.auth_config import router as api_v1_auth_config_router
 from meho_backplane.api.v1.automation import router as api_v1_automation_router
@@ -95,6 +96,9 @@ from meho_backplane.api.v1.checks_dashboards import (
 )
 from meho_backplane.api.v1.connector_tenant_settings import (
     router as api_v1_connector_tenant_settings_router,
+)
+from meho_backplane.api.v1.connectors_group_attributes import (
+    router as api_v1_connectors_group_attributes_router,
 )
 from meho_backplane.api.v1.connectors_ingest import (
     router as api_v1_connectors_ingest_router,
@@ -174,7 +178,7 @@ from meho_backplane.auth.jwt import (
     keycloak_readiness_probe,
 )
 from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
-from meho_backplane.auth.vault import vault_readiness_probe
+from meho_backplane.auth.vault import plain_login_mount, vault_readiness_probe
 from meho_backplane.broadcast import (
     broadcast_readiness_probe,
     dispose_broadcast_blocking_client,
@@ -291,22 +295,27 @@ from meho_backplane.topology import (
 )
 from meho_backplane.ui.auth import (
     UISessionMiddleware,
-    ui_session_expired_exception_handler,
 )
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
 from meho_backplane.ui.csrf import CSRFMiddleware
+from meho_backplane.ui.error_pages import (
+    web_http_exception_handler,
+    web_server_error_handler,
+)
 from meho_backplane.ui.fragment_guard import FragmentNavigationMiddleware
 from meho_backplane.ui.paths import (
     brand_css_dir,
     brand_fonts_dir,
     ensure_static_dist_dir,
     shell_css_dir,
+    shell_js_dir,
     static_root_dir,
 )
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.security_headers import UIFramingHeadersMiddleware
 from meho_backplane.ui.static_files import RevalidateStaticFiles
 from meho_backplane.version import router as version_router
+from meho_backplane.yolo_mode import start_yolo_mode
 
 _APP_NAME: Final[str] = "meho-backplane"
 
@@ -550,6 +559,9 @@ async def _run_lifespan_startup() -> None:
     # message. The first database step of the boot, so a mismatch is
     # found before any other work writes to the database.
     await assert_sandbox_mode_consistent(get_settings())
+    # Test mode (YOLO_MODE): refuse an empty robot login, and with test mode
+    # on write one audit row and one warning line. Nothing is stored.
+    await start_yolo_mode(get_settings())
     # Eager broadcast client construction (G6.1-T1 #307); URL parse
     # failures surface here, not on first /ready.
     get_broadcast_client()
@@ -627,6 +639,9 @@ async def _run_lifespan_startup() -> None:
     # (#1673).
     _assert_mcp_resource_uri_configured()
     _advise_vault_tenant_scope_unenforced()
+    # The install's Vault login mount must be a plain mount path, the same
+    # rule as a Vault target's login mount. Another value refuses the start.
+    plain_login_mount(get_settings().vault_oidc_mount_path)
     # #5771: a default model with no price row costs 0, so the spend
     # limits would not count it. Warn, but start.
     warn_if_model_unpriced(get_settings().agent_default_model)
@@ -1139,8 +1154,19 @@ app.add_middleware(RequestBodyLimitMiddleware)
 # Starlette base class so the one registration covers
 # ``fastapi.HTTPException`` raises from route dependencies too (the
 # FastAPI handling-errors override pattern).
-app.add_exception_handler(StarletteHTTPException, ui_session_expired_exception_handler)
+# P2.8: a wrong *web* address gets a branded page; every machine
+# surface keeps its JSON, decided by route rather than by ``Accept``
+# so a browser pointed at ``/api/v1/...`` still gets JSON. The handler
+# wraps the session one -- the two act on disjoint statuses
+# (401/400/409 there, 403/404 here), so neither can swallow the other.
+app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+# An unhandled exception never becomes an HTTPException: Starlette's
+# ServerErrorMiddleware catches it, calls the handler registered for
+# ``Exception``, then re-raises so the server still logs the traceback.
+app.add_exception_handler(Exception, web_server_error_handler)
 # A Reader who asks for a change gets the code and a plain sentence.
+# Its own exception type, so it is matched before the two above and
+# keeps the wording this handler was added for.
 app.add_exception_handler(RoleRefusedError, role_refused_handler)
 # A 422 for a bad request body that encodes even when the refused input
 # holds a lone surrogate (FastAPI's stock handler answers that with a 500).
@@ -1285,6 +1311,8 @@ app.include_router(api_v1_operations_router)
 # connector id by the ``/{connector_id}`` routes of the ingest router.
 app.include_router(api_v1_connectors_target_form_router)
 app.include_router(api_v1_connectors_ingest_router)
+# #7327 -- a person confirms the attributes of an imported operation group.
+app.include_router(api_v1_connectors_group_attributes_router)
 # #4711 -- the override report: operator overrides of risk levels and
 # approval flags, and the "operations running with reduced approval" list.
 app.include_router(api_v1_operation_overrides_router)
@@ -1374,6 +1402,10 @@ app.include_router(api_v1_memory_router)
 # identity and broadcasts as aggregate-only per decision #3.
 app.include_router(api_v1_audit_router)
 app.include_router(api_v1_audit_counts_router)
+# #7567 -- the result of a shadow run of the policy evaluator at
+# `GET /api/v1/audit/policy-shadow`: the counts and the stored differences.
+# Same rights as the audit routes.
+app.include_router(api_v1_audit_policy_shadow_router)
 # #3134 (Initiative #3128) -- reflex-adoption KPIs at
 # `GET /api/v1/audit/reflex`. Read-only `audit_log` + announce-store
 # aggregation reusing the #444 usage-telemetry seam: read-before-act,
@@ -1598,7 +1630,10 @@ app.include_router(mcp_router)
 #   stylesheet it ships resolves against this mount with no rewriting.
 #
 #   The shell mount serves the shared top bar's precompiled stylesheet
-#   (``meho-topbar.css``) out of the same package.
+#   (``meho-topbar.css``) out of the same package, and the shell JS mount
+#   its theme script (``meho-theme.js``). The JS mount is registered first:
+#   a request under ``/ui/static/shell/js`` would otherwise land in the
+#   shorter ``/ui/static/shell`` mount, which has no such file, and 404.
 #
 #   Mounted BEFORE the two routers for the same reason as ``/ui/static``:
 #   the session middleware exempts the ``/ui/static/`` prefix, so an
@@ -1612,6 +1647,11 @@ app.mount(
     "/ui/static/fonts",
     RevalidateStaticFiles(directory=str(brand_fonts_dir()), check_dir=False),
     name="ui_brand_fonts",
+)
+app.mount(
+    "/ui/static/shell/js",
+    RevalidateStaticFiles(directory=str(shell_js_dir()), check_dir=False),
+    name="ui_shell_js",
 )
 app.mount(
     "/ui/static/shell",

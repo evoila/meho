@@ -4152,8 +4152,9 @@ def test_parse_delegation_rejects_incomplete_block(reason: str, needle: str) -> 
 
 @pytest.fixture
 def allow_delegation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Mark the deployment lab-class so delegated decisions are allowed (#3693)."""
-    monkeypatch.setenv("APPROVAL_ALLOW_DELEGATED_DECISION", "true")
+    """Turn test mode on so delegated decisions are allowed (#3693)."""
+    monkeypatch.setenv("YOLO_MODE", "true")
+    monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
     get_settings.cache_clear()
 
 
@@ -4273,9 +4274,9 @@ async def test_ordinary_decision_has_no_delegation_block(session: AsyncSession) 
 # ---------------------------------------------------------------------------
 
 
-def test_delegated_decision_setting_defaults_to_false() -> None:
-    """Fail-closed: a deployment is production unless it says otherwise."""
-    assert get_settings().approval_allow_delegated_decision is False
+def test_test_mode_defaults_to_off() -> None:
+    """Fail-closed: test mode is off unless the install turns it on."""
+    assert get_settings().yolo_mode is False
 
 
 async def _decide(request_id: uuid.UUID, decision: str, operator: Operator, reason: str) -> Any:
@@ -4317,7 +4318,7 @@ async def test_delegated_decision_refused_on_production(
     with capture_logs() as captured, pytest.raises(DelegatedDecisionForbiddenError) as excinfo:
         await _decide(request_id, decision, reviewer, _DELEGATED_REASON)
 
-    assert "APPROVAL_ALLOW_DELEGATED_DECISION" in str(excinfo.value)
+    assert "YOLO_MODE" in str(excinfo.value)
     assert excinfo.value.instructed_by == "lead@example.com"
     events = [e for e in captured if e["event"] == "approval_delegated_decision_refused"]
     assert len(events) == 1

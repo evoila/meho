@@ -76,7 +76,9 @@ async def machine_secret_ref_refusal(
     ``None`` for a person's call, for a call a person approved, for a call
     with no path, and for the new target's own path when no other target
     of the tenant uses it. Every other machine-login call gets a refusal
-    that names the path and what to do instead.
+    that names the field, the kind of error and what to do instead. The
+    text is stored with the audit row, so it never quotes the sent path;
+    the own path comes from the target name.
 
     Paths are compared as MEHO reads them: the same store and the same
     path after the scheme is cut.
@@ -95,7 +97,8 @@ async def machine_secret_ref_refusal(
     wanted = _read_key(own, default_backend)
     if _read_key(ref, default_backend) != wanted:
         return (
-            f"secret_ref {ref!r} is not the new target's own credential path {own!r}. "
+            "secret_ref: the path is not the new target's own credential path "
+            f"{own!r} (secret_ref_not_own). "
             "A machine login can register a target only with its own path or with "
             "no path, unless a person approves the call. Leave out secret_ref, or "
             "ask a person to register the target."

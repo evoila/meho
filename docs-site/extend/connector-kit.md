@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.12**.
+The kit version this page describes: **1.13**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -118,6 +118,8 @@ part that starts with an underscore is private by its name too.
 | Requests | `build_http_client` | Build an `httpx.AsyncClient` that checks the caller's block before each request. The one way your package builds an `httpx` client. See "A client your package builds" below. Needs kit 1.12 or higher. |
 | Requests | `check_before_send` | The check of a caller's block right before a request goes out. Call it right before each call of a client that is not `httpx`. See "A client your package builds" below. Needs kit 1.8 or higher. |
 | Requests | `PrincipalBlockedStepError` | The refusal that `check_before_send` raises when the caller is blocked. Let it pass: do not retry it and do not turn it into a vendor error. Needs kit 1.8 or higher. |
+| Requests | `login_request` | Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.13 or higher. |
+| Requests | `send_login_request` | Send one login request for a target through the client of `HttpConnector`, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside six classes, the kit also promises some parts:
@@ -195,6 +197,58 @@ operations you register, not `execute`.
   checks the caller's block before each request. See
   [A client your package builds](#a-client-your-package-builds).
 
+**Logins and redirects.** MEHO's client (the one of `HttpConnector`)
+follows a redirect only on the same scheme, host and port. A read (GET,
+HEAD, OPTIONS) and a login follow such a redirect. A connector of MEHO
+itself gives every other request the change rule: MEHO sends it at most
+twice, and a second time only after a `307` or `308` to the same path with
+the same query. Every other redirect after a change ends the call.
+
+Your package gets the change rule when its connector class declares
+`names_its_logins = True`. Set it only when MEHO can tell each of your
+logins. A login that you send inside `auth_headers` is named already. Send
+every other login with `kit.send_login_request`, as in this example:
+
+```python
+class WidgetConnector(kit.HttpConnector):
+    names_its_logins = True
+
+    async def _log_in(self, target: kit.Target) -> str:
+        resp = await kit.send_login_request(
+            self, target, "POST", "/api/session", json={"user": "..."}
+        )
+        resp.raise_for_status()
+        return resp.json()["token"]
+```
+
+Check the answer before you read it. A redirect that MEHO does not follow,
+for example a `307` to another host, comes back as the answer when the
+setting `REDIRECT_ON_CHANGE_RESULT` is off (the default); when it is on,
+MEHO ends the login itself with a login error.
+
+`kit.send_login_request` sends the request on the client of
+`HttpConnector`, inside `kit.login_request`. A login that your package
+sends on a client it builds itself works as before: the rule above is the
+rule of MEHO's client. A request through `_get_json` or `_post_json` is
+part of an operation, never a login, also inside a
+`with kit.login_request():` block.
+
+The TLS setting of a target holds only for the target's own host and port.
+A login request to a path on the target, or to a full address with the
+target's host and port, uses the target's `verify_tls`, CA pin and TLS
+server name. An `https` request to any other host, for example a sign-in
+host, is sent with the normal certificate check of MEHO's trust store, the
+same check as for a target with `verify_tls` on and no CA pin. A
+sub-domain or another port counts as another host. This holds for
+`kit.send_login_request` and for a full address that you pass to
+`_get_json` or `_post_json`.
+
+Without `names_its_logins`, every request of your package keeps the rule
+of a read, so a login that is not named still follows a redirect on the
+same address. With it, such a login gets the change rule and can end on a
+redirect. A package that uses `kit.login_request` needs kit 1.13 or
+higher: `meho-connector-kit>=1.13,<2`.
+
 The steps, with code, are in
 [connector-packages.md, "Writing the connector"](https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector).
 More to read:
@@ -227,7 +281,10 @@ For a client your package builds itself:
   reports every other way to build an `httpx` client: `httpx.AsyncClient`
   or `httpx.Client` under any import name, a class that inherits from one of
   them, the request functions such as `httpx.get`, and a transport that
-  retries by itself.
+  retries by itself. It follows a name into the other files of the package,
+  through a second name (`h = httpx`), and through `getattr`,
+  `importlib.import_module` and `__import__`. When the name in such a call
+  is not a fixed text, the test reports the call.
 - **A blocking library.** A file that must use the blocking `httpx.Client`
   goes into `EXCEPTIONS` in that test, with one line that says where it calls
   `await kit.check_before_send()`. The test prints the list. An entry leaves
@@ -461,7 +518,7 @@ Test against the MEHO release you build for:
    contract check:
 
    ```bash
-   uv run pytest tests/test_operation_contracts.py
+   uv run pytest tests/cross/test_operation_contracts.py
    ```
 
    The contract check reads every operation MEHO registers at start and

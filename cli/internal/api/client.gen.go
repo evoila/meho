@@ -84,6 +84,20 @@ const (
 	AskDocsResponseAnswerSourceUpstream AskDocsResponseAnswerSource = "upstream"
 )
 
+// Defines values for AttributesOverlayEntryCredential.
+const (
+	AttributesOverlayEntryCredentialMint  AttributesOverlayEntryCredential = "mint"
+	AttributesOverlayEntryCredentialRead  AttributesOverlayEntryCredential = "read"
+	AttributesOverlayEntryCredentialUse   AttributesOverlayEntryCredential = "use"
+	AttributesOverlayEntryCredentialWrite AttributesOverlayEntryCredential = "write"
+)
+
+// Defines values for AttributesOverlayEntryEffect.
+const (
+	AttributesOverlayEntryEffectChange AttributesOverlayEntryEffect = "change"
+	AttributesOverlayEntryEffectRead   AttributesOverlayEntryEffect = "read"
+)
+
 // Defines values for AuditEventClass.
 const (
 	AuditEventClassApprovalDecision   AuditEventClass = "approval_decision"
@@ -588,6 +602,20 @@ const (
 	MemoryScopeUserTenant MemoryScope = "user-tenant"
 )
 
+// Defines values for OperationAttributesAnswerCredential.
+const (
+	OperationAttributesAnswerCredentialMint  OperationAttributesAnswerCredential = "mint"
+	OperationAttributesAnswerCredentialRead  OperationAttributesAnswerCredential = "read"
+	OperationAttributesAnswerCredentialUse   OperationAttributesAnswerCredential = "use"
+	OperationAttributesAnswerCredentialWrite OperationAttributesAnswerCredential = "write"
+)
+
+// Defines values for OperationAttributesAnswerEffect.
+const (
+	OperationAttributesAnswerEffectChange OperationAttributesAnswerEffect = "change"
+	OperationAttributesAnswerEffectRead   OperationAttributesAnswerEffect = "read"
+)
+
 // Defines values for OperationOverrideRowScope.
 const (
 	OperationOverrideRowScopeInstall OperationOverrideRowScope = "install"
@@ -923,6 +951,12 @@ const (
 	SurfaceMetricsSurfaceCliRest SurfaceMetricsSurface = "cli_rest"
 )
 
+// Defines values for TargetHighRiskSource.
+const (
+	TargetHighRiskSourceAdmin TargetHighRiskSource = "admin"
+	TargetHighRiskSourceMeho  TargetHighRiskSource = "meho"
+)
+
 // Defines values for TargetCreateProduct.
 const (
 	TargetCreateProductArgocd     TargetCreateProduct = "argocd"
@@ -954,6 +988,18 @@ const (
 	TargetCreateProductWindns     TargetCreateProduct = "windns"
 	TargetCreateProductWinsrv     TargetCreateProduct = "winsrv"
 	TargetCreateProductWsfc       TargetCreateProduct = "wsfc"
+)
+
+// Defines values for TargetSummaryHighRiskSource.
+const (
+	TargetSummaryHighRiskSourceAdmin TargetSummaryHighRiskSource = "admin"
+	TargetSummaryHighRiskSourceMeho  TargetSummaryHighRiskSource = "meho"
+)
+
+// Defines values for TargetWriteResultHighRiskSource.
+const (
+	TargetWriteResultHighRiskSourceAdmin TargetWriteResultHighRiskSource = "admin"
+	TargetWriteResultHighRiskSourceMeho  TargetWriteResultHighRiskSource = "meho"
 )
 
 // Defines values for TemplateSummaryStatus.
@@ -1080,13 +1126,6 @@ const (
 	ListEndpointApiV1ConnectorsGetParamsStatusDisabled ListEndpointApiV1ConnectorsGetParamsStatus = "disabled"
 	ListEndpointApiV1ConnectorsGetParamsStatusEnabled  ListEndpointApiV1ConnectorsGetParamsStatus = "enabled"
 	ListEndpointApiV1ConnectorsGetParamsStatusStaged   ListEndpointApiV1ConnectorsGetParamsStatus = "staged"
-)
-
-// Defines values for EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer.
-const (
-	EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPreferBuiltin EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer = "builtin"
-	EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPreferLegacy  EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer = "legacy"
-	EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPreferTenant  EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer = "tenant"
 )
 
 // Defines values for GetReviewEndpointApiV1ConnectorsConnectorIdReviewGetParamsPrefer.
@@ -2215,9 +2254,11 @@ type ApprovalSignInStatusState string
 // second person must approve (“four_eyes_enforced“) or one operator
 // may approve their own request (“single_operator_break_glass“).
 // “delegated_decision_posture“ says whether a decision made on
-// someone else's instruction is allowed. The three values come from
-// :func:`meho_backplane.features.build_features_block`; they are state
-// words only, never a key value. “sign_in“ is the state of the
+// someone else's instruction is allowed: “lab_class_delegation_allowed“
+// only while test mode (“YOLO_MODE“) is on, else
+// “production_own_hand_only“. The first two values come from
+// :func:`meho_backplane.features.build_features_block`; all three are
+// state words only, never a key value. “sign_in“ is the state of the
 // approval client's own login flow in Keycloak
 // (:mod:`meho_backplane.auth.approval_sign_in_flow`). “sign_in_level“
 // is the value of “APPROVAL_SIGN_IN_LEVEL“: “off“,
@@ -2374,6 +2415,30 @@ type AssignmentDocumentResponse struct {
 	Items  []AuthoredCheckItem `json:"items"`
 	Runner string              `json:"runner"`
 }
+
+// AttributesOverlayEntry One entry of a catalog row's “attributes_overlay“.
+//
+// It names one imported operation by its exact “method“ (upper-cased) and
+// its spec path template, and declares its nine attributes.
+type AttributesOverlayEntry struct {
+	CallerAddress     bool                              `json:"caller_address"`
+	CannotBeUndone    bool                              `json:"cannot_be_undone"`
+	ChangesRights     bool                              `json:"changes_rights"`
+	Credential        *AttributesOverlayEntryCredential `json:"credential"`
+	Deletes           bool                              `json:"deletes"`
+	Effect            AttributesOverlayEntryEffect      `json:"effect"`
+	InterruptsService bool                              `json:"interrupts_service"`
+	Method            string                            `json:"method"`
+	Path              string                            `json:"path"`
+	RunsCallerCode    bool                              `json:"runs_caller_code"`
+	TurnsOffSafeguard bool                              `json:"turns_off_safeguard"`
+}
+
+// AttributesOverlayEntryCredential defines model for AttributesOverlayEntry.Credential.
+type AttributesOverlayEntryCredential string
+
+// AttributesOverlayEntryEffect defines model for AttributesOverlayEntry.Effect.
+type AttributesOverlayEntryEffect string
 
 // AuditClassCounts 200 body for “POST /api/v1/audit/class-counts“ (#3747).
 //
@@ -3524,15 +3589,16 @@ type BodyUiBroadcastOverridesCreateUiBroadcastOverridesPost struct {
 
 // BodyUiConnectorsCreateSubmitUiConnectorsCreatePost defines model for Body_ui_connectors_create_submit_ui_connectors_create_post.
 type BodyUiConnectorsCreateSubmitUiConnectorsCreatePost struct {
-	Aliases      *string `json:"aliases"`
-	AuthModel    *string `json:"auth_model,omitempty"`
-	Host         *string `json:"host,omitempty"`
-	ManagedRealm *string `json:"managed_realm"`
-	Name         *string `json:"name,omitempty"`
-	Notes        *string `json:"notes"`
-	Port         *string `json:"port"`
-	Product      *string `json:"product,omitempty"`
-	SecretRef    *string `json:"secret_ref"`
+	Aliases         *string `json:"aliases"`
+	AuthModel       *string `json:"auth_model,omitempty"`
+	Host            *string `json:"host,omitempty"`
+	ManagedRealm    *string `json:"managed_realm"`
+	Name            *string `json:"name,omitempty"`
+	Notes           *string `json:"notes"`
+	Port            *string `json:"port"`
+	PreferredImplId *string `json:"preferred_impl_id"`
+	Product         *string `json:"product,omitempty"`
+	SecretRef       *string `json:"secret_ref"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//
@@ -3565,14 +3631,15 @@ type BodyUiConnectorsCreateSubmitUiConnectorsCreatePost struct {
 
 // BodyUiConnectorsEditSubmitUiConnectorsNamePatch defines model for Body_ui_connectors_edit_submit_ui_connectors__name__patch.
 type BodyUiConnectorsEditSubmitUiConnectorsNamePatch struct {
-	Aliases      *string `json:"aliases"`
-	AuthModel    *string `json:"auth_model,omitempty"`
-	Host         *string `json:"host,omitempty"`
-	ManagedRealm *string `json:"managed_realm"`
-	Notes        *string `json:"notes"`
-	Port         *string `json:"port"`
-	Product      *string `json:"product,omitempty"`
-	SecretRef    *string `json:"secret_ref"`
+	Aliases         *string `json:"aliases"`
+	AuthModel       *string `json:"auth_model,omitempty"`
+	Host            *string `json:"host,omitempty"`
+	ManagedRealm    *string `json:"managed_realm"`
+	Notes           *string `json:"notes"`
+	Port            *string `json:"port"`
+	PreferredImplId *string `json:"preferred_impl_id"`
+	Product         *string `json:"product,omitempty"`
+	SecretRef       *string `json:"secret_ref"`
 
 	// SessionCtx Per-request session identity exposed on ``request.state``.
 	//
@@ -4777,6 +4844,21 @@ type ClassificationValues struct {
 	Labels     map[string]string      `json:"labels"`
 	Risk       *string                `json:"risk"`
 	RuleRef    string                 `json:"rule_ref"`
+}
+
+// ConfirmGroupAttributesBody Either “as_suggested: true“, or one answer per imported operation of the group.
+type ConfirmGroupAttributesBody struct {
+	AsSuggested *bool                        `json:"as_suggested,omitempty"`
+	Operations  *[]OperationAttributesAnswer `json:"operations"`
+}
+
+// ConfirmGroupAttributesResponse What the confirmation stored.
+type ConfirmGroupAttributesResponse struct {
+	AttributesConfirmedAt time.Time `json:"attributes_confirmed_at"`
+	AttributesConfirmedBy string    `json:"attributes_confirmed_by"`
+	ConnectorId           string    `json:"connector_id"`
+	GroupKey              string    `json:"group_key"`
+	OperationsConfirmed   int       `json:"operations_confirmed"`
 }
 
 // ConfirmVerify Operator answers a yes/no prompt; only an affirmative advances.
@@ -6654,27 +6736,6 @@ type EffectiveTenantFlightRecorderPolicy struct {
 	TenantId                    openapi_types.UUID `json:"tenant_id"`
 }
 
-// EnableReadsResponse Response body for “POST /api/v1/connectors/{id}/enable-reads“ (G0.25-T7 #1749).
-//
-// The bulk read-class enable path returns “200“ with a count
-// rather than “204“ (the enable / disable transition shape) so the
-// operator and the generated Go client see how many ops the action
-// flipped — the AC requires the audit row carry a count, and echoing
-// it on the wire lets the CLI render “enabled N read operation(s)“
-// without a follow-up review fetch.
-//
-// “connector_id“ echoes the targeted connector so a “--json“
-// pipeline has a self-contained artifact. “ops_enabled“ is the
-// number of read-class ops that flipped from “is_enabled=false“ to
-// “true“; it is “0“ on the idempotent re-run (every read already
-// enabled), in which case no audit row was written. Both fields are
-// required (no default) so the OpenAPI schema marks them
-// always-present and the Go client gets plain value types.
-type EnableReadsResponse struct {
-	ConnectorId string `json:"connector_id"`
-	OpsEnabled  int    `json:"ops_enabled"`
-}
-
 // EqualsCompare Strict-equality comparator: “ok“ on match, “critical“ otherwise.
 //
 // Equality is type-strict for booleans -- “True“ never equals “1“ -- so
@@ -7325,6 +7386,11 @@ type HTTPValidationError struct {
 // by a service principal. “meho status“ prints one line when it is on.
 // The default “"off"“ keeps older response decoders working.
 //
+// “yolo_mode“ is “"on"“ or “"off"“: whether test mode
+// (“YOLO_MODE“, :mod:`meho_backplane.yolo_mode`) is on for this
+// install. With it on, one robot login approves waiting requests in the
+// web console. “meho status“ and “meho login“ print a warning then.
+//
 // “readiness“, “approvals“ and “features“ (#4830) let an operator
 // confirm an upgrade through MEHO: the same checks “/ready“ returns
 // (:class:`ReadinessStatus`), the approval settings in force
@@ -7368,9 +7434,11 @@ type HealthResponse struct {
 	// second person must approve (``four_eyes_enforced``) or one operator
 	// may approve their own request (``single_operator_break_glass``).
 	// ``delegated_decision_posture`` says whether a decision made on
-	// someone else's instruction is allowed. The three values come from
-	// :func:`meho_backplane.features.build_features_block`; they are state
-	// words only, never a key value. ``sign_in`` is the state of the
+	// someone else's instruction is allowed: ``lab_class_delegation_allowed``
+	// only while test mode (``YOLO_MODE``) is on, else
+	// ``production_own_hand_only``. The first two values come from
+	// :func:`meho_backplane.features.build_features_block`; all three are
+	// state words only, never a key value. ``sign_in`` is the state of the
 	// approval client's own login flow in Keycloak
 	// (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
 	// is the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,
@@ -7549,7 +7617,8 @@ type HealthResponse struct {
 	// With ``checked=false``, ``reachable`` and ``read_ok`` are false and say
 	// nothing about the backend. The ``True`` default keeps older response
 	// decoders working.
-	Vault VaultStatus `json:"vault"`
+	Vault    VaultStatus `json:"vault"`
+	YoloMode *string     `json:"yolo_mode,omitempty"`
 }
 
 // ImportedSensor What the import did, or would do, to one Sensor.
@@ -8678,6 +8747,29 @@ type OpAllowlistEntry struct {
 	Path   string `json:"path"`
 }
 
+// OperationAttributesAnswer A person's answer for one imported operation of the group: its op id and its attributes.
+//
+// All nine attributes are needed. The route checks them
+// (:func:`_declared_answer`), so a missing one is refused with the op id.
+type OperationAttributesAnswer struct {
+	CallerAddress     bool                                 `json:"caller_address"`
+	CannotBeUndone    bool                                 `json:"cannot_be_undone"`
+	ChangesRights     bool                                 `json:"changes_rights"`
+	Credential        *OperationAttributesAnswerCredential `json:"credential"`
+	Deletes           bool                                 `json:"deletes"`
+	Effect            OperationAttributesAnswerEffect      `json:"effect"`
+	InterruptsService bool                                 `json:"interrupts_service"`
+	OpId              string                               `json:"op_id"`
+	RunsCallerCode    bool                                 `json:"runs_caller_code"`
+	TurnsOffSafeguard bool                                 `json:"turns_off_safeguard"`
+}
+
+// OperationAttributesAnswerCredential defines model for OperationAttributesAnswer.Credential.
+type OperationAttributesAnswerCredential string
+
+// OperationAttributesAnswerEffect defines model for OperationAttributesAnswer.Effect.
+type OperationAttributesAnswerEffect string
+
 // OperationCallStep A step the agent dispatches via the operation registry.
 //
 // :attr:`op_id` is the registry operation id (e.g.
@@ -9375,6 +9467,69 @@ type PolicyRevisionView struct {
 
 // PolicyRevisionViewScope defines model for PolicyRevisionView.Scope.
 type PolicyRevisionViewScope string
+
+// PolicyShadowCounts The three counts of one kind.
+//
+// “compared“ is the number of answers the evaluator compared with the
+// answer in force. Read it first: “differed“ = 0 means "no difference"
+// only when “compared“ is above 0. “failed“ is the number of compares
+// that broke before an answer.
+type PolicyShadowCounts struct {
+	Compared *int `json:"compared,omitempty"`
+	Differed *int `json:"differed,omitempty"`
+	Failed   *int `json:"failed,omitempty"`
+}
+
+// PolicyShadowDifferenceView One stored difference. It holds no parameter value and no secret.
+//
+// “kind“ is “call“ or “approval“. For a call the answers are
+// “run“, “wait“ or “deny“; for an approval “may_approve“ or
+// “may_not_approve“. “today_answer“ is the answer in force.
+// “shadow_rule“ is the evaluator's rule as “<source>:<rule id>“.
+// “caller_kind“ is “user“, “agent“, “service“ or “runner“.
+type PolicyShadowDifferenceView struct {
+	CallerKind   string             `json:"caller_kind"`
+	ConnectorId  *string            `json:"connector_id"`
+	Id           openapi_types.UUID `json:"id"`
+	Kind         string             `json:"kind"`
+	OccurredAt   time.Time          `json:"occurred_at"`
+	OpId         string             `json:"op_id"`
+	ShadowAnswer string             `json:"shadow_answer"`
+	ShadowRule   string             `json:"shadow_rule"`
+	TodayAnswer  string             `json:"today_answer"`
+}
+
+// PolicyShadowResult 200 body for “GET /api/v1/audit/policy-shadow“.
+//
+// “since“ and “until“ are the counted range, in whole hours: the
+// request's “since“ moved back and “until“ moved forward to the start
+// of an hour. “calls“ and “approvals“ hold the counts of each kind,
+// for the whole range. “differences“ lists one page of up to “limit“
+// differences of the range, newest first; “calls.differed +
+// approvals.differed“ is how many there are in all. “next_cursor“ is
+// “null“ on the last page; else send it back as “cursor“ to read the
+// next page. Every time carries its UTC offset.
+type PolicyShadowResult struct {
+	// Approvals The three counts of one kind.
+	//
+	// ``compared`` is the number of answers the evaluator compared with the
+	// answer in force. Read it first: ``differed`` = 0 means "no difference"
+	// only when ``compared`` is above 0. ``failed`` is the number of compares
+	// that broke before an answer.
+	Approvals PolicyShadowCounts `json:"approvals"`
+
+	// Calls The three counts of one kind.
+	//
+	// ``compared`` is the number of answers the evaluator compared with the
+	// answer in force. Read it first: ``differed`` = 0 means "no difference"
+	// only when ``compared`` is above 0. ``failed`` is the number of compares
+	// that broke before an answer.
+	Calls       PolicyShadowCounts           `json:"calls"`
+	Differences []PolicyShadowDifferenceView `json:"differences"`
+	NextCursor  *string                      `json:"next_cursor"`
+	Since       time.Time                    `json:"since"`
+	Until       time.Time                    `json:"until"`
+}
 
 // PolicyValidateResponse The mistakes and warnings of a file. “ok“ is true when it has no mistake.
 type PolicyValidateResponse struct {
@@ -10310,6 +10465,20 @@ type RunCompletedResponse struct {
 	Kind        *string            `json:"kind,omitempty"`
 	RunId       openapi_types.UUID `json:"run_id"`
 	State       *string            `json:"state,omitempty"`
+}
+
+// RunNowModel Whether the caller can run the test read now, with no wait.
+//
+// “code“ and “reason“ are “None“ when “can_run“ is true. Otherwise
+// “code“ is one of “not_enabled“, “fails_input_check“,
+// “waits_for_approval“, “needs_preview“, “not_allowed“, “no_target“,
+// “ambiguous_target“, “target_required“, “connector_not_allowed“,
+// “target_connector_mismatch“, “version_not_served“ and “cannot_run“,
+// and “reason“ is the one fixed sentence of that code.
+type RunNowModel struct {
+	CanRun bool    `json:"can_run"`
+	Code   *string `json:"code"`
+	Reason *string `json:"reason"`
 }
 
 // RunSummary List-view projection returned by “meho_runbook_list_runs“.
@@ -12215,15 +12384,21 @@ type Target struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Notes                 *string                 `json:"notes"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetHighRiskSource `json:"high_risk_source"`
+	Host            string                `json:"host"`
+	Id              openapi_types.UUID    `json:"id"`
+	Name            string                `json:"name"`
+	Notes           *string               `json:"notes"`
+	Port            *int                  `json:"port"`
+	PreferredImplId *string               `json:"preferred_impl_id"`
+	Product         string                `json:"product"`
+	SecretFieldMap  *map[string]string    `json:"secret_field_map,omitempty"`
+	SecretRef       *string               `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12235,6 +12410,9 @@ type Target struct {
 	Version          *string            `json:"version"`
 	VpnRequired      bool               `json:"vpn_required"`
 }
+
+// TargetHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetHighRiskSource string
 
 // TargetCreate POST /api/v1/targets body.
 //
@@ -12312,12 +12490,15 @@ type TargetFieldModel_Default struct {
 
 // TargetFormClass What one connector class declares. “None“ means "not declared".
 //
-// “test_operation“ is also “None“ while the stored row of the test read
-// has a risk level other than “safe“ or is turned off, or while an
-// override of the install or of the caller's tenant raises its risk level
-// or makes it wait for approval. Otherwise it names the test read the
-// connector declares; whether the caller may run it is decided when it is
-// called.
+// “test_operation“ names the test read the class declares.
+// “test_operation_run“ is “None“ when the class declares none, or when
+// MEHO left that read out at registration (then “test_operation“ is
+// “None“ too). Otherwise it says whether the caller can run that read now,
+// with the code and the fixed sentence of the reason when not. The code is
+// one of “not_enabled“, “fails_input_check“, “waits_for_approval“,
+// “needs_preview“, “not_allowed“, “no_target“, “ambiguous_target“,
+// “target_required“, “connector_not_allowed“,
+// “target_connector_mismatch“, “version_not_served“ and “cannot_run“.
 type TargetFormClass struct {
 	CredentialWays        *[]CredentialWayModel `json:"credential_ways"`
 	DefaultPort           *int                  `json:"default_port"`
@@ -12325,6 +12506,7 @@ type TargetFormClass struct {
 	SupportedVersionRange *string               `json:"supported_version_range"`
 	TargetFields          *[]TargetFieldModel   `json:"target_fields"`
 	TestOperation         *string               `json:"test_operation"`
+	TestOperationRun      *RunNowModel          `json:"test_operation_run"`
 	Version               string                `json:"version"`
 }
 
@@ -12388,14 +12570,20 @@ type TargetSummary struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetSummaryHighRiskSource `json:"high_risk_source"`
+	Host            string                       `json:"host"`
+	Id              openapi_types.UUID           `json:"id"`
+	Name            string                       `json:"name"`
+	Port            *int                         `json:"port"`
+	PreferredImplId *string                      `json:"preferred_impl_id"`
+	Product         string                       `json:"product"`
+	SecretFieldMap  *map[string]string           `json:"secret_field_map,omitempty"`
+	SecretRef       *string                      `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12408,12 +12596,19 @@ type TargetSummary struct {
 	VpnRequired      bool               `json:"vpn_required"`
 }
 
+// TargetSummaryHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetSummaryHighRiskSource string
+
 // TargetUpdate PATCH /api/v1/targets/{name} body.
 //
-// All fields are optional. The route handler applies only the fields
-// that are not “None“; callers must send an explicit “null“ JSON
-// value to clear a nullable column (“fqdn“, “secret_ref“,
-// “notes“). “name“ is absent — rename = delete + create.
+// All fields are optional. The route handler applies only the sent
+// fields; callers must send an explicit “null“ JSON value to clear a
+// nullable column (“fqdn“, “secret_ref“, “notes“). A “null“ for
+// a field whose column is NOT NULL (“aliases“, “product“, “host“,
+// “auth_model“, “vpn_required“, “verify_tls“, “extras“,
+// “extras_changes“) is refused with 422, and the published schema
+// leaves “null“ out of the type of these fields. “name“ is absent —
+// rename = delete + create.
 //
 // “product“ is patchable as of G0.14-T4 (#1145). The original
 // G0.3 contract treated “product“ as immutable after creation
@@ -12443,26 +12638,28 @@ type TargetSummary struct {
 // legal and returns the target to the wildcard-fallback shape — the
 // column is nullable so this is not a constraint violation.
 type TargetUpdate struct {
-	Aliases *[]string `json:"aliases"`
+	Aliases *[]string `json:"aliases,omitempty"`
 
 	// AuthModel Per-target identity model per v0.1-spec L447-454.
-	AuthModel             *AuthModel              `json:"auth_model,omitempty"`
-	Extras                *map[string]interface{} `json:"extras"`
-	ExtrasChanges         *map[string]interface{} `json:"extras_changes"`
+	AuthModel *AuthModel `json:"auth_model,omitempty"`
+
+	// Extras Replaces the whole map of extra keys. Leave it out to keep the map. null is refused: send {} to remove every key, or extras_changes with a null value to remove one key.
+	Extras                *map[string]interface{} `json:"extras,omitempty"`
+	ExtrasChanges         *map[string]interface{} `json:"extras_changes,omitempty"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  *string                 `json:"host"`
+	Host                  *string                 `json:"host,omitempty"`
 	Notes                 *string                 `json:"notes"`
 	Port                  *int                    `json:"port"`
 	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               *string                 `json:"product"`
+	Product               *string                 `json:"product,omitempty"`
 	SecretFieldMap        *map[string]*string     `json:"secret_field_map"`
 	SecretRef             *string                 `json:"secret_ref"`
 	TlsCaPin              *string                 `json:"tls_ca_pin"`
 	TlsServerName         *string                 `json:"tls_server_name"`
-	VerifyTls             *bool                   `json:"verify_tls"`
+	VerifyTls             *bool                   `json:"verify_tls,omitempty"`
 	Version               *string                 `json:"version"`
-	VpnRequired           *bool                   `json:"vpn_required"`
+	VpnRequired           *bool                   `json:"vpn_required,omitempty"`
 }
 
 // TargetWriteResult The answer of a target create or update: the target, plus warnings.
@@ -12485,15 +12682,21 @@ type TargetWriteResult struct {
 	Fingerprint           *map[string]interface{} `json:"fingerprint"`
 	FlightRecorderCapture *bool                   `json:"flight_recorder_capture"`
 	Fqdn                  *string                 `json:"fqdn"`
-	Host                  string                  `json:"host"`
-	Id                    openapi_types.UUID      `json:"id"`
-	Name                  string                  `json:"name"`
-	Notes                 *string                 `json:"notes"`
-	Port                  *int                    `json:"port"`
-	PreferredImplId       *string                 `json:"preferred_impl_id"`
-	Product               string                  `json:"product"`
-	SecretFieldMap        *map[string]string      `json:"secret_field_map,omitempty"`
-	SecretRef             *string                 `json:"secret_ref"`
+
+	// HighRisk True when the target is high risk: it has the stored mark, or it is one of MEHO's own components (its secret store, login system or database). A target change never sets or clears it.
+	HighRisk *bool `json:"high_risk,omitempty"`
+
+	// HighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+	HighRiskSource  *TargetWriteResultHighRiskSource `json:"high_risk_source"`
+	Host            string                           `json:"host"`
+	Id              openapi_types.UUID               `json:"id"`
+	Name            string                           `json:"name"`
+	Notes           *string                          `json:"notes"`
+	Port            *int                             `json:"port"`
+	PreferredImplId *string                          `json:"preferred_impl_id"`
+	Product         string                           `json:"product"`
+	SecretFieldMap  *map[string]string               `json:"secret_field_map,omitempty"`
+	SecretRef       *string                          `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12508,6 +12711,9 @@ type TargetWriteResult struct {
 	// Warnings Plain lines about a setting that is allowed but risky. Empty when none.
 	Warnings *[]string `json:"warnings,omitempty"`
 }
+
+// TargetWriteResultHighRiskSource Who set the high risk mark: `meho` (MEHO found its own component; nobody can take it off) or `admin`. null when there is no mark.
+type TargetWriteResultHighRiskSource string
 
 // TargetsDiscoverResult Aggregated discover output across every connector for a product.
 //
@@ -13823,6 +14029,15 @@ type MyRecentApiV1AuditMyRecentGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// PolicyShadowApiV1AuditPolicyShadowGetParams defines parameters for PolicyShadowApiV1AuditPolicyShadowGet.
+type PolicyShadowApiV1AuditPolicyShadowGetParams struct {
+	Since         *string `form:"since,omitempty" json:"since,omitempty"`
+	Until         *string `form:"until,omitempty" json:"until,omitempty"`
+	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
+	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // QueryApiV1AuditQueryPostParams defines parameters for QueryApiV1AuditQueryPost.
 type QueryApiV1AuditQueryPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -14009,7 +14224,10 @@ type ListOperationOverridesApiV1ConnectorsOperationOverridesGetParams struct {
 // GetTargetFormApiV1ConnectorsTargetFormGetParams defines parameters for GetTargetFormApiV1ConnectorsTargetFormGet.
 type GetTargetFormApiV1ConnectorsTargetFormGetParams struct {
 	// Product The product slug, for example `harbor` or `linux`.
-	Product       string  `form:"product" json:"product"`
+	Product string `form:"product" json:"product"`
+
+	// Target A target name of your tenant. The answer is then for a call on that target. Without it, the answer is for a call with no target.
+	Target        *string `form:"target,omitempty" json:"target,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -14035,16 +14253,16 @@ type EnableEndpointApiV1ConnectorsConnectorIdEnablePostParams struct {
 
 // EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParams defines parameters for EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPost.
 type EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParams struct {
-	// Prefer Disambiguate a connector_id that resolves to BOTH a tenant-curated row and a built-in (tenant_id IS NULL) row. 'tenant' targets the operator's tenant row; 'builtin' the built-in scope (tenant_admin only); 'legacy' the tenant's old copy stored under a former product name (the copy a delete removes first). Omit for the default fail-loud 409 connector_scope_ambiguous response.
-	Prefer        *EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer `form:"prefer,omitempty" json:"prefer,omitempty"`
-	Authorization *string                                                                   `json:"authorization,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
 }
-
-// EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer defines parameters for EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPost.
-type EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostParamsPrefer string
 
 // EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams defines parameters for EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatch.
 type EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams defines parameters for ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost.
+type ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -15262,6 +15480,28 @@ type UiConnectorsRegistryListUiConnectorsRegistryGetParams struct {
 	Kind    *UnderscoreKindFilter   `form:"kind,omitempty" json:"kind,omitempty"`
 }
 
+// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams defines parameters for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet.
+type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams struct {
+	Product         *string `form:"product,omitempty" json:"product,omitempty"`
+	PreferredImplId *string `form:"preferred_impl_id,omitempty" json:"preferred_impl_id,omitempty"`
+	Port            *string `form:"port,omitempty" json:"port,omitempty"`
+	DeclaredPort    *string `form:"declared_port,omitempty" json:"declared_port,omitempty"`
+}
+
+// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams defines parameters for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet.
+type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams struct {
+	Product         *string `form:"product,omitempty" json:"product,omitempty"`
+	PreferredImplId *string `form:"preferred_impl_id,omitempty" json:"preferred_impl_id,omitempty"`
+	Port            *string `form:"port,omitempty" json:"port,omitempty"`
+	DeclaredPort    *string `form:"declared_port,omitempty" json:"declared_port,omitempty"`
+}
+
+// UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams defines parameters for UiConnectorsCredentialCardUiConnectorsNameCredentialGet.
+type UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams struct {
+	Approval *string `form:"approval,omitempty" json:"approval,omitempty"`
+	Seen     *string `form:"seen,omitempty" json:"seen,omitempty"`
+}
+
 // UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams defines parameters for UiConnectorsDeleteSubmitUiConnectorsNameDeletePost.
 type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
@@ -15610,6 +15850,9 @@ type ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchJSONRequestBo
 // EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchJSONRequestBody defines body for EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatch for application/json ContentType.
 type EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchJSONRequestBody = EditGroupBody
 
+// ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody defines body for ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost for application/json ContentType.
+type ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody = ConfirmGroupAttributesBody
+
 // EditOpEndpointApiV1ConnectorsConnectorIdOperationsOpIdPatchJSONRequestBody defines body for EditOpEndpointApiV1ConnectorsConnectorIdOperationsOpIdPatch for application/json ContentType.
 type EditOpEndpointApiV1ConnectorsConnectorIdOperationsOpIdPatchJSONRequestBody = EditOpBody
 
@@ -15949,12 +16192,6 @@ type UiConnectorsRegistryEnableModalUiConnectorsRegistryConnectorIdEnableGetJSON
 // UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostJSONRequestBody defines body for UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePost for application/json ContentType.
 type UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostJSONRequestBody = UISessionContext
 
-// UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody defines body for UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGet for application/json ContentType.
-type UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody = UISessionContext
-
-// UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody defines body for UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPost for application/json ContentType.
-type UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody = UISessionContext
-
 // UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchFormdataRequestBody defines body for UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatch for application/x-www-form-urlencoded ContentType.
 type UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchFormdataRequestBody = BodyUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatch
 
@@ -15963,6 +16200,15 @@ type UiConnectorsRegistryReviewUiConnectorsRegistryConnectorIdReviewGetJSONReque
 
 // UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetJSONRequestBody defines body for UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGet for application/json ContentType.
 type UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetJSONRequestBody = UISessionContext
+
+// UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody defines body for UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost for application/json ContentType.
+type UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody = UISessionContext
+
+// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody defines body for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet for application/json ContentType.
+type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody = UISessionContext
+
+// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody defines body for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet for application/json ContentType.
+type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody = UISessionContext
 
 // UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody defines body for UiConnectorsEditSubmitUiConnectorsNamePatch for application/x-www-form-urlencoded ContentType.
 type UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody = BodyUiConnectorsEditSubmitUiConnectorsNamePatch
@@ -18431,6 +18677,9 @@ type ClientInterface interface {
 	// MyRecentApiV1AuditMyRecentGet request
 	MyRecentApiV1AuditMyRecentGet(ctx context.Context, params *MyRecentApiV1AuditMyRecentGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// PolicyShadowApiV1AuditPolicyShadowGet request
+	PolicyShadowApiV1AuditPolicyShadowGet(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// QueryApiV1AuditQueryPostWithBody request with any body
 	QueryApiV1AuditQueryPostWithBody(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -18560,6 +18809,11 @@ type ClientInterface interface {
 	EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchWithBody(ctx context.Context, connectorId string, groupKey string, params *EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatch(ctx context.Context, connectorId string, groupKey string, params *EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams, body EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBody request with any body
+	ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBody(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, body ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDelete request
 	RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDelete(ctx context.Context, connectorId string, opId string, params *RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19528,16 +19782,6 @@ type ClientInterface interface {
 
 	UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePost(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBody request with any body
-	UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBody(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGet(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBody request with any body
-	UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBody(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPost(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBody request with any body
 	UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBody(ctx context.Context, connectorId string, opId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -19553,6 +19797,21 @@ type ClientInterface interface {
 
 	UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGet(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBody request with any body
+	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBody(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody request with any body
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody request with any body
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiConnectorsDetailUiConnectorsNameGet request
 	UiConnectorsDetailUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -19560,6 +19819,12 @@ type ClientInterface interface {
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsCredentialCardUiConnectorsNameCredentialGet request
+	UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPost request
+	UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody request with any body
 	UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20935,6 +21200,18 @@ func (c *Client) MyRecentApiV1AuditMyRecentGet(ctx context.Context, params *MyRe
 	return c.Client.Do(req)
 }
 
+func (c *Client) PolicyShadowApiV1AuditPolicyShadowGet(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPolicyShadowApiV1AuditPolicyShadowGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) QueryApiV1AuditQueryPostWithBody(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewQueryApiV1AuditQueryPostRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
@@ -21489,6 +21766,30 @@ func (c *Client) EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchW
 
 func (c *Client) EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatch(ctx context.Context, connectorId string, groupKey string, params *EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams, body EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewEditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchRequest(c.Server, connectorId, groupKey, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBody(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequestWithBody(c.Server, connectorId, groupKey, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, body ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequest(c.Server, connectorId, groupKey, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -25807,54 +26108,6 @@ func (c *Client) UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnable
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBody(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequestWithBody(c.Server, connectorId, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGet(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequest(c.Server, connectorId, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBody(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequestWithBody(c.Server, connectorId, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPost(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequest(c.Server, connectorId, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 func (c *Client) UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBody(ctx context.Context, connectorId string, opId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchRequestWithBody(c.Server, connectorId, opId, contentType, body)
 	if err != nil {
@@ -25927,6 +26180,78 @@ func (c *Client) UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdR
 	return c.Client.Do(req)
 }
 
+func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBody(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequestWithBody(c.Server, connectorId, groupKey, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequest(c.Server, connectorId, groupKey, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody(c.Server, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest(c.Server, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody(c.Server, name, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequest(c.Server, name, params, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiConnectorsDetailUiConnectorsNameGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsDetailUiConnectorsNameGetRequest(c.Server, name)
 	if err != nil {
@@ -25953,6 +26278,30 @@ func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithBody(ctx context
 
 func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithFormdataBody(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(c.Server, name, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest(c.Server, name)
 	if err != nil {
 		return nil, err
 	}
@@ -31585,6 +31934,118 @@ func NewMyRecentApiV1AuditMyRecentGetRequest(server string, params *MyRecentApiV
 	return req, nil
 }
 
+// NewPolicyShadowApiV1AuditPolicyShadowGetRequest generates requests for PolicyShadowApiV1AuditPolicyShadowGet
+func NewPolicyShadowApiV1AuditPolicyShadowGetRequest(server string, params *PolicyShadowApiV1AuditPolicyShadowGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/audit/policy-shadow")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Since != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "since", runtime.ParamLocationQuery, *params.Since); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Until != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "until", runtime.ParamLocationQuery, *params.Until); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "limit", runtime.ParamLocationQuery, *params.Limit); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "cursor", runtime.ParamLocationQuery, *params.Cursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewQueryApiV1AuditQueryPostRequest calls the generic QueryApiV1AuditQueryPost builder with application/json body
 func NewQueryApiV1AuditQueryPostRequest(server string, params *QueryApiV1AuditQueryPostParams, body QueryApiV1AuditQueryPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -33630,6 +34091,22 @@ func NewGetTargetFormApiV1ConnectorsTargetFormGetRequest(server string, params *
 			}
 		}
 
+		if params.Target != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target", runtime.ParamLocationQuery, *params.Target); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -33891,28 +34368,6 @@ func NewEnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostRequest(serv
 		return nil, err
 	}
 
-	if params != nil {
-		queryValues := queryURL.Query()
-
-		if params.Prefer != nil {
-
-			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "prefer", runtime.ParamLocationQuery, *params.Prefer); err != nil {
-				return nil, err
-			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-				return nil, err
-			} else {
-				for k, v := range parsed {
-					for _, v2 := range v {
-						queryValues.Add(k, v2)
-					}
-				}
-			}
-
-		}
-
-		queryURL.RawQuery = queryValues.Encode()
-	}
-
 	req, err := http.NewRequest("POST", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -33981,6 +34436,75 @@ func NewEditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchRequestWit
 	}
 
 	req, err := http.NewRequest("PATCH", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequest calls the generic ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost builder with application/json body
+func NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequest(server string, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, body ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequestWithBody(server, connectorId, groupKey, params, "application/json", bodyReader)
+}
+
+// NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequestWithBody generates requests for ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost with any type of body
+func NewConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostRequestWithBody(server string, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "group_key", runtime.ParamLocationPath, groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/%s/groups/%s/confirm-attributes", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
@@ -49362,100 +49886,6 @@ func NewUiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostReque
 	return req, nil
 }
 
-// NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequest calls the generic UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGet builder with application/json body
-func NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequest(server string, connectorId string, body UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequestWithBody(server, connectorId, "application/json", bodyReader)
-}
-
-// NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequestWithBody generates requests for UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGet with any type of body
-func NewUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetRequestWithBody(server string, connectorId string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/enable-reads", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest("GET", queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
-// NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequest calls the generic UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPost builder with application/json body
-func NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequest(server string, connectorId string, body UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequestWithBody(server, connectorId, "application/json", bodyReader)
-}
-
-// NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequestWithBody generates requests for UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPost with any type of body
-func NewUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostRequestWithBody(server string, connectorId string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/enable-reads", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest("POST", queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchRequestWithFormdataBody calls the generic UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatch builder with application/x-www-form-urlencoded body
 func NewUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchRequestWithFormdataBody(server string, connectorId string, opId string, body UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchFormdataRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -49611,6 +50041,287 @@ func NewUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGrou
 	return req, nil
 }
 
+// NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequest calls the generic UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost builder with application/json body
+func NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequest(server string, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequestWithBody(server, connectorId, groupKey, "application/json", bodyReader)
+}
+
+// NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequestWithBody generates requests for UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost with any type of body
+func NewUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostRequestWithBody(server string, connectorId string, groupKey string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "group_key", runtime.ParamLocationPath, groupKey)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/registry/%s/review/groups/%s/confirm-attributes", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest calls the generic UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet builder with application/json body
+func NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequest(server string, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody(server, params, "application/json", bodyReader)
+}
+
+// NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody generates requests for UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet with any type of body
+func NewUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetRequestWithBody(server string, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/target-form/create/fields")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Product != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PreferredImplId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "preferred_impl_id", runtime.ParamLocationQuery, *params.PreferredImplId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Port != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "port", runtime.ParamLocationQuery, *params.Port); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.DeclaredPort != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "declared_port", runtime.ParamLocationQuery, *params.DeclaredPort); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequest calls the generic UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet builder with application/json body
+func NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequest(server string, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody(server, name, params, "application/json", bodyReader)
+}
+
+// NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody generates requests for UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet with any type of body
+func NewUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetRequestWithBody(server string, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/target-form/edit/%s/fields", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Product != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.PreferredImplId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "preferred_impl_id", runtime.ParamLocationQuery, *params.PreferredImplId); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Port != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "port", runtime.ParamLocationQuery, *params.Port); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.DeclaredPort != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "declared_port", runtime.ParamLocationQuery, *params.DeclaredPort); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiConnectorsDetailUiConnectorsNameGetRequest generates requests for UiConnectorsDetailUiConnectorsNameGet
 func NewUiConnectorsDetailUiConnectorsNameGetRequest(server string, name string) (*http.Request, error) {
 	var err error
@@ -49688,6 +50399,112 @@ func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server string
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest generates requests for UiConnectorsCredentialCardUiConnectorsNameCredentialGet
+func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server string, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/%s/credential", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Approval != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "approval", runtime.ParamLocationQuery, *params.Approval); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Seen != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "seen", runtime.ParamLocationQuery, *params.Seen); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest generates requests for UiConnectorsCredentialStoreUiConnectorsNameCredentialPost
+func NewUiConnectorsCredentialStoreUiConnectorsNameCredentialPostRequest(server string, name string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/%s/credential", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -56857,6 +57674,9 @@ type ClientWithResponsesInterface interface {
 	// MyRecentApiV1AuditMyRecentGetWithResponse request
 	MyRecentApiV1AuditMyRecentGetWithResponse(ctx context.Context, params *MyRecentApiV1AuditMyRecentGetParams, reqEditors ...RequestEditorFn) (*MyRecentApiV1AuditMyRecentGetResponse, error)
 
+	// PolicyShadowApiV1AuditPolicyShadowGetWithResponse request
+	PolicyShadowApiV1AuditPolicyShadowGetWithResponse(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*PolicyShadowApiV1AuditPolicyShadowGetResponse, error)
+
 	// QueryApiV1AuditQueryPostWithBodyWithResponse request with any body
 	QueryApiV1AuditQueryPostWithBodyWithResponse(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QueryApiV1AuditQueryPostResponse, error)
 
@@ -56986,6 +57806,11 @@ type ClientWithResponsesInterface interface {
 	EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, params *EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse, error)
 
 	EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchWithResponse(ctx context.Context, connectorId string, groupKey string, params *EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchParams, body EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchJSONRequestBody, reqEditors ...RequestEditorFn) (*EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse, error)
+
+	// ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse request with any body
+	ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error)
+
+	ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, body ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error)
 
 	// RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteWithResponse request
 	RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteWithResponse(ctx context.Context, connectorId string, opId string, params *RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteParams, reqEditors ...RequestEditorFn) (*RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteResponse, error)
@@ -57954,16 +58779,6 @@ type ClientWithResponsesInterface interface {
 
 	UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostWithResponse(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostResponse, error)
 
-	// UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBodyWithResponse request with any body
-	UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBodyWithResponse(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse, error)
-
-	UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithResponse(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse, error)
-
-	// UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBodyWithResponse request with any body
-	UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBodyWithResponse(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse, error)
-
-	UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithResponse(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse, error)
-
 	// UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBodyWithResponse request with any body
 	UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBodyWithResponse(ctx context.Context, connectorId string, opId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse, error)
 
@@ -57979,6 +58794,21 @@ type ClientWithResponsesInterface interface {
 
 	UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetWithResponse(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse, error)
 
+	// UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse request with any body
+	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error)
+
+	UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error)
+
+	// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with any body
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
+
+	UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error)
+
+	// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse request with any body
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error)
+
+	UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error)
+
 	// UiConnectorsDetailUiConnectorsNameGetWithResponse request
 	UiConnectorsDetailUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsNameGetResponse, error)
 
@@ -57986,6 +58816,12 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error)
 
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error)
+
+	// UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request
+	UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error)
+
+	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse request
+	UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error)
 
 	// UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse request with any body
 	UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse, error)
@@ -59657,6 +60493,29 @@ func (r MyRecentApiV1AuditMyRecentGetResponse) StatusCode() int {
 	return 0
 }
 
+type PolicyShadowApiV1AuditPolicyShadowGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *PolicyShadowResult
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r PolicyShadowApiV1AuditPolicyShadowGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PolicyShadowApiV1AuditPolicyShadowGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type QueryApiV1AuditQueryPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -60440,7 +61299,6 @@ func (r EnableEndpointApiV1ConnectorsConnectorIdEnablePostResponse) StatusCode()
 type EnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *EnableReadsResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -60477,6 +61335,29 @@ func (r EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse) 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r EditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ConfirmGroupAttributesResponse
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -66225,50 +67106,6 @@ func (r UiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostRespo
 	return 0
 }
 
-type UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
-}
-
-// Status returns HTTPResponse.Status
-func (r UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-type UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
-}
-
-// Status returns HTTPResponse.Status
-func (r UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
 type UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -66335,6 +67172,72 @@ func (r UiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGrou
 	return 0
 }
 
+type UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiConnectorsDetailUiConnectorsNameGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -66373,6 +67276,50 @@ func (r UiConnectorsEditSubmitUiConnectorsNamePatchResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r UiConnectorsEditSubmitUiConnectorsNamePatchResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -70160,6 +71107,15 @@ func (c *ClientWithResponses) MyRecentApiV1AuditMyRecentGetWithResponse(ctx cont
 	return ParseMyRecentApiV1AuditMyRecentGetResponse(rsp)
 }
 
+// PolicyShadowApiV1AuditPolicyShadowGetWithResponse request returning *PolicyShadowApiV1AuditPolicyShadowGetResponse
+func (c *ClientWithResponses) PolicyShadowApiV1AuditPolicyShadowGetWithResponse(ctx context.Context, params *PolicyShadowApiV1AuditPolicyShadowGetParams, reqEditors ...RequestEditorFn) (*PolicyShadowApiV1AuditPolicyShadowGetResponse, error) {
+	rsp, err := c.PolicyShadowApiV1AuditPolicyShadowGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePolicyShadowApiV1AuditPolicyShadowGetResponse(rsp)
+}
+
 // QueryApiV1AuditQueryPostWithBodyWithResponse request with arbitrary body returning *QueryApiV1AuditQueryPostResponse
 func (c *ClientWithResponses) QueryApiV1AuditQueryPostWithBodyWithResponse(ctx context.Context, params *QueryApiV1AuditQueryPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*QueryApiV1AuditQueryPostResponse, error) {
 	rsp, err := c.QueryApiV1AuditQueryPostWithBody(ctx, params, contentType, body, reqEditors...)
@@ -70570,6 +71526,23 @@ func (c *ClientWithResponses) EditGroupEndpointApiV1ConnectorsConnectorIdGroupsG
 		return nil, err
 	}
 	return ParseEditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse(rsp)
+}
+
+// ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse request with arbitrary body returning *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse
+func (c *ClientWithResponses) ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
+	rsp, err := c.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBody(ctx, connectorId, groupKey, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, params *ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParams, body ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
+	rsp, err := c.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPost(ctx, connectorId, groupKey, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse(rsp)
 }
 
 // RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteWithResponse request returning *RemoveOpOverrideEndpointApiV1ConnectorsConnectorIdOperationOverridesOpIdDeleteResponse
@@ -73693,40 +74666,6 @@ func (c *ClientWithResponses) UiConnectorsRegistryEnableUiConnectorsRegistryConn
 	return ParseUiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostResponse(rsp)
 }
 
-// UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse
-func (c *ClientWithResponses) UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBodyWithResponse(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse, error) {
-	rsp, err := c.UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithBody(ctx, connectorId, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithResponse(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse, error) {
-	rsp, err := c.UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGet(ctx, connectorId, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse(rsp)
-}
-
-// UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse
-func (c *ClientWithResponses) UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBodyWithResponse(ctx context.Context, connectorId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse, error) {
-	rsp, err := c.UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithBody(ctx, connectorId, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithResponse(ctx context.Context, connectorId string, body UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse, error) {
-	rsp, err := c.UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPost(ctx, connectorId, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse(rsp)
-}
-
 // UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBodyWithResponse request with arbitrary body returning *UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse
 func (c *ClientWithResponses) UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBodyWithResponse(ctx context.Context, connectorId string, opId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse, error) {
 	rsp, err := c.UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithBody(ctx, connectorId, opId, contentType, body, reqEditors...)
@@ -73778,6 +74717,57 @@ func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupUiConnectorsRegistr
 	return ParseUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyGetResponse(rsp)
 }
 
+// UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse
+func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(ctx context.Context, connectorId string, groupKey string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error) {
+	rsp, err := c.UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithBody(ctx, connectorId, groupKey, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithResponse(ctx context.Context, connectorId string, groupKey string, body UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error) {
+	rsp, err := c.UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPost(ctx, connectorId, groupKey, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse(rsp)
+}
+
+// UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse
+func (c *ClientWithResponses) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithBody(ctx, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithResponse(ctx context.Context, params *UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetParams, body UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGet(ctx, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse(rsp)
+}
+
+// UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse
+func (c *ClientWithResponses) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBodyWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithBody(ctx, name, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse(ctx context.Context, name string, params *UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams, body UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error) {
+	rsp, err := c.UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGet(ctx, name, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp)
+}
+
 // UiConnectorsDetailUiConnectorsNameGetWithResponse request returning *UiConnectorsDetailUiConnectorsNameGetResponse
 func (c *ClientWithResponses) UiConnectorsDetailUiConnectorsNameGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsDetailUiConnectorsNameGetResponse, error) {
 	rsp, err := c.UiConnectorsDetailUiConnectorsNameGet(ctx, name, reqEditors...)
@@ -73802,6 +74792,24 @@ func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsNamePatchWithFor
 		return nil, err
 	}
 	return ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse(rsp)
+}
+
+// UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request returning *UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse
+func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
+	rsp, err := c.UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx, name, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse(rsp)
+}
+
+// UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse request returning *UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse
+func (c *ClientWithResponses) UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error) {
+	rsp, err := c.UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx, name, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse(rsp)
 }
 
 // UiConnectorsDeleteModalUiConnectorsNameDeleteGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsDeleteModalUiConnectorsNameDeleteGetResponse
@@ -77251,6 +78259,39 @@ func ParseMyRecentApiV1AuditMyRecentGetResponse(rsp *http.Response) (*MyRecentAp
 	return response, nil
 }
 
+// ParsePolicyShadowApiV1AuditPolicyShadowGetResponse parses an HTTP response from a PolicyShadowApiV1AuditPolicyShadowGetWithResponse call
+func ParsePolicyShadowApiV1AuditPolicyShadowGetResponse(rsp *http.Response) (*PolicyShadowApiV1AuditPolicyShadowGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PolicyShadowApiV1AuditPolicyShadowGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PolicyShadowResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseQueryApiV1AuditQueryPostResponse parses an HTTP response from a QueryApiV1AuditQueryPostWithResponse call
 func ParseQueryApiV1AuditQueryPostResponse(rsp *http.Response) (*QueryApiV1AuditQueryPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -78361,13 +79402,6 @@ func ParseEnableReadsEndpointApiV1ConnectorsConnectorIdEnableReadsPostResponse(r
 	}
 
 	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest EnableReadsResponse
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON200 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -78400,6 +79434,39 @@ func ParseEditGroupEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyPatchResponse
 			return nil, err
 		}
 		response.JSON202 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse parses an HTTP response from a ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithResponse call
+func ParseConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse(rsp *http.Response) (*ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ConfirmGroupAttributesResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
@@ -86018,58 +87085,6 @@ func ParseUiConnectorsRegistryEnableUiConnectorsRegistryConnectorIdEnablePostRes
 	return response, nil
 }
 
-// ParseUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse parses an HTTP response from a UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetWithResponse call
-func ParseUiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse(rsp *http.Response) (*UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &UiConnectorsRegistryEnableReadsModalUiConnectorsRegistryConnectorIdEnableReadsGetResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse parses an HTTP response from a UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostWithResponse call
-func ParseUiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse(rsp *http.Response) (*UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &UiConnectorsRegistryEnableReadsUiConnectorsRegistryConnectorIdEnableReadsPostResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
-	return response, nil
-}
-
 // ParseUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse parses an HTTP response from a UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchWithResponse call
 func ParseUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse(rsp *http.Response) (*UiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpIdPatchResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -86148,6 +87163,84 @@ func ParseUiConnectorsRegistryReviewGroupUiConnectorsRegistryConnectorIdReviewGr
 	return response, nil
 }
 
+// ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse parses an HTTP response from a UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostWithResponse call
+func ParseUiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse(rsp *http.Response) (*UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsRegistryReviewGroupConfirmUiConnectorsRegistryConnectorIdReviewGroupsGroupKeyConfirmAttributesPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse parses an HTTP response from a UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetWithResponse call
+func ParseUiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse(rsp *http.Response) (*UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsCreateFieldsUiConnectorsTargetFormCreateFieldsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse parses an HTTP response from a UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetWithResponse call
+func ParseUiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse(rsp *http.Response) (*UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiConnectorsDetailUiConnectorsNameGetResponse parses an HTTP response from a UiConnectorsDetailUiConnectorsNameGetWithResponse call
 func ParseUiConnectorsDetailUiConnectorsNameGetResponse(rsp *http.Response) (*UiConnectorsDetailUiConnectorsNameGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -86183,6 +87276,58 @@ func ParseUiConnectorsEditSubmitUiConnectorsNamePatchResponse(rsp *http.Response
 	}
 
 	response := &UiConnectorsEditSubmitUiConnectorsNamePatchResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse parses an HTTP response from a UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse call
+func ParseUiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse(rsp *http.Response) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse parses an HTTP response from a UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse call
+func ParseUiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse(rsp *http.Response) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

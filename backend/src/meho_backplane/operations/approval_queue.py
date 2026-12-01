@@ -76,7 +76,6 @@ where a malicious approver swaps the params between the "request" and the
 from __future__ import annotations
 
 import hashlib
-import hmac
 import re
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -169,7 +168,6 @@ from meho_backplane.operations._target_connector_limit import (
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     compute_audit_params_hash,
-    compute_params_hash,
     params_hash_candidates,
     params_hash_matches,
 )
@@ -187,6 +185,11 @@ from meho_backplane.operations.approval_handoff import (
 )
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_outcome import with_approval_guidance
+from meho_backplane.operations.approval_parent_check import (
+    parent_can_run,
+    parent_check_value,
+    row_parent,
+)
 from meho_backplane.operations.approval_resume_checks import (
     park_time_target_hash,
     preview_changed_since_request,
@@ -210,6 +213,7 @@ from meho_backplane.operations.grant_approval import (
     grant_facts,
     is_rights_change,
 )
+from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
     behind_subs,
     find_people_behind,
@@ -235,6 +239,7 @@ from meho_backplane.policy.routing import (
 from meho_backplane.policy.routing_floor import load_install_floor
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
+from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
 
 __all__ = [
     "EXPIRED_REASON_MESSAGES",
@@ -292,7 +297,7 @@ __all__ = [
     "read_approval_result",
     "record_approval_step_event",
     "refuse_resume_if_asker_blocked",
-    "refuse_resume_if_parent_params_changed",
+    "refuse_resume_if_parent_changed",
     "refuse_resume_if_preview_changed",
     "refuse_resume_if_release_changed",
     "refuse_resume_if_target_changed",
@@ -848,13 +853,13 @@ class DelegatedReasonInvalidError(ApprovalError):
 
 
 class DelegatedDecisionForbiddenError(ApprovalError):
-    """A delegated decision was made on a deployment that is not lab-class.
+    """A delegated decision was made on an install without test mode.
 
     Raised by :func:`approve_request` and :func:`reject_request` when the
-    decision ``reason`` carries a valid delegation block (#3692) and the
-    deployment has not set ``Settings.approval_allow_delegated_decision``
-    (#3693). On production an approve or reject must be the approver's own
-    call, not one made on another person's instruction. The switch is read
+    decision ``reason`` carries a valid delegation block (#3692) and test
+    mode (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is off. On
+    every other install an approve or reject must be the approver's own
+    call, not one made on another person's instruction. Test mode is read
     from the environment at boot, so no request field can change the
     outcome. The route layer maps this to 403.
     """
@@ -866,8 +871,8 @@ class DelegatedDecisionForbiddenError(ApprovalError):
         super().__init__(
             f"operator {operator_sub!r} may not decide approval_request "
             f"{request_id} on the instruction of {instructed_by!r}: delegated "
-            "decisions are allowed only on lab-class deployments "
-            "(APPROVAL_ALLOW_DELEGATED_DECISION=true). Decide on your own "
+            "decisions are allowed only while test mode is on "
+            "(YOLO_MODE=true). Decide on your own "
             "judgement, without the Instructed-by: block"
         )
 
@@ -1016,22 +1021,21 @@ def _check_delegated_allowed(
     operator: Operator,
     decision: str,
 ) -> None:
-    """Refuse a delegated decision unless the deployment is lab-class (#3693).
+    """Refuse a delegated decision unless test mode is on (#3693).
 
     An ordinary decision (*delegation* is ``None``) always passes. A
-    delegated one passes only when ``Settings.approval_allow_delegated_decision``
-    is set. Settings are imported lazily, like :func:`_check_self_approval`.
+    delegated one passes only while test mode (``YOLO_MODE``) is on.
 
     Raises:
-        DelegatedDecisionForbiddenError: Delegated decision on a deployment
-            without the lab-class switch.
+        DelegatedDecisionForbiddenError: Delegated decision on an install
+            with test mode off.
     """
     if delegation is None:
         return
 
-    from meho_backplane.settings import get_settings
+    from meho_backplane.yolo_mode import yolo_mode_active
 
-    if get_settings().approval_allow_delegated_decision:
+    if yolo_mode_active():
         return
     _log().warning(
         "approval_delegated_decision_refused",
@@ -2123,6 +2127,7 @@ async def create_pending_request(
     wait_reason: str | None = None,
     install_category: str | None = None,
     allow_same_call_reuse: bool = True,
+    op_class: str | None = None,
 ) -> ApprovalRequest:
     """Insert a pending :class:`ApprovalRequest` row + one audit row.
 
@@ -2228,6 +2233,11 @@ async def create_pending_request(
             multi-step operation (``enforce_subop_policy``): the step then
             always gets its own request, whatever ``APPROVAL_SAME_CALL_REUSE``
             says.
+        op_class: The class of the run row of the operation
+            (:func:`~meho_backplane.operations.op_class_of.descriptor_op_class`).
+            Used when *proposed_effect* is ``None`` (the effect could not be
+            built), so a class stored on an ingested row still counts: the
+            request stores no plain parameters of a ``credential_write``.
 
     Returns:
         The flushed :class:`ApprovalRequest` row (new, or reused).
@@ -2327,6 +2337,8 @@ async def create_pending_request(
             "op_id": op_id,
             "connector_id": connector_id,
         }
+        if op_class is not None:
+            proposed_effect["op_class"] = op_class
         if target_id is not None:
             proposed_effect["target_id"] = str(target_id)
     # The requester's login client and channel (AUDIT_CLIENT_IDENTITY), so
@@ -2387,7 +2399,7 @@ async def create_pending_request(
     # never holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
-        classify_op(op_id) in SECRET_REQUEST_OP_CLASSES
+        request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
         or (
             isinstance(parent_op_id, str) and classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES
         )
@@ -2398,9 +2410,7 @@ async def create_pending_request(
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
         if resume_parent is not None:
-            stored_resume_parent = {
-                key: resume_parent[key] for key in ("op_id", "request_sent") if key in resume_parent
-            }
+            stored_resume_parent = row_parent(resume_parent)
     request = ApprovalRequest(
         id=uuid.uuid4(),
         tenant_id=operator.tenant_id,
@@ -2430,7 +2440,7 @@ async def create_pending_request(
         session_from_client=session_is_from_client(),
         request_audit_id=request_audit_id,
         resume_parent=stored_resume_parent,
-        resume_parent_params_hash=_parent_params_hash(resume_parent),
+        resume_parent_params_hash=parent_check_value(resume_parent),
         idempotency_key=idempotency_key,
         release_id=running_release_id(),
         target_hash=await park_time_target_hash(
@@ -2685,6 +2695,19 @@ async def _check_sign_in_use(
     return destructive
 
 
+def _is_test_mode_robot_proof(approval_auth: ApprovalAuth | None, operator: Operator) -> bool:
+    """Whether *approval_auth* is a test mode robot proof that still holds.
+
+    The console marks the proof of the robot login of test mode
+    (``YOLO_MODE``). It counts only while test mode is on and *operator*
+    is that login. Then the sign-in age and one-use checks are not asked.
+    Any other proof keeps them.
+    """
+    if approval_auth is None or not approval_auth.test_mode_robot:
+        return False
+    return is_test_mode_robot(operator)
+
+
 #: The longest ``User-Agent`` value stored on a decision row.
 _USER_AGENT_MAX_LENGTH: Final[int] = 256
 
@@ -2822,7 +2845,7 @@ async def approve_request(
         DelegatedReasonInvalidError: *reason* names an instructing human
             (``Instructed-by:``) but its trailer block is incomplete (#3692).
         DelegatedDecisionForbiddenError: *reason* is a valid delegated
-            decision but the deployment is not lab-class (#3693).
+            decision but test mode is off (#3693).
         ApprovalSignInReusedError: The request is ``destructive`` and
             *approval_auth* names a sign-in that already approved something,
             or the sign-in already approved a ``destructive`` request (#5515).
@@ -2838,7 +2861,8 @@ async def approve_request(
     delegation = parse_delegation(reason)
     _check_delegated_allowed(delegation, request=request, operator=operator, decision="approved")
     single_use = False
-    if approval_auth is not None:
+    robot = _is_test_mode_robot_proof(approval_auth, operator)
+    if approval_auth is not None and not robot:
         single_use = await _check_sign_in_use(session, request, operator, approval_auth)
 
     now = _now()
@@ -2874,6 +2898,8 @@ async def approve_request(
         extra["approver_floor"] = floor
     if approval_auth is not None:
         extra["approval_auth"] = approval_auth.audit_payload(operator.sub, single_use=single_use)
+    if robot:
+        extra["rule"] = TEST_MODE_ROBOT_RULE
     extra.update(_approver_client_fields(operator, user_agent))
     _record_delegation(extra, delegation, request=request, operator=operator, decision="approved")
 
@@ -2902,6 +2928,7 @@ async def approve_request(
     request._audit_id = approve_audit_id  # type: ignore[attr-defined]
     # Read by record_approval_step_event for the ``approval.approved`` event.
     request._approval_rule = rule  # type: ignore[attr-defined]
+    request._test_mode_robot = robot  # type: ignore[attr-defined]
     return request
 
 
@@ -2911,6 +2938,7 @@ async def reject_request(
     *,
     operator: Operator,
     reason: str = "",
+    approval_auth: ApprovalAuth | None = None,
 ) -> ApprovalRequest:
     """Reject a pending request — the original dispatch is not executed.
 
@@ -2925,6 +2953,11 @@ async def reject_request(
         operator: The authenticated reviewer.
         reason: Optional human-readable rejection reason (recorded in
             the audit payload).
+        approval_auth: The proof of the robot login of test mode, from the
+            web console (:func:`~meho_backplane.auth.approval_sign_in.test_mode_robot_auth`).
+            While it holds, the decision row records it with the rule
+            ``test_mode:robot_approval``. A reject needs no sign-in, so any
+            other value records nothing.
 
     Returns:
         The updated, flushed :class:`ApprovalRequest`.
@@ -2937,7 +2970,7 @@ async def reject_request(
         DelegatedReasonInvalidError: *reason* names an instructing human
             (``Instructed-by:``) but its trailer block is incomplete (#3692).
         DelegatedDecisionForbiddenError: *reason* is a valid delegated
-            decision but the deployment is not lab-class (#3693).
+            decision but test mode is off (#3693).
     """
     _check_reviewer_role(operator)
 
@@ -2964,6 +2997,10 @@ async def reject_request(
     extra: dict[str, Any] = {"decision": "rejected", "reviewed_by": operator.sub}
     if reason:
         extra["reason"] = reason
+    robot = _is_test_mode_robot_proof(approval_auth, operator)
+    if robot and approval_auth is not None:
+        extra["approval_auth"] = approval_auth.audit_payload(operator.sub, single_use=False)
+        extra["rule"] = TEST_MODE_ROBOT_RULE
     _record_delegation(extra, delegation, request=request, operator=operator, decision="rejected")
 
     reject_audit_id = uuid.uuid4()
@@ -2988,6 +3025,7 @@ async def reject_request(
         reason=reason or None,
     )
     request._audit_id = reject_audit_id  # type: ignore[attr-defined]
+    request._test_mode_robot = robot  # type: ignore[attr-defined]
     return request
 
 
@@ -3507,10 +3545,11 @@ async def resume_dispatch_after_approval(
             # attached request could autoflush them back into approval_request.
             resume_parent_override = cast(dict[str, Any], handoff["resume_parent"])
 
-    parent_refusal = await refuse_resume_if_parent_params_changed(
+    parent_refusal = await refuse_resume_if_parent_changed(
         operator,
         request,
         resume_parent_override if resume_parent_override is not None else request.resume_parent,
+        from_store=resume_parent_override is not None,
     )
     if parent_refusal is not None:
         return parent_refusal
@@ -3531,69 +3570,55 @@ async def resume_dispatch_after_approval(
     )
 
 
-def _parent_params_hash(resume_parent: dict[str, Any] | None) -> str | None:
-    """The keyed hash of the parent's params of a step, or ``None`` for no step."""
-    parent_params = resume_parent.get("params") if resume_parent is not None else None
-    if not isinstance(parent_params, dict):
-        return None
-    return compute_params_hash(parent_params)
-
-
-def _parent_params_can_run(request: ApprovalRequest, resume_parent: dict[str, Any] | None) -> bool:
-    """True when the parent's params of a step are the ones stored with its request.
-
-    *resume_parent* is the parent the run is about to re-enter: the one on
-    the row, or the one read from the one-time store. Its params must match
-    ``resume_parent_params_hash``, which was made when the request was
-    stored. Only the keyed hash (:func:`compute_params_hash`) counts: the
-    column never held a plain hash. A request with no such hash, a missing
-    parent, or a parent with no params cannot run. A mismatch is logged
-    without values.
-    """
-    parent_params = resume_parent.get("params") if resume_parent is not None else None
-    stored_hash = request.resume_parent_params_hash
-    if (
-        isinstance(parent_params, dict)
-        and stored_hash
-        and hmac.compare_digest(
-            stored_hash.encode("utf-8"), compute_params_hash(parent_params).encode("utf-8")
-        )
-    ):
-        return True
+def _log_parent_mismatch(
+    request: ApprovalRequest, resume_parent: dict[str, Any] | None, *, from_store: bool
+) -> None:
+    """Log, without values, that a step's parent is not the one stored with it."""
     _log().warning(
-        "approval_parent_params_do_not_match",
+        "approval_parent_does_not_match",
         approval_request_id=str(request.id),
         op_id=request.op_id,
         parent_op_id=resume_parent.get("op_id") if resume_parent is not None else None,
         has_parent=resume_parent is not None,
-        has_parent_params_hash=bool(stored_hash),
+        has_parent_check_value=bool(request.resume_parent_params_hash),
+        parent_from_store=from_store,
     )
-    return False
 
 
-async def refuse_resume_if_parent_params_changed(
+async def refuse_resume_if_parent_changed(
     operator: Operator,
     request: ApprovalRequest,
     resume_parent: dict[str, Any] | None,
+    *,
+    from_store: bool,
 ) -> OperationResult | None:
-    """Refuse the run of a step whose parent's params are not the stored ones.
+    """Refuse the run of a step whose parent is not the one stored with its request.
 
     Shared by both resume paths: the operator surfaces
     (:func:`resume_dispatch_after_approval`) and the in-process agent waiter
     (:mod:`meho_backplane.agent.approval_wait`). Called after the
     one-resumer claim, when the parent the run re-enters is known.
-    ``None`` for a request that is not a step (no *resume_parent* and no
-    stored ``resume_parent_params_hash``) and for a step whose parent's
-    params match
-    (:func:`_parent_params_can_run`). Else the step does not run: the answer
+    *resume_parent* is the parent the run re-enters: the one on the row, or
+    the one read from the one-time store (*from_store*). ``None`` for a
+    request that is not a step (no *resume_parent* and no stored
+    ``resume_parent_params_hash``) and for a step whose whole parent
+    matches the check value stored with the request
+    (:func:`~meho_backplane.operations.approval_parent_check.parent_can_run`).
+    Else the step does not run: the answer
     is the one for stored params that cannot run
     (``approval_resume_params_unavailable``), one audit row records the
     refusal, and the refusal is stored as the run result.
     """
     if resume_parent is None and not request.resume_parent_params_hash:
         return None
-    if _parent_params_can_run(request, resume_parent):
+    if parent_can_run(
+        request.resume_parent_params_hash,
+        resume_parent,
+        row=request.resume_parent,
+        from_store=from_store,
+    ):
         return None
+    _log_parent_mismatch(request, resume_parent, from_store=from_store)
     refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
     error_code = str((refusal.extras or {}).get("error_code"))
     audit_id = await _audit_resume_refusal(
@@ -3815,7 +3840,12 @@ async def _refuse_resume(
     )
     if audit_id is not None:
         refusal = refusal.model_copy(update={"audit_id": audit_id})
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
 
 
@@ -3872,7 +3902,12 @@ async def refuse_resume_if_preview_changed(
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
 
 
@@ -3940,7 +3975,25 @@ def _dump_result_envelope(result: Any) -> dict[str, Any] | None:
     return projection if isinstance(projection, dict) else None
 
 
-async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op_id: str) -> None:
+def _without_new_credential(dumped: dict[str, Any]) -> dict[str, Any]:
+    """*dumped* without its answer: the run made a new credential.
+
+    The person who approved gets the credential in the answer of the run,
+    once. The copy MEHO keeps on the request has the status, the error and
+    the audit id, and no answer and no handle.
+    """
+    extras = dumped.get("extras")
+    return {
+        **dumped,
+        "result": None,
+        "handle": None,
+        "extras": {**(extras if isinstance(extras, dict) else {}), "secret_value_withheld": True},
+    }
+
+
+async def persist_resume_result(
+    request_id: uuid.UUID, result: Any, *, parked_op_id: str, parked_op_class: str | None = None
+) -> None:
     """Store the approved re-dispatch's reduced result envelope on the row (#3209).
 
     Called on the exactly-one-resumer winning path only, so it runs at most
@@ -3958,7 +4011,10 @@ async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op
     :func:`~meho_backplane.operations.approval_outcome.with_approval_guidance`).
     The run summary on the list and show views reads only that stamp, so a
     row this code did not write shows no guidance. *parked_op_id* is the op
-    id of the request; a secret-class op gets no stamp.
+    id of the request and *parked_op_class* its class; a secret-class op
+    gets no stamp. A ``credential_mint`` op (its class stored on the row or
+    given by its op id) is stored without its answer: MEHO keeps no copy of
+    the new credential.
 
     Fail-soft: the dispatch's own synchronous audit row already committed
     inside :func:`~meho_backplane.operations.dispatcher.dispatch` (the
@@ -3971,7 +4027,11 @@ async def persist_resume_result(request_id: uuid.UUID, result: Any, *, parked_op
     dumped = _dump_result_envelope(result)
     if dumped is None:
         return
-    dumped = with_approval_guidance(dumped, parked_op_id=parked_op_id)
+    if (parked_op_class or request_op_class(parked_op_id, None)) == "credential_mint":
+        dumped = _without_new_credential(dumped)
+    dumped = with_approval_guidance(
+        dumped, parked_op_id=parked_op_id, parked_op_class=parked_op_class
+    )
     from meho_backplane.db.engine import get_sessionmaker
 
     try:
@@ -4391,7 +4451,12 @@ async def _dispatch_resume_with_bound_context(
     # approve path.
     # A reveal keeps its values only in the answer to the person who asked.
     stored = without_secret_values(result) if reveal_secret else result
-    await persist_resume_result(request.id, stored, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        stored,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return result
 
 
@@ -5066,11 +5131,16 @@ async def _check_install_floor(
         request._approver_floor = found.floor  # type: ignore[attr-defined]
 
 
-def _shadow_approval(operator: Operator, request: ApprovalRequest, *, today: bool) -> None:
-    """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on."""
+def _shadow_approval(
+    session: AsyncSession, operator: Operator, request: ApprovalRequest, *, today: bool
+) -> None:
+    """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on.
+
+    The result is stored only after *session* is closed.
+    """
     from meho_backplane.policy.shadow import shadow_approval
 
-    shadow_approval(operator, request, today=today)
+    shadow_approval(operator, request, today=today, after=session)
 
 
 async def _load_pending_for_approval(
@@ -5112,9 +5182,9 @@ async def _load_pending_for_approval(
         rule = _check_approver_group(operator, request)
         _check_approver_role_floor(operator, request)
     except (UnauthorizedApprovalError, SelfApprovalForbiddenError):
-        _shadow_approval(operator, request, today=False)
+        _shadow_approval(session, operator, request, today=False)
         raise
-    _shadow_approval(operator, request, today=True)
+    _shadow_approval(session, operator, request, today=True)
     await _check_install_floor(session, operator, request)
     _check_routed_approver(operator, request)
     if params is not None and not params_hash_matches(params, request.params_hash):
@@ -5447,7 +5517,9 @@ async def record_approval_step_event(
     An ``approved`` event also carries ``reviewed_by`` (who approved),
     ``self_approved`` and, when :func:`approve_request` set it,
     ``approval_rule`` (#3328) -- the same fields as the
-    ``approval.decision`` audit row.
+    ``approval.decision`` audit row. An ``approved`` or ``rejected`` event
+    of a decision by the robot login of test mode carries
+    ``test_mode_robot: true``.
 
     A ``pending`` event of a request that shares its ``work_ref`` with
     other pending requests also carries ``chain_step`` / ``chain_total``
@@ -5474,6 +5546,8 @@ async def record_approval_step_event(
         rule = getattr(request, "_approval_rule", None)
         if rule is not None:
             payload["approval_rule"] = str(rule)
+    if decision in ("approved", "rejected") and getattr(request, "_test_mode_robot", False):
+        payload["test_mode_robot"] = True
     if decision == "pending" and request.work_ref is not None:
         position = await _chain_position_fail_open(tenant_id, request)
         if position is not None:

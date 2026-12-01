@@ -779,6 +779,62 @@ def test_get_detail_stays_provenance_only_for_a_read_collection() -> None:
     assert fake.calls == []
 
 
+def test_a_navigated_not_entitled_page_names_the_whole_capability() -> None:
+    """The real route, with the production error handlers installed.
+
+    A person opening a citation link they are not entitled to see gets
+    the branded page, and the page has to name the capability to ask
+    for. The route's own ``message`` names it last, so a long collection
+    key pushed it past the page's length cap and the reader was told
+    nothing actionable. The sentence is built from
+    ``required_capability`` instead.
+
+    The earlier test for this used a stand-in route with the same detail
+    shape, which could not show whether the real one still reaches the
+    handler.
+
+    The key is the longest this route accepts -- a shorter one passed
+    while a bound set below the route's own limit still blanked the
+    permission for the lengths just under it.
+    """
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from meho_backplane.ui.error_pages import (
+        web_http_exception_handler,
+        web_server_error_handler,
+    )
+    from meho_backplane.ui.routes.corpus.chunk_detail import _COLLECTION_KEY_MAX
+
+    long_key = "c" * _COLLECTION_KEY_MAX
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_collection(collection_key=long_key)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    operator = _operator(
+        tenant_id=_TENANT_A,
+        capabilities=frozenset({"meho-docs"}),
+        sub=str(uuid.uuid4()),
+    )
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        client.app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+        client.app.add_exception_handler(Exception, web_server_error_handler)
+        with patch(_RESOLVE_OPERATOR_DETAIL, new_callable=AsyncMock, return_value=operator):
+            response = client.get(
+                f"/ui/corpus/chunks/{long_key}/some-chunk-id",
+                headers={
+                    "Accept": "text/html,application/xhtml+xml",
+                    "Sec-Fetch-Dest": "document",
+                },
+            )
+
+    assert response.status_code == 403, response.text
+    assert response.headers["content-type"].startswith("text/html")
+    assert 'data-error-page="403"' in response.text
+    # The whole capability, not a prefix of it.
+    assert f"meho-docs:{long_key}" in response.text
+
+
 def _rendered_form(body: str, marker: str) -> dict[str, str]:
     """Return the hidden fields of the post form that holds *marker*."""
     at = body.index(marker)

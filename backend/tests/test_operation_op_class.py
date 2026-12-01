@@ -39,7 +39,7 @@ from meho_backplane.op_classes import is_safe_write
 from meho_backplane.operations._audit import write_audit_row
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
-from tests.test_operation_contracts import _stub_embedding_service
+from tests.cross.test_operation_contracts import _stub_embedding_service
 
 #: Classes that win over the risk level: the broadcast shows only an aggregate.
 _SECRET_CLASSES: Final[frozenset[str]] = frozenset(

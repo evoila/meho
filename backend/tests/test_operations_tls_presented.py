@@ -21,6 +21,7 @@ from cryptography.x509.oid import NameOID
 
 from meho_backplane.connectors._shared import dial_guard
 from meho_backplane.operations._tls_presented import describe_certificate, probe_presented_leaf
+from tests._time_limits import coverage_time_limit
 
 # The suite lets a name that does not resolve be dialed by name (conftest).
 # The tests below that need the real refusal put it back.
@@ -187,7 +188,7 @@ async def test_slow_dns_stays_within_the_timeout_and_does_not_block_the_loop(
     elapsed = loop.time() - start
 
     assert out is None
-    assert elapsed < 0.4
+    assert elapsed < coverage_time_limit(0.4)
     # The loop kept running other tasks while DNS was slow.
     assert ticks >= 3
 
@@ -217,12 +218,12 @@ async def test_probe_does_not_dial_a_name_that_did_not_resolve(
 
 
 @pytest.mark.asyncio
-async def test_probe_dials_a_name_listed_exactly_on_the_allowlist(
+async def test_probe_does_not_dial_a_listed_name_that_does_not_resolve(
     tls_server: tuple[int, x509.Certificate],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``localhost`` does not resolve through the check here, but it is listed."""
-    port, cert = tls_server
+    """``localhost`` is listed, but it does not resolve through the check here."""
+    port, _cert = tls_server
     monkeypatch.setenv("MEHO_TARGET_SSRF_ALLOWLIST", "localhost")
     monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
     monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda host: [])
@@ -237,5 +238,5 @@ async def test_probe_dials_a_name_listed_exactly_on_the_allowlist(
 
     out = await probe_presented_leaf("localhost", port, "host.example.test")
 
-    assert dialed == ["localhost"]
-    assert out == describe_certificate(cert.public_bytes(serialization.Encoding.DER))
+    assert dialed == []
+    assert out is None

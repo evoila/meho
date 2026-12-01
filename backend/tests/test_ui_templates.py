@@ -805,6 +805,23 @@ def test_top_bar_user_menu_links(ui_env: Environment) -> None:
     assert "meho-topbar__switcher" not in bar
 
 
+def test_top_bar_user_menu_has_the_theme_switch(ui_env: Environment) -> None:
+    """Light, Dark and Same as my computer, in the bar's user menu.
+
+    The buttons only work with ``meho-theme.js`` on the page, so the same
+    render must load it -- a switch without its script is three radio
+    buttons that do nothing.
+    """
+    html = ui_env.get_template("base.html").render(ready=True)
+    bar = _topbar(html)
+    assert "<legend" in bar and ">Theme</legend>" in bar
+    choices = re.findall(r'value="([a-z]+)" data-meho-theme-choice', bar)
+    assert choices == ["light", "dark", "system"]
+    for label in ("Light", "Dark", "Same as my computer"):
+        assert f">{label}</span>" in bar
+    assert 'src="/ui/static/shell/js/meho-theme.js"' in html
+
+
 def test_side_menu_keeps_nav_tenant_and_version_but_not_the_bar_duplicates(
     ui_env: Environment,
 ) -> None:

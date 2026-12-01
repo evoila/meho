@@ -40,6 +40,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from prometheus_client import REGISTRY
 
+from meho_backplane.auth.vault import VaultUnreachableError
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
@@ -72,7 +73,9 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-async def _seed_target(slug: str, name: str) -> tuple[uuid.UUID, Target]:
+async def _seed_target(
+    slug: str, name: str, *, secret_ref: str | None = None
+) -> tuple[uuid.UUID, Target]:
     sessionmaker = get_sessionmaker()
     tenant_id = uuid.uuid4()
     target = Target(
@@ -82,6 +85,7 @@ async def _seed_target(slug: str, name: str) -> tuple[uuid.UUID, Target]:
         aliases=[],
         product="faketopo",
         host="h.example.test",
+        secret_ref=secret_ref,
     )
     async with sessionmaker() as session:
         session.add(Tenant(id=tenant_id, slug=slug, name=f"Tenant {slug}"))
@@ -370,6 +374,96 @@ async def test_unexpected_error_logs_traceback_every_time(exc: Exception) -> Non
         assert kwargs["target_name"] == "vc-a"
     assert _refresh_count("error") == errors_before + 2
     assert _refresh_count("skipped_no_credentials") == skipped_before
+
+
+def _system_call_refusal(target_name: str) -> VaultCredentialsReadError:
+    """The parent error type a connector's own guard raises for a call without a person."""
+    return VaultCredentialsReadError(f"target={target_name!r} has no operator JWT")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "secret_ref",
+    ["targets/vc-a", "vault:targets/vc-a"],
+    ids=["default_store", "explicit_vault"],
+)
+async def test_parent_error_for_vault_secret_skips_and_sweep_goes_on(secret_ref: str) -> None:
+    """A connector that raises the parent type for a system call is skipped (#7435).
+
+    The target's secret is in Vault, so the run without a person's token can
+    never read it. One warning, no stack trace, and the next target refreshes.
+    """
+    _, blocked = await _seed_target("tenant-a", "vc-a", secret_ref=secret_ref)
+    _, good = await _seed_target("tenant-b", "vc-b", secret_ref="targets/vc-b")
+    skipped_before = _refresh_count("skipped_no_credentials")
+    errors_before = _refresh_count("error")
+    refreshed: list[uuid.UUID] = []
+
+    async def _fake_refresh(target: Target, operator: object) -> object:
+        refreshed.append(target.id)
+        if target.id == blocked.id:
+            raise _system_call_refusal(target.name)
+        return object()
+
+    state = _SchedulerState()
+    with patch(_REFRESH, new=AsyncMock(side_effect=_fake_refresh)), patch(_LOG) as log:
+        await _run_one_sweep(state)
+
+    assert sorted(refreshed) == sorted([blocked.id, good.id])
+    assert log.exception.call_count == 0
+    assert log.warning.call_count == 1
+    args, kwargs = log.warning.call_args
+    assert args == ("topology_refresh_target_skipped",)
+    assert "exc_info" not in kwargs
+    assert kwargs["target_name"] == "vc-a"
+    assert kwargs["outcome"] == "skipped_no_credentials"
+    assert blocked.id in state.backoff
+    assert good.id not in state.backoff
+    assert _refresh_count("skipped_no_credentials") == skipped_before + 1
+    assert _refresh_count("error") == errors_before
+
+
+@pytest.mark.asyncio
+async def test_unreachable_store_stays_error_next_to_skipped_target() -> None:
+    """In one sweep, the needs-a-person target is skipped, an unreachable Vault is an error."""
+    _, blocked = await _seed_target("tenant-a", "vc-a", secret_ref="targets/vc-a")
+    await _seed_target("tenant-b", "vc-b", secret_ref="targets/vc-b")
+    errors_before = _refresh_count("error")
+
+    async def _fake_refresh(target: Target, operator: object) -> object:
+        if target.id == blocked.id:
+            raise _system_call_refusal(target.name)
+        raise VaultUnreachableError("vault is not reachable")
+
+    with patch(_REFRESH, new=AsyncMock(side_effect=_fake_refresh)), patch(_LOG) as log:
+        await _run_one_sweep(_SchedulerState())
+
+    assert log.warning.call_count == 1
+    assert log.warning.call_args.kwargs["target_name"] == "vc-a"
+    assert log.exception.call_count == 1
+    args, kwargs = log.exception.call_args
+    assert args == ("topology_refresh_target_failed",)
+    assert kwargs["target_name"] == "vc-b"
+    assert _refresh_count("error") == errors_before + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "secret_ref",
+    [None, "gsm:proj/secret#pw"],
+    ids=["no_secret_ref", "gsm_secret"],
+)
+async def test_parent_error_without_vault_secret_stays_error(secret_ref: str | None) -> None:
+    """The parent type counts as 'needs a person' only for a secret in Vault."""
+    _, target = await _seed_target("tenant-a", "vc-a", secret_ref=secret_ref)
+    errors_before = _refresh_count("error")
+
+    first, second = await _refresh_twice(target, _system_call_refusal("vc-a"))
+
+    for log in (first, second):
+        assert log.exception.call_count == 1
+        assert log.warning.call_count == 0
+    assert _refresh_count("error") == errors_before + 2
 
 
 @pytest.mark.asyncio

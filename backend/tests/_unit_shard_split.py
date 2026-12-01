@@ -31,9 +31,13 @@ shard uploads its per-test times as the artifact
         --measure /tmp/unit-junit/*/pytest-unit-shard.xml \\
         > tests/_unit_shard_durations.json
 
-CI usage (see the ``python-unit-shard`` job in ``.github/workflows/ci.yml``)::
+CI usage (see the step "Pytest (unit shard N/6)" of the ``python-unit-shard``
+job in ``.github/workflows/ci.yml``). The script reads the test files on
+stdin, one per line. On a full run CI first takes out the light tests
+(``tests/_light_tests.py --exclude``), which run in their own job::
 
     find tests -name 'test_*.py' ... | sort \\
+        | uv run python tests/_light_tests.py --exclude \\
         | uv run python tests/_unit_shard_split.py --shard 2 --total 6
 
 Integration tests: the ``python-integration-shard`` job passes

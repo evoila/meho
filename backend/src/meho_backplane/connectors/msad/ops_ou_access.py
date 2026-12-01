@@ -283,6 +283,12 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         tags=("write", "ou", "access-rule"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -318,6 +324,12 @@ OU_ACCESS_OPS: tuple[MsadOp, ...] = (
         tags=("write", "ou", "access-rule"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

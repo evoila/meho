@@ -45,15 +45,41 @@ value into a template. Use the theme. If the colour you need does not
 exist, that is a decision for the team, not something to route around in
 one page.
 
-**4. The two evoila themes, light and dark, from meho-ui.** The console
-follows the computer's light or dark setting: `base.html` sets
-`data-theme="evoila-system"` through the shared page frame's `theme`
-block, and the five pages with their own `<html>` tag set it too. It is
-CSS only (an `@media (prefers-color-scheme: dark)` rule in meho-ui), so no
-script runs and a page never flashes the wrong theme. There is no theme
-switch yet; it comes with the shared top bar.
+**4. The two evoila themes, light and dark, from meho-ui, and a switch.**
+Every page is rendered with `data-theme="evoila-system"`: `base.html`
+sets it through the shared page frame's `theme` block, and the pages with
+their own `<html>` tag (session ended, the two tenant pages, the broadcast
+wall, the web error page and the offline page) set it too. That theme
+follows the computer's light or dark setting with CSS alone (an
+`@media (prefers-color-scheme: dark)` rule in meho-ui).
+
+A person can pick Light, Dark or Same as my computer in the top bar's
+user menu (`top_bar(..., theme_switch=True)` in `base.html`). meho-ui's
+`meho-theme.js` saves the choice in the browser and sets
+`data-theme="evoila"` or `"evoila-dark"` on `<html>` before the page
+draws. The console serves it from the installed package at
+`/ui/static/shell/js/` and loads it as the first line of
+`_head_assets.html`, ahead of every stylesheet, and the offline page loads
+it itself.
 
 - Define no theme here. The DaisyUI colours come from meho-ui.
+- Do not defer the theme script and do not move it below a stylesheet: a
+  person who picked Dark would see a white flash on every page load. A
+  new standalone page includes `_head_assets.html` and so gets it.
+  `tests/test_ui_brand_theme.py` checks both.
+- Never render `evoila` or `evoila-dark` from the server. The rendered
+  theme is always `evoila-system`; only the script applies a person's
+  choice.
+- Anything drawn by a script (the topology graph's canvas) must redraw
+  when the theme changes: on the computer's setting changing, and on
+  `data-theme` changing on `<html>` when someone uses the switch.
+- A CodeMirror editor takes the console's look from
+  `static/src/app/editor-theme.js`: load it after the CodeMirror bundle,
+  add `window.mehoEditorTheme(CM).extensions` to the editor and call
+  `.follow(view)`. Without it CodeMirror keeps its light caret, gutter,
+  selection and search panel on a dark page, and its Markdown colours
+  fall to 1.2–2.5:1 there. `tests/test_ui_editor_theme_js.py` checks
+  that every page with the bundle does this.
 - Never write a colour that works in only one of the two themes. Use the
   theme variables (`bg-base-100`, `text-base-content`, …), which have both.
 - The console's own colours (the topology graph, `--meho-graph-*` in
@@ -80,6 +106,17 @@ memory entry, and the text of a solid error and warning alert.
 |---|---|
 | ![Topology graph, light theme](ui-screenshots/topology-light.png) | ![Topology graph, dark theme](ui-screenshots/topology-dark.png) |
 | ![Code blocks and alerts, light theme](ui-screenshots/code-light.png) | ![Code blocks and alerts, dark theme](ui-screenshots/code-dark.png) |
+
+The topology graph before and after the theme switch of
+[#7588](https://github.com/evoila/meho/pull/7588), in Light and Dark at
+two widths. Each link opens that one image; [this
+comment](https://github.com/evoila/meho/pull/7588#issuecomment-7314177785)
+shows each pair side by side.
+
+| | Light | Dark |
+|---|---|---|
+| Desktop (1440 px) | [before](https://github.com/user-attachments/assets/e347b713-8f8f-423d-8d2b-1a72a2a5cdcb) · [after](https://github.com/user-attachments/assets/c11edba0-08bd-41f8-8f68-7cf3979ff443) | [before](https://github.com/user-attachments/assets/b324f101-6404-4955-9079-0426c15be23f) · [after](https://github.com/user-attachments/assets/f1eca396-6e9a-486a-9891-99c97f7492c3) |
+| Phone (390 px) | [before](https://github.com/user-attachments/assets/a1d16383-c26c-42c5-a263-9b7f78d5af8a) · [after](https://github.com/user-attachments/assets/545dfb89-54d3-45bf-bd5d-8dc8b26b5aaa) | [before](https://github.com/user-attachments/assets/ba868ea6-67eb-45ed-a56f-16e97dbfe7f1) · [after](https://github.com/user-attachments/assets/22f598a1-ab9e-4669-9db0-4954ad9eca54) |
 
 ## Two things that cost an afternoon
 

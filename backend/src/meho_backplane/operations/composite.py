@@ -96,6 +96,7 @@ from __future__ import annotations
 import enum
 import time
 import uuid
+from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
@@ -116,10 +117,12 @@ from meho_backplane.operations.composite_steps import (
     STEP_DONE_NO_RESULT,
     STEP_RUN_AGAIN,
     StepJournal,
+    child_step_entry,
     current_step_journal,
     is_credential_read,
 )
 from meho_backplane.operations.governed_subops import governed_subops_for
+from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
@@ -545,13 +548,19 @@ def get_dispatch_child(
             (*_composite_op_id_chain_var.get(), parent_op_id),
         )
         try:
-            result = await dispatch(
-                operator=parent_operator,
-                connector_id=connector_id,
-                op_id=op_id,
-                target=effective_target,
-                params=params,
-            )
+            # The dispatcher notes the class of the row on this step's own entry.
+            with (
+                child_step_entry(journal, entry)
+                if journal is not None and entry is not None
+                else nullcontext()
+            ):
+                result = await dispatch(
+                    operator=parent_operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=effective_target,
+                    params=params,
+                )
             if journal is not None and entry is not None:
                 journal.finish(
                     entry, result.model_dump(mode="json"), ended_well=_child_ended_well(result)
@@ -813,7 +822,7 @@ def _stopped_at_unfinished(
         result_composite_resume_step_outcome_unknown,
     )
 
-    if is_credential_read(step_op_id):
+    if is_credential_read(step_op_id, journal.op_class_of(step_op_id)):
         _log.error(
             "composite_resume_read_not_sent",
             composite_op_id=journal.composite_op_id,
@@ -1547,6 +1556,7 @@ async def _gate_subop(
                         # A step always gets its own request.
                         allow_same_call_reuse=False,
                         wait_reason=wait_reason,
+                        op_class=descriptor_op_class(descriptor),
                     )
                     await session.commit()
             except ApprovalHandoffKeyError:

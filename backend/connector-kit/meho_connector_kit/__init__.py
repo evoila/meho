@@ -23,13 +23,16 @@ and raises the kit version. See ``docs/codebase/connector-packages.md``,
 from collections.abc import Mapping
 from typing import Any, Protocol
 
+import httpx
+
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
 from meho_backplane.auth.vault import VaultClientError
-from meho_backplane.connectors._shared.cache_key import TenantScopedTargetLike
+from meho_backplane.connectors._shared.cache_key import DEFAULT_PORTS, TenantScopedTargetLike
 from meho_backplane.connectors._shared.cache_key import target_cache_key as _target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors._shared.http_client import build_http_client
+from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
@@ -138,6 +141,45 @@ def target_cache_key(target: Target) -> tuple[str, str]:
     return _target_cache_key(target)
 
 
+def _port_or_default(url: httpx.URL) -> int | None:
+    """The port of *url*, or the default port of its scheme."""
+    return url.port if url.port is not None else DEFAULT_PORTS.get(url.scheme)
+
+
+async def send_login_request(
+    connector: HttpConnector,
+    target: Target,
+    method: str,
+    url: str,
+    *,
+    json: object = None,
+    data: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> httpx.Response:
+    """Send one login request for *target* through the client of *connector*.
+
+    The request goes out on the pooled client of :class:`HttpConnector`,
+    inside :func:`login_request`. So MEHO treats it as a login: it follows a
+    redirect only on the same scheme, host and port. *url* is a path on the
+    target or a full address. A path, or a full address on the target's
+    host and port, uses the target's TLS setting and TLS server name. A
+    full address on any other host or port gets the normal certificate
+    check of the system trust store. Check the answer before you read it,
+    for example with ``response.raise_for_status()``.
+    """
+    client = await connector._http_client(target)
+    sent_to = httpx.URL(url)
+    on_target_host = not sent_to.is_absolute_url or (
+        sent_to.host == client.base_url.host
+        and _port_or_default(sent_to) == _port_or_default(client.base_url)
+    )
+    extensions = connector._request_extensions(target) if on_target_host else {}
+    with login_request():
+        return await client.request(
+            method, url, json=json, data=data, headers=headers, extensions=extensions
+        )
+
+
 __all__ = [
     "AUTH_REASON_MISSING_RIGHT",
     "CALLER_ADDRESS_MARKER",
@@ -174,6 +216,7 @@ __all__ = [
     "is_system_operator",
     "load_param_secret_data",
     "load_vault_secret_data",
+    "login_request",
     "register_connector_catalog",
     "register_connector_v2",
     "register_permission_preflight",
@@ -181,6 +224,7 @@ __all__ = [
     "register_retired_operations",
     "register_typed_op_registrar",
     "register_typed_operation",
+    "send_login_request",
     "strip_credential_value",
     "synthesise_system_operator",
     "target_cache_key",

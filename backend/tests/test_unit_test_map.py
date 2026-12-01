@@ -10,12 +10,16 @@ way the runner starts a ``run:`` step.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import zipfile
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -23,6 +27,7 @@ from typing import Any, cast
 import pytest
 import yaml
 
+from tests import _test_map_reads as test_map_reads
 from tests import _unit_connector_select as connector_select
 from tests import _unit_test_map as test_map
 
@@ -442,16 +447,9 @@ def test_migration_means_the_full_suite(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "path",
-    [
-        f"{SRC}/templates/page.html",
-        "backend/pyproject.toml",
-        "backend/uv.lock",
-        ".github/workflows/ci.yml",
-        "cli/internal/api/client.gen.go",
-    ],
+    "path", ["backend/scripts/tool.py", "scripts/ci/tool.py", "backend/connector-kit/kit/x.py"]
 )
-def test_file_the_map_cannot_judge_means_the_full_suite(repo: Path, path: str) -> None:
+def test_python_file_outside_the_source_means_the_full_suite(repo: Path, path: str) -> None:
     picked = _pick(repo, [f"{SRC}/core.py", path])
 
     assert picked.tests == []
@@ -460,12 +458,447 @@ def test_file_the_map_cannot_judge_means_the_full_suite(repo: Path, path: str) -
 
 @pytest.mark.parametrize(
     "path",
-    ["backend/tests/conftest.py", "backend/tests/_helpers.py", "backend/tests/data/x.json"],
+    [
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "backend/.python-version",
+        "backend/alembic.ini",
+        "backend/connector-kit/pyproject.toml",
+    ],
 )
+def test_python_setup_means_the_full_suite_also_with_a_record(repo: Path, path: str) -> None:
+    _save_map(repo, _map_with_reads({path: ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, [f"{SRC}/core.py", path])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: the Python setup changed ({path})"
+
+
+@pytest.mark.parametrize("path", ["backend/tests/conftest.py", "backend/tests/_helpers.py"])
 def test_test_helper_means_the_full_suite(repo: Path, path: str) -> None:
     picked = _pick(repo, [path])
 
-    assert picked.line == f"full suite: a test helper or test data changed ({path})"
+    assert picked.line == f"full suite: a test helper changed ({path})"
+
+
+# --- pick: files that are not Python (the record of read files) ----------------
+
+TEMPLATE = f"{SRC}/templates/page.html"
+DURATIONS = "backend/tests/_unit_shard_durations.json"
+RECORD_HEAD = "test map from 2026-11-02 (commit abc1234)"
+
+
+def _map_with_reads(reads: dict[str, list[str]]) -> dict[str, Any]:
+    """The fake map, with one record of read files from the one worker of the shard."""
+    record = {"junit": "pytest-coverage-junit-1.xml", "worker": "gw0", "reads": reads}
+    return test_map.build_map(CONTEXTS, [_shard(ITEMS)], "abc1234def", NOW, [record])
+
+
+def _save_map(repo: Path, result: dict[str, Any]) -> None:
+    (repo / "map.json").write_text(json.dumps(result), encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", [DURATIONS, "backend/tests/_integration_shard_durations.json"])
+def test_timing_file_alone_picks_nothing(repo: Path, path: str) -> None:
+    """Rule 1: a timing file never forces the full suite. The other files decide."""
+    alone = _pick(repo, [path])
+    assert alone.tests == [CONTRACT]
+    assert alone.line == f"{RECORD_HEAD}: 1 of 10 tests"
+
+    with_source = _pick(repo, [path, f"{SRC}/core.py"])
+    assert with_source.tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_template_with_a_record_picks_the_tests_that_read_it(repo: Path) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                TEMPLATE: ["tests/test_service.py::TestService::test_run"],
+                f"{SRC}/templates/other.html": ["tests/test_core.py::test_core"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == [CONTRACT, "tests/test_service.py::TestService::test_run"]
+    assert picked.line == f"{RECORD_HEAD}: 3 of 10 tests"
+
+
+def test_template_with_no_record_means_the_full_suite(repo: Path) -> None:
+    _save_map(
+        repo, _map_with_reads({f"{SRC}/templates/other.html": ["tests/test_core.py::test_core"]})
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: the test map has no record of {TEMPLATE}"
+
+
+def test_map_without_a_record_of_read_files_means_the_full_suite(repo: Path) -> None:
+    """A map of an older night, or one whose record was not complete."""
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == (
+        f"full suite: the test map has no record of the files tests read ({TEMPLATE})"
+    )
+
+
+def test_data_file_with_a_record_picks_the_tests_and_test_files_that_read_it(
+    repo: Path,
+) -> None:
+    """A snapshot under backend/tests/ is data, not a test helper."""
+    snapshot = "backend/tests/snapshots/table.yaml"
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                snapshot: [
+                    "tests/test_core.py::test_core",
+                    # Read while pytest collected the file (a parametrize list).
+                    "tests/test_unrelated.py",
+                    # Integration tests run in another job: left out of the map.
+                    "tests/integration/test_int.py::test_i",
+                    "tests/integration/test_int.py",
+                ]
+            }
+        ),
+    )
+
+    picked = _pick(repo, [snapshot])
+
+    assert picked.tests == [CONTRACT, "tests/test_unrelated.py", "tests/test_core.py::test_core"]
+    assert picked.line == f"{RECORD_HEAD}: 5 of 10 tests"
+
+
+def test_file_read_outside_a_test_means_the_full_suite(repo: Path) -> None:
+    """Other code read it outside a test (at import): the record cannot say who needs it."""
+    data = f"{SRC}/policies/default.yaml"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py::test_core", ""]}))
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: {data} is read outside a test"
+
+
+@pytest.mark.parametrize(
+    ("key", "names"),
+    [
+        # A conftest.py fixture listed a folder above the file for many tests.
+        ("backend/src/", "backend/src/"),
+        (f"{SRC}/templates/", f"{SRC}/templates/"),
+        # A helper started a program on a folder above the file.
+        ("backend/src/**", "backend/src/**"),
+    ],
+)
+def test_folder_with_an_unknown_reader_means_the_full_suite(
+    repo: Path, key: str, names: str
+) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {TEMPLATE: ["tests/test_core.py::test_core"], key: ["", "tests/test_a.py"]}
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: {names} is read outside a test ({TEMPLATE})"
+
+
+def test_test_that_started_a_program_is_in_every_pick_of_a_file_that_is_not_python(
+    repo: Path,
+) -> None:
+    """A program can open the file by itself: the record cannot see that read."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                # test_core opens the JSON file; test_api runs a script that opens it too.
+                "backend/data.json": ["tests/test_core.py::test_core"],
+                test_map.PROGRAMS: ["tests/test_api.py::test_api", "tests/test_unrelated.py"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, ["backend/data.json"])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_unrelated.py",
+        "tests/test_api.py::test_api",
+        "tests/test_core.py::test_core",
+    ]
+    # A Python source file is judged by coverage, which sees the program's code.
+    assert _pick(repo, [f"{SRC}/core.py"]).tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_programs_key_is_the_same_in_the_recorder_and_the_picker() -> None:
+    assert test_map.PROGRAMS == test_map_reads.PROGRAMS
+
+
+def test_listed_folder_and_program_folder_add_their_tests(repo: Path) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                TEMPLATE: ["tests/test_core.py::test_core"],
+                # A test listed the folder of the template (Path.glob).
+                f"{SRC}/templates/": ["tests/test_unrelated.py::test_u"],
+                # A test started a program on a folder above it.
+                "backend/src/**": ["tests/test_api.py::test_api"],
+                # Neither the folder of the template nor above it.
+                f"{SRC}/templates/sub/": ["tests/test_service.py::TestService::test_run"],
+                "deploy/**": ["tests/test_schemas_direct.py::test_s"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, [TEMPLATE])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_api.py::test_api",
+        "tests/test_core.py::test_core",
+        "tests/test_unrelated.py::test_u",
+    ]
+
+
+def test_file_outside_backend_with_a_record_picks_the_tests_that_read_it(repo: Path) -> None:
+    """Rule 2: a Go file of the CLI is judged by the record."""
+    go_file = "cli/internal/cmd/sessions/secretcheck.go"
+    _save_map(repo, _map_with_reads({go_file: ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, [go_file])
+
+    assert picked.tests == [CONTRACT, "tests/test_core.py::test_core"]
+
+
+def test_workflow_means_the_full_suite_also_with_a_record(repo: Path) -> None:
+    """A workflow runs the tests: a change of its pytest command can change every test."""
+    workflow = ".github/workflows/ci.yml"
+    _save_map(repo, _map_with_reads({workflow: ["tests/test_unrelated.py::test_u"]}))
+
+    picked = _pick(repo, [f"{SRC}/core.py", workflow])
+
+    assert picked.tests == []
+    assert picked.line == f"full suite: a workflow changed ({workflow})"
+
+
+def test_cli_file_with_no_record_picks_only_the_tests_that_listed_its_folder(
+    repo: Path,
+) -> None:
+    """No unit test starts a program in cli/, so no record means no test read it."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                "cli/internal/cmd/x.go": ["tests/test_core.py::test_core"],
+                "cli/internal/cmd/": ["tests/test_unrelated.py::test_u"],
+            }
+        ),
+    )
+
+    new_in_listed_folder = _pick(repo, ["cli/internal/cmd/new.go"])
+    assert new_in_listed_folder.tests == [CONTRACT, "tests/test_unrelated.py::test_u"]
+
+
+def test_cli_file_in_a_new_folder_picks_the_tests_that_listed_a_folder_above_it(
+    repo: Path,
+) -> None:
+    """A test that walks all of cli/ lists cli/: a file in a new folder below can change it."""
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                "cli/": ["tests/test_core.py::test_core"],
+                "cli/internal/cmd/": ["tests/test_unrelated.py::test_u"],
+            }
+        ),
+    )
+
+    picked = _pick(repo, ["cli/internal/cmd/newcmd/sub/cmd.go"])
+
+    assert picked.tests == [
+        CONTRACT,
+        "tests/test_core.py::test_core",
+        "tests/test_unrelated.py::test_u",
+    ]
+
+
+def test_cli_file_with_no_record_of_it_or_a_folder_above_it_means_the_full_suite(
+    repo: Path,
+) -> None:
+    _save_map(repo, _map_with_reads({"cli/internal/cmd/x.go": ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, ["cli/new/sub/file.go"])
+
+    assert picked.tests == []
+    assert picked.line == (
+        "full suite: the test map has no record of cli/new/sub/file.go or a folder above it"
+    )
+
+
+def test_file_outside_cli_with_no_record_means_the_full_suite(repo: Path) -> None:
+    _save_map(repo, _map_with_reads({"deploy/values.yaml": ["tests/test_core.py::test_core"]}))
+
+    picked = _pick(repo, ["deploy/other.yaml"])
+
+    assert picked.line == "full suite: the test map has no record of deploy/other.yaml"
+
+
+def test_build_map_merges_the_records_of_all_workers() -> None:
+    shard = _shard(
+        ITEMS,
+        workers={"gw0": ITEMS[:5], "gw1": ITEMS[5:]},
+    )
+    records = [
+        {
+            "junit": shard.name,
+            "worker": "gw0",
+            "reads": {TEMPLATE: ["tests/test_core.py::test_core"]},
+        },
+        {
+            "junit": shard.name,
+            "worker": "gw1",
+            "reads": {
+                TEMPLATE: ["tests/test_unrelated.py::test_u", "tests/test_api.py", ""],
+                "cli/": ["tests/test_unrelated.py::test_u"],
+            },
+        },
+    ]
+
+    result = test_map.build_map(CONTEXTS, [shard], "abc", NOW, records)
+
+    tests = [test for test, _count in result["tests"]]
+    core = tests.index("tests/test_core.py::test_core")
+    unrelated = tests.index("tests/test_unrelated.py::test_u")
+    assert result["reads"] == {
+        "cli/": [unrelated],
+        TEMPLATE: [*sorted([core, unrelated]), "tests/test_api.py", ""],
+    }
+    assert "reads_missing" not in result
+
+
+def test_build_map_keeps_no_record_when_a_worker_wrote_none() -> None:
+    """A worker crashed after it saved its coverage: its reads are not known."""
+    shard = _shard(ITEMS, workers={"gw0": ITEMS[:5], "gw1": ITEMS[5:]})
+    record = {"junit": shard.name, "worker": "gw0", "reads": {TEMPLATE: []}}
+
+    result = test_map.build_map(CONTEXTS, [shard], "abc", NOW, [record])
+
+    assert "reads" not in result
+    assert result["reads_missing"] == (
+        "pytest-coverage-junit-1.xml: worker gw1 wrote no record of the files its tests read"
+    )
+    assert result["files"], "the map of the Python files is still made"
+
+
+def test_build_command_reads_the_records(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    from coverage import CoverageData
+
+    _write_tree(tmp_path, {"tests/__init__.py": "", "tests/test_core.py": ""})
+    data = CoverageData(str(tmp_path / ".coverage"))
+    data.set_context("tests.test_core.test_core")
+    data.add_lines({"src/meho_backplane/core.py": [1]})
+    data.write()
+    junit = tmp_path / "pytest-coverage-junit-1.xml"
+    junit.write_text(
+        f'<testsuites><testsuite><testcase classname="tests.test_core" name="test_core">'
+        f"{_GW0}</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    reads = tmp_path / "test-map-reads"
+    reads.mkdir()
+    (reads / "reads.host.1.ab.json").write_text(
+        json.dumps(
+            {
+                "junit": junit.name,
+                "worker": "gw0",
+                "reads": {TEMPLATE: ["tests/test_core.py::test_core"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "unit-test-map.json"
+    args = ["build", "--data", str(tmp_path / ".coverage"), "--commit", "abc", "--out", str(out)]
+    args += ["--backend-root", str(tmp_path), "--reads", str(reads), str(junit)]
+
+    assert test_map._main(args) == 0
+
+    assert json.loads(out.read_text(encoding="utf-8"))["reads"] == {TEMPLATE: [0]}
+    assert "record of read files: 1 files and folders" in capfd.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '{"junit": "pytest-coverage-junit-1.xml", "reads":',
+        "{}",
+        '{"junit": "pytest-coverage-junit-1.xml", "worker": "gw0",'
+        ' "reads": {"backend/data.json": null}}',
+        '{"junit": "pytest-coverage-junit-1.xml", "worker": "gw0",'
+        ' "reads": {"backend/data.json": ["tests/test_core.py", 3]}}',
+    ],
+)
+def test_build_command_keeps_the_map_when_a_record_is_broken(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], repo: Path, broken: str
+) -> None:
+    """A cut-off record, or one whose readers are not lists of strings, counts as no record.
+
+    The map of the Python files is made; a template or data file means the full suite.
+    """
+    from coverage import CoverageData
+
+    _write_tree(tmp_path, {"tests/__init__.py": "", "tests/test_core.py": ""})
+    data = CoverageData(str(tmp_path / ".coverage"))
+    data.set_context("tests.test_core.test_core")
+    data.add_lines({"src/meho_backplane/core.py": [1]})
+    data.write()
+    junit = tmp_path / "pytest-coverage-junit-1.xml"
+    junit.write_text(
+        f'<testsuites><testsuite><testcase classname="tests.test_core" name="test_core">'
+        f"{_GW0}</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    reads = tmp_path / "test-map-reads"
+    reads.mkdir()
+    (reads / "reads.a.json").write_text(
+        json.dumps(
+            {
+                "junit": junit.name,
+                "worker": "gw0",
+                "reads": {TEMPLATE: ["tests/test_core.py::test_core"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (reads / "reads.b.json").write_text(broken, encoding="utf-8")
+    out = tmp_path / "unit-test-map.json"
+    args = ["build", "--data", str(tmp_path / ".coverage"), "--commit", "abc", "--out", str(out)]
+    args += ["--backend-root", str(tmp_path), "--reads", str(reads), str(junit)]
+
+    assert test_map._main(args) == 0
+
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert "reads" not in result
+    assert result["reads_missing"] == "the record reads.b.json is broken or cut off"
+    assert result["files"] == {"backend/src/meho_backplane/core.py": [0]}
+    assert "no record of read files: the record reads.b.json" in capfd.readouterr().out
+    result["made_at"] = "2026-11-02T00:00:00Z"
+    _save_map(repo, result)
+    assert _pick(repo, [TEMPLATE]).line == (
+        f"full suite: the test map has no record of the files tests read ({TEMPLATE})"
+    )
+    assert _pick(repo, ["backend/data.json"]).line == (
+        "full suite: the test map has no record of the files tests read (backend/data.json)"
+    )
 
 
 def test_new_source_file_that_nothing_imports_means_the_full_suite(repo: Path) -> None:
@@ -834,6 +1267,70 @@ def test_test_of_a_deleted_test_file_is_dropped(repo: Path) -> None:
     picked = _pick(repo, [f"{SRC}/core.py"])
 
     assert picked.tests == [CONTRACT]
+
+
+def _move(repo: Path, old: str, new: str) -> None:
+    (repo / "backend" / new).parent.mkdir(parents=True, exist_ok=True)
+    (repo / "backend" / old).rename(repo / "backend" / new)
+
+
+def test_moved_test_file_keeps_its_tests_on_the_new_path(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT, "tests/cross/test_core.py::test_core"]
+    assert picked.line == "test map from 2026-11-02 (commit abc1234): 4 of 10 tests"
+
+
+def test_data_file_whose_reading_test_file_moved_picks_it_on_the_new_path(repo: Path) -> None:
+    """The record of read files names the whole test file: it follows the move too."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
+def test_moved_test_file_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _write_tree(repo, {"backend/tests/other/test_core.py": "def test_core():\n    pass\n"})
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT]
+
+
+def test_reader_in_the_record_whose_name_is_twice_in_the_tree_is_dropped(repo: Path) -> None:
+    """The reader whose name is twice is dropped; the one moved once still follows."""
+    data = "backend/data.json"
+    _save_map(repo, _map_with_reads({data: ["tests/test_core.py", "tests/test_unrelated.py"]}))
+    _move(repo, "tests/test_core.py", "tests/cross/test_core.py")
+    _move(repo, "tests/test_unrelated.py", "tests/cross/test_unrelated.py")
+    _write_tree(repo, {"backend/tests/other/test_unrelated.py": "def test_u():\n    pass\n"})
+
+    picked = _pick(repo, [data])
+
+    assert picked.tests == ["tests/cross/test_core.py", CONTRACT]
+
+
+def test_test_file_moved_to_another_suite_is_dropped(repo: Path) -> None:
+    _move(repo, "tests/test_core.py", "tests/integration/test_core.py")
+
+    picked = _pick(repo, [f"{SRC}/core.py"])
+
+    assert picked.tests == [CONTRACT]
+
+
+def test_unit_test_file_names_are_unique() -> None:
+    """The picker follows a moved test file by its name, so each name is used once."""
+    names: dict[str, list[str]] = {}
+    for rel in test_map.unit_test_files(BACKEND_DIR):
+        names.setdefault(Path(rel).name, []).append(rel)
+
+    assert {name: paths for name, paths in names.items() if len(paths) > 1} == {}
 
 
 def test_too_many_tests_means_the_full_suite(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1406,14 +1903,747 @@ def test_ci_nightly_run_makes_the_map() -> None:
     assert pytest_step["env"]["COVERAGE_CORE"] == "ctrace", "sysmon cannot record test names"
     assert pytest_step["timeout-minutes"] == 45
     assert '--junitxml="pytest-coverage-junit-${SHARD}.xml"' in pytest_step["run"]
+    assert pytest_step["env"]["MEHO_TEST_MAP_READS_DIR"] == "test-map-reads"
     upload = _step("python-coverage", name="Upload shard coverage data (parallel files)")
     assert "backend/pytest-coverage-junit-*.xml" in upload["with"]["path"]
+    assert "backend/test-map-reads/*.json" in upload["with"]["path"]
 
     build = _step("python-coverage-combine", step_id="test-map")
     assert "github.event_name == 'schedule'" in build["if"]
     assert "pull_request" not in build["if"], "a labelled pull request never makes a map"
     assert "tests/_unit_test_map.py build" in build["run"]
+    assert "--reads test-map-reads" in build["run"]
     store = _step("python-coverage-combine", name="Upload the unit test map")
     assert store["with"]["name"] == "unit-test-map"
     assert store["with"]["path"] == f"backend/{test_map.MAP_FILE}"
     assert store["with"]["retention-days"] > test_map.MAX_AGE_DAYS
+
+
+# --- the record of read files (tests/_test_map_reads.py) ------------------------
+
+# Unit test files that start a program and name a cli/ path, read by hand:
+# each program runs on a copy in a temp folder, or gets the path in its
+# arguments (which the record sees). Add a file here only after the same check.
+_CLI_PROGRAM_FILES_CHECKED = {
+    "tests/test_ci_backend_python_skip.py",
+    "tests/test_ci_check_contract_compat.py",
+    "tests/test_ci_check_release_body_paths.py",
+    "tests/test_outside_backend_tests.py",
+    "tests/test_unit_test_map.py",
+}
+_STARTS_PROGRAM = re.compile(
+    r"\bsubprocess\b|create_subprocess_(exec|shell)|\bos\.(system|exec|spawn)|\bpexpect\b"
+)
+_NAMES_CLI = re.compile(r"""["'/]cli["'/]""")
+
+
+def test_no_unit_test_starts_a_program_in_cli() -> None:
+    """The proof for NO_PROGRAM_FOLDERS: the record sees every read of a cli/ file.
+
+    A unit test reads a file in its own process (the record sees it) or in a
+    program it starts (the record sees only the paths in the arguments).
+    """
+    assert test_map.NO_PROGRAM_FOLDERS == ("cli/",)
+    found = set()
+    for path in sorted((BACKEND_DIR / "tests").rglob("*.py")):
+        rel = path.relative_to(BACKEND_DIR).as_posix()
+        if rel.startswith(test_map.OTHER_SUITES):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if _STARTS_PROGRAM.search(source) and _NAMES_CLI.search(source):
+            found.add(rel)
+    assert found == _CLI_PROGRAM_FILES_CHECKED, (
+        "Check these files by hand: does a program they start read files under cli/? "
+        f"New: {sorted(found - _CLI_PROGRAM_FILES_CHECKED)}, "
+        f"gone: {sorted(_CLI_PROGRAM_FILES_CHECKED - found)}"
+    )
+
+
+@pytest.fixture
+def recorder(tmp_path: Path) -> test_map_reads.Recorder:
+    root = tmp_path / "repo"
+    _write_tree(
+        root,
+        {
+            "backend/src/pkg/templates/page.html": "<p>{{ x }}</p>",
+            "backend/src/pkg/data.json": "{}",
+            "backend/src/pkg/mod.py": "",
+            "backend/tests/snapshots/a.yaml": "a: 1",
+            "backend/.venv/lib/x.txt": "",
+            "deploy/chart/values.yaml": "",
+            "cli/api/openapi.json": "{}",
+            ".git/HEAD": "",
+        },
+    )
+    return test_map_reads.Recorder(root, tmp_path / "out", "pytest-coverage-junit-1.xml", "gw0")
+
+
+def _open(recorder: test_map_reads.Recorder, path: Path) -> None:
+    recorder.audit("open", (str(path), "r", 0))
+
+
+def _run_as(recorder: test_map_reads.Recorder, owner_file: str, action: Callable[[], Any]) -> None:
+    """Run ``action`` from code that looks like it is in ``owner_file`` (a repo path)."""
+    code = compile("action()\n", str(Path(recorder.root) / owner_file), "exec")
+    exec(code, {"action": action})
+
+
+def test_recorder_links_an_open_file_to_the_running_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    root = Path(recorder.root)
+    recorder.current = "tests/test_a.py::test_b"
+
+    def reads() -> None:
+        _open(recorder, root / "backend/src/pkg/data.json")
+        _open(recorder, root / "cli/api/openapi.json")
+        # Left out: Python, the virtual environment, git data, files outside the repo.
+        _open(recorder, root / "backend/src/pkg/mod.py")
+        _open(recorder, root / "backend/.venv/lib/x.txt")
+        _open(recorder, root / ".git/HEAD")
+        _open(recorder, root.parent / "elsewhere.txt")
+        recorder.audit("open", (3, "r", 0))  # A file descriptor, not a path.
+        recorder.audit("import", ("json",))  # Another event.
+
+    _run_as(recorder, "backend/tests/test_a.py", reads)
+
+    assert dict(recorder.reads) == {
+        "backend/src/pkg/data.json": {"tests/test_a.py"},
+        "cli/api/openapi.json": {"tests/test_a.py"},
+    }
+
+
+def test_recorder_links_a_read_by_other_code_to_nobody(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """Only the test file's own code links a read to it: a fixture elsewhere can read once.
+
+    A session fixture in conftest.py reads a policy for two tests; the second test
+    uses the cached policy and opens nothing. A link to the first test alone would
+    skip the second one, so the read belongs to nobody and means the full suite.
+    """
+    root = Path(recorder.root)
+    policy = root / "backend/tests/snapshots/a.yaml"
+    data = root / "backend/src/pkg/data.json"
+
+    recorder.current = "tests/test_a.py::test_first"
+    _run_as(recorder, "backend/tests/conftest.py", lambda: _open(recorder, policy))
+    _run_as(recorder, "backend/src/pkg/mod.py", lambda: _open(recorder, data))
+    # A helper imported from another test file is not the running test's own code.
+    _run_as(recorder, "backend/tests/test_other.py", lambda: _open(recorder, data))
+    # Nor is a script outside backend/ that the test calls.
+    _run_as(recorder, "scripts/ci/tool.py", lambda: _open(recorder, data))
+    recorder.current = "tests/test_a.py::test_second"  # Uses the cached policy: no open.
+    _run_as(recorder, "backend/tests/test_a.py", lambda: _open(recorder, data))
+
+    assert dict(recorder.reads) == {
+        "backend/tests/snapshots/a.yaml": {""},
+        "backend/src/pkg/data.json": {"", "tests/test_a.py"},
+    }
+
+
+def test_recorder_skips_its_own_folder_but_not_a_folder_with_a_longer_name(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    root = Path(recorder.root)
+    own = test_map_reads.Recorder(
+        root, root / "backend/test-map-reads", "pytest-coverage-junit-1.xml", "gw0"
+    )
+    _write_tree(root, {"backend/test-map-reads/r.json": "", "backend/test-map-reads-x/r.json": ""})
+    own.current = "tests/test_a.py::test_b"
+
+    def reads() -> None:
+        _open(own, root / "backend/test-map-reads/r.json")
+        _open(own, root / "backend/test-map-reads-x/r.json")
+
+    _run_as(own, "backend/tests/test_a.py", reads)
+
+    assert dict(own.reads) == {"backend/test-map-reads-x/r.json": {"tests/test_a.py"}}
+
+
+def test_recorder_names_the_test_file_or_nobody_outside_a_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """Outside a test, the innermost frame under backend/ says who read the file."""
+    root = Path(recorder.root)
+    snapshot = root / "backend/tests/snapshots/a.yaml"
+    data = root / "backend/src/pkg/data.json"
+    for owner_file, target in (
+        ("backend/tests/test_x.py", snapshot),
+        ("backend/src/pkg/mod.py", data),
+    ):
+        code = compile("read(target)\n", str(root / owner_file), "exec")
+        exec(code, {"read": lambda p: _open(recorder, p), "target": target})
+
+    assert dict(recorder.reads) == {
+        "backend/tests/snapshots/a.yaml": {"tests/test_x.py"},
+        "backend/src/pkg/data.json": {""},
+    }
+
+
+def test_recorder_records_listed_folders_and_the_paths_of_programs(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    root = Path(recorder.root)
+    recorder.current = "tests/test_a.py::test_b"
+
+    def reads() -> None:
+        recorder.audit("os.scandir", (str(root / "backend/src/pkg/templates"),))
+        recorder.audit(
+            "subprocess.Popen",
+            (
+                "helm",
+                ["helm", "template", "chart", "--values=chart/values.yaml"],
+                str(root / "deploy"),
+                None,
+            ),
+        )
+        # A program in backend/ or the repository root could read anything: not recorded.
+        recorder.audit("subprocess.Popen", ("make", ["make"], str(root / "backend"), None))
+        recorder.audit("subprocess.Popen", ("git", "git status", str(root), None))
+
+    _run_as(recorder, "backend/tests/test_a.py", reads)
+
+    assert dict(recorder.reads) == {
+        "backend/src/pkg/templates/": {"tests/test_a.py"},
+        "deploy/**": {"tests/test_a.py"},
+        "deploy/chart/**": {"tests/test_a.py"},
+        "deploy/chart/values.yaml": {"tests/test_a.py"},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_recorder_records_a_listing_and_a_program_by_other_code_as_unknown(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """A conftest.py lists a folder and a helper starts a program, while one test runs.
+
+    Other tests can use what they found, so the folder and the paths get the
+    unknown reader. The running test started the program, so it is a starter.
+    """
+    root = Path(recorder.root)
+    _write_tree(root, {"backend/tests/data/x.json": "{}", "deploy/chart/values.yaml": ""})
+    recorder.current = "tests/test_a.py::test_b"
+
+    _run_as(
+        recorder,
+        "backend/tests/conftest.py",
+        lambda: recorder.audit("os.listdir", (str(root / "backend/tests/data"),)),
+    )
+    _run_as(
+        recorder,
+        "backend/tests/_helper.py",
+        lambda: recorder.audit(
+            "subprocess.Popen",
+            ("tool", ["tool", "chart/values.yaml", "chart"], str(root / "deploy"), None),
+        ),
+    )
+
+    assert dict(recorder.reads) == {
+        "backend/tests/data/": {""},
+        "deploy/**": {""},
+        "deploy/chart/**": {""},
+        "deploy/chart/values.yaml": {""},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_recorder_names_who_starts_a_program_outside_a_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """At import, a test file's own program start names that file; other code names nobody."""
+
+    def start() -> None:
+        recorder.audit("subprocess.Popen", ("/sbin/ldconfig", ["/sbin/ldconfig", "-p"], None, None))
+
+    _run_as(recorder, "backend/tests/test_x.py", start)
+    _run_as(recorder, "backend/src/pkg/mod.py", start)
+
+    assert dict(recorder.reads) == {test_map_reads.PROGRAMS: {"tests/test_x.py"}}
+
+
+def test_recorder_records_a_template_jinja_takes_from_its_cache(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import jinja2
+
+    monkeypatch.setattr(jinja2.Environment, "get_template", jinja2.Environment.get_template)
+    monkeypatch.setattr(jinja2.Environment, "select_template", jinja2.Environment.select_template)
+    recorder.patch_jinja()
+    root = Path(recorder.root)
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(root / "backend/src/pkg/templates"), autoescape=True
+    )
+
+    def open_and_record(filename: str, *args: Any, **kwargs: Any) -> Any:
+        _open(recorder, Path(filename))  # What the audit hook sees for Jinja's own open.
+        return open(filename, *args, **kwargs)
+
+    monkeypatch.setattr(jinja2.loaders, "open", open_and_record, raising=False)
+
+    def lookups() -> None:
+        recorder.current = "tests/test_a.py::test_first"
+        env.get_template("page.html").render(x=1)
+        recorder.current = "tests/test_a.py::test_second"
+        env.get_template("page.html").render(x=2)  # From the cache: no open.
+        env.select_template(["missing.html", "page.html"]).render(x=3)
+
+    # The source looks the template up: the lookup still belongs to the running test.
+    _run_as(recorder, "backend/src/pkg/mod.py", lookups)
+
+    assert dict(recorder.reads) == {
+        "backend/src/pkg/templates/page.html": {
+            "tests/test_a.py::test_first",
+            "tests/test_a.py::test_second",
+        }
+    }
+
+
+def test_recorder_writes_one_record_per_process_that_ran_a_test(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The records go into public CI data: the file name holds a random id, no host name."""
+    monkeypatch.setattr(socket, "gethostname", lambda: "build-host-7")
+    recorder.pytest_sessionfinish()
+    assert not recorder.out_dir.exists(), "the xdist controller runs no test and writes nothing"
+
+    recorder.ran_tests = 1
+    recorder.reads["cli/api/openapi.json"].update({"tests/test_a.py::test_b", ""})
+    recorder.pytest_sessionfinish()
+
+    [written] = recorder.out_dir.glob("reads.*.json")
+    assert re.fullmatch(r"reads\.[0-9a-f]{16}\.json", written.name), written.name
+    assert "build-host-7" not in written.name
+    assert json.loads(written.read_text(encoding="utf-8")) == {
+        "junit": "pytest-coverage-junit-1.xml",
+        "worker": "gw0",
+        "reads": {"cli/api/openapi.json": ["", "tests/test_a.py::test_b"]},
+    }
+
+
+def test_recorder_audit_hook_sees_real_opens(tmp_path: Path) -> None:
+    """In a fresh Python, with the hook on: open() and Path.read_text() are recorded."""
+    root = tmp_path / "repo"
+    _write_tree(root, {"backend/data.json": "{}", "backend/more.yaml": ""})
+    # The reads come from the code of the running test's own file.
+    test_code = (
+        f"open({str(root / 'backend/data.json')!r}).close()\n"
+        f"Path({str(root / 'backend/more.yaml')!r}).read_text()\n"
+    )
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tests import _test_map_reads as r\n"
+        f"rec = r.Recorder(Path({str(root)!r}), Path({str(tmp_path / 'out')!r}), 'j.xml', 'gw0')\n"
+        "sys.addaudithook(rec.audit)\n"
+        "rec.current = 'tests/test_a.py::test_b'\n"
+        f"code = {test_code!r}\n"
+        f"exec(compile(code, {str(root / 'backend/tests/test_a.py')!r}, 'exec'))\n"
+        "rec.ran_tests = 1\n"
+        "rec.pytest_sessionfinish()\n"
+    )
+    subprocess.run([sys.executable, "-c", script], cwd=BACKEND_DIR, check=True)
+
+    [written] = (tmp_path / "out").glob("reads.*.json")
+    assert json.loads(written.read_text(encoding="utf-8"))["reads"] == {
+        "backend/data.json": ["tests/test_a.py"],
+        "backend/more.yaml": ["tests/test_a.py"],
+    }
+
+
+# --- four more shapes of a test: shared fixtures, os.system, relative folders, the root ---
+
+
+_SHARED_FIXTURE_TREE = {
+    "backend/pytest.ini": (
+        "[pytest]\nasyncio_mode = auto\nasyncio_default_fixture_loop_scope = session\n"
+    ),
+    "backend/tests/conftest.py": (
+        "import asyncio\nimport subprocess\nimport sys\n\nimport pytest\n\n\n"
+        '@pytest.fixture(scope="session")\n'
+        "def tool():\n"
+        '    subprocess.run([sys.executable, "-c", "pass"], check=True)\n\n\n'
+        '@pytest.fixture(scope="session")\n'
+        "async def async_tool():\n"
+        '    proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "pass")\n'
+        "    await proc.wait()\n"
+    ),
+    "backend/tests/test_a.py": (
+        "import subprocess\nimport sys\n\nimport pytest\n\n\n"
+        '@pytest.fixture(scope="module")\n'
+        "def stopped_at_teardown():\n"
+        "    yield\n"
+        '    subprocess.run([sys.executable, "-c", "pass"], check=True)\n\n\n'
+        "def test_one(tool):\n    pass\n\n\n"
+        "def test_two(tool):\n    pass\n\n\n"
+        "def test_three():\n    pass\n\n\n"
+        "def test_four(stopped_at_teardown):\n    pass\n\n\n"
+        "def test_five(stopped_at_teardown):\n    pass\n"
+    ),
+    "backend/tests/test_b.py": (
+        "def test_six(tool):\n    pass\n\n\n"
+        "def test_seven(async_tool):\n    pass\n\n\n"
+        "def test_eight(async_tool):\n    pass\n\n\n"
+        "def test_nine():\n    pass\n"
+    ),
+}
+
+
+def _run_recorded_pytest(tmp_path: Path, tree: dict[str, str]) -> dict[str, list[str]]:
+    """Run pytest on ``tree`` in a fresh Python with the recorder on; return its reads."""
+    root = tmp_path / "repo"
+    _write_tree(root, tree)
+    out = tmp_path / "out"
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "from tests import _test_map_reads as r\n"
+        f"rec = r.Recorder(Path({str(root)!r}), Path({str(out)!r}), 'j.xml', 'gw0')\n"
+        "class TurnOn:\n"  # Like tests/conftest.py: on from pytest_configure.
+        "    def pytest_configure(self, config):\n"
+        "        sys.addaudithook(rec.audit)\n"
+        "        config.pluginmanager.register(rec)\n"
+        f"args = [{str(root / 'backend/tests')!r}, '-q', '-p', 'no:cacheprovider',\n"
+        "        '-p', 'no:randomly', '-o', 'tmp_path_retention_policy=failed',\n"
+        f"        '--rootdir', {str(root / 'backend')!r},\n"
+        f"        '-c', {str(root / 'backend/pytest.ini')!r}]\n"
+        "sys.exit(pytest.main(args, plugins=[TurnOn()]))\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", script], cwd=BACKEND_DIR, capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+
+    [written] = out.glob("reads.*.json")
+    return cast("dict[str, list[str]]", json.loads(written.read_text(encoding="utf-8"))["reads"])
+
+
+def test_recorder_links_a_program_of_a_shared_fixture_to_every_test_that_uses_it(
+    tmp_path: Path,
+) -> None:
+    """Shape 1: a session or module fixture starts a program once for many tests.
+
+    A real pytest run in a fresh Python, with the recorder on. The program of
+    ``tool`` starts during ``test_one`` and the one of ``stopped_at_teardown``
+    at the end of ``test_five``; the other tests that use them read what the
+    program made, so they are starters too. Pytest's own listing of the test
+    folders while it collects is no read (rule 4 of the task).
+    """
+    reads = _run_recorded_pytest(tmp_path, _SHARED_FIXTURE_TREE)
+    assert reads[test_map_reads.PROGRAMS] == [
+        "tests/test_a.py::test_five",
+        "tests/test_a.py::test_four",
+        "tests/test_a.py::test_one",
+        "tests/test_a.py::test_two",
+        "tests/test_b.py::test_eight",
+        "tests/test_b.py::test_seven",
+        "tests/test_b.py::test_six",
+    ]
+    assert "backend/" not in reads
+    assert "backend/tests/" not in reads
+
+
+def test_recorder_keeps_the_test_file_of_a_program_a_teardown_callback_starts(
+    tmp_path: Path,
+) -> None:
+    """A module fixture's ``request.addfinalizer`` callback starts a program at teardown.
+
+    The callback is not the fixture's own code and runs during the last test
+    that uses it. So the whole test file of the fixture is kept: ``test_one``
+    uses the fixture too, but only ``test_two`` runs when the program starts.
+    """
+    tree = {
+        "backend/pytest.ini": "[pytest]\n",
+        "backend/tests/test_a.py": (
+            "import subprocess\nimport sys\n\nimport pytest\n\n\n"
+            '@pytest.fixture(scope="module")\n'
+            "def tool(request):\n"
+            "    request.addfinalizer(\n"
+            '        lambda: subprocess.run([sys.executable, "-c", "pass"], check=True)\n'
+            "    )\n\n\n"
+            "def test_one(tool):\n    pass\n\n\n"
+            "def test_two(tool):\n    pass\n"
+        ),
+    }
+
+    reads = _run_recorded_pytest(tmp_path, tree)
+
+    assert reads[test_map_reads.PROGRAMS] == ["tests/test_a.py", "tests/test_a.py::test_two"]
+
+
+def test_recorder_counts_a_test_that_fetches_a_shared_fixture_as_its_user(
+    tmp_path: Path,
+) -> None:
+    """``test_two`` gets ``tool`` with ``request.getfixturevalue()``: pytest does not list it."""
+    tree = {
+        "backend/pytest.ini": "[pytest]\n",
+        "backend/tests/conftest.py": (
+            "import subprocess\nimport sys\n\nimport pytest\n\n\n"
+            '@pytest.fixture(scope="session")\n'
+            "def tool():\n"
+            '    subprocess.run([sys.executable, "-c", "pass"], check=True)\n'
+        ),
+        "backend/tests/test_a.py": (
+            "def test_one(tool):\n    pass\n\n\n"
+            "def test_two(request):\n"
+            '    request.getfixturevalue("tool")\n'
+        ),
+        "backend/tests/test_b.py": "def test_three():\n    pass\n",
+    }
+
+    reads = _run_recorded_pytest(tmp_path, tree)
+
+    assert reads[test_map_reads.PROGRAMS] == [
+        "tests/test_a.py::test_one",
+        "tests/test_a.py::test_two",
+    ]
+
+
+def test_recorder_keeps_a_system_lookup_of_a_shared_fixture_to_the_running_test(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """``platform.architecture`` starts ``file`` in a session fixture: no repository read.
+
+    A session fixture that imports every module is used by every test. If its
+    system lookups counted for all of them, every file that is not Python would
+    pick every test.
+    """
+    fixture = compile("lookup()\n", str(Path(recorder.root) / "backend/tests/conftest.py"), "exec")
+    recorder.shared[fixture] = "_force_import"
+    lookup = compile(
+        "audit('subprocess.Popen', ('file', ['file', '-b', '/usr/bin/python3'], None, None))\n",
+        next(iter(test_map_reads._SYSTEM_LOOKUPS)),
+        "exec",
+    )
+    recorder.current = "tests/test_a.py::test_b"
+
+    exec(fixture, {"lookup": lambda: exec(lookup, {"audit": recorder.audit})})
+
+    assert recorder.program_fixtures == set()
+    assert dict(recorder.reads) == {test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"}}
+
+
+def test_recorder_names_nobody_when_no_test_uses_the_shared_fixture(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """Shape 1: the users of a shared fixture that started a program are not known."""
+    recorder.ran_tests = 1
+    recorder.program_fixtures.add("tool")
+    recorder.pytest_sessionfinish()
+
+    [written] = recorder.out_dir.glob("reads.*.json")
+    assert json.loads(written.read_text(encoding="utf-8"))["reads"] == {
+        test_map_reads.PROGRAMS: [""]
+    }
+
+
+def test_shared_fixture_program_with_unknown_users_means_the_full_suite(repo: Path) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                "backend/data.json": ["tests/test_core.py::test_core"],
+                test_map.PROGRAMS: ["tests/test_api.py::test_api", ""],
+            }
+        ),
+    )
+
+    picked = _pick(repo, ["backend/data.json"])
+
+    assert picked.tests == []
+    assert picked.line == (
+        "full suite: a shared fixture started a program for tests that are not known"
+        " (backend/data.json)"
+    )
+
+
+def test_recorder_records_a_program_started_with_os_system(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shape 2: ``os.system`` and ``os.posix_spawn`` start a program too."""
+    root = Path(recorder.root)
+    monkeypatch.chdir(root / "deploy")
+    recorder.current = "tests/test_a.py::test_b"
+
+    def starts() -> None:
+        recorder.audit("os.system", (b"helm template chart --values='chart/values.yaml'",))
+        recorder.audit("os.system", ("echo 'unbalanced",))
+        recorder.audit("os.posix_spawn", ("/bin/ls", ["ls", "chart"], {}))
+
+    _run_as(recorder, "backend/tests/test_a.py", starts)
+
+    assert dict(recorder.reads) == {
+        "deploy/chart/**": {"tests/test_a.py"},
+        "deploy/chart/values.yaml": {"tests/test_a.py"},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+# Program starts of the os module that the read recorder does not see on every
+# system: os.spawn* raises no audit event it reads on Linux and macOS.
+_UNSEEN_STARTS = re.compile(r"spawn\w*|posix_spawnp?|fork\w*|exec\w*")
+# Unit test files that may start a program this way: file -> reason. Empty on purpose.
+UNSEEN_START_EXCEPTIONS: dict[str, str] = {}
+
+
+def _unseen_program_starts(backend: Path) -> list[str]:
+    """Return each place where a unit test file starts a program the recorder cannot see."""
+    skip = {"tests/test_unit_test_map.py", *UNSEEN_START_EXCEPTIONS}
+    hits = []
+    for path in sorted((backend / "tests").rglob("test_*.py")):
+        rel = path.relative_to(backend).as_posix()
+        if rel in skip or rel.startswith(("tests/integration/", "tests/migrations/")):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                names, line = ([node.attr] if node.value.id == "os" else []), node.lineno
+            elif isinstance(node, ast.ImportFrom) and node.module == "os":
+                names, line = [alias.name for alias in node.names], node.lineno
+            else:
+                continue
+            hits += [
+                f"{rel}:{line}: os.{name} starts a program the test map does not see;"
+                " use subprocess"
+                for name in names
+                if _UNSEEN_STARTS.fullmatch(name)
+            ]
+    return hits
+
+
+def test_guard_finds_a_program_start_the_recorder_cannot_see(tmp_path: Path) -> None:
+    _write_tree(
+        tmp_path,
+        {
+            "tests/test_x.py": "import os\n\n\ndef test_x():\n"
+            '    os.posix_spawn("/bin/ls", ["ls"], {})\n',
+            "tests/test_y.py": "import os\nimport subprocess\n\n\ndef test_y():\n"
+            '    subprocess.run(["ls"], check=True, env=dict(os.environ))\n',
+            "tests/integration/test_z.py": "import os\n\nos.fork()\n",
+        },
+    )
+
+    assert _unseen_program_starts(tmp_path) == [
+        "tests/test_x.py:5: os.posix_spawn starts a program the test map does not see;"
+        " use subprocess"
+    ]
+
+
+def test_no_unit_test_file_starts_a_program_the_recorder_cannot_see() -> None:
+    """A test map pick can skip a test whose program start left no record."""
+    hits = _unseen_program_starts(BACKEND_DIR)
+    assert hits == [], "\n".join(hits)
+
+
+def test_recorder_reads_the_paths_of_a_program_in_a_relative_folder(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shape 3: the folder of the program is relative to the folder of the test process."""
+    root = Path(recorder.root)
+    monkeypatch.chdir(root)
+    recorder.current = "tests/test_a.py::test_b"
+
+    def starts() -> None:
+        recorder.audit(
+            "subprocess.Popen",
+            ("helm", ["helm", "template", "--values=chart/values.yaml"], "deploy", None),
+        )
+        recorder.audit("subprocess.Popen", ("cat", ["cat", "api/openapi.json"], Path("cli"), None))
+
+    _run_as(recorder, "backend/tests/test_a.py", starts)
+
+    assert dict(recorder.reads) == {
+        "cli/**": {"tests/test_a.py"},
+        "cli/api/openapi.json": {"tests/test_a.py"},
+        "deploy/**": {"tests/test_a.py"},
+        "deploy/chart/values.yaml": {"tests/test_a.py"},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_recorder_records_a_listing_of_the_repository_root(
+    recorder: test_map_reads.Recorder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shape 4: a new file at the top of the repository changes what the listing sees."""
+    root = Path(recorder.root)
+    monkeypatch.chdir(root)
+    recorder.current = "tests/test_a.py::test_b"
+
+    def lists() -> None:
+        recorder.audit("os.scandir", (str(root),))
+        recorder.audit("os.listdir", (None,))  # The current folder: the root here.
+        # A program at the root could read anything: still no folder record for it.
+        recorder.audit("subprocess.Popen", ("git", ["git", "status"], str(root), None))
+
+    _run_as(recorder, "backend/tests/test_a.py", lists)
+    _run_as(recorder, "backend/tests/conftest.py", lambda: recorder.audit("os.scandir", (".",)))
+
+    assert dict(recorder.reads) == {
+        "/": {"tests/test_a.py", ""},
+        test_map_reads.PROGRAMS: {"tests/test_a.py::test_b"},
+    }
+
+
+def test_listing_of_the_repository_root_adds_its_tests_to_every_file(repo: Path) -> None:
+    _save_map(
+        repo,
+        _map_with_reads(
+            {
+                "backend/data.json": ["tests/test_core.py::test_core"],
+                "/": ["tests/test_api.py::test_api"],
+            }
+        ),
+    )
+    assert _pick(repo, ["backend/data.json"]).tests == [
+        CONTRACT,
+        "tests/test_api.py::test_api",
+        "tests/test_core.py::test_core",
+    ]
+
+    _save_map(
+        repo, _map_with_reads({"backend/data.json": ["tests/test_core.py::test_core"], "/": [""]})
+    )
+    picked = _pick(repo, ["backend/data.json"])
+    assert picked.tests == []
+    assert picked.line == "full suite: / is read outside a test (backend/data.json)"
+
+
+def test_recorder_skips_the_folder_listing_of_pytest_collection(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """Rule 4 of the task: pytest lists the test folders to find Python test files only."""
+    root = Path(recorder.root)
+    pytest_file = str(Path(test_map_reads._PYTEST_DIR) / "pathlib.py")
+    collect = compile("audit('os.scandir', (folder,))\n", pytest_file, "exec")
+
+    exec(collect, {"audit": recorder.audit, "folder": str(root / "backend/tests")})
+    # When a test file's own code drives it, the listing is still a read.
+    recorder.current = "tests/test_a.py::test_b"
+    _run_as(
+        recorder,
+        "backend/tests/test_a.py",
+        lambda: exec(collect, {"audit": recorder.audit, "folder": str(root / "backend/src")}),
+    )
+
+    assert dict(recorder.reads) == {"backend/src/": {"tests/test_a.py"}}
+
+
+def test_recorder_skips_the_folder_listing_of_a_search_for_installed_packages(
+    recorder: test_map_reads.Recorder,
+) -> None:
+    """``importlib.metadata`` lists each folder of ``sys.path`` for *.dist-info only.
+
+    The source calls it at import, so without the skip ``backend/src/`` gets the
+    unknown reader, and every file under it that is not Python means the full suite.
+    """
+    root = Path(recorder.root)
+    metadata_file = str(Path(test_map_reads._METADATA_DIR) / "__init__.py")
+    search = compile("audit('os.listdir', (folder,))\n", metadata_file, "exec")
+
+    _run_as(
+        recorder,
+        "backend/src/pkg/mod.py",
+        lambda: exec(search, {"audit": recorder.audit, "folder": str(root / "backend/src")}),
+    )
+
+    assert dict(recorder.reads) == {}

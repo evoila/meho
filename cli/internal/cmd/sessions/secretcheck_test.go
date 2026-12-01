@@ -247,3 +247,21 @@ func TestCheckReplacesEverySecretPartOfAURL(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
+	// The same made-up rows as the BIND key rows of
+	// backend/tests/test_secret_shapes_table.py: each value holds a secret
+	// word right before its "=" padding.
+	values := []string{"keyQDwKWoxbmpQATtEAJLTNHx=", "pWDqDwKWoxbmpQATtEAJLTNH=="}
+	algorithms := []string{"hmac-md5", "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"}
+	for _, algorithm := range algorithms {
+		for _, value := range values {
+			head := `key "rndc-key" { algorithm ` + algorithm + `; secret `
+			got := checkFile([]byte(head + `"` + value + `"; };` + "\n"))
+			want := head + "[REDACTED:bind_key_secret]; };\n"
+			if string(got.Content) != want || len(got.Unsure) != 0 {
+				t.Errorf("%s %q: got %q, unsure %v", algorithm, value, got.Content, got.Unsure)
+			}
+		}
+	}
+}

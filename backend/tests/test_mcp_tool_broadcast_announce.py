@@ -60,6 +60,7 @@ from meho_backplane.mcp.tools.broadcast import (
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import wrap_untrusted_text
+from tests._container_ready import start_test_container
 from tests.broadcast_admission_helpers import (
     fake_stream_write,
     patch_agent_admission,
@@ -809,7 +810,8 @@ class TestBroadcastAnnounceIntegration:
         from testcontainers.redis import RedisContainer
 
         image = os.environ.get("MEHO_TEST_VALKEY_IMAGE", "valkey/valkey:8")
-        with RedisContainer(image) as container:
+        container = start_test_container(lambda: RedisContainer(image), image=image, what="valkey")
+        try:
             host = container.get_container_host_ip()
             port = container.get_exposed_port(6379)
             url = f"redis://{host}:{port}"
@@ -821,6 +823,8 @@ class TestBroadcastAnnounceIntegration:
             finally:
                 await dispose_broadcast_client()
                 get_settings.cache_clear()
+        finally:
+            container.stop()
 
     async def test_announce_then_recent_round_trip(self, valkey_url: str) -> None:
         """An announce lands; the same operator reads it back via recent."""

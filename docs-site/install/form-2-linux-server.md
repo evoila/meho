@@ -251,6 +251,10 @@ entry is refused. No entry may hold an address of MEHO itself:
   refused;
 - `127.0.0.0/8`, `0.0.0.0/8` and the link-local range `169.254.0.0/16`.
 
+The install also gives MEHO the pod range and the service range as
+protected ranges. MEHO never connects to an address in them for a
+target, also not when a host name points there.
+
 Without the option, the list is empty, and MEHO accepts no system on a
 private address. The result of the install then says so.
 
@@ -563,6 +567,12 @@ the update again, or go back to the snapshot.
 ## Daily work
 
 All commands run as root on the server.
+
+While `install.sh` runs, for example during an update, a `meho-host`
+command that changes the machine stops with a `[FAIL]` line and changes
+nothing. Run it again when `install.sh` is done. `unseal` is the
+exception: in keyholder mode, a keyholder runs it during an update.
+`check` and `support-bundle` only read, so they always run.
 
 ### Check the server
 

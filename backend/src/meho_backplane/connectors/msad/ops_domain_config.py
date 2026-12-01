@@ -262,6 +262,12 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         tags=("read-only", "domain", "settings"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check the domain-wide settings of a new or existing domain in "
@@ -307,6 +313,12 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         tags=("write", "domain", "password-policy"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -357,6 +369,12 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         tags=("write", "domain", "join-limit"),
         safety_level="caution",
         requires_approval=True,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

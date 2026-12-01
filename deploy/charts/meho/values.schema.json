@@ -458,6 +458,10 @@
           "type": "string",
           "description": "Target-destination SSRF allowlist exemptions, rendered into the `MEHO_TARGET_SSRF_ALLOWLIST` env var the backplane guard reads per request (`backend/src/meho_backplane/targets/ssrf_guard.py`; v0.20.0). Comma-separated CIDR ranges (`10.0.0.0/8`), bare IPs (`192.168.7.10`), and/or hostname literals (`vcenter.lab.internal`); an IP or hostname entry can end in a port (`vcenter.lab.internal:8443`, `192.168.7.10:8443`, `[fd00::5]:8443`) and then admits that host on that port only, while an entry without a port admits every port; whitespace around commas is ignored. Default `\"\"` keeps the default-deny guard fully on — deliberately absent from `config.required` and carrying no `minLength` so the empty default validates on every install (copying the adjacent `forwardedAllowIps` `minLength: 1` would break it). MEHO is on-prem, so a deploy that registers appliances on RFC 1918 space MUST allowlist those ranges (e.g. `10.0.0.0/8,192.168.0.0/16`); a scoped opt-in, never a global off-switch. Value shape is validated at the backend — a malformed CIDR or a port that is not a number from 1 to 65535 fails loudly at runtime naming the offending token. See CHANGELOG v0.20.0 (\"Deployment impact — action likely required\") and `docs/codebase/target-ssrf-guard.md`."
         },
+        "targetSsrfProtectedRanges": {
+          "type": "string",
+          "description": "The ranges a host name in `config.targetSsrfAllowlist` never admits (#6869), rendered into the `MEHO_TARGET_SSRF_PROTECTED_RANGES` env var the backplane guard reads per request (`backend/src/meho_backplane/targets/ssrf_guard.py`; NOT via settings.py). The guard looks up a listed host name and checks every address it points to: the name admits its private addresses, but never one in a protected range. Loopback, `0.0.0.0/8` and link-local (and their IPv6 forms) are always protected; this value adds comma-separated CIDR ranges or bare IPs, normally the pod range and the service range of the cluster (for example `10.42.0.0/16,10.43.0.0/16`), so a listed name cannot point to MEHO's own services. The check of a listed name comes first, so a listed range does not admit a protected address through it; for an address entered directly and a name that is not listed, ranges and addresses in `config.targetSsrfAllowlist` work as before. Default `\"\"` protects only the fixed ranges, deliberately carrying no `minLength` so the empty default validates on every install. A malformed entry fails loudly at runtime naming the offending token. See `docs/codebase/target-ssrf-guard.md`."
+        },
         "ingestJobTimeoutSeconds": {
           "type": "string",
           "pattern": "^(|[0-9]+(\\.[0-9]+)?)$",
@@ -472,10 +476,22 @@
           "enum": ["true", "false"],
           "description": "Self-approval audited break-glass switch, rendered unconditionally into the `APPROVAL_ALLOW_SELF_APPROVAL` env var (`parse_bool_env` in `backend/src/meho_backplane/settings.py` reads it). Constrained to `\"true\"` / `\"false\"` so a typo fails at install rather than being silently coerced. Default `\"false\"` (fail-closed) enforces the four-eyes rule: the operator who requested a parked `requires_approval` write may not approve their own request (requester != approver). Set `\"true\"` ONLY for a genuine, audited emergency — it lifts the guard posture-wide and re-opens the single-account request+grant hole for every op, so it is NOT the single-operator answer (that is the MEHO-Admins group: its members approve their own changes on purpose in the web interface). Deliberately absent from `config.required` — the safe default carries every install. Even under break-glass a self-approval is forensically visible: a decision audit row (requester == approver), a WARNING `approval_self_approval_break_glass` log, and `GET /ready` → `features.approval_queue.effective_posture: single_operator_break_glass`. See the operator guide (docs-site \"Do real work → Approvals and break-glass\") and `docs/codebase/approvals.md`."
         },
-        "approvalAllowDelegatedDecision": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "Lab-class switch for delegated approval decisions (#3693), rendered unconditionally into the `APPROVAL_ALLOW_DELEGATED_DECISION` env var. A delegated decision is an approve or reject whose reason ends with an `Instructed-by:` block. Default `\"false\"` (fail-closed, production) refuses every delegated decision with 403 `delegated_decision_forbidden`. Set `\"true\"` only on a lab-class deployment. Deliberately absent from `config.required`."
+        "yoloMode": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Test mode for a whole test install, rendered into `YOLO_MODE` and `YOLO_MODE_ROBOT_SUB` only when `enabled` is true. Off by default. With it on, the one robot login named by `robotSub` approves waiting requests in the web console without the approval sign-in, and a delegated decision is allowed. Every other login keeps every sign-in rule. `robotSub` is required when `enabled` is true. See `docs/codebase/test-mode.md`.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "robotSub": { "type": "string", "description": "The `sub` of the robot login: a person-like Keycloak user that a robot uses in the web console." }
+          },
+          "if": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          },
+          "then": {
+            "required": ["robotSub"],
+            "properties": { "robotSub": { "minLength": 1 } }
+          }
         },
         "dispatchRateLimitPerMinute": {
           "type": "string",

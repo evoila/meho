@@ -784,7 +784,7 @@ expected value on purpose and say why in the commit.
    make -C cli cli-docs
    git diff --exit-code docs-site/reference/connectors.md \
      docs-site/reference/mcp-tools.md docs-site/reference/cli.md
-   cd backend && uv run pytest tests/test_reference_docs_drift.py -q
+   cd backend && uv run pytest tests/cross/test_reference_docs_drift.py -q
    ```
 
 2. Seeded property tests over many row orders:
@@ -807,7 +807,7 @@ expected value on purpose and say why in the commit.
      tests/test_mcp_tool_result_query.py \
      tests/test_mcp_output_schema_conformance.py \
      tests/test_mcp_structured_content.py \
-     tests/test_mcp_surface_conformance.py -q
+     tests/cross/test_mcp_surface_conformance.py -q
    ```
 
 4. Optional smoke against a real deployment. **Read-only:** use a list

@@ -301,7 +301,7 @@ import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import httpx
 import hvac.exceptions
@@ -320,11 +320,7 @@ from meho_backplane.auth.principal_block_run import (
 )
 from meho_backplane.auth.secret_read_as import track_secret_read_as
 from meho_backplane.broadcast.announce_gate import announce_gate_blocks
-from meho_backplane.broadcast.events import (
-    classify_op,
-    resolve_op_class,
-    scrub_secret_named_values,
-)
+from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.broadcast.reflex import build_reflex_advisory
 from meho_backplane.broadcast.target_advisory import build_target_activity_advisory
 from meho_backplane.checks.advisory import build_checks_alert_advisory
@@ -358,7 +354,6 @@ from meho_backplane.operations._audit import (
     AuditCommitError,
     audit_rejection_safe,
     audit_safe,
-    descriptor_op_class,
     parent_audit_id_var,
     policy_decision_var,
     policy_rule_var,
@@ -487,6 +482,10 @@ from meho_backplane.operations._target_connector_limit import (
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
+from meho_backplane.operations._tls_other_host import (
+    other_host_of_failure,
+    result_other_host_tls_verify_failed,
+)
 from meho_backplane.operations._tls_presented import probe_presented_leaf
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
@@ -521,6 +520,7 @@ from meho_backplane.operations.composite_steps import (
     child_read_sent_again,
     earlier_run_sent_a_request,
     mark_child_cleared_by_person,
+    note_child_op_class,
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
@@ -537,6 +537,11 @@ from meho_backplane.operations.dispatch_limits import (
     resolve_dispatch_rate_limit,
 )
 from meho_backplane.operations.license_reads import is_license_read
+from meho_backplane.operations.op_class_of import (
+    descriptor_op_class,
+    note_ran_op_class,
+    write_note_op_class,
+)
 from meho_backplane.operations.op_policy import approval_classification
 from meho_backplane.operations.reducer import (
     SECRET_REVEAL_CONTEXT_KEY,
@@ -914,6 +919,13 @@ async def _run_source_kind_branch(
     return raw
 
 
+#: The handlers of the Vault connector note each request they send: every
+#: Vault request passes the block check and is noted on its own
+#: (:mod:`meho_backplane.auth.send_check`). So the dispatcher does not count
+#: such an operation as sent from its start.
+_HANDLERS_THAT_NOTE_EACH_SEND: Final[str] = "meho_backplane.connectors.vault."
+
+
 async def _run_source_kind_handler(
     *,
     descriptor: EndpointDescriptor,
@@ -940,9 +952,14 @@ async def _run_source_kind_handler(
     # a login blocked while the call waited for its policy gate or its
     # credentials gets no handler run (``auth.principal_block``).
     await raise_if_send_refused()
-    if descriptor.source_kind != "composite" and not hasattr(connector_instance, "_request_json"):
-        # Only the HTTP connector base notes each request it sends. Any other
-        # client (SSH, a vendor library) counts as sent from its start.
+    if (
+        descriptor.source_kind != "composite"
+        and not hasattr(connector_instance, "_request_json")
+        and not (descriptor.handler_ref or "").startswith(_HANDLERS_THAT_NOTE_EACH_SEND)
+    ):
+        # The HTTP connector base and the Vault operations note each request
+        # they send. Any other client (SSH, another vendor library) counts as
+        # sent from its start.
         mark_request_sent()
     if descriptor.source_kind == "ingested":
         assert connector_instance is not None  # resolver miss handled by caller
@@ -1189,6 +1206,7 @@ async def _execute_and_audit_inner(
         connector_id=connector_id,
         operator=operator,
         op_id=op_id,
+        op_class=descriptor_op_class(descriptor),
     )
     if isinstance(redaction, OperationResult):
         return await _audit_error_and_return(
@@ -1756,8 +1774,10 @@ async def _reduce_and_audit_success(
         # a successful return for every op, read or write (postulate 7 /
         # v0.1-spec §6). The outcome is uncertain and must not be retried.
         return result_audit_commit_failed(op_id, duration_ms)
-    # The two write checks below use the class the audit row above stores.
-    op_class = descriptor_op_class(descriptor)
+    # The two write checks below use the class the audit row above stores,
+    # except for a stored ``credential_read`` on an op that also changes
+    # something: it keeps the write notes (``write_note_op_class``).
+    op_class = write_note_op_class(descriptor)
     activity_advisory = await build_target_activity_advisory(
         operator,
         op_class=op_class,
@@ -1977,51 +1997,12 @@ async def _run_branch_with_error_handling(
             started=started,
         )
     except httpx.ConnectError as conn_exc:
-        # #1782 (Initiative #1774 T3): a ConnectError carries no
-        # ``.response``, so it skips the HTTPStatusError arm above and used
-        # to flatten into the generic ``connector_error: ConnectError``
-        # below -- discarding the SSL cause, so an operator hitting a
-        # self-signed / internal-CA appliance saw only
-        # ``[SSL: CERTIFICATE_VERIFY_FAILED]`` with no guidance. When the
-        # ConnectError is a TLS-verify failure, emit the structured
-        # ``connector_tls_verify_failed`` instead (names the host + both
-        # remediations per docs/codebase/error-message-shape.md). The arm
-        # sits ahead of the generic ``except Exception`` so the structured
-        # shape wins; ``httpx.ConnectError`` (TransportError) and the
-        # earlier arms' exception types are disjoint, so no prior
-        # classification is perturbed.
-        #
-        # The connectors' shared ``HttpConnector._retryable`` already
-        # retried this ConnectError on idempotent verbs, so by here the
-        # retries are exhausted -- a TLS-verify failure is deterministic
-        # and never resolves on replay.
-        #
-        # Narrowing: a TLS-verify failure surfaces as a ConnectError whose
-        # ``__cause__`` is an ``ssl.SSLCertVerificationError`` (verified
-        # against httpx 0.28.1: the transport raises ConnectError ``from``
-        # the underlying ssl error). The ``CERTIFICATE_VERIFY_FAILED``
-        # substring is a belt-and-suspenders fallback for the case the
-        # cause chain is ever empty. A non-SSL ConnectError (DNS failure,
-        # connection refused, connect timeout) matches neither and MUST
-        # fall through to ``result_connector_error`` -- never mislabelled
-        # as a TLS fault.
+        # #1782: a TLS-verify failure gets ``connector_tls_verify_failed``
+        # (see :func:`_connect_error_result`); this arm sits ahead of the
+        # generic ``except Exception`` so the structured shape wins.
         duration_ms = _elapsed_ms(started)
-        is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
-            "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
-        )
-        presented = (
-            await probe_presented_leaf(
-                getattr(target, "host", None) or "",
-                getattr(target, "port", None),
-                getattr(target, "tls_server_name", None),
-            )
-            if is_tls_verify_failure and getattr(target, "tls_ca_pin", None)
-            else None
-        )
-        conn_result = (
-            result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
-            if is_tls_verify_failure
-            else result_connector_error(op_id, conn_exc, duration_ms)
+        conn_result = await _connect_error_result(
+            op_id, conn_exc, connector_instance, target, duration_ms
         )
         return await _audit_error_and_return(
             conn_result,
@@ -2479,7 +2460,12 @@ async def _audit_error_and_return(
     ``extras`` and ``result``.
     """
     result = mark_when_a_step_is_unknown(result, audit_id)
-    result = withhold_vendor_text(result, op_id=descriptor.op_id, tags=descriptor.tags)
+    result = withhold_vendor_text(
+        result,
+        op_id=descriptor.op_id,
+        tags=descriptor.tags,
+        op_class=descriptor_op_class(descriptor),
+    )
     result = redact_error_result(result)
     error_extras = _error_extras_for_audit(result)
     if change_may_have_run:
@@ -2834,6 +2820,53 @@ async def _session_ended_not_resent(
     )
 
 
+async def _connect_error_result(
+    op_id: str,
+    conn_exc: httpx.ConnectError,
+    connector_instance: Connector | None,
+    target: Any,
+    duration_ms: float,
+) -> OperationResult:
+    """The answer for a ``ConnectError``, on the first try and after a new sign-in.
+
+    A failed certificate check on another host (for example the sign-in
+    host) names that host; one on the target's own host gives the target's
+    TLS advice. Any other ``ConnectError`` is ``connector_error``.
+    """
+    # The connectors' shared ``HttpConnector._retryable`` already
+    # retried this ConnectError on idempotent verbs, so by here the
+    # retries are exhausted -- a TLS-verify failure is deterministic
+    # and never resolves on replay.
+    #
+    # Narrowing: a TLS-verify failure surfaces as a ConnectError whose
+    # ``__cause__`` is an ``ssl.SSLCertVerificationError`` (verified
+    # against httpx 0.28.1: the transport raises ConnectError ``from``
+    # the underlying ssl error). The ``CERTIFICATE_VERIFY_FAILED``
+    # substring is a belt-and-suspenders fallback for the case the
+    # cause chain is ever empty. A non-SSL ConnectError (DNS failure,
+    # connection refused, connect timeout) matches neither and MUST
+    # fall through to ``result_connector_error`` -- never mislabelled
+    # as a TLS fault.
+    is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
+        "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
+    )
+    if not is_tls_verify_failure:
+        return result_connector_error(op_id, conn_exc, duration_ms)
+    other_origin = other_host_of_failure(conn_exc, connector_instance, target)
+    if other_origin is not None:
+        return result_other_host_tls_verify_failed(op_id, conn_exc, other_origin, duration_ms)
+    presented = (
+        await probe_presented_leaf(
+            getattr(target, "host", None) or "",
+            getattr(target, "port", None),
+            getattr(target, "tls_server_name", None),
+        )
+        if getattr(target, "tls_ca_pin", None)
+        else None
+    )
+    return result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
+
+
 async def _retry_after_expired_session_answer(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
@@ -2931,6 +2964,10 @@ async def _retry_after_expired_session_answer(
             _elapsed_ms(started),
             relogin="attempted_failed",
         )
+    except httpx.ConnectError as retry_exc:
+        result = await _connect_error_result(
+            op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
+        )
     except Exception as retry_exc:
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
@@ -2987,9 +3024,10 @@ async def _retry_after_session_invalidation(
     not be caught by the sibling arms and would breach the never-raises
     contract. ``HTTPStatusError`` is classified through the same status map as
     the first failure (a second auth failure => ``connector_auth_failed``;
-    every other status => its usual shape); any other exception (a
-    second-attempt ``ConnectError``, a loader ``RuntimeError`` from the
-    re-login itself, ...) flattens to ``connector_error``.
+    every other status => its usual shape); a ``ConnectError`` gets the same
+    answer as on the first try (:func:`_connect_error_result`); any other
+    exception (a loader ``RuntimeError`` from the re-login itself, ...)
+    flattens to ``connector_error``.
 
     The hook gets the *rejected* request (#5033). A connector whose token is
     shared by several targets drops its cached token only when the rejected
@@ -3077,6 +3115,18 @@ async def _retry_after_session_invalidation(
             params_hash=params_hash,
             duration_ms=duration_ms,
         )
+    except httpx.ConnectError as retry_exc:
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except Exception as retry_exc:
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
@@ -3108,6 +3158,7 @@ def _apply_redaction_middleware(
     connector_id: str,
     operator: Operator,
     op_id: str,
+    op_class: str,
 ) -> RedactionMiddlewareResult | OperationResult:
     """Wrap :func:`apply_connector_boundary_redaction` with error capture.
 
@@ -3145,7 +3196,7 @@ def _apply_redaction_middleware(
         )
     except Exception as exc:
         return result_connector_error(op_id, exc, 0.0)
-    if classify_op(op_id) != "credential_mint":
+    if op_class != "credential_mint":
         return redaction
     # An op that makes a new credential returns it to the caller, but the
     # audit row's raw copy keeps only the other fields.
@@ -3493,9 +3544,17 @@ def _build_reducer_context(
         "operator_sub": handle_owner_sub_var.get() or operator.sub,
         "audit_id": str(audit_id),
         "source_kind": descriptor.source_kind,
+        # The class of the row that runs. The reducer reads it to decide whether
+        # the answer may hold a secret (``jsonflux_reducer._is_credential_class``).
+        "op_class": descriptor_op_class(descriptor),
     }
-    # A reveal's answer holds secret values: the reducer keeps no copy of it.
-    if reveal_secret_var.get() is True:
+    # A reveal's answer holds secret values: the reducer keeps no copy of it. So
+    # does the answer of an ingested operation whose row stores
+    # ``credential_mint`` (a connector floor set it): it holds a new credential.
+    if (
+        reveal_secret_var.get() is True
+        or getattr(descriptor, "op_class", None) == "credential_mint"
+    ):
         reducer_context[SECRET_REVEAL_CONTEXT_KEY] = True
     # G0.20-T7 (#1507): carry the operator's tenant id so the reducer can
     # spill the full materialized set into the tenant-scoped
@@ -3705,7 +3764,7 @@ async def _build_proposed_effect(
         # (declined) envelope is classified not-populated rather than
         # mislabelled by the merged ``op_id``.
         preview_populated, preview_reason = describe_preview_provenance(
-            preview, op_id=op_id, stored_op_class=getattr(descriptor, "op_class", None)
+            preview, op_id=op_id, stored_op_class=descriptor_op_class(descriptor)
         )
         base["preview_populated"] = preview_populated
         if preview_reason is not None:
@@ -3726,7 +3785,7 @@ async def _build_proposed_effect(
             op_id=op_id, connector_id=connector_id, target=target
         ).items():
             base.setdefault(_key, _value)
-        base.setdefault("op_class", resolve_op_class(op_id, getattr(descriptor, "op_class", None)))
+        base.setdefault("op_class", descriptor_op_class(descriptor))
         # Promote the catalog severity onto every parked op's envelope
         # (#1855). ``safety_level`` is op-identity metadata read straight
         # off the descriptor -- not recomputed -- so a parked ``dangerous``
@@ -3797,7 +3856,7 @@ def _preview_failed_effect(
     build the preview.
     """
     effect = _identifier_default_effect(op_id=op_id, connector_id=connector_id, target=target)
-    effect["op_class"] = resolve_op_class(op_id, getattr(descriptor, "op_class", None))
+    effect["op_class"] = descriptor_op_class(descriptor)
     effect["safety_level"] = descriptor.safety_level
     effect["preview_populated"] = False
     effect["preview_failed"] = True
@@ -3974,8 +4033,12 @@ async def _audit_denied_and_return(
     params: dict[str, Any],
     params_hash: str,
     duration_ms: float,
+    result_status: str = "denied",
 ) -> OperationResult:
     """Write the ``denied`` audit row for a refused park, then return the result.
+
+    *result_status* is the status of the row. A refusal because MEHO cannot
+    read the block list passes ``error``, like a call that runs.
 
     The one audit path for every refusal that stops a park before an approval
     row exists: the destructive-tier binding checks (#3197, #4647), a
@@ -4007,11 +4070,25 @@ async def _audit_denied_and_return(
         descriptor=descriptor,
         target=target,
         params_hash=params_hash,
-        result_status="denied",
+        result_status=result_status,
         duration_ms=duration_ms,
         error_extras=_error_extras_for_audit(result),
     )
     return with_audit_receipt(result, receipt)
+
+
+async def _block_refusal_while_preparing(op_id: str, duration_ms: float) -> OperationResult | None:
+    """The block refusal while MEHO prepares an approval request, else ``None``.
+
+    Call it inside the record of the preparation (:func:`tracking_run`), so
+    the answer says ``uncertain`` when a request of the preparation was sent
+    and ``not_started`` when none was sent.
+    """
+    try:
+        await raise_if_send_refused()
+    except PrincipalBlockedStepError as exc:
+        return refusal_for_blocked_step(op_id, exc).model_copy(update={"duration_ms": duration_ms})
+    return None
 
 
 async def _handle_needs_approval(
@@ -4100,24 +4177,97 @@ async def _handle_needs_approval(
 
     run_id = current_agent_run_id_var.get()
 
-    # An op can turn on a check that runs before its call waits for
-    # approval (``_park_check.register_park_check``). It refuses a param
-    # that must not be stored in an approval request, for example a secret
-    # given as a plain value. It runs first, so nothing of the call is
-    # stored when it says no. The refusal is audited like the ones below.
-    refusal = await park_check_refusal(
+    # The op's own check, the preview and the permission check may send
+    # requests (for example a Vault login and a capabilities request), and so
+    # may the preview that a destructive call binds to. They run with the
+    # caller's block check, like the call itself. The block is checked once
+    # more right before the request is saved. A caller who is blocked
+    # gets the block refusal, and no approval request is made.
+    with tracking_run(
+        is_step=composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL,
+        login=(operator.sub, operator.tenant_id),
         op_id=op_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        operator=operator,
-        target=target,
-        params=params,
-        duration_ms=duration_ms,
-    )
-    if refusal is None and AfterGateCheck.INGESTED_OPS in checks_after_gate(
-        PermissionVerdict.NEEDS_APPROVAL
     ):
-        refusal = await _ingested_ops_refusal(descriptor, target, op_id, duration_ms)
+        # An op can turn on a check that runs before its call waits for
+        # approval (``_park_check.register_park_check``). It refuses a param
+        # that must not be stored in an approval request, for example a secret
+        # given as a plain value. It runs first, so nothing of the call is
+        # stored when it says no. The refusal is audited like the ones below.
+        refusal = await park_check_refusal(
+            op_id=op_id,
+            connector_id=connector_id,
+            descriptor=descriptor,
+            operator=operator,
+            target=target,
+            params=params,
+            duration_ms=duration_ms,
+        )
+        if refusal is None and AfterGateCheck.INGESTED_OPS in checks_after_gate(
+            PermissionVerdict.NEEDS_APPROVAL
+        ):
+            refusal = await _ingested_ops_refusal(descriptor, target, op_id, duration_ms)
+        blocked = await _block_refusal_while_preparing(op_id, duration_ms)
+        proposed_effect: dict[str, Any] = {}
+        if blocked is None and refusal is None:
+            # G11.7 follow-up (#1437): give an op that can compute a
+            # side-effect-free preview (notably ``k8s.apply``'s server-dry-run) a
+            # chance to populate ``proposed_effect`` so the reviewer sees the diff
+            # in the approval queue. Opt-in per op + fail-soft: ops without a
+            # registered builder (or whose builder declines) yield ``None`` and
+            # the queue stores the identifier-only default exactly as before. A
+            # builder that *raises* parks with the identifier fields plus an
+            # explicit ``preview_unavailable`` marker + reason (#1628), so the
+            # reviewer can tell "blast-radius unknown" from a small action.
+            #
+            # G0.20-T4 (#1504): the same hook also runs the op's park-time
+            # permission preflight (the Vault KV-write ops probe
+            # ``sys/capabilities-self``) and merges its capability-only,
+            # secret-free result under ``proposed_effect["permission_preflight"]``
+            # so a write Vault would deny surfaces a "this write will be denied"
+            # banner at park time instead of failing only after a four-eyes
+            # approval. Fail-soft too: a probe fault degrades to no banner. When the
+            # build raises, the request still stores the catalog risk level.
+            proposed_effect = await _build_park_effect(
+                op_id=op_id,
+                connector_id=connector_id,
+                descriptor=descriptor,
+                operator=operator,
+                target=target,
+                params=params,
+            )
+            blocked = await _block_refusal_while_preparing(op_id, duration_ms)
+        if blocked is None and refusal is None and descriptor.safety_level == "destructive":
+            # #3197: the destructive tier refuses to park (fail-closed, no
+            # approval row) unless the caller presented a matching
+            # preview_hash and the blast-radius statement is present.
+            # Non-destructive ops skip this entirely. #4647: the refused
+            # attempt is still audited as a denial, like a policy denial.
+            # Its preview belongs to the preparation, so the block is
+            # checked once more after it, right before the request is saved.
+            refusal = await _destructive_binding_refusal(
+                op_id=op_id,
+                connector_id=connector_id,
+                operator=operator,
+                target=target,
+                params=params,
+                preview_hash=preview_hash,
+                proposed_effect=proposed_effect,
+                duration_ms=duration_ms,
+            )
+            blocked = await _block_refusal_while_preparing(op_id, duration_ms)
+    if blocked is not None:
+        # ``denied`` for a blocked caller, ``error`` when MEHO cannot read
+        # the block list: the same row as for a call that runs.
+        return await _audit_denied_and_return(
+            blocked,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+            result_status=blocked.status,
+        )
     if refusal is not None:
         return await _audit_denied_and_return(
             refusal,
@@ -4128,60 +4278,6 @@ async def _handle_needs_approval(
             params_hash=params_hash,
             duration_ms=duration_ms,
         )
-
-    # G11.7 follow-up (#1437): give an op that can compute a
-    # side-effect-free preview (notably ``k8s.apply``'s server-dry-run) a
-    # chance to populate ``proposed_effect`` so the reviewer sees the diff
-    # in the approval queue. Opt-in per op + fail-soft: ops without a
-    # registered builder (or whose builder declines) yield ``None`` and
-    # the queue stores the identifier-only default exactly as before. A
-    # builder that *raises* parks with the identifier fields plus an
-    # explicit ``preview_unavailable`` marker + reason (#1628), so the
-    # reviewer can tell "blast-radius unknown" from a small action.
-    #
-    # G0.20-T4 (#1504): the same hook also runs the op's park-time
-    # permission preflight (the Vault KV-write ops probe
-    # ``sys/capabilities-self``) and merges its capability-only,
-    # secret-free result under ``proposed_effect["permission_preflight"]``
-    # so a write Vault would deny surfaces a "this write will be denied"
-    # banner at park time instead of failing only after a four-eyes
-    # approval. Fail-soft too: a probe fault degrades to no banner. When the
-    # build raises, the request still stores the catalog risk level.
-    proposed_effect = await _build_park_effect(
-        op_id=op_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        operator=operator,
-        target=target,
-        params=params,
-    )
-
-    # #3197: the destructive tier refuses to park (fail-closed, no approval
-    # row) unless the caller presented a matching preview_hash and the
-    # blast-radius statement is present. Non-destructive ops skip this
-    # entirely and park exactly as before. #4647: the refused attempt is
-    # still audited as a denial, like a policy denial.
-    if descriptor.safety_level == "destructive":
-        refusal = await _destructive_binding_refusal(
-            op_id=op_id,
-            connector_id=connector_id,
-            operator=operator,
-            target=target,
-            params=params,
-            preview_hash=preview_hash,
-            proposed_effect=proposed_effect,
-            duration_ms=duration_ms,
-        )
-        if refusal is not None:
-            return await _audit_denied_and_return(
-                refusal,
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params=params,
-                params_hash=params_hash,
-                duration_ms=duration_ms,
-            )
 
     # #3542: a preflight that says the write will be denied refuses the
     # park (no approval row written) instead of asking a person to approve
@@ -4226,6 +4322,7 @@ async def _handle_needs_approval(
                 category=descriptor.policy_category,
                 wait_reason=wait_reason,
                 install_category=descriptor.policy_install_category,
+                op_class=descriptor_op_class(descriptor),
             )
             await session.commit()
         reused = bool(getattr(request, "_reused", False))
@@ -4309,8 +4406,13 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
+    *,
+    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
+
+    With *stored* (a run after an approval: its refusal is stored), a map key
+    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4324,7 +4426,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params)
+        validation_errors = validate_params(schema_to_validate, params, stored=stored)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4500,9 +4602,6 @@ async def _dispatch_now(
     # one hash (the reveal choice is recorded separately on the audit row,
     # and a call that waits for approval keeps it on the approval request).
     params, reveal_secret = split_reveal_secret(params)
-    op_class = classify_op(op_id)
-    secret_read = op_class == "credential_read" or hides_secret_values(op_id)
-    makes_new_secret = op_class == "credential_mint"
     # The hash every audit row of this dispatch carries: keyed, with
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).
@@ -4625,16 +4724,19 @@ async def _dispatch_now(
         descriptor = selection.descriptor
         connector_id = selection.connector_id
         product, version = descriptor.product, descriptor.version
-    # An ingested op whose row stores a class (a connector's safety floor set
-    # it at ingest) is a secret read like any other. Read from the row that
-    # runs, after any switch to a sibling catalog, so the audit row, the
-    # policy and this flag all use the same row.
-    stored_op_class = getattr(descriptor, "op_class", None)
-    if stored_op_class is not None:
-        op_class = resolve_op_class(op_id, stored_op_class)
-        secret_read = secret_read or op_class == "credential_read"
-        makes_new_secret = op_class == "credential_mint"
-    params_error = _params_error(descriptor, op_id, params, started)
+    # The class comes from the row that runs, after any switch to a sibling
+    # catalog, so the audit row, the policy and these flags all use the same
+    # row. A stored class of an ingested op (a connector's safety floor set it
+    # at ingest) counts like any other.
+    op_class = descriptor_op_class(descriptor)
+    # The outer MCP row of ``call_operation`` hides the detail by this class.
+    note_ran_op_class(op_class)
+    # A step of a multi-step operation keeps the class of this row on its
+    # journal entry: it decides whether the entry may keep the result.
+    note_child_op_class(op_id, op_class)
+    secret_read = op_class == "credential_read" or hides_secret_values(op_id)
+    makes_new_secret = op_class == "credential_mint"
+    params_error = _params_error(descriptor, op_id, params, started, stored=_approved)
     if params_error is not None and _approved:
         # A run that a person approved has an audit row, also when its
         # params are refused now. A new call is refused with no row and
@@ -4990,7 +5092,7 @@ async def _dispatch_now(
             if AfterGateCheck.ANNOUNCE_RULE in checks_after_gate(verdict):
                 announce_block = await announce_gate_blocks(
                     operator,
-                    op_class=descriptor_op_class(descriptor),
+                    op_class=write_note_op_class(descriptor),
                     safety_level=descriptor.safety_level,
                     target_name=getattr(target, "name", None),
                 )

@@ -16,7 +16,28 @@
   block / wall.html's head) — ``alpine.min.js`` auto-starts in a
   microtask at the end of its own script task, before any later
   deferred script runs (#1692). Zero inline script — CSP-ready.
+
+  The one exception to "every script is deferred" is the first line
+  below, the theme script; its comment says why.
 -#}
+{# The theme switch's script (meho-ui, P4.2), served out of the
+   installed package by the shell JS mount (see paths.static_mounts; the
+   folder is not spelled out here, because the static-asset test reads
+   every /ui/static address in this file as an asset). It applies the theme
+   a person chose in the top bar's user menu -- Light, Dark or Same as my
+   computer -- by setting data-theme on the root element. With no saved choice it
+   changes nothing, and the page keeps the evoila-system theme it was
+   rendered with, which follows the computer with CSS alone.
+
+   It is first in this include, ahead of every stylesheet, and it is a
+   plain script: no ``defer``, no ``async``. Deferred, it would set a dark
+   theme after the page had painted light, and a dark page would flash
+   white on every load. blocking="render" says the same to browsers that
+   know the attribute. The file is small and makes no request of its own.
+   Every document that loads this include gets it -- base.html and the
+   five standalone pages -- so a choice holds on all of them. The offline
+   page, a static file, loads it itself. #}
+<script src="/ui/static/shell/js/meho-theme.js" blocking="render"></script>
 {# Tab mark — the "Graphite & Signal" wordmark distilled to a monogram
    (static/src/brand/favicon.svg). SVG-only: every browser the console
    targets renders SVG favicons, and one vector scales across tab sizes.

@@ -98,7 +98,7 @@ is not part of this decision.
 - `gh.composite.sub_issue_add` takes the child as `sub_issue_number`
   instead of `sub_issue_id`.
 - The contract check names the five as safe writes on purpose
-  (`SAFE_WRITES_ON_PURPOSE` in `backend/tests/test_operation_contracts.py`),
+  (`SAFE_WRITES_ON_PURPOSE` in `backend/tests/cross/test_operation_contracts.py`),
   with this record as the reason.
 - Targets that use the board writes today need `host` set to one
   repository and `extras.project_id` set to their board. Without them, the

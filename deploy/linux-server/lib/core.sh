@@ -87,20 +87,11 @@ coreKeycloak:
     adminUsername: "${admin_user}"
 EOF
     render_egress_values "$4" "$5" "$7"
-    render_target_values "$6"
-}
-
-# render_target_values <target networks>: the target networks (#6828, the
-# rule is in lib/targets.sh) as the chart value config.targetSsrfAllowlist,
-# which the chart puts into MEHO_TARGET_SSRF_ALLOWLIST of the ConfigMap
-# meho-config. It is the last block of the file, so meho-host
-# target-networks replaces it there (values_with_target_networks). With no
-# list it prints nothing: the chart's default "" keeps the target guard
-# fully on. The list holds only letters, digits and . - / : , so it needs
-# no escaping.
-render_target_values() {
-    [[ -n $1 ]] || return 0
-    printf 'config:\n  targetSsrfAllowlist: "%s"\n' "$1"
+    # The target networks (#6828) and the two ranges the target guard
+    # protects (#6869), in lib/targets.sh. It is the last block of the
+    # file, so meho-host target-networks replaces it there
+    # (values_with_target_networks).
+    render_target_values "$6" "$4" "$5"
 }
 
 # render_egress_values <pod range> <service range> <addresses>: the

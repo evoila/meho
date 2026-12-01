@@ -46,6 +46,7 @@ from meho_backplane.mcp.tools._operation_recall import recall_schema_for_setting
 from meho_backplane.mcp.tools._preview_policy_fields import policy_schema_for_settings
 from meho_backplane.mcp.tools._search_call_hints_schema import call_hints_schema_for_settings
 from meho_backplane.mcp.tools._search_classification import classification_schema_for_settings
+from meho_backplane.mcp.tools.topology import _list_targets_schema_for_settings
 from meho_backplane.settings import get_settings
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -129,6 +130,8 @@ def _before(name: str) -> dict[str, Any]:
         definition = include_raw_for_settings(definition)
     if name == "list_operation_groups":
         definition = group_operations_for_settings(definition)
+    if name == "list_targets":
+        definition = _list_targets_schema_for_settings(definition)
     return definition.to_wire()
 
 

@@ -47,6 +47,11 @@ The short run is safe only when:
 dotted name ``meho_backplane.connectors.<name>`` anywhere in the file, for
 example in a ``mock.patch`` target string.
 
+Test folders. ``CONTRACT_TESTS`` live in ``tests/cross/``. A connector
+can have its own test folder ``tests/connectors/<name>/``.
+:func:`folder_problems` lists what breaks the rules of these folders;
+``tests/test_unit_connector_select.py`` fails on any problem.
+
 This is CI tooling, not a test (the leading underscore keeps pytest from
 collecting it). Its tests are in ``tests/test_unit_connector_select.py``.
 """
@@ -70,74 +75,82 @@ NOT_CONNECTORS = frozenset({"adapters", "profiles"})
 # connector can break them without touching the connector's own tests.
 CONTRACT_TESTS: tuple[str, ...] = (
     # The app starts and imports every connector folder.
-    "tests/test_app_starts.py",
+    "tests/cross/test_app_starts.py",
     # Connector registry, old and new tables.
-    "tests/test_connectors_registry.py",
-    "tests/test_connectors_registry_v2.py",
+    "tests/cross/test_connectors_registry.py",
+    "tests/cross/test_connectors_registry_v2.py",
     # The start-up check of the connector folders.
-    "tests/test_connector_packages.py",
+    "tests/cross/test_connector_packages.py",
     # The connector catalog and how ingest uses it.
-    "tests/test_operations_ingest_catalog.py",
-    "tests/test_api_v1_connectors_ingest.py",
+    "tests/cross/test_operations_ingest_catalog.py",
+    "tests/cross/test_api_v1_connectors_ingest.py",
     # Every typed operation: registration, contract rules, metadata.
-    "tests/test_operations_typed_register.py",
-    "tests/test_operation_contracts.py",
-    "tests/test_typed_connectors_metadata.py",
-    "tests/test_destructive_builder_conformance.py",
-    "tests/test_credential_write_preview_conformance.py",
-    "tests/test_operations_jsonflux_conformance.py",
-    "tests/test_broadcast_classifier_coverage.py",
+    "tests/cross/test_operations_typed_register.py",
+    "tests/cross/test_operation_contracts.py",
+    "tests/cross/test_typed_connectors_metadata.py",
+    "tests/cross/test_destructive_builder_conformance.py",
+    "tests/cross/test_credential_write_preview_conformance.py",
+    "tests/cross/test_operations_jsonflux_conformance.py",
+    "tests/cross/test_broadcast_classifier_coverage.py",
     # The checked-in table of class, risk level and approval of every typed operation.
-    "tests/test_approval_table_snapshot.py",
+    "tests/cross/test_approval_table_snapshot.py",
     # Every typed operation in the flight recorder.
-    "tests/test_flight_recorder_typed_spans.py",
-    "tests/test_flight_recorder_secret_field_guard.py",
+    "tests/cross/test_flight_recorder_typed_spans.py",
+    "tests/cross/test_flight_recorder_secret_field_guard.py",
     # Generated reference docs, maturity labels and the MCP tool list.
-    "tests/test_reference_docs_drift.py",
-    "tests/test_maturity_surface_drift.py",
-    "tests/test_mcp_surface_conformance.py",
+    "tests/cross/test_reference_docs_drift.py",
+    "tests/cross/test_maturity_surface_drift.py",
+    "tests/cross/test_mcp_surface_conformance.py",
     # The target product list in the OpenAPI document.
-    "tests/test_openapi_target_product_enum.py",
+    "tests/cross/test_openapi_target_product_enum.py",
     # Read-back hints in every connector file and every docs page.
-    "tests/test_connectors_no_phantom_readback_tool.py",
+    "tests/cross/test_connectors_no_phantom_readback_tool.py",
     # Broadcast publish calls anywhere in the package.
-    "tests/test_broadcast_agent_intent_cutover.py",
+    "tests/cross/test_broadcast_agent_intent_cutover.py",
     # Audit row calls anywhere in the package.
-    "tests/test_audit_event_class.py",
-    "tests/test_audit_wrapper_cutover.py",
+    "tests/cross/test_audit_event_class.py",
+    "tests/cross/test_audit_wrapper_cutover.py",
     # Sandbox mode rules for every file in the package.
-    "tests/test_sandbox_mode_audit_mark.py",
-    "tests/test_sandbox_mode_boot.py",
+    "tests/cross/test_sandbox_mode_audit_mark.py",
+    "tests/cross/test_sandbox_mode_boot.py",
     # One class name that must exist only once in the package.
-    "tests/test_gateway_assignment_api.py",
+    "tests/cross/test_gateway_assignment_api.py",
     # ``sudo`` command lines in every connector folder.
-    "tests/test_connectors_sudo_argv_gate.py",
+    "tests/cross/test_connectors_sudo_argv_gate.py",
     # Imports of a leaving VMware folder, read from every module in the package.
-    "tests/test_split_ready_imports.py",
+    "tests/cross/test_split_ready_imports.py",
     # Error types that show their own message, read from every module in the package.
-    "tests/test_operations_own_message_of_secret_op.py",
+    "tests/cross/test_operations_own_message_of_secret_op.py",
+    # Class reads from the op id alone, found in every module in the package.
+    "tests/cross/test_op_class_readers.py",
     # Direct requests that are not a read, read from every connector module.
-    "tests/test_connectors_direct_requests_named.py",
+    "tests/cross/test_connectors_direct_requests_named.py",
     # Every function in the package that writes an approval decision.
-    "tests/test_people_behind_doors_guard.py",
+    "tests/cross/test_people_behind_doors_guard.py",
     # Every call in the package that asks the gateway for a run command.
-    "tests/test_gateway_mint_callers_name_the_approval.py",
+    "tests/cross/test_gateway_mint_callers_name_the_approval.py",
     # Every guide and codebase docs page.
-    "tests/test_people_behind_docs.py",
+    "tests/cross/test_people_behind_docs.py",
+    # Clean-ups that skip the block check, read from every module in the package.
+    "tests/cross/test_principal_block_cleanup_guard.py",
     # Sets of credential class names, read from every module in the package.
-    "tests/test_op_classes.py",
+    "tests/cross/test_op_classes.py",
     # Every login that the package's own code builds, also in connector folders.
-    "tests/test_in_code_logins_have_a_kind.py",
+    "tests/cross/test_in_code_logins_have_a_kind.py",
     # Direct reads of the policy switches, read from every module in the package.
-    "tests/test_custom_policy_switch.py",
+    "tests/cross/test_custom_policy_switch.py",
     # Imports of the new policy model, read from every module in the package.
-    "tests/test_policy_approvals_part.py",
+    "tests/cross/test_policy_approvals_part.py",
     # Core inserts into the audit table, read from every module in the package.
-    "tests/test_audit_rows_are_orm_objects.py",
+    "tests/cross/test_audit_rows_are_orm_objects.py",
     # Kubeconfig loader calls of the Kubernetes library, read from every module in the package.
-    "tests/test_k8s_kubeconfig_loader_one_place.py",
+    "tests/cross/test_k8s_kubeconfig_loader_one_place.py",
     # Log calls that hold a web address, read from every module in the package.
-    "tests/test_log_lines_hold_scheme_and_host.py",
+    "tests/cross/test_log_lines_hold_scheme_and_host.py",
+    # Test mode words in the approval paths, read from every module in the package.
+    "tests/cross/test_yolo_mode.py",
+    # The import lines of every module in tests/ and scripts/ (the light test list).
+    "tests/cross/test_light_tests.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")
@@ -196,6 +209,10 @@ def referenced_connectors(text: str, module: str | None, names: frozenset[str]) 
         # A file Python cannot parse: treat it as using every connector, so
         # the caller falls back to the full run.
         return set(names)
+    return _connectors_in(used, names)
+
+
+def _connectors_in(used: Iterable[str], names: frozenset[str]) -> set[str]:
     found: set[str] = set()
     for target in used:
         parts = target.split(".")
@@ -366,6 +383,120 @@ def select(connector: str, candidates: Iterable[str], backend_root: Path) -> lis
         if uses_helper or referenced_connectors(text, None, names) & closure:
             selected.add(name)
     return sorted(selected)
+
+
+def _module_of(path: Path, backend_root: Path) -> str:
+    return ".".join(path.relative_to(backend_root).with_suffix("").parts)
+
+
+def helper_connectors(backend_root: Path, names: frozenset[str]) -> dict[str, set[str]]:
+    """Map each test helper module to the connectors it uses.
+
+    A helper is a Python file under ``tests/`` that is not a test file, not a
+    ``conftest.py`` and not in ``tests/integration/``. The key is its dotted
+    module name (``tests._beta_fixtures``; a package's ``__init__.py`` is
+    the package name). A helper that imports another helper uses that
+    helper's connectors too.
+    """
+    tests_root = backend_root / "tests"
+    used_by: dict[str, set[str] | None] = {}
+    for path in tests_root.rglob("*.py"):
+        rel = path.relative_to(tests_root)
+        if (
+            path.name.startswith("test_")
+            or path.name == "conftest.py"
+            or rel.parts[:1] == ("integration",)
+            or "__pycache__" in rel.parts
+        ):
+            continue
+        module = _module_of(path, backend_root)
+        key = module.removesuffix(".__init__")
+        used_by[key] = imported_names(path.read_text(encoding="utf-8"), module)
+    result = {
+        key: set(names) if used is None else _connectors_in(used, names)
+        for key, used in used_by.items()
+    }
+    changed = True
+    while changed:
+        changed = False
+        for key, used in used_by.items():
+            for other in (used or set()) & result.keys():
+                if not result[other] <= result[key]:
+                    result[key] |= result[other]
+                    changed = True
+    return result
+
+
+def folder_problems(backend_root: Path) -> list[str]:
+    """Return what breaks the rules of the test folders, one text per problem.
+
+    The rules:
+
+    * ``tests/cross/`` and ``tests/connectors/`` have an ``__init__.py``;
+    * every ``CONTRACT_TESTS`` file is in ``tests/cross/``, and every test
+      file in ``tests/cross/`` is in ``CONTRACT_TESTS``: the one-connector
+      run runs exactly that list;
+    * each folder ``tests/connectors/<name>/`` is named after a connector
+      and has an ``__init__.py``;
+    * no code outside the connector folders uses a connector that has a
+      test folder, directly or through another connector that uses it;
+    * a Python file in ``tests/connectors/<a>/`` uses no other connector
+      than ``a``, also not through a test helper it imports
+      (:func:`helper_connectors`). A test that uses two or more connectors goes in
+      ``tests/cross/``, and so does a test that walks the source tree
+      (``test_every_tree_walking_test_is_in_the_contract_set`` checks that).
+    """
+    tests_root = backend_root / "tests"
+    problems = [
+        f"{name} is not in tests/cross/"
+        for name in CONTRACT_TESTS
+        if not name.startswith("tests/cross/")
+    ]
+    if (tests_root / "cross").is_dir():
+        problems.extend(
+            f"{rel} is not in CONTRACT_TESTS"
+            for path in sorted((tests_root / "cross").rglob("test_*.py"))
+            if (rel := path.relative_to(backend_root).as_posix()) not in CONTRACT_TESTS
+        )
+    for folder in ("cross", "connectors"):
+        if (tests_root / folder).is_dir() and not (tests_root / folder / "__init__.py").is_file():
+            problems.append(f"tests/{folder}/ has no __init__.py")
+    folders = (
+        sorted(
+            p
+            for p in (tests_root / "connectors").iterdir()
+            if p.is_dir() and p.name != "__pycache__"
+        )
+        if (tests_root / "connectors").is_dir()
+        else []
+    )
+    if not folders:
+        return problems
+    src_connectors = backend_root / "src" / "meho_backplane" / "connectors"
+    names = connector_names(src_connectors)
+    importers = importers_by_connector(backend_root / "src", names)
+    helpers = helper_connectors(backend_root, names)
+    for folder in folders:
+        rel = f"tests/connectors/{folder.name}/"
+        if folder.name not in names:
+            problems.append(f"{rel} is not named after a connector")
+            continue
+        if not (folder / "__init__.py").is_file():
+            problems.append(f"{rel} has no __init__.py")
+        if connector_closure(folder.name, importers) is None:
+            problems.append(f"code outside the connector folders uses {folder.name!r}")
+        for path in sorted(folder.rglob("*.py")):
+            used = imported_names(path.read_text(encoding="utf-8"), _module_of(path, backend_root))
+            file = path.relative_to(backend_root).as_posix()
+            if used is None:
+                others = set(names) - {folder.name}
+            else:
+                others = _connectors_in(used, names).union(
+                    *(helpers[name] for name in used if name in helpers)
+                ) - {folder.name}
+            if others:
+                problems.append(f"{file} uses other connectors: {', '.join(sorted(others))}")
+    return problems
 
 
 def _main(argv: list[str] | None = None) -> int:

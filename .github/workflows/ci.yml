@@ -4795,6 +4795,11 @@ jobs:
         working-directory: cli
         run: go test -count=1 -v ./internal/privatefile/
 
+      - name: Go test (lock tests of the login and config files)
+        if: steps.cli.outputs.changed == 'true'
+        working-directory: cli
+        run: go test -count=1 -v -run 'TestTwoSavesAtTheSameTimeKeepBothLogins|TestSaveThatCannotGetTheLockStopsAndChangesNothing|TestTwoConfigChangesAtTheSameTimeKeepBoth|TestConfigChangeThatCannotGetTheLockStopsAndChangesNothing' ./internal/auth/
+
   cli-api-snapshot-freshness:
     name: CLI API snapshot freshness
     # No fork-PR guard (#4835): it runs on a GitHub-hosted runner (the

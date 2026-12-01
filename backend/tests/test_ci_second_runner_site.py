@@ -921,9 +921,11 @@ def _smoke_run(
     run_id: int = 4242,
     attempt: int = 1,
     status: str = "completed",
+    run_number: int | None = None,
 ) -> dict[str, Any]:
     run: dict[str, Any] = {
         "id": run_id,
+        "run_number": run_id if run_number is None else run_number,
         "run_attempt": attempt,
         "status": status,
         "conclusion": conclusion,
@@ -1240,6 +1242,26 @@ def test_pick_a_newer_passed_smoke_run_after_an_older_failure_uses_the_site(
     assert value == "on"
     assert "a smoke check passed there" in result.stdout
     assert f"repos/{_REPO}/actions/runs/2/attempts/1/jobs" in _gh_calls(tmp_path)[1]
+
+
+@pytest.mark.parametrize("failed_first", [True, False])
+@pytest.mark.parametrize("newer", ["failure", "success"])
+def test_pick_breaks_a_tie_of_the_start_second_by_the_run_number(
+    tmp_path: Path, newer: str, failed_first: bool
+) -> None:
+    """Two runs that started in the same second: the higher run number is the newest."""
+    older = "success" if newer == "failure" else "failure"
+    new_run = _smoke_run(60, conclusion=newer, run_id=2, run_number=2)
+    old_run = _smoke_run(60, conclusion=older, run_id=1, run_number=1)
+    old_run["run_started_at"] = new_run["run_started_at"]
+    runs = [new_run, old_run] if (newer == "failure") == failed_first else [old_run, new_run]
+    value, result = _pick(tmp_path, runs=runs)
+    if newer == "failure":
+        assert value == ""
+        assert "the newest finished smoke run did not pass (it ended as failure)" in (result.stdout)
+    else:
+        assert value == "on"
+        assert f"repos/{_REPO}/actions/runs/2/attempts/1/jobs" in _gh_calls(tmp_path)[1]
 
 
 def test_pick_skips_a_run_that_has_not_finished(tmp_path: Path) -> None:

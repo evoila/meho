@@ -209,7 +209,8 @@ check_site() {
   # Prints the id, the attempt, the age in seconds and the conclusion of the
   # newest finished smoke run on main of this repository, passed or not. A
   # newer failed run must win over an older pass. jq's `max_by` so the order
-  # of the answer does not matter. Both names must be this repository: two
+  # of the answer does not matter; two runs that started in the same second
+  # are told apart by the run number. Both names must be this repository: two
   # missing names are equal in jq, so comparing them only to each other
   # proves nothing.
   newest="$(jq -er --arg repo "${GITHUB_REPOSITORY:-}" '
@@ -219,8 +220,8 @@ check_site() {
               and .head_repository.full_name == $repo
               and .repository.full_name == $repo)
      | {id, attempt: .run_attempt, conclusion: (.conclusion // "unknown"),
-        started: (.run_started_at | fromdateiso8601)}]
-    | max_by(.started) // empty
+        started: (.run_started_at | fromdateiso8601), run_number: .run_number}]
+    | max_by([.started, .run_number]) // empty
     | "\(.id) \(.attempt) \(now - .started | floor) \(.conclusion)"' <<<"${runs}" 2>/dev/null)"
   read -r run_id run_attempt age conclusion <<<"${newest}"
 

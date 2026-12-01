@@ -1055,7 +1055,9 @@ lines (indented JSON, an error message) and keeps the line breaks.
   `linux.script.run`, or a preview with a script) is approved on its own,
   with one id: with several ids and with `--in-order`, approve never asks
   about it and sends no decision for it, says to approve it with its id,
-  and skips it or stops the run. An id given twice is refused. A
+  and skips it or stops the run. With answers from a pipe, a run with
+  several ids stops at the first request it cannot ask. An id given twice
+  is refused. A
   request without a script and `reject` are unchanged (#6630).
 - The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
   `who-touched`, `replay`, `trace show`) pass every server string of the

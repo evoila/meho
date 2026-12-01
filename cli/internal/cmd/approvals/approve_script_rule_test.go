@@ -128,7 +128,7 @@ func TestSeveralIDsApproveFromAPipeStopsAtAScript(t *testing.T) {
 			if len(run.decided) != 0 {
 				t.Fatalf("decided = %v; want no decision", run.decided)
 			}
-			if !strings.Contains(run.stdout, manyScriptStop(stubID, 2)) {
+			if !strings.Contains(run.stdout, manyPipeStop(onItsOwn(stubID), 2)) {
 				t.Errorf("stdout misses the stop sentence:\n%s", run.stdout)
 			}
 			if strings.Contains(run.stderr, "Type yes") {
@@ -150,10 +150,71 @@ func TestSeveralIDsApproveFromAPipeStopsAtAScript(t *testing.T) {
 		}
 		results := manyJSON(t, run.stdout)
 		if len(results) != 2 || results[0].Outcome != manyApproved || results[1].ID != secondID ||
-			results[1].Outcome != manySkipped || results[1].Detail != manyScriptStop(secondID, 1) {
+			results[1].Outcome != manySkipped || results[1].Detail != manyPipeStop(onItsOwn(secondID), 1) {
 			t.Errorf("results = %+v; want request 1 approved and request 2 stopped", results)
 		}
 	})
+}
+
+// With answers from a pipe, any request the run cannot ask stops it: an
+// expired script request sends nothing, also not for the pending requests
+// after it.
+func TestSeveralIDsApproveFromAPipeStopsAtAnExpiredScript(t *testing.T) {
+	expired := previewScriptView(t, stubID)
+	expired.Status = api.ApprovalRequestStatusExpired
+	views := []api.ApprovalRequestView{expired, plainView(t, secondID), plainView(t, thirdID)}
+	run := runMany(t, views, []string{stubID, secondID, thirdID}, testScriptSHA+"\nyes\nno\n", false)
+	if run.err == nil {
+		t.Error("want an error")
+	}
+	if len(run.decided) != 0 {
+		t.Fatalf("decided = %v; want no decision", run.decided)
+	}
+	if !strings.Contains(run.stdout, manyPipeStop("it is expired, not pending", 2)) {
+		t.Errorf("stdout misses the stop sentence:\n%s", run.stdout)
+	}
+	if strings.Contains(run.stderr, "Type yes") {
+		t.Errorf("asked after the expired request:\n%s", run.stderr)
+	}
+}
+
+// With answers from a pipe, a request in the middle that is already
+// approved stops the run; the results so far are printed.
+func TestSeveralIDsApproveFromAPipeStopsAtARequestThatIsNotPending(t *testing.T) {
+	approved := plainView(t, secondID)
+	approved.Status = api.ApprovalRequestStatusApproved
+	views := []api.ApprovalRequestView{plainView(t, stubID), approved, plainView(t, thirdID)}
+	run := runManyFrom(t, views, nil, []string{stubID, secondID, thirdID}, strings.NewReader("yes\nyes\n"), false, true)
+	if run.err == nil {
+		t.Error("want an error")
+	}
+	if len(run.decided) != 1 || run.decided[0] != stubID {
+		t.Fatalf("decided = %v; want only request 1", run.decided)
+	}
+	results := manyJSON(t, run.stdout)
+	if len(results) != 2 || results[0].Outcome != manyApproved || results[1].ID != secondID ||
+		results[1].Outcome != manySkipped || results[1].Detail != manyPipeStop("it is approved, not pending", 1) {
+		t.Errorf("results = %+v; want request 1 approved and request 2 stopped", results)
+	}
+}
+
+// At a terminal a request that is not pending is skipped and the run goes
+// on with the other ids.
+func TestSeveralIDsApproveFromATerminalSkipsARequestThatIsNotPending(t *testing.T) {
+	expired := plainView(t, stubID)
+	expired.Status = api.ApprovalRequestStatusExpired
+	views := []api.ApprovalRequestView{expired, plainView(t, secondID)}
+	run := runMany(t, views, []string{stubID, secondID}, "yes\n", true)
+	if run.err != nil {
+		t.Fatalf("err = %v\nstderr:\n%s", run.err, run.stderr)
+	}
+	if len(run.decided) != 1 || run.decided[0] != secondID {
+		t.Fatalf("decided = %v; want only request 2", run.decided)
+	}
+	if !strings.Contains(run.stdout, "skipped: it is expired, not pending") ||
+		!strings.Contains(run.stdout, "Approved 1 of 2 request(s).") {
+		t.Errorf("stdout:\n%s", run.stdout)
+	}
 }
 
 // A read that fails or is not the asked request sends no decision; the

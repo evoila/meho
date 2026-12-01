@@ -67,7 +67,11 @@ const severalIDsHelp = "With several ids, approve shows each request (what it " 
 	"risk level and the parameters) and asks you about each one on its " +
 	"own. Type yes to approve that request; anything else skips it. Each " +
 	"approval is a separate decision about one request. A request that " +
-	"runs a script gets no question (see below). When MEHO " +
+	"runs a script gets no question (see below). With answers from a " +
+	"pipe, a run with several ids stops at the first request it cannot " +
+	"ask (a script request, or a request that is not pending), prints " +
+	"every result so far and sends no decision for it or the ones after " +
+	"it. When MEHO " +
 	"does not send a request back when asked, approve stops there: it " +
 	"prints every result so far (also with --json), says that no " +
 	"decision was sent for that request and the ones after it, and exits " +

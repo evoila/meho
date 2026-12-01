@@ -152,9 +152,10 @@ the risk level and the parameters) and asks you to type `yes` for each
 one. Anything else skips that request. A request that runs a script gets
 no question here: the command says to approve it on its own, with
 `meho approvals approve <id>`. When you type the answers, the command
-skips that request and goes on. When the answers come from a pipe or a
-file, the command stops at that request, prints every result so far and
-sends no decision for it or for the requests after it.
+skips that request, and a request that is not pending, and goes on.
+With answers from a pipe or a file, a run with several ids stops at the
+first request it cannot ask: it prints every result so far and sends no
+decision for that request or for the requests after it.
 
 ## Approve on the command line
 

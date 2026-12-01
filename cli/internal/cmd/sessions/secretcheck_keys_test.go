@@ -13,12 +13,15 @@ import (
 
 // keyRow is one row of testdata/private_key_spans.json. The server check
 // runs the same rows (backend/tests/test_session_secret_check_key_spans.py).
+// A server row has the server's answer: the laptop sends the text before an
+// END line with no BEGIN line, and the server hides it.
 type keyRow struct {
-	Name     string   `json:"name"`
-	Text     []string `json:"text"`
-	Want     []string `json:"want"`
-	HeldBack bool     `json:"held_back"`
-	Blocks   int      `json:"blocks"`
+	Name       string   `json:"name"`
+	ServerOnly bool     `json:"server_only"`
+	Text       []string `json:"text"`
+	Want       []string `json:"want"`
+	HeldBack   bool     `json:"held_back"`
+	Blocks     int      `json:"blocks"`
 }
 
 var keyToken = regexp.MustCompile(`\{(BEGIN|END)((?: [A-Z0-9]+)*)\}`)
@@ -46,6 +49,9 @@ func TestCheckKeyBlocksSharedRows(t *testing.T) {
 		t.Fatal("no rows")
 	}
 	for _, row := range table.Rows {
+		if row.ServerOnly {
+			continue
+		}
 		t.Run(row.Name, func(t *testing.T) {
 			got := checkFile([]byte(expandKeyRow(row.Text)))
 			if want := expandKeyRow(row.Want); string(got.Content) != want {

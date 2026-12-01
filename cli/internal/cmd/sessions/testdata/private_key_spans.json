@@ -1,8 +1,11 @@
 {
   "about": [
-    "Private key blocks in an uploaded file: the same rows run in the Go check",
+    "Private key blocks in an uploaded file: the rows run in the Go check",
     "(secretcheck_keys_test.go) and in the server check",
-    "(backend/tests/test_session_secret_check_key_spans.py), so both give the same answer.",
+    "(backend/tests/test_session_secret_check_key_spans.py). The laptop and the server give the",
+    "same answer for every row but the server rows (server_only: an END line with no BEGIN line).",
+    "For a server row, the laptop sends the text before that END line, and the server hides it",
+    "before it stores it: want is the server's answer.",
     "Each row is a list of lines; the file is the lines joined with a line break, and a last line break.",
     "In a line, {BEGIN RSA} is the BEGIN line of an RSA private key, {END} the END line of a plain",
     "private key, and {HIDDEN} the marker that takes the place of a key block.",
@@ -73,6 +76,7 @@
     },
     {
       "name": "an END line with no BEGIN line",
+      "server_only": true,
       "text": ["keybody-a1", "keybody-a2", "{END RSA}", "after"],
       "want": ["{HIDDEN}", "after"],
       "held_back": false,
@@ -80,6 +84,7 @@
     },
     {
       "name": "an END line with no BEGIN line after a whole key",
+      "server_only": true,
       "text": ["{BEGIN EC}", "keybody-b1", "{END EC}", "keybody-a1", "{END RSA}", "after"],
       "want": ["{HIDDEN}", "after"],
       "held_back": false,
@@ -87,6 +92,7 @@
     },
     {
       "name": "an END line with no BEGIN line inside another key",
+      "server_only": true,
       "text": ["keybody-x1", "{BEGIN EC}", "keybody-b1", "{END RSA}", "keybody-b2", "{END EC}", "after"],
       "want": ["{HIDDEN}", "after"],
       "held_back": false,

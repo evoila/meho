@@ -1914,7 +1914,7 @@ request run is lighter.
 
 | Run | What runs |
 | --- | --- |
-| Pull request | Lint and type checks, the unit shards (or the one-connector run, or the tests the test map picked), the timing tests, Go, Helm, the snapshot check, the template check, the compare job, and the migration tests when migrations change. The four integration shards do **not** run. The required check `Python (integration testcontainers)` still reports and passes, and its summary says: "The integration tests run in the merge queue." |
+| Pull request | Lint and type checks, the unit shards (or the one-connector run, or the tests the test map picked), the timing tests, Go, Helm, the snapshot check, the template check, the compare job, and the migration tests when migrations change. The four integration shards do **not** run. The required check `Python (integration testcontainers)` still reports and passes, and its summary says: "The integration tests run in the merge queue." When the pull request adds or changes integration test files, those files run (see the next section). |
 | Merge queue group | Everything, with the four integration shards, for every group: a docs-only group and a group with no backend change too. The `changes` job reads no diff in the queue. |
 | Nightly run | Everything, always. The detector never reads a diff. |
 
@@ -1926,6 +1926,46 @@ for a pull request whose own run did not run them. The goal is under 1 in
 
 Tests: `backend/tests/test_ci_integration_in_merge_queue.py` checks the job
 gates for each event and runs the real fan-in step and the real detect step.
+
+### Integration tests of a pull request
+
+A pull request from a branch of this repo that adds or changes a file
+under `backend/tests/integration/` runs that file before the merge queue.
+Before this, such a test ran for the first time in the merge queue, and a
+mistake in the test took the pull request out of the queue.
+
+- The step "Pick the integration tests of this pull request" in the
+  `changes` job runs `backend/tests/_integration_pr_select.py` on the
+  changed files. It writes the outputs `integration_pr_legs` and
+  `integration_pr_files`.
+- No changed file there: nothing runs, and the job
+  `python-integration-pr` is skipped.
+- 1 to 5 changed test files (`test_*.py`): one job runs exactly those
+  files (`Python integration tests of the changed files`). It takes about
+  4 minutes of set-up (most of it the image pull) plus the time of the
+  files; most files take under 30 seconds.
+- More than 5 changed test files: the shards of the merge-queue split that
+  hold them run (`Python integration shard N/4 for this pull request`).
+- A changed shared helper there (a file whose name does not start with
+  `test_`, whatever its ending, for example `conftest.py`, a file in
+  `_fixtures/` or a `.md` file): all four shards run.
+- A deleted test file runs nothing. A path that is not plain (letters,
+  digits, `_`, `-`, `.`, `/`) runs all four shards. When the diff or the
+  tool fails, all four shards run too.
+- The job uses the steps, the images and the settings of
+  `python-integration-shard` (YAML anchors `integration-*` in `ci.yml`),
+  on `meho-runners-ci-heavy`, the pool of the pull request's unit shards.
+  It reads the same repository secrets as those shards; it adds no secret,
+  no trigger and no permission.
+- The required check `Python (ruff + mypy + pytest)` (`python-unit-lane`)
+  needs the job. When files were picked, the job must pass. When nothing
+  was picked, the job must be skipped. Any other result is red.
+- A pull request from a fork never starts it: the pick step and the job
+  both check that the branch is in this repo.
+- The merge queue and the nightly run do not run this job. They run the
+  four integration shards as before.
+
+Tests: `backend/tests/test_ci_integration_on_pull_request.py`.
 
 ### When a test runner dies (memory lines in the job log)
 
@@ -2106,6 +2146,7 @@ changed by a maintainer, never by a pull request.
 | `python-unit-lane` (`Python (ruff + mypy + pytest)`) | fan-in | `needs: [changes, python-lint, python-unit-shard, python-outside-backend]`; **required check** — fails iff lint or any shard failed (or the detector is not green). Carries the exact branch-protection required context so the ruleset is untouched (#3251); reports success-by-skip on a docs-only diff (#3252); on a no-backend diff it requires `python-outside-backend` to pass (#5296). |
 | `python-integration-shard` (`Python integration shard N/4`) | `backend/tests/integration/`, split 4 ways | `uv sync --locked --all-groups` -> `pytest -x -rs` over a file set split by measured time, against pgvector / valkey / k3d / vcsim / vault testcontainers via DinD. No xdist inside a shard. Non-required matrix (#5384). Runs only in the merge queue and in the nightly run, never on a pull request. |
 | `python-integration` (`Python (integration testcontainers)`) | fan-in | `needs: [changes, python-integration-shard]`; **required check (#698)** so the lane that exercises real connector dispatch can no longer ship red. Runs on every event, also on a fork PR. On a pull request it passes with the summary line "The integration tests run in the merge queue." In the merge queue and at night it fails when any shard failed, was cancelled or skipped, or the detector is not green. |
+| `python-integration-pr` (`Python integration tests of the changed files`, or `Python integration shard N/4 for this pull request`) | the integration test files a pull request adds or changes | Same steps and settings as `python-integration-shard`, on `meho-runners-ci-heavy`. Only on a pull request from this repo that changed integration test files; see [Integration tests of a pull request](#integration-tests-of-a-pull-request). `python-unit-lane` needs it. |
 | `python-timing-tests` (`Python timing tests (non-blocking)`) | test files with a `slow_runner_tolerant` test | Runs only the tests that compare real elapsed time with a wide fixed limit (`tests/_time_limits.py`). The required unit and integration shards set `MEHO_SKIP_TIME_LIMITS=1`: those tests still run there, but their time limit does not fail the job. Not a required check, and `continue-on-error`, so a busy runner cannot block a merge with a time limit (#6270). |
 | `python-migration-tests` (`Python (database migrations)`) | `backend/tests/migrations/` | `pytest` over the migration suite, with a pgvector testcontainer. **Required check.** Runs in the merge queue and in the nightly run. On a pull request it runs only when the `changes` job gives `migrations=true`, else it skips and reports success. See [Migration test path rule](#migration-test-path-rule). |
 | `go-lint-test` (`Go (golangci-lint + go test)`) | `cli/` | `golangci-lint` (v9 action, golangci-lint v2) -> `go build ./...` -> `go test -race -cover ./...` |

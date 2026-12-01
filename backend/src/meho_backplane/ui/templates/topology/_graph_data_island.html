@@ -32,6 +32,7 @@
   accepts the refresh on tenants that require it.
 -#}
 <div
+  data-meho-error-bar="off"
   id="topology-graph-data-wrapper"
   hx-get="{{ refresh_url | default('') }}"
   hx-trigger="every 30s, meho:topology-edge-changed from:body"

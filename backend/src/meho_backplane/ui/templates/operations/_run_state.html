@@ -29,6 +29,7 @@
 -#}
 {% from "_icons.html" import icon %}
 <div
+  data-meho-error-bar="off"
   id="operations-run-state-{{ run.run_id }}"
   data-testid="operations-run-state"
   data-run-state="{{ 'form_error' if error_message else run.state }}"

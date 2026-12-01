@@ -548,6 +548,8 @@ backplane Python base image already follows).
     <script src="/ui/static/src/vendor/sse.min.js" defer>
     <script src="/ui/static/src/vendor/alpine.min.js" defer>
     <link href="/ui/static/shell/meho-topbar.css">  <!-- the top bar's own stylesheet, after the tokens -->
+    <link href="/ui/static/shell/meho-error-bar.css">  <!-- the failed-update bar's, also after the tokens -->
+    <script src="/ui/static/shell/js/meho-error-bar.js" defer>  <!-- says a failed update did not happen -->
   </head>
   <body data-meho-tenant="…">
     {{ top_bar("Operator Console", start=<menu button, lg:hidden>,
@@ -612,6 +614,63 @@ up the empty `start` slot is hidden; and `.meho-console-drawer` puts the
 side menu under the bar (`top` and `height` from
 `--meho-topbar-height`). Below `lg` the side menu still opens over the
 whole page, bar included.
+
+### The failed-update message bar
+
+HTMX does not swap an error response. Its default response handling is
+`{code: "[45]..", swap: false, error: true}`, so a 4xx or 5xx leaves the
+target exactly as it was — no swap, no message, nothing. The control
+looks like it did nothing, and the obvious response is to use it again,
+which is the worst thing to do to a server that is already failing.
+
+The bar says the action did not happen. It is the shared one, the same
+the other two web interfaces load; its behaviour and full contract are
+in the `meho-ui` package's `docs/components.md`. Here, three things
+matter.
+
+**It needs no markup.** `_head_assets.html` links
+`meho-error-bar.css` after `evoila-tokens.css` (it reads every colour,
+radius and focus value from those tokens) and loads
+`meho-error-bar.js` with `defer`, after `htmx.min.js`. The script
+listens for htmx's own error events, which bubble, so one copy covers
+every element on every page. Nothing in the templates listens for those
+events itself, and a test fails if one starts to.
+
+**A new mount, before the stylesheet one.** `/ui/static/shell/js` serves
+`ui.paths.shell_js_dir()`. The scripts are a sibling directory of the
+stylesheets inside the package, so the broader `/ui/static/shell` prefix
+also matches a script URL — and a Starlette mount miss does not fall
+through to a later mount. Registered the other way round, every script
+URL would be looked up inside `css/` and 404.
+
+**A timer is not a person.** The console refreshes a dozen fragments on
+a timer, and `recent-ops-refresh.js` polls two cards of its own. A bar
+for each failed poll during an outage would bury the page in messages,
+which is worse than the dead control this fixes. Each of those elements
+carries `data-meho-error-bar="off"` and goes on reporting in place.
+
+Three polled elements deliberately do **not**, because the opt-out
+reaches descendants and each of them wraps something the operator drives
+themselves:
+
+| Element | What is inside it |
+| ------- | ----------------- |
+| `approvals/_run_state.html` | the link that opens the approvals modal |
+| `approvals/_history_row.html` | the same, per history row |
+| `memory/_cards.html` | the bulk form (`POST /ui/memory/bulk`) |
+
+Silencing those would also silence the operator's own action, and a
+person who sees nothing happen does it again. Thirty or sixty seconds of
+noise during an outage is the lesser cost.
+`tests/test_ui_error_bar.py` holds both halves of that rule: every other
+polled element must carry the opt-out, and these three must not — and
+must still contain something driven by a click, so the exception cannot
+outlive its reason.
+
+**`session-expiry.js` does not collide with it.** It cancels at
+`htmx:beforeOnLoad`, which stops htmx's response processing before any
+error event fires, so a 401 or a CSRF 403 reaches its own banner and
+never this bar.
 
 The side menu keeps meho's own navigation: the surface links, the
 tenant chip, the version and the readiness pill. The logo, the user menu

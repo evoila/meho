@@ -50,6 +50,10 @@
   id="recent-ops-card"
   class="card bg-base-100 border-base-300 border shadow-sm"
   aria-label="Recent operations on this target"
+  {# Refreshed on a timer by recent-ops-refresh.js, which marks the card
+     itself when a refresh fails. Nobody asked for that request, so the
+     shared message bar stays out of the way. #}
+  data-meho-error-bar="off"
   data-recent-ops-refresh
   data-refresh-url="{{ recent_ops_url }}"
 >

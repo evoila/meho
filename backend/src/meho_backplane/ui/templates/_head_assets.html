@@ -54,8 +54,21 @@
 <link rel="preload" href="/ui/static/fonts/rubik-latin-var.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/ui/static/fonts/lato-latin-400.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/ui/static/fonts/ibm-plex-mono-latin-400.woff2" as="font" type="font/woff2" crossorigin />
+{# The shared failed-update message bar's stylesheet, served out of the
+   meho-ui package by the /ui/static/shell mount. After evoila-tokens.css
+   above, which it reads every colour, radius and focus value from. #}
+<link rel="stylesheet" href="/ui/static/shell/meho-error-bar.css" />
 {# Vendored JS — pinned SHA256 in static/src/vendor/VENDOR.md. #}
 <script src="/ui/static/src/vendor/htmx.min.js" defer></script>
+{# The shared failed-update message bar, served out of the meho-ui package
+   by the /ui/static/shell/js mount. HTMX does not swap an error response,
+   so without this a failed update leaves the control looking like it did
+   nothing and the operator uses it again. ``defer`` after htmx, which has
+   to define the events first; it needs no markup, because those events
+   bubble. session-expiry.js below cancels at ``htmx:beforeOnLoad``, which
+   stops htmx before any error event fires, so a 401 or a CSRF 403 reaches
+   its own banner and never this bar. #}
+<script src="/ui/static/shell/js/meho-error-bar.js" defer></script>
 {# App-shell CSRF double-submit header hook (#2345). Registers a single
    global ``htmx:configRequest`` listener on <body> that re-reads the live
    ``meho_csrf`` cookie at request time and overrides ``X-CSRF-Token`` on

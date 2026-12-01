@@ -86,6 +86,12 @@ class FreeipaTypedOp:
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
     changes_rights: bool = False
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 _TEXT_SCHEMA: Final[dict[str, Any]] = {
@@ -281,6 +287,12 @@ def write_op(
     dependent_required: dict[str, list[str]] | None = None,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
     changes_rights: bool = False,
+    effect: Literal["read", "change"] | None = None,
+    deletes: bool | None = None,
+    cannot_be_undone: bool | None = None,
+    runs_caller_code: bool | None = None,
+    turns_off_safeguard: bool | None = None,
+    interrupts_service: bool | None = None,
 ) -> FreeipaTypedOp:
     """A write. It always waits until a second person approves.
 
@@ -312,4 +324,10 @@ def write_op(
         llm_instructions=llm_instructions,
         hard_to_undo=hard_to_undo,
         changes_rights=changes_rights,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
     )

@@ -15,14 +15,16 @@ server. IdM is Red Hat's build of FreeIPA. One target is one IPA server.
   `>=4.9,<5.0` (Red Hat Enterprise Linux 8 and later).
 - FreeIPA has no OpenAPI description. Its API is JSON-RPC, so the connector
   has typed (hand-written) operations only. Nothing is ingested.
-- Forty-two operations. Seventeen read (`safe`, no approval). Twenty-five
+- Forty-three operations. Seventeen read (`safe`, no approval). Twenty-six
   change something, and each change waits until a second person approves:
-  - six change host groups, their members, automember rules and hosts;
+  - seven change host groups, their members, automember rules and hosts;
   - eleven change sudo commands, sudo rules, access rules (HBAC) and
     password policies;
   - eight change users, user groups and role members.
-- No operation takes or returns a password. Setting a password comes in a
-  later Task of Initiative #4772.
+- No operation takes or returns a password. One makes a password:
+  `freeipa.host.create` adds a host with a one-time join password, writes it
+  straight to Vault and returns only where it is (see "A new host with a
+  one-time join password").
 
 Code: [`backend/src/meho_backplane/connectors/freeipa/`](../../backend/src/meho_backplane/connectors/freeipa/).
 Onboarding for operators: [`docs/cross-repo/freeipa-onboarding.md`](../cross-repo/freeipa-onboarding.md).
@@ -180,6 +182,91 @@ person approved. A change is `caution`, a delete is `dangerous`.
   `ipaservers`. A host delete also deletes the host's services and revokes
   its certificates.
 
+### A new host with a one-time join password
+
+`freeipa.host.create` adds a host so that a new machine can join the domain
+once, and nobody sees the join password. The body and the approval preview
+are in `host_create.py`, the metadata in `ops_host_create.py`, the op class
+in `op_classes.py`.
+
+| Operation | Command | Risk level | Parameters | Returns |
+| --- | --- | --- | --- | --- |
+| `freeipa.host.create` | `host_add` with `random=true` | `dangerous` | `host` (a fully qualified DNS name), `description`, `force` (default false) | `{host, created, otp_ref, vault_version}` |
+
+- **Record.** `requires_approval: true`. The op class is `credential_mint`
+  (declared in `op_classes.py`), so the credential kind is `mint`: no grant
+  or run approval covers the call, and a person approves each one. It
+  carries `changes_rights` (it makes a login for a machine), and declares
+  `effect=change`, `deletes=false`, `cannot_be_undone=false` (a host delete
+  takes it back), `runs_caller_code=false`, `turns_off_safeguard=false` and
+  `interrupts_service=false`.
+- **The password.** FreeIPA makes the one-time password and returns it in
+  `randompassword` of the new entry. The body removes `randompassword` and
+  `userpassword` from the answer at once and writes the password to Vault
+  under the caller's own Vault login (`vault_client_for_operator`,
+  `create_or_update_secret`), as `rke2.token.rotate` does:
+
+  | | |
+  | --- | --- |
+  | Mount | `secret` |
+  | Path | `tenants/<tenant_id>/freeipa/<IPA target>/join/<host>` |
+  | Field | `otp` |
+
+  The target name keeps only letters, digits, `.`, `_` and `-`; every other
+  run of characters becomes `-`, and `.` and `-` at either end are dropped.
+  The host name is in lower case, as FreeIPA stores it. Its schema allows
+  only a DNS name, so the path has no `#`, `%`, `.` or `..` part, which
+  `secret_env` would refuse.
+- **The answer.** `otp_ref` is `<path>#otp`: the form `secret_env` of
+  `linux.script.run` takes. It is never the password.
+- **When `host_add` fails** (for example `DuplicateEntry`: the host exists
+  already, or `DNSNotARecordError`: the name is not in DNS and `force` is
+  false), the call fails with FreeIPA's error, and MEHO does not log in to
+  Vault.
+- **When the Vault write fails** after the host was added, the answer says
+  so: `created: true`, `otp_ref: null`, `vault_version: null`, `vault_error`
+  (the class name of the error, never its text) and `next_step` (delete the
+  host with `freeipa.host.delete`, then try again). The password is never
+  returned as a fallback. A log line `freeipa_join_password_not_stored`
+  names the target, the host and the error class.
+- **No trace holds it.** The flight recorder records FreeIPA's answer before
+  the body sees it. The op class `credential_mint` makes the recorder leave
+  out both bodies of this call. On top of that, the connector's
+  `trace_response_body` masks `randompassword` and `userpassword` in every
+  FreeIPA answer it records: the shared trace scrub does not count these
+  names as secret names. Other answers are recorded as before.
+- **The approval card** shows `{host, force, vault_mount, vault_path,
+  note}`, plus `description` when it is given. The note says: "The password
+  goes to Vault. The answer holds only its path." The preview reads only the
+  parameters, the target's name and the caller's tenant, so it needs no live
+  connector.
+
+The join. A person runs the reviewed script
+`connectors/freeipa/scripts/join-client.sh` on the new machine with one
+approved `linux.script.run`:
+
+1. `secret_env` `{"IPA_OTP": "<otp_ref>"}`: MEHO reads the password from
+   Vault at run time and sends it to the script over standard input, never
+   on MEHO's command line, the approval card or the audit row.
+2. `arguments`: the IPA server, the domain, the realm and the host name.
+3. `use_sudo: true`, `script_ref` (the script's path in this repository)
+   and `expected_sha256` (its SHA-256). The card then shows that the script
+   matches the reviewed copy. The hash is on the onboarding page.
+
+The script stops with exit code 2 when an argument or the password is
+missing. Otherwise it runs `ipa-client-install --unattended --password
+"$IPA_OTP" --server … --domain … --realm … --hostname …` with no standard
+input, keeps its output, replaces the password in it with `<hidden>` (a bash
+replacement, so the value is on no other command line), prints it, and ends
+with the installer's exit code (0 joined, 3 already joined). The password is
+on the installer's command line for the few seconds of the join; the owner
+accepted this for one-time passwords (decision of 1 December 2026 on #5358).
+FreeIPA 4.13 overwrites it with `X` in its own process list, keeps it out of
+its log, and passes it on to `ipa-join -w` for the join. The script needs a
+`linux.script.run` with `use_sudo`, because `ipa-client-install` runs as
+root. The steps for a person are in
+[`docs/cross-repo/freeipa-onboarding.md`](../cross-repo/freeipa-onboarding.md).
+
 ### The user, group and role writes
 
 The bodies are methods of `FreeipaIdentityWriteOps` in `identity_writes.py`;
@@ -307,6 +394,12 @@ request, so the approver sees which host groups the host leaves. When
 approval request says the preview is unavailable and why. Without a live
 connector (`preview_operation`) the builder declines.
 
+`host_create.py` registers the preview of `freeipa.host.create`:
+`{host, force, vault_mount, vault_path, note}`, plus `description` when it
+is given (see "A new host with a one-time join password"). It calls no
+vendor system. The op class `credential_mint` turns off the generic echo of
+the parameters, so this builder is all the approver sees of the call.
+
 `access_writes.py` registers two more:
 
 - `freeipa.hbacrule.disable` stores `{rule}`. For `allow_all` (in any
@@ -366,6 +459,14 @@ The other writes show the generic echo of their parameters.
   options and answer shape after approval; `failed` entries and a low
   `completed` count fail the call and are named; invalid parameters are
   refused before any call.
+- `backend/tests/test_connectors_freeipa_host_create.py`: the record of
+  `freeipa.host.create` (op class, credential kind, facts); the approval
+  card; the password goes to Vault at the tenant path and is in neither the
+  result, the logs, the audit row nor the trace, also when the Vault write
+  fails; a FreeIPA error writes nothing to Vault; `otp_ref` is a reference
+  `secret_env` takes; the trace mask; and the join script (its hash on the
+  onboarding page, the three places that use the password, no print of it,
+  and a run with a fake installer).
 - `backend/tests/test_connectors_freeipa_access_writes.py`: the same for the
   sudo, access rule and password policy writes, plus the external names of
   a sudo rule, the `allow_all` preview with and without other enabled
@@ -383,9 +484,16 @@ The other writes show the generic echo of their parameters.
 
 - No live proof yet. The lab proofs of the reads (#5357), of the host
   writes (#5359), of the sudo, access rule and password policy writes
-  (#5361) and of the user, group and role writes (#5360) run on a lab IdM
-  server. The proof of #5360 also checks which attributes `user_mod` returns
-  for the expiry date.
+  (#5361), of the user, group and role writes (#5360) and of the host with
+  a one-time join password (#5358) run on a lab IdM server. The proof of
+  #5360 also checks which attributes `user_mod` returns for the expiry
+  date. The proof of #5358 also checks that the join password is not in
+  `/var/log/ipaclient-install.log` on the new machine.
+- There is no operation that makes a new one-time password for a host that
+  exists already (`host_mod --random`).
+- The Vault path of the join password uses the default tenant layout
+  `tenants/<tenant_id>/`, like `rke2.token.rotate`. With another
+  `VAULT_KV_TENANT_SCOPE_PREFIX`, `secret_env` refuses the path.
 - There are no writes that remove a member from a group or a role, enable a
   disabled user again, or change a user's other attributes.
 - There are no writes that remove a member from a sudo rule or an access
@@ -428,5 +536,9 @@ The declaration is on this class only. See [connector-target-form.md](connector-
   [`freeipa/freeipa`](https://github.com/freeipa/freeipa), release 4.13.4.
 - FreeIPA `API.txt`, release 4.13.4 (506 commands, API version 2.257).
 - Initiative #4772, Tasks #5357 (reads), #5359 (host writes), #5361
-  (sudo, access rule and password policy writes) and #5360 (user, group and
-  role writes).
+  (sudo, access rule and password policy writes), #5360 (user, group and
+  role writes) and #5358 (a host with a one-time join password).
+- `ipa-client-install(1)` and `ipaclient/install/client.py` in
+  [`freeipa/freeipa`](https://github.com/freeipa/freeipa), release 4.13.4:
+  `--password` without `--principal` is a one-time (bulk) password; exit
+  code 3 means the machine is joined already.

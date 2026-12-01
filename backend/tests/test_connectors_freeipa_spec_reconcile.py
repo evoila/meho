@@ -71,6 +71,7 @@ def test_freeipa_hand_coded_command_manifest_is_pinned() -> None:
         "hostgroup_add_member",
         "hostgroup_del",
         "host_del",
+        "host_add",
         "automember_add",
         "automember_add_condition",
         "sudocmd_add",

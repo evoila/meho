@@ -103,6 +103,7 @@ NOT_CALLER_ADDRESSES: Final[Mapping[tuple[str, str], str]] = {
     ("freeipa.hbac.test", "host"): (
         "a host name that FreeIPA checks against its access rules; nothing connects to it"
     ),
+    ("freeipa.host.create", "host"): _FREEIPA_HOST_NAME,
     ("freeipa.host.delete", "fqdn"): _FREEIPA_HOST_NAME,
     ("freeipa.host.show", "fqdn"): _FREEIPA_HOST_NAME,
     ("pfsense.openvpn.csc.sync", "entries[].tunnel_address"): (

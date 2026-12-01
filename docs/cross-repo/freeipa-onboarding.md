@@ -26,10 +26,10 @@ The engineering page is
 
 ## What you get
 
-Thirty-four operations, stored when MEHO starts. Nothing to ingest.
-Seventeen read. Seventeen change hosts and host groups, sudo rules, access
-rules and password policies, and each of them waits until a second person
-approves.
+Forty-three operations, stored when MEHO starts. Nothing to ingest.
+Seventeen read. Twenty-six change hosts and host groups, users, groups and
+roles, sudo rules, access rules and password policies, and each of them
+waits until a second person approves.
 
 - `freeipa.about`: the server version, the API version, and the IPA user
   MEHO logs in as.
@@ -45,6 +45,10 @@ approves.
 
 Changes of hosts and host groups:
 
+- `freeipa.host.create`: add a host with a one-time join password. MEHO
+  writes the password straight to Vault, and the answer holds only where it
+  is. The new machine then joins with it once. See "Add a new machine with a
+  one-time join password" below.
 - `freeipa.hostgroup.create`: make an empty host group.
 - `freeipa.hostgroup.member.add`: add existing hosts or host groups to a host
   group. It never creates a host.
@@ -87,10 +91,15 @@ Changes of users, groups and roles:
 When FreeIPA does not make all of a change (for example a host to add does
 not exist), the call fails and names what FreeIPA did not do. A sudo rule is
 the one exception: a user or host name that FreeIPA does not know is kept as
-an external name, and the answer lists it in `external`. MEHO cannot yet
-set a password. That comes in a later Task of Initiative #4772.
+an external name, and the answer lists it in `external`. No operation sets
+or returns a password. `freeipa.host.create` makes a one-time join password,
+but only Vault and the new machine get it.
 
 ### What the approver sees
+
+- **A new host.** The approval shows the host name, `force`, the Vault path
+  where the one-time password will go, and the line "The password goes to
+  Vault. The answer holds only its path."
 
 - **Disabling `allow_all`.** `allow_all` lets every user use every service
   on every host. The approval lists the other enabled access rules: after the
@@ -129,6 +138,7 @@ privileges. FreeIPA has them built in.
 
 | Writes | Privilege |
 | --- | --- |
+| add a host with a one-time join password | `Host Administrators` (it holds `System: Add Hosts` and `System: Manage Host Enrollment Password`) |
 | create a host group, add members, delete a host group | `Host Group Administrators` |
 | delete a host | `Host Administrators` (it may also revoke the host's certificates) |
 | delete a host that has services, for example `HTTP/web01.example.test` | also `Service Administrators`: FreeIPA deletes the services with the host |
@@ -252,6 +262,112 @@ Ask an agent, or run through the CLI:
    approval, `ipa hostgroup-show <group>` shows the new group. Remove it with
    `freeipa.hostgroup.delete`.
 
+## Add a new machine with a one-time join password
+
+A new machine joins the IPA domain without a join account, and nobody sees
+its password. MEHO adds the host first, with a one-time password, and
+writes the password straight to Vault. The new machine reads it from Vault
+once, through one approved `linux.script.run`, and joins. After the join,
+the password is useless.
+
+Before you start:
+
+- MEHO's IPA user has the privilege `Host Administrators` (see "Rights for
+  the writes").
+- The person who runs step 1 has a Vault login that may create secrets
+  under `secret/data/tenants/<tenant_id>/freeipa/`. With the default
+  per-tenant policies
+  ([`connector-vault-tenant-policy.md`](connector-vault-tenant-policy.md)),
+  a tenant admin may; an operator may only read. Without this right, step 1
+  adds the host but cannot store its password. The answer then has
+  `otp_ref: null` and `vault_error`: delete the host and try again.
+- The new machine has the IPA client package (`ipa-client` on RHEL) and can
+  reach the IPA server.
+
+### Step 1: add the host
+
+```bash
+meho operation call freeipa-jsonrpc-4.x freeipa.host.create --target ipa01 \
+  --params '{"host": "web01.example.test"}'
+```
+
+Add `"force": true` when the IPA domain has no DNS service of its own and
+the name is not in DNS yet. The call waits until a second person approves
+it. The answer after the approval:
+
+```json
+{
+  "host": "web01.example.test",
+  "created": true,
+  "otp_ref": "tenants/<tenant_id>/freeipa/ipa01/join/web01.example.test#otp",
+  "vault_version": 1
+}
+```
+
+`otp_ref` says where the password is. It is never the password.
+
+### Step 2: make the new machine a Linux target
+
+Add the new machine as a target of the Linux connector (connector
+`linux-ssh-1.x`), with an SSH login that may use sudo. See
+[`docs/codebase/connectors-linux.md`](../codebase/connectors-linux.md).
+
+### Step 3: join with the reviewed script
+
+The script is
+[`join-client.sh`](../../backend/src/meho_backplane/connectors/freeipa/scripts/join-client.sh)
+in the connector folder. Send its text exactly as it is in the repository:
+MEHO compares it with the SHA-256 below and refuses to run a script that
+does not match. `jq --rawfile` keeps the text byte for byte:
+
+```bash
+jq -n \
+  --rawfile script backend/src/meho_backplane/connectors/freeipa/scripts/join-client.sh \
+  --arg otp_ref "<otp_ref from step 1>" \
+  '{
+    "script": $script,
+    "script_ref": "backend/src/meho_backplane/connectors/freeipa/scripts/join-client.sh",
+    "expected_sha256": "696ce99b84f532b2e5f3d194141f55598ce109a2c3b969f6633db9d36709b650",
+    "arguments": "ipa01.example.test example.test EXAMPLE.TEST web01.example.test",
+    "secret_env": {"IPA_OTP": $otp_ref},
+    "use_sudo": true
+  }' > join-params.json
+meho operation call linux-ssh-1.x linux.script.run --target web01 --params @join-params.json
+```
+
+- `arguments`, in this order: the IPA server, the domain, the realm, and
+  the new machine's host name.
+- `secret_env` gives the password to the script as `IPA_OTP`. MEHO reads it
+  from Vault only when the approved call runs, and sends it to the script
+  over standard input. It is never in the parameters, the approval card or
+  the audit row.
+- The approval card shows the script, and that it matches the reviewed
+  copy.
+
+What the script does:
+
+1. It stops with exit code 2 when an argument or the password is missing.
+2. It runs `ipa-client-install --unattended` with the password and the four
+   arguments.
+3. It replaces the password with `<hidden>` in the installer's output, and
+   only then prints the output.
+4. It ends with the installer's exit code: 0 joined, 3 the machine is
+   joined already, another number for an error.
+
+The password is on the installer's command line on the new machine for the
+few seconds of the join. This is accepted for one-time passwords only: the
+password works for one join and is then useless. FreeIPA itself hides it in
+its process list and in its log.
+
+### Step 4: check, then delete the secret
+
+1. `freeipa.host.show` for the host: `has_keytab` is true and
+   `has_password` is false (`ipa host-show` prints "Keytab: True" and
+   "Password: False"). FreeIPA used the password up.
+2. Delete the Vault secret: `vault.kv.delete` with `path` (the part of
+   `otp_ref` before `#otp`) and `versions` (the `vault_version` from step
+   1). A tenant admin may do this with the default per-tenant policies.
+
 ## When something fails
 
 | Error | Cause | Fix |
@@ -265,6 +381,11 @@ Ask an agent, or run through the CLI:
 | `ACIError` on a write | the user's roles do not allow this change | add the privilege from "Rights for the writes" |
 | `NotDone` on a write | FreeIPA did not make all of the change | the message names each member or condition and FreeIPA's reason, for example `no such entry` |
 | `EmptyModlist` on `freeipa.pwpolicy.set` | the policy has these values already | nothing to do |
+| `DuplicateEntry` on `freeipa.host.create` | the host exists already | use it, or delete it with `freeipa.host.delete` first |
+| `DNSNotARecordError` on `freeipa.host.create` | the name is not in DNS | add it to DNS, or set `force` when the IPA domain has no DNS service of its own |
+| `otp_ref: null` and `vault_error` in the answer of `freeipa.host.create` | the host was added, but Vault refused to store its password | delete the host with `freeipa.host.delete`, give the caller's Vault login the right to create the secret, and try again |
+| the join script ends with 3 | the machine is joined already | nothing to do, or leave the domain first (`ipa-client-install --uninstall`) |
+| the join script ends with 1 | the installer failed; its output says why, for example that a one-time password was used already | read the output; for a used password, run `freeipa.host.delete` and step 1 again |
 | `MutuallyExclusiveError` when you add members to a rule | the rule is for every user, host, service or command (category `all`), like `allow_all` | use another rule |
 
 ## References

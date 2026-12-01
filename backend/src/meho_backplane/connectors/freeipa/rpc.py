@@ -52,6 +52,7 @@ __all__ = [
     "HOSTGROUP_DEL_COMMAND",
     "HOSTGROUP_FIND_COMMAND",
     "HOSTGROUP_SHOW_COMMAND",
+    "HOST_ADD_COMMAND",
     "HOST_DEL_COMMAND",
     "HOST_FIND_COMMAND",
     "HOST_SHOW_COMMAND",
@@ -116,6 +117,7 @@ HOSTGROUP_ADD_COMMAND: Final[str] = "hostgroup_add"
 HOSTGROUP_ADD_MEMBER_COMMAND: Final[str] = "hostgroup_add_member"
 HOSTGROUP_DEL_COMMAND: Final[str] = "hostgroup_del"
 HOST_DEL_COMMAND: Final[str] = "host_del"
+HOST_ADD_COMMAND: Final[str] = "host_add"
 AUTOMEMBER_ADD_COMMAND: Final[str] = "automember_add"
 AUTOMEMBER_ADD_CONDITION_COMMAND: Final[str] = "automember_add_condition"
 SUDOCMD_ADD_COMMAND: Final[str] = "sudocmd_add"

@@ -153,8 +153,9 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
     version = "4.x"
     impl_id = "freeipa-jsonrpc"
     summary = (
-        "Reads FreeIPA users, groups, hosts and access rules; creates users, groups, host groups "
-        "and rules, adds members, deletes hosts, users and roles, and sets the password policy."
+        "Reads FreeIPA users, groups, hosts and access rules; creates users, groups, hosts, host "
+        "groups and rules, adds members, deletes hosts, users and roles, and sets the password "
+        "policy."
     )
     supported_version_range = ">=4.9,<5.0"
     priority = 1
@@ -365,6 +366,15 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
                 ) from exc
             raise
         return unwrap_answer(payload, command)
+
+    def trace_response_body(self, response: httpx.Response) -> Any:
+        """Record FreeIPA answers with a new host's one-time password masked.
+
+        See :func:`~meho_backplane.connectors.freeipa.host_create.trace_body_without_password`.
+        """
+        from meho_backplane.connectors.freeipa.host_create import trace_body_without_password
+
+        return trace_body_without_password(response)
 
     # ------------------------------------------------------------------
     # Fingerprint and probe
@@ -632,6 +642,14 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         from meho_backplane.connectors.freeipa.writes import automember_condition_add_impl
 
         return await automember_condition_add_impl(self, operator, target, params)
+
+    async def host_create(
+        self, operator: Operator, target: FreeipaTargetLike, params: dict[str, Any]
+    ) -> dict[str, Any]:
+        """``freeipa.host.create``: a new host; its one-time password goes to Vault."""
+        from meho_backplane.connectors.freeipa.host_create import host_create_impl
+
+        return await host_create_impl(self, operator, target, params)
 
     async def host_delete(
         self, operator: Operator, target: FreeipaTargetLike, params: dict[str, Any]

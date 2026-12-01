@@ -535,10 +535,11 @@ def test_an_installed_app_gets_the_new_offline_page_after_the_upgrade(tmp_path: 
 # A failed download at install
 # ---------------------------------------------------------------------------
 
-# The offline page loads the theme script. A cache with the page and
-# without the script would show a person who picked Dark on a light
-# computer a light offline page, so the install must fail instead: the
-# browser then keeps the worker and cache it has and tries again later.
+# The offline page loads the theme script and the brand stylesheet. A
+# cache with the page and without either would show a person who picked
+# Dark on a light computer a light offline page, so the install must fail
+# instead: the browser then keeps the worker and cache it has and tries
+# again later.
 # This driver fails the download of one URL (argv[3]) during install and
 # reports whether the install failed and which caches are left.
 _INSTALL_FAILURE_DRIVER = r"""
@@ -608,13 +609,20 @@ def _install_with_failing(url: str, tmp_path: Path) -> dict[str, Any]:
 
 @requires_node
 @pytest.mark.parametrize(
-    "url", [_OFFLINE_URL, "/ui/static/shell/js/meho-theme.js"], ids=["offline-page", "theme-script"]
+    "url",
+    [
+        _OFFLINE_URL,
+        "/ui/static/shell/js/meho-theme.js",
+        "/ui/static/brand/evoila-daisyui.css",
+    ],
+    ids=["offline-page", "theme-script", "theme-stylesheet"],
 )
-def test_install_fails_when_the_offline_page_or_its_theme_script_does_not_download(
+def test_install_fails_when_the_offline_page_or_its_theme_does_not_download(
     url: str, tmp_path: Path
 ) -> None:
-    """Either one missing fails the install, so the browser never activates
-    a cache whose offline page ignores the theme a person picked."""
+    """Any one missing fails the install, so the browser never activates a
+    cache whose offline page ignores the theme a person picked: the script
+    sets the theme, and the brand stylesheet holds its dark colours."""
     result = _install_with_failing(url, tmp_path)
     assert result["installFailed"] is True
 
@@ -622,11 +630,12 @@ def test_install_fails_when_the_offline_page_or_its_theme_script_does_not_downlo
 @requires_node
 def test_install_goes_on_when_an_optional_shell_file_does_not_download(tmp_path: Path) -> None:
     """The CSS bundle is missing in a dev checkout; that must not stop the
-    install, and the offline page and its theme script are still cached."""
+    install, and the offline page and its theme are still cached."""
     result = _install_with_failing("/ui/static/dist/tailwind.css", tmp_path)
     assert result["installFailed"] is False
     assert _OFFLINE_URL in result["currentCacheHas"]
     assert "/ui/static/shell/js/meho-theme.js" in result["currentCacheHas"]
+    assert "/ui/static/brand/evoila-daisyui.css" in result["currentCacheHas"]
     assert "/ui/static/dist/tailwind.css" not in result["currentCacheHas"]
 
 

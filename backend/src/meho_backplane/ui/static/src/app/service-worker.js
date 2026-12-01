@@ -33,16 +33,19 @@
   var CACHE_PREFIX = "meho-shell-";
   var CACHE_NAME = CACHE_PREFIX + "v3";
   var OFFLINE_URL = "/ui/static/src/pwa/offline.html";
-  // The offline page's theme script. Without it the page ignores the
-  // theme a person picked and shows the computer's instead, so it is as
-  // required as the page itself (see "install").
+  // What the offline page needs to show the theme a person picked: the
+  // theme script, which sets it, and the brand stylesheet, which holds the
+  // light and dark colours. Without either, a person who picked Dark on a
+  // light computer gets a light page, so both are as required as the page
+  // itself (see "install").
   var THEME_SCRIPT_URL = "/ui/static/shell/js/meho-theme.js";
-  var REQUIRED_URLS = [OFFLINE_URL, THEME_SCRIPT_URL];
+  var THEME_CSS_URL = "/ui/static/brand/evoila-daisyui.css";
+  var REQUIRED_URLS = [OFFLINE_URL, THEME_SCRIPT_URL, THEME_CSS_URL];
   var SHELL_URLS = [
     OFFLINE_URL,
     "/ui/static/src/pwa/manifest.webmanifest",
     "/ui/static/dist/tailwind.css",
-    "/ui/static/brand/evoila-daisyui.css",
+    THEME_CSS_URL,
     "/ui/static/brand/evoila-fonts.css",
     THEME_SCRIPT_URL,
     "/ui/static/src/brand/favicon.svg",
@@ -105,11 +108,11 @@
   self.addEventListener("install", function (event) {
     event.waitUntil(
       caches.open(CACHE_NAME).then(function (cache) {
-        // The offline page and its theme script must both be there: if
-        // either fails, the install fails, and the browser keeps the
-        // worker and cache it has and tries again later. A page cached
-        // without its script would show the computer's theme to a person
-        // who picked the other one. A missing optional file (for example
+        // The offline page, its theme script and the brand stylesheet
+        // must all be there: if one fails, the install fails, and the
+        // browser keeps the worker and cache it has and tries again later.
+        // A page cached without the script or the stylesheet would show a
+        // person who picked Dark on a light computer a light page. A missing optional file (for example
         // the CSS bundle in a dev checkout) must not stop the install.
         var required = REQUIRED_URLS.map(function (u) {
           return cache.add(u);

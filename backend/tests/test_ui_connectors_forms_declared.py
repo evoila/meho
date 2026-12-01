@@ -374,7 +374,10 @@ def test_class_select_sends_only_the_product_class_and_port() -> None:
         mock.stop()
     select = fragment.text.split('name="preferred_impl_id"', 1)[1].split(">", 1)[0]
     include = select.split('hx-include="', 1)[1].split('"', 1)[0]
-    assert include.replace("&#39;", "'") == "[name='product'],[name='port'],[name='declared_port']"
+    params = select.split('hx-params="', 1)[1].split('"', 1)[0]
+    # Only the target form: the product filter of the list page has the same name.
+    assert include == "closest form"
+    assert params.split(",") == ["product", "preferred_impl_id", "port", "declared_port"]
 
 
 def test_edit_switch_away_and_back_keeps_the_stored_setting() -> None:
@@ -459,6 +462,29 @@ def test_a_typed_port_equal_to_the_declared_port_stays() -> None:
     assert 'value="1111"' in port_field and 'value="2222"' not in port_field
     # The kept port is the person's own, so no declared port goes back.
     assert 'name="declared_port"' not in switched.text
+
+
+def test_a_typed_port_equal_to_the_first_declared_port_stays_through_two_changes() -> None:
+    client, mock, _csrf = _admin()
+    try:
+        # The person typed 1111 with no product picked, then picked the product.
+        first = client.get(_FIELDS, params={"product": "twoprod", "port": "1111"})
+        has_marker = 'name="declared_port"' in first.text
+        sent_back = _input_value(first.text, "declared_port") if has_marker else ""
+        second = client.get(
+            _FIELDS,
+            params={
+                "product": "twoprod",
+                "preferred_impl_id": "twoprod-b",
+                "port": "1111",
+                "declared_port": sent_back,
+            },
+        )
+    finally:
+        mock.stop()
+    assert 'name="declared_port"' not in first.text
+    port_field = second.text.split('<label id="target-port-field"', 1)[1]
+    assert 'value="1111"' in port_field and 'value="2222"' not in port_field
 
 
 def test_a_target_named_like_the_form_path_opens_its_page() -> None:

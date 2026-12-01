@@ -144,7 +144,11 @@ async def _render_target_fields(
     if declared is not None or declared_port:
         oob_port = port_after_product_change(port, declared_port, new_default)
         context["oob_port"] = oob_port
-        if view is not None and oob_port != ("" if new_default is None else str(new_default)):
+        typed = (port or "").strip()
+        person_typed = bool(typed) and typed != (declared_port or "").strip()
+        if view is not None and (
+            person_typed or oob_port != ("" if new_default is None else str(new_default))
+        ):
             # The port stays the person's own, so the form gets no declared
             # port that a later change could take for a port MEHO filled.
             view["default_port"] = None

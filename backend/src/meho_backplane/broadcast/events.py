@@ -1473,6 +1473,10 @@ def _last_words_are_secret(normalised: str) -> bool:
         return False
     if _tokens_are_secret(tokens[-1]) and not _is_certificate_pin(tokens):
         return True
+    # The pin of a private key: the name is a secret by its key pair
+    # (``private_key_pin``), so a number under it is the secret too.
+    if _is_certificate_pin(tokens) and _tokens_are_secret("_".join(tokens)):
+        return True
     return tuple(tokens[-2:]) in _SECRET_NAME_TOKEN_PAIRS_LOOSE
 
 

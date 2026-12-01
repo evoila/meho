@@ -1,0 +1,12 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  One sentence that says a ``vault.kv.put`` replaces the whole secret at its
+  path. The credential card of a target shows it above the submit button, and
+  the approval window shows it for a ``vault.kv.put`` request, so the person
+  who sends and the person who approves read the same words.
+-#}
+{% macro kv_put_replaces_note(class="") -%}
+  <p class="{{ class }}" data-kv-put-replaces>The write replaces the whole secret at this path: a field that is stored there now and is not in this write is gone in the new version.</p>
+{%- endmacro %}

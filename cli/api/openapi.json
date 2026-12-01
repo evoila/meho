@@ -19535,7 +19535,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Credential Card",
-        "description": "``GET /ui/connectors/{name}/credential``.",
+        "description": "``GET /ui/connectors/{name}/credential``.\n\nWith ``approval``, the card follows that approval request. With\n``seen`` too, an unchanged state that still waits answers 204.",
         "operationId": "ui_connectors_credential_card_ui_connectors__name__credential_get",
         "parameters": [
           {
@@ -19545,6 +19545,26 @@
             "schema": {
               "type": "string",
               "title": "Name"
+            }
+          },
+          {
+            "name": "approval",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Approval"
+            }
+          },
+          {
+            "name": "seen",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Seen"
             }
           }
         ],

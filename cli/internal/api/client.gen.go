@@ -15486,6 +15486,12 @@ type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams struct 
 	DeclaredPort    *string `form:"declared_port,omitempty" json:"declared_port,omitempty"`
 }
 
+// UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams defines parameters for UiConnectorsCredentialCardUiConnectorsNameCredentialGet.
+type UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams struct {
+	Approval *string `form:"approval,omitempty" json:"approval,omitempty"`
+	Seen     *string `form:"seen,omitempty" json:"seen,omitempty"`
+}
+
 // UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams defines parameters for UiConnectorsDeleteSubmitUiConnectorsNameDeletePost.
 type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
@@ -19805,7 +19811,7 @@ type ClientInterface interface {
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCredentialCardUiConnectorsNameCredentialGet request
-	UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPost request
 	UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26272,8 +26278,8 @@ func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(c.Server, name)
+func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(c.Server, name, params)
 	if err != nil {
 		return nil, err
 	}
@@ -50388,7 +50394,7 @@ func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server string
 }
 
 // NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest generates requests for UiConnectorsCredentialCardUiConnectorsNameCredentialGet
-func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server string, name string) (*http.Request, error) {
+func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server string, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -50411,6 +50417,44 @@ func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server st
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Approval != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "approval", runtime.ParamLocationQuery, *params.Approval); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Seen != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "seen", runtime.ParamLocationQuery, *params.Seen); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -58764,7 +58808,7 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error)
 
 	// UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request
-	UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error)
+	UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error)
 
 	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse request
 	UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error)
@@ -74741,8 +74785,8 @@ func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsNamePatchWithFor
 }
 
 // UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request returning *UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse
-func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
-	rsp, err := c.UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx, name, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
+	rsp, err := c.UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx, name, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

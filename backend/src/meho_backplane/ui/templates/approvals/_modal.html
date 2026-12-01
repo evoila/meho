@@ -125,6 +125,7 @@
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 {% from "_references.html" import subject %}
+{% from "vault/_kv_put_replaces.html" import kv_put_replaces_note %}
 {#- Mirror of the ops-launcher ``safety_badge`` mold (``operations/_results.html``):
     ``safety_level`` is the closed ``safe`` / ``caution`` / ``dangerous`` /
     ``destructive`` enum stamped on every parked envelope (#1855, +#3197 tier).
@@ -647,6 +648,12 @@
       {#- Why a call that reads, writes or makes a credential waits. -#}
       {% if effect.get("credential_wait") %}
         <p class="mt-2 text-xs" data-testid="approval-credential-wait">{{ effect.get("credential_wait") }}</p>
+      {% endif %}
+
+      {#- A ``vault.kv.put`` replaces the whole secret: the same sentence as on
+          the credential card of a target. -#}
+      {% if request.op_id == "vault.kv.put" %}
+        {{ kv_put_replaces_note("mt-2 text-xs") }}
       {% endif %}
 
       {#- Why a call whose params delete something waits (CUSTOM_POLICY on). -#}

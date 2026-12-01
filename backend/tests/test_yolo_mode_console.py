@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -37,6 +38,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditLog
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.paths import templates_dir
 from meho_backplane.ui.routes.approvals.sign_in import console_run_auth
 from meho_backplane.ui.routes.broadcast.feed import _feed_context
 from meho_backplane.ui.templating import get_jinja_env
@@ -378,8 +380,35 @@ async def test_direct_console_run_asks_the_robot_for_a_fresh_sign_in(
     assert fresh.test_mode_robot is False
 
 
-_STANDALONE_PAGES: dict[str, dict[str, Any]] = {
+_BANNER_INCLUDE = '{% include "_yolo_banner.html" %}'
+_OWN_HTML_ELEMENT = re.compile(r"<html[\s>]", re.IGNORECASE)
+
+
+def _whole_pages() -> list[str]:
+    """Every template with its own ``<html>`` element, by path inside the templates folder.
+
+    ``ui/static/src/pwa/offline.html`` is not under the templates folder, so the scan
+    does not see it: it is a static file of the installed web app with no data from
+    the server, not a console page.
+    """
+    root = templates_dir()
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.html")
+        if _OWN_HTML_ELEMENT.search(path.read_text(encoding="utf-8"))
+    )
+
+
+#: Render values for each whole page except ``base.html``. Not a list of which pages
+#: are checked: ``_whole_pages`` finds them, and a page with no entry here fails.
+_RENDER_VALUES: dict[str, dict[str, Any]] = {
     "auth/session_ended.html": {"sign_in_url": "/ui/auth/login"},
+    "errors/web_error.html": {
+        "status": 404,
+        "heading": "Page not found",
+        "message": "There is no page at this address.",
+        "reason": None,
+    },
     "tenant/choose.html": {
         "choices": [],
         "current_id": None,
@@ -401,13 +430,24 @@ _STANDALONE_PAGES: dict[str, dict[str, Any]] = {
 }
 
 
+def test_the_scan_finds_pages_besides_base() -> None:
+    """A broken scan that finds nothing, or only ``base.html``, cannot pass the tests below."""
+    assert [page for page in _whole_pages() if page != "base.html"]
+
+
+@pytest.mark.parametrize("template", _whole_pages())
+def test_every_whole_page_includes_the_banner(template: str) -> None:
+    """Every template with its own ``<html>`` element, ``base.html`` too, includes the banner."""
+    assert _BANNER_INCLUDE in (templates_dir() / template).read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("on", [False, True])
-@pytest.mark.parametrize("template", sorted(_STANDALONE_PAGES))
+@pytest.mark.parametrize("template", [page for page in _whole_pages() if page != "base.html"])
 def test_banner_on_the_standalone_pages(on: bool, template: str) -> None:
     """The pages that do not use ``base.html`` show the banner too, from the boot flag only."""
     set_yolo_banner_on(on)
 
-    html = get_jinja_env().get_template(template).render(**_STANDALONE_PAGES[template])
+    html = get_jinja_env().get_template(template).render(**_RENDER_VALUES[template])
 
     assert ("data-yolo-banner" in html) is on
     assert (TEST_MODE_BANNER in html) is on

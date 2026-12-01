@@ -119,12 +119,18 @@ def test_a_run_of_two_and_a_half_times_the_limit_passes_only_with_factor_three(
 # ``perf_counter()`` or ``loop.time()``; then ``<`` or ``<=``; then a number,
 # an UPPER_CASE name or ``module.UPPER_CASE``. A line that calls
 # ``wallclock_limit(`` is fine. A wait with a timeout is not searched.
+# The left side may also be a name that contains ``elapsed`` or the name
+# ``seconds``, and the limit may be a lowercase name that ends in ``_secs``,
+# ``_seconds``, ``_s`` or ``_ms``. Such a name is fine when the same file
+# sets it from ``wallclock_limit(`` or ``coverage_time_limit(``.
 _MEASURED = (
-    r"(?:\belapsed\w*|\btook\b|\w*duration\w*|\b[a-z]\w*_ms(?=\s*<)"
+    r"(?:\w*elapsed\w*|\bseconds\b|\btook\b|\w*duration\w*|\b[a-z]\w*_ms(?=\s*<)"
     r"|\bmonotonic\(\)|\bperf_counter\(\)|\bloop\.time\(\))"
 )
-_LIMIT = r"(?:\d[\d_.]*|[A-Z_][A-Z0-9_]*\b|\w+\.[A-Z_][A-Z0-9_]*\b)"
+_LOWER_LIMIT = r"[a-z]\w*_(?:secs|seconds|s|ms)\b"
+_LIMIT = rf"(?:\d[\d_.]*|[A-Z_][A-Z0-9_]*\b|\w+\.[A-Z_][A-Z0-9_]*\b|(?P<name>{_LOWER_LIMIT}))"
 _RAW_TIME_COMPARE = re.compile(rf"^\s*assert\b[^#]*{_MEASURED}[^#,]*?<=?\s*{_LIMIT}")
+_HELPERS = ("wallclock_limit(", "coverage_time_limit(")
 
 # Files that still compare a measured time with a number without the helper,
 # and how many such lines each has. The numbers may only go down: a new raw
@@ -135,8 +141,17 @@ _RAW_TIME_COMPARES_LEFT: dict[str, int] = {
 }
 
 
-def _is_raw_time_compare(line: str) -> bool:
-    return bool(_RAW_TIME_COMPARE.search(line)) and "wallclock_limit(" not in line
+def _is_raw_time_compare(line: str, file_text: str = "") -> bool:
+    match = _RAW_TIME_COMPARE.search(line)
+    if match is None or any(helper in line for helper in _HELPERS):
+        return False
+    name = match.group("name")
+    if name is None:
+        return True
+    set_from_helper = re.compile(
+        rf"^\s*{name}\s*=.*(?:wallclock_limit|coverage_time_limit)\(", re.MULTILINE
+    )
+    return set_from_helper.search(file_text) is None
 
 
 @pytest.mark.parametrize(
@@ -150,6 +165,9 @@ def _is_raw_time_compare(line: str) -> bool:
         "    assert deep_ms < _PERF_ABS_CEILING_MS, (",
         "    assert loop.time() - started < 5",
         "    assert 0.9 <= took <= 5.0",
+        "    assert seconds < 1.0",
+        "    assert seconds < 5",
+        "    assert probe_elapsed < dispatch_secs / 2, (",
     ],
 )
 def test_the_guard_finds_a_raw_time_compare(line: str) -> None:
@@ -165,10 +183,19 @@ def test_the_guard_finds_a_raw_time_compare(line: str) -> None:
         '    assert 0.0 <= body["round_trip_ms"] < 1_000',
         '    assert claims["exp"] - time.time() <= 24 * 60 * 60',
         "    assert ratio < _PERF_RATIO_CEILING, (",
+        "    assert seconds < coverage_time_limit(1.0)",
+        "    assert time.monotonic() < deadline",
+        "    assert before - timedelta(seconds=1) <= result.discovered_at <= after",
     ],
 )
 def test_the_guard_leaves_other_lines_alone(line: str) -> None:
     assert not _is_raw_time_compare(line)
+
+
+def test_the_guard_accepts_a_limit_name_set_from_a_helper() -> None:
+    line = "    assert probe_elapsed < dispatch_secs / 2, ("
+    assert not _is_raw_time_compare(line, "    dispatch_secs = coverage_time_limit(0.5)\n")
+    assert _is_raw_time_compare(line, "    dispatch_secs = 0.5\n")
 
 
 def test_no_new_raw_time_compare_in_a_test_file() -> None:
@@ -179,8 +206,9 @@ def test_no_new_raw_time_compare_in_a_test_file() -> None:
     for path in sorted(_TESTS_DIR.rglob("test_*.py")):
         if path.name == Path(__file__).name:
             continue
-        for line in path.read_text().splitlines():
-            if _is_raw_time_compare(line):
+        text = path.read_text()
+        for line in text.splitlines():
+            if _is_raw_time_compare(line, text):
                 found[str(path.relative_to(_TESTS_DIR))] += 1
     assert dict(found) == _RAW_TIME_COMPARES_LEFT
 

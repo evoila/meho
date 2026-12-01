@@ -829,15 +829,15 @@ async def test_dispatch_unpinned_target_does_not_probe(
     assert "pin_stale" not in result.extras
 
 
-_OTHER_HOST_TEXT: str = (
-    "connector_tls_verify_failed: TLS certificate verification failed for "
-    "login.example.test, which is not the target's own host. MEHO checks every https "
-    "request to another host with its own trust store; the TLS settings of the target "
-    "do not apply there. Add the CA that issued the certificate of login.example.test "
-    "to MEHO's trust store: point SSL_CERT_FILE at a CA bundle that includes it, or add "
-    "it to the chart trust bundle. See docs/codebase/error-message-shape.md for the "
-    "dispatch error convention."
-)
+def _other_host_text(reason: str) -> str:
+    return (
+        "connector_tls_verify_failed: the certificate of login.example.test did not pass "
+        f"MEHO's check: {reason}. login.example.test is not the target's own host, so the "
+        "TLS settings of the target do not apply there; MEHO checks it with its own trust "
+        "store. Fix the certificate of login.example.test, or MEHO's trust store, so that "
+        "the check passes. See docs/codebase/error-message-shape.md for the dispatch error "
+        "convention."
+    )
 
 
 class _FailsOnUrlConnector(_TlsVerifyFailConnector):
@@ -845,6 +845,8 @@ class _FailsOnUrlConnector(_TlsVerifyFailConnector):
 
     impl_id = "vcfops-rest-url"
     failing_url = "https://login.example.test/token"
+    verify_code = 20
+    verify_message = "unable to get local issuer certificate"
 
     async def _request_json(
         self,
@@ -858,6 +860,10 @@ class _FailsOnUrlConnector(_TlsVerifyFailConnector):
         extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         exc = _make_tls_verify_connect_error()
+        cause = exc.__cause__
+        assert isinstance(cause, ssl.SSLCertVerificationError)
+        cause.verify_code = self.verify_code
+        cause.verify_message = self.verify_message
         exc.request = httpx.Request("GET", self.failing_url)
         raise exc
 
@@ -870,8 +876,26 @@ class _UnverifiedTarget(_FakeTarget):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target_class", [_UnverifiedTarget, _PinnedTarget])
+@pytest.mark.parametrize(
+    ("verify_code", "verify_message", "reason"),
+    [
+        (
+            20,
+            "unable to get local issuer certificate",
+            "unable to get local issuer certificate",
+        ),
+        (
+            62,
+            "Hostname mismatch, certificate is not valid for 'login.example.test'.",
+            "Hostname mismatch, certificate is not valid for 'login.example.test'",
+        ),
+    ],
+)
 async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_remedy(
     target_class: type[_FakeTarget],
+    verify_code: int,
+    verify_message: str,
+    reason: str,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -904,10 +928,17 @@ async def test_dispatch_failure_on_another_host_names_that_host_and_its_one_reme
             params={},
         )
 
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_code", verify_code)
+    monkeypatch.setattr(_FailsOnUrlConnector, "verify_message", verify_message)
     monkeypatch.setattr(_FailsOnUrlConnector, "failing_url", "https://login.example.test/token")
     other = await _call()
 
-    assert other.error == _OTHER_HOST_TEXT
+    assert other.error == _other_host_text(reason)
+    assert "Add the CA" not in other.error
+    assert other.extras["remediation_secure"] == (
+        "Fix the certificate of login.example.test, or MEHO's trust store, so that the "
+        "check passes."
+    )
     for word in ("tls_ca_pin", "verify_tls", "stale"):
         assert word not in other.error
     assert set(other.extras) == {

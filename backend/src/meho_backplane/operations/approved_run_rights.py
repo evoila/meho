@@ -70,6 +70,8 @@ from meho_backplane.operations.deny_reasons import POLICY_DENIED
 from meho_backplane.operations.secondary_target_policy import approved_agent_requester
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
 
 __all__ = [
@@ -78,6 +80,8 @@ __all__ = [
     "approved_run_refusal",
     "approved_step_refusal_now",
     "bind_approved_run",
+    "run_approver_is_platform_admin",
+    "run_approver_may_approve",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -93,6 +97,10 @@ _HIGH_RISK_RULES: Final[frozenset[str]] = frozenset(
 #: The key of the decision audit row that says whether the approver may
 #: approve a ``dangerous`` change.
 _HIGH_RISK_KEY: Final[str] = "approver_may_approve_high_risk"
+
+#: The key of the decision audit row that says whether the approver is a
+#: platform admin.
+_PLATFORM_ADMIN_KEY: Final[str] = "approver_platform_admin"
 
 
 @dataclass(frozen=True)
@@ -150,13 +158,8 @@ def _rank(level: str | None) -> int | None:
     return _RISK_ORDER.index(level) if level in _RISK_ORDER else None
 
 
-async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
-    """True when the person who approved *run* may approve a ``dangerous`` call.
-
-    Read off the decision audit row of *run*. When the row has the key
-    ``approver_may_approve_high_risk``, its value decides. A row without the
-    key counts as ``True`` only when its rule is a high-risk rule.
-    """
+async def _approved_decision(run: ApprovedRun) -> dict[str, Any] | None:
+    """The payload of the decision audit row that approved *run*; ``None`` when none is found."""
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import AuditLog
 
@@ -170,10 +173,58 @@ async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
     async with get_sessionmaker()() as session:
         for payload in (await session.execute(stmt)).scalars():
             if isinstance(payload, dict) and payload.get("decision") == "approved":
-                if _HIGH_RISK_KEY in payload:
-                    return payload[_HIGH_RISK_KEY] is True
-                return payload.get("approval_rule") in _HIGH_RISK_RULES
-    return False
+                return payload
+    return None
+
+
+async def _approver_may_approve_high_risk(run: ApprovedRun) -> bool:
+    """True when the person who approved *run* may approve a ``dangerous`` call.
+
+    Read off the decision audit row of *run*. When the row has the key
+    ``approver_may_approve_high_risk``, its value decides. A row without the
+    key counts as ``True`` only when its rule is a high-risk rule.
+    """
+    payload = await _approved_decision(run)
+    if payload is None:
+        return False
+    if _HIGH_RISK_KEY in payload:
+        return payload[_HIGH_RISK_KEY] is True
+    return payload.get("approval_rule") in _HIGH_RISK_RULES
+
+
+async def _approver_is_platform_admin(run: ApprovedRun) -> bool:
+    """True when the person who approved *run* was a platform admin at the decision.
+
+    Read off the key ``approver_platform_admin`` of the decision audit row.
+    A row without the key counts as ``False``.
+    """
+    payload = await _approved_decision(run)
+    return payload is not None and payload.get(_PLATFORM_ADMIN_KEY) is True
+
+
+async def run_approver_is_platform_admin() -> bool:
+    """True when the person who approved the run that goes on now is a platform admin.
+
+    Read off the decision of the bound approval
+    (:func:`_approver_is_platform_admin`). ``False`` with no bound approval.
+    """
+    run = _approved_run_var.get()
+    return run is not None and await _approver_is_platform_admin(run)
+
+
+async def run_approver_may_approve(level: str) -> bool:
+    """True when the person who approved the run that goes on now may approve *level*.
+
+    ``safe`` and ``caution`` need no more than an approver. A higher level
+    needs a person who may approve another person's ``dangerous`` change,
+    read off the decision of the bound approval
+    (:func:`_approver_may_approve_high_risk`). With no bound approval the
+    answer is ``False`` for such a level.
+    """
+    if level in _RISK_ORDER[:2]:
+        return True
+    run = _approved_run_var.get()
+    return run is not None and await _approver_may_approve_high_risk(run)
 
 
 async def _risk_refusal(run: ApprovedRun | None, descriptor: EndpointDescriptor) -> str | None:
@@ -320,7 +371,12 @@ def _step_refusal_text(reason: str) -> str:
 
 
 async def approved_step_refusal_now(
-    *, operator: Operator, descriptor: EndpointDescriptor, connector_id: str, target: Any
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    connector_id: str,
+    target: Any,
+    level_rows: Sequence[EndpointDescriptor] = (),
 ) -> str | None:
     """Why the approved step of a multi-step operation may not run now, or ``None``.
 
@@ -330,7 +386,10 @@ async def approved_step_refusal_now(
 
     * **The risk level**, for every requester: the level stamped on the
       step's approval card is compared with the step's level now
-      (:func:`_risk_refusal`).
+      (:func:`_risk_refusal`). The level of each of *level_rows* counts
+      too: with ``CUSTOM_POLICY`` on, the step gate passes the rows of
+      :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`,
+      which carry the stored level of the step's operation.
     * **The grants of the agent that asked**, and of the acting agent of a
       hosted run: a ``deny`` grant, or no grant while
       ``AGENT_GRANT_REQUIRED`` is ``on``, refuses the step.
@@ -339,10 +398,12 @@ async def approved_step_refusal_now(
     from meho_backplane.operations._preview_steps import agent_acts
     from meho_backplane.operations._validate import policy_gate
 
-    risk = await _risk_refusal(_approved_run_var.get(), descriptor)
-    if risk is not None:
-        _log.info("approved_step_needs_new_approval", op_id=descriptor.op_id, reason=risk)
-        return _step_refusal_text(f"{POLICY_DENIED}: {risk}")
+    run = _approved_run_var.get()
+    for row in (descriptor, *level_rows):
+        risk = await _risk_refusal(run, row)
+        if risk is not None:
+            _log.info("approved_step_needs_new_approval", op_id=descriptor.op_id, reason=risk)
+            return _step_refusal_text(f"{POLICY_DENIED}: {risk}")
     who: tuple[Operator, Any] | str | None
     if agent_acts(operator):
         who = operator, nullcontext()

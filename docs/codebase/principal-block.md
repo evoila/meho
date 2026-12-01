@@ -2,12 +2,47 @@
 
 ## Overview
 
-An admin can block a person in MEHO. MEHO then refuses every request of
-that login within 5 seconds, on every MEHO process.
+An admin can block a person or an agent in MEHO. MEHO then refuses every
+request of that login within 5 seconds, on every MEHO process.
 
 MEHO checks sign-in tokens itself, with no question to the login server
 for each request. A person who is disabled in the login server keeps
 working until the token ends. The block list closes that time.
+
+What a block text names:
+
+- A text that starts with `agent:` names an agent. It is the name MEHO
+  shows in the agent list (`keycloak_client_id`, for example
+  `agent:nightly-report`), and the console form offers these names to
+  pick. The block stops every token of that agent: the token in use, every
+  new one, and one of a client made again with the same name.
+  MEHO compares the token's client id with the block text, exactly. It
+  does this only for a login that is not a person: a person's token is
+  never refused by an agent name.
+- Such a text must be exactly the name of an agent in the admin's reach:
+  the own tenant for a tenant admin, every tenant for a platform admin. A
+  revoked agent counts. MEHO does not trim the text or change its letter
+  case. Any other text that starts with `agent:` gets 422, and no block is
+  stored. The answer has the shape of a body that is not valid: `detail`
+  is a list with one error of type `unknown_login`, `loc`
+  `["body", "sub"]`, and the `msg` "MEHO knows no agent with the login
+  name <text>."
+- Every other text is a login id (the token's `sub`). MEHO stores it with
+  no check. It stops only the login with that id, and MEHO never compares
+  it with a client id.
+
+How fast a block holds:
+
+- In the MEHO process that stored the block, the next request is refused,
+  unless a read of the list runs at the same time.
+- Every other MEHO process keeps its copy of the list for 5 seconds
+  (`BLOCK_CACHE_SECONDS`). So there the next request can pass for up to 5
+  seconds, plus the time of one read. The same holds for an unblock.
+  The block answer says it in one sentence (`message`): "The block is
+  stored. MEHO refuses this agent within a few seconds on every MEHO
+  process." For a login id it says "this login".
+- Test on PostgreSQL with two real processes:
+  `tests/integration/test_principal_block_two_processes_pg.py`.
 
 Who may block:
 
@@ -34,9 +69,11 @@ A platform admin's way back:
 - A platform admin whom a tenant admin blocked removes that block on their
   own login, in the tenant of the block:
   `meho principal unblock <sub> --reason "<why>"`.
-- This call needs a reason of 1 to 500 characters and a fresh approval
+- This call needs a reason of 1 to 500 characters, with at least one
+  character that is not a blank (`reason_is_valid` in
+  `auth/principal_block.py`), and a fresh approval
   sign-in: the same check as an approve (`check_fresh_approval_sign_in` in
-  `auth/approval_sign_in.py`). Without a reason MEHO answers 422
+  `auth/approval_sign_in.py`). Without a valid reason MEHO answers 422
   `unblock_reason_required`; without a fresh sign-in, 401
   `fresh_sign_in_required`. The block stays in both cases.
 - The audit row `principal.unblock` holds the reason and the sign-in
@@ -65,12 +102,22 @@ A platform admin's way back:
   the realm role).
 - When the block list or the table cannot be read, the unblock answers 503
   `principal_block_check_unavailable`, like every other route.
+- The console never removes a block on the admin's own login. A platform
+  admin removes a block on their own login with
+  `meho principal unblock <sub> --reason <text>`, run in the tenant of that
+  block, with a fresh sign-in. It removes only the block of that tenant. A
+  block in every tenant stays until another platform admin removes it. A
+  tenant admin cannot remove a block on their own login. Another tenant
+  admin of that tenant removes a block of that tenant, and a platform admin
+  with `tenant_admin` in the current tenant removes every block of another
+  login, on the Blocked people page or with `meho principal unblock`. Only
+  a platform admin removes a block in every tenant.
 
 To stop a platform admin: another platform admin blocks the person in
 every tenant. In the login server, take the platform admin role away and
 end the person's sessions and long logins.
 
-A blocked person reads: "This person is blocked in MEHO. Ask an admin."
+A blocked login reads: "This login is blocked in MEHO. Ask an admin."
 The text names no admin and no reason.
 
 ## Key types
@@ -81,6 +128,9 @@ The text names no admin and no reason.
 - `meho_backplane/auth/principal_block.py`: the reader with its cache,
   and `block_principal`, `unblock_principal`, `list_blocked`,
   `block_set_digest`.
+- `meho_backplane/auth/principal_block_agents.py`: what a block text
+  names. `agent_name_of_token` gives the agent name of a token, and
+  `raise_if_unknown_agent` checks a block text that starts with `agent:`.
 - `meho_backplane/api/v1/principal_blocks.py`: the REST routes.
 - `meho_backplane/operations/_principal_block_gate.py`: the check for
   operation calls.
@@ -101,16 +151,42 @@ is 5 seconds old. A process that cannot read the table refuses the
 request (503 `principal_block_check_unavailable`); it never answers "not
 blocked" for an unknown state.
 
+When a read or a write of the block table fails, MEHO writes one warning.
+The warning holds the step, the error type and the error code.
+The warning holds the step (`operation`), the type of the error (`error_type`) and a fixed
+code (`error_code`), and no traceback and no text of the error.
+`error_code` is the SQLSTATE of the driver error when there is one (for
+example `57014`), else the `errno` name of an operating system error (for
+example `ECONNREFUSED`), else `none`. It is never a message.
+
+| Warning | `operation` | Answer |
+|---|---|---|
+| `principal_block_list_read_failed` | `list_blocked` (the list an admin sees) | REST list: 500. Console page and the confirm page of an unblock: 503 `principal_block_check_unavailable` |
+| `principal_block_read_failed` | `read_list` (the cached list), `read_blocks` (the rows of one login) | 503 `principal_block_check_unavailable` |
+| `principal_unblock_sign_in_check_failed` | `sign_in_check` | 503 `principal_block_check_unavailable` |
+| `principal_block_write_failed` | `block` | 503 `principal_block_check_unavailable` for a database error, else 500 |
+| `principal_unblock_write_failed` | `unblock` | 503 `principal_block_check_unavailable` for a database error, else 500 |
+
+The error that leaves the block code has the type of the error as its
+only text, and it has no link to the error of the step. A write that
+fails with an error that is not a database error ends with
+`PrincipalBlockWriteError` (500), and a failed read of the REST list
+ends with `PrincipalBlockUnavailableError` (500). So the `request_failed`
+line and the line of the web server hold no statement values either. These warnings
+add no login field of their own. The fields of the request log context
+(`request_id`, `operator_sub`,
+`tenant_id`, ...) stay on them.
+
 Where the list is checked:
 
 | Place | What happens |
 |---|---|
-| `verify_jwt_for_audience` (`auth/jwt.py`) | Every REST and MCP request. 403 `principal_blocked`. It runs after the current tenant is chosen. |
+| `verify_jwt_for_audience` (`auth/jwt.py`) | Every REST and MCP request. 403 `principal_blocked`. It runs after the current tenant is chosen. It checks the `sub` and, for a login that is not a person, the agent name of the token (`is_operator_blocked`). |
 | `UISessionMiddleware` (`ui/auth/middleware.py`) | Every console request, not only the 300-second token check. 403 with the plain text above. |
-| `dispatch()` (`operations/dispatcher.py`) | Every top-level operation call, also the calls of hosted agent runs and scheduled runs. Each step of a multi-step operation that runs through `dispatch()` checks again before it is sent. A `denied` result, and the vendor gets no call. |
+| `dispatch()` (`operations/dispatcher.py`) | Every top-level operation call, also the calls of hosted agent runs and scheduled runs. The top-level check reads the `sub` and the agent name of the caller's token. Each step of a multi-step operation that runs through `dispatch()` checks again before it is sent. A `denied` result, and the vendor gets no call. |
 | `enforce_subop_policy`, `run_governed_subop` (`operations/composite.py`) | Each governed direct step of a multi-step operation, also a step that is sent again on a resume. The step is refused before it is sent, and the operation returns the refusal. |
 | `raise_if_send_refused` (`auth/principal_block.py`) | A check that MEHO runs at fixed points while a call runs. A call that reaches it while its login is blocked ends with the block refusal; `dispatch()` returns it. |
-| `PrincipalBlockGate` (`agent/principal_block_gate.py`) | Every tool call and every model request of a hosted agent run and of its child runs (`invoke_agent`). The tool does not run, the model gets no further request, and the run ends failed with the refusal text. The audit row of the refused tool call has status 403 (503 when the list cannot be read). |
+| `PrincipalBlockGate` (`agent/principal_block_gate.py`) | Every tool call and every model request of a hosted agent run and of its child runs (`invoke_agent`). It checks the `sub` and the agent name of the run's token. The tool does not run, the model gets no further request, and the run ends failed with the refusal text. The audit row of the refused tool call has status 403 (503 when the list cannot be read). |
 | `invoke_agent` (`agent/invoke.py`) | A child run that is refused because its person is blocked ends failed with the refusal text, and its heartbeat stops. The refusal goes on to the parent run: the parent stops with no retry and ends failed with the same text. |
 | `refuse_resume_if_asker_blocked` (`operations/approval_queue.py`) | An approved call does not run while the person who asked is blocked. The request is refused like a release change: the claim is taken, one audit row is written, and the refusal is the stored result. The in-process agent waiter calls it too. |
 
@@ -166,8 +242,9 @@ stream as well. A stream that waits for an announcement checks again after
 at most 2 seconds old. So a block ends the stream within 4 seconds.
 
 A hosted agent run acts as the person who started it, so it stops when
-that person is blocked. A scheduled run acts as the agent's own login, so
-it is refused only when that login is blocked.
+that person is blocked. A scheduled run acts as the agent's own login. It
+signs in with the agent's own token, so the token check refuses it when
+the agent's login id or its agent name is blocked.
 
 A block in one tenant holds only where the person works in that tenant.
 A person with several tenants who has not picked one yet is checked
@@ -188,17 +265,31 @@ REST routes (`/api/v1/principals/blocked`):
 
 - `GET`: the list. A platform admin sees every block, a tenant admin sees
   the blocks of their tenant.
-- `POST` with `{"sub", "reason"}`: block. A second block in the same
-  scope updates the reason.
+- `POST` with `{"sub", "reason"}`: block. `sub` is a login id or an agent
+  name (see "What a block text names"). The reason has 1 to 500
+  characters, with at least one that is not a blank, else 422. A second
+  block in the same scope updates the reason. The 201 answer holds the
+  block, the sentence `message`, and `agent`: the agent name, or `null`
+  for a login id. Each entry of the `GET` list has `agent` too.
 - `DELETE /{sub}`: unblock. A platform admin with `tenant_admin` removes
   every block of the login, but on their own login only the block of the
   current tenant. A tenant admin removes the block of their tenant. 404
   when there is none. On the caller's own login the call needs the body
-  `{"reason": "..."}` (1 to 500 characters, else 422
-  `unblock_reason_required`) and a token of a fresh approval sign-in (else
+  `{"reason": "..."}` (1 to 500 characters, at least one that is not a
+  blank, else 422 `unblock_reason_required`) and a token of a fresh
+  approval sign-in (else
   401 `fresh_sign_in_required` with the `WWW-Authenticate` challenge).
   Both are checked before any block is read. On another person's login
-  the reason is optional and goes into the audit row. This route uses its own sign-in check
+  the reason is optional and goes into the audit row; a reason that is
+  sent must follow the same rule. The code `unblock_reason_required` has two
+  texts. On the caller's own login: "Removing a block on your own login
+  needs a reason: 1 to 500 characters, with at least one character that is
+  not a blank. Add --reason <text>." On another person's login: "A reason
+  has 1 to 500 characters, with at least one character that is not a
+  blank. Leave out --reason, or fix the text." The CLI prints the sentence
+  as the server sends it. A proxy in front of MEHO must pass the body of a
+  DELETE call: `meho principal unblock` sends the reason in it.
+  This route uses its own sign-in check
   (`verify_jwt_platform_admin_way_back` in `auth/jwt.py`,
   `verify_jwt_and_bind_platform_admin_way_back` in `middleware.py`): a
   platform admin passes a block of the current tenant and reaches the
@@ -209,16 +300,21 @@ CLI: `meho principal block <sub> --reason <text>`,
 `meho principal unblock <sub> [--reason <text>]`, `meho principal blocked`.
 On a 401 with the challenge, `unblock` opens the browser approval sign-in
 (the same way as `meho approvals approve`) and sends the call again with
-that token; the token stays in memory for this one run.
+that token; the token stays in memory for this one run. This holds also
+when the challenge comes in the answer after the stored login was renewed.
 
 Console: the page `/ui/blocked-people` lists the blocks the admin may see
-(login id, tenant, reason, who blocked, when), blocks a login with a
+(login id, agent, tenant, reason, who blocked, when), blocks a login with a
 reason, and unblocks a login after a confirm step. It calls the same
 functions as the REST routes, so the rules are the same: only a person
 with `tenant_admin` may open the page or send a form (403 for anyone
 else), a tenant admin works in their own tenant, a platform admin in
 every tenant, and blocking your own login shows a refusal and writes no
-block. The admin check uses the signed-in session only. The unblock
+block. The form offers the agents in the admin's reach to pick, or takes a
+typed login id; a typed text that starts with `agent:` follows the same
+rule as the REST route. The agent list (`/ui/agents/principals`) shows the
+value a block takes in the column "Login name (a block takes it)". The
+admin check uses the signed-in session only. The unblock
 button of a row opens a confirm page; only its form (`confirm=yes`)
 removes blocks. The confirm page names the login, its blocks and the
 scope: for a platform admin the button reads "Unblock in all tenants",
@@ -230,21 +326,45 @@ with the blocks in the table before it removes anything. When the set
 changed in between (a block was added, removed, or set again with a new
 reason, admin or time), MEHO removes nothing, shows the confirm page
 again with the new blocks and a note, and asks again. The audit row
-`principal.unblock` names only the removed blocks. The page never unblocks the admin's own login (403
-`own_login`), and it shows no button on that row. The hint on that row
-names the tenant of the block. A platform admin removes a block on their
-own login with `meho principal unblock <sub> --reason <text>`, run in
-the tenant of that block, with a fresh sign-in. On their own login, MEHO
-removes only the block of the current tenant. A block in every tenant
-stays until another platform admin removes it. When MEHO cannot read the blocks, the page and
+`principal.unblock` names only the removed blocks. The page shows no
+button on the admin's own login row, and the unblock form answers 403
+`own_login` for it. The console never removes a block on the admin's own
+login. A platform admin removes a block on their own login with
+`meho principal unblock <sub> --reason <text>`, run in the tenant of that
+block, with a fresh sign-in. It removes only the block of that tenant. A
+block in every tenant stays until another platform admin removes it. A
+tenant admin cannot remove a block on their own login. Another tenant
+admin of that tenant removes a block of that tenant, and a platform admin
+with `tenant_admin` in the current tenant removes every block of another
+login, on the Blocked people page or with `meho principal unblock`. Only
+a platform admin removes a block in every tenant. The own-login hint of
+the page says the rule for the role of the viewer. When MEHO cannot read the blocks, the page and
 both steps of an unblock answer 503 `principal_block_check_unavailable`. Every form is a plain
 `POST` form with the CSRF token and the page's tenant (`meho_tenant`)
 in hidden fields, so it works without JavaScript, and a form from a page
 of another tenant answers 409. A done form answers 303 back to the page. A refused block
 answers 422 and shows the page with the message next to its field. Each
 block and unblock writes one audit row (`principal.block` or
-`principal.unblock`); the request row of the form keeps its own
-`http.post:` name.
+`principal.unblock`). The row of a page action names the console route
+(`POST /ui/blocked-people`, `POST /ui/blocked-people/unblock`); the rows of
+REST calls name the REST method and path. The request row of the form keeps
+its own `http.post:` name. The menu entry "Blocked people" shows only for a
+person with `tenant_admin`; a service, runner or agent login with that role
+does not see it, the same as the page refuses it. The entry follows the role
+of the read-path token check (`ui/auth/revalidation.py`, kept per session
+and tenant on the server, never read from the request). That check runs at
+sign-in, after a tenant switch, and on the first page view after
+`UI_SESSION_READ_REVALIDATION_SECONDS` (default 300 seconds). So after a
+change of role the entry follows within that time, while the page itself
+answers by the new role at once. The check keeps the role under the tenant
+it ran in, also when a token refresh finds the session in another tenant,
+or finds that a tenant was chosen for a session that waited for a choice.
+Then the page names that tenant, and the block check runs again for it.
+The page and both forms keep their own 403. When the database answers the
+write of a block with an error, the block answers 503
+`principal_block_check_unavailable` and writes nothing. When the block list
+or the table cannot be read or written, an unblock answers 503 and changes
+nothing.
 
 Block and unblock of one login at the same moment: an unblock reads the
 blocks of the login with a row lock (`SELECT ... FOR UPDATE`, in the order

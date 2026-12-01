@@ -86,7 +86,7 @@ from meho_backplane.connectors.keycloak.ops_write_platform_reach import (
     mapper_sets_platform_admin,
     with_platform_facts,
 )
-from meho_backplane.connectors.keycloak.redaction import redact_secret_fields
+from meho_backplane.connectors.keycloak.redaction import redact_preview_fields
 from meho_backplane.connectors.keycloak.session import resolve_realm_config
 from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations._park_check import register_park_check
@@ -365,7 +365,7 @@ def _current(mapper: dict[str, Any], representation: dict[str, Any]) -> dict[str
         "protocolMapper": mapper.get("protocolMapper"),
         "protocol": mapper.get("protocol"),
         "claim_name": config.get("claim.name"),
-        "before": redact_secret_fields(before),
+        "before": redact_preview_fields(before),
     }
 
 
@@ -398,7 +398,7 @@ async def _scope_mapper_preview(ctx: PreviewContext) -> dict[str, Any] | None:
         "mapper_id": _opt_str(ctx.params.get("mapper_id")),
         "mapper_name": _opt_str(ctx.params.get("mapper_name")),
         "changed_fields": sorted(representation),
-        "representation": redact_secret_fields(representation),
+        "representation": redact_preview_fields(representation),
         "current_available": False,
     }
     connector = _live_connector(ctx)

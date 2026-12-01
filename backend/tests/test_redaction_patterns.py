@@ -30,9 +30,12 @@ from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.patterns import (
     NAMED_PATTERNS,
     PATTERN_NAMES,
+    VENDOR_TOKEN_SHAPES,
     get_pattern,
 )
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
+from meho_backplane.redaction.resolver import get_default_policy
+from tests._time_limits import wallclock_limit
 
 # The full named-pattern catalogue called out in the task body. The
 # test below uses this list as the source of truth -- if a pattern is
@@ -43,8 +46,10 @@ _EXPECTED_NAMES = {
     "bearer_token",
     "jwt",
     "api_key",
+    "vendor_token",
     "kubeconfig",
     "pem_private_key",
+    "pem_private_key_tail",
     "password_hash",
     "ceph_key",
     "bind_key_secret",
@@ -67,6 +72,7 @@ _AUTH_HEADER_FIXTURE = "Authorization: Bearer " + _JWT_FIXTURE_POS
 _CLIENT_SECRET_FIXTURE_POS = "client_secret" + " = " + "ABCDEFGHIJKL" + "12345"
 # New label fixtures for the Task #94 extension. Assembled from fragments
 # for the same gitleaks-avoidance reason as the fixtures above.
+_VENDOR_TOKEN_FIXTURE_POS = "gh" + "p_" + "a1B2c3D4e5" * 4
 _TOKEN_FIXTURE_POS = "token" + ": " + "ghp_abcdefgh" + "1234"
 _REFRESH_TOKEN_FIXTURE_POS = "refresh_token" + ": " + "rt_abcdefgh" + "1234"
 _AUTH_TOKEN_FIXTURE_POS = "auth_token" + ": " + "at_abcdefgh" + "1234"
@@ -122,6 +128,7 @@ _PEM_PRIVATE_KEY_FIXTURE_POS = (
 _PEM_PUBLIC_KEY_FIXTURE_NEG = (
     "-----BEGIN " + "PUBLIC KEY-----\nMFkwmadeup\n-----END PUBLIC KEY-----"
 )
+_PEM_PRIVATE_KEY_TAIL_FIXTURE_POS = "MHcCAQEEmadeup\n-----END " + "EC PRIVATE KEY-----\nafter"
 
 
 def test_catalog_lists_expected_patterns() -> None:
@@ -697,6 +704,13 @@ def test_get_pattern_unknown_raises() -> None:
             'password="[REDACTED:param_name]madeup-value"',
             True,
         ),
+        # api_key: ``bindpw`` / ``rootpw`` as the first word of a line, value after a space
+        ("api_key", "bindpw made-up-bind-value", True),
+        ("api_key", "uri ldap://ldap.test\n  ROOTPW {SSHA}made-up-hash\n", True),
+        ("api_key", "\tBindPW made up value with spaces", True),
+        ("api_key", "# set bindpw to the bind password", False),
+        ("api_key", "the bindpw setting holds the bind password", False),
+        ("api_key", "bindpw [REDACTED:api_key]", False),
         # kubeconfig: requires the apiVersion + kind preamble
         (
             "kubeconfig",
@@ -711,6 +725,9 @@ def test_get_pattern_unknown_raises() -> None:
         # pem_private_key: a private key block, not a public key
         ("pem_private_key", _PEM_PRIVATE_KEY_FIXTURE_POS, True),
         ("pem_private_key", _PEM_PUBLIC_KEY_FIXTURE_NEG, False),
+        # pem_private_key_tail: an END line with no BEGIN line before it
+        ("pem_private_key_tail", _PEM_PRIVATE_KEY_TAIL_FIXTURE_POS, True),
+        ("pem_private_key_tail", _PEM_PRIVATE_KEY_FIXTURE_POS, False),
         # bind_key_secret: the quoted value after the ``secret`` keyword
         (
             "bind_key_secret",
@@ -753,6 +770,9 @@ def test_get_pattern_unknown_raises() -> None:
         ("ceph_key", "ssl_certificate_key = /etc/ssl/private/server.pem", False),
         ("ceph_key", "key = AQshort==", False),
         ("ceph_key", "key = " + _CEPH_KEY_VALUE_FIXTURE[2:], False),
+        # vendor_token: a clear vendor prefix, alone or in a sentence
+        ("vendor_token", "deployed with " + _VENDOR_TOKEN_FIXTURE_POS + " yesterday", True),
+        ("vendor_token", "commit " + "0123456789abcdef" * 4 + " is the checksum", False),
         # ipv4: dotted quad with valid 0-255 octets
         (
             "ipv4",
@@ -855,10 +875,14 @@ _PATTERN_TEST_ROWS: list[tuple[str, str, bool]] = [
     ("api_key", _SECRET_ID_FIXTURE_POS, True),
     ("api_key", _PRIVATE_KEY_FIXTURE_POS, True),
     ("api_key", "the token machine is broken", False),
+    ("vendor_token", _VENDOR_TOKEN_FIXTURE_POS, True),
+    ("vendor_token", "ghp_short and xoxb- are only prefixes", False),
     ("kubeconfig", "apiVersion: v1\nkind: Config\n", True),
     ("kubeconfig", "apiVersion: v1\nkind: Pod\n", False),
     ("pem_private_key", _PEM_PRIVATE_KEY_FIXTURE_POS, True),
     ("pem_private_key", _PEM_PUBLIC_KEY_FIXTURE_NEG, False),
+    ("pem_private_key_tail", _PEM_PRIVATE_KEY_TAIL_FIXTURE_POS, True),
+    ("pem_private_key_tail", _PEM_PRIVATE_KEY_FIXTURE_POS, False),
     ("bind_key_secret", _BIND_KEY_SECRET_FIXTURE_POS, True),
     ("bind_key_secret", _BIND_KEY_SECRET_FIXTURE_NEG, False),
     ("url_secret", _URL_SECRET_FIXTURE_POS, True),
@@ -876,6 +900,49 @@ _PATTERN_TEST_ROWS: list[tuple[str, str, bool]] = [
     ("fqdn", "vcenter.lab.example.com", True),
     ("fqdn", "version 1.2.3", False),
 ]
+
+
+def _top_level_branches(pattern: str) -> list[str]:
+    """Split the outer ``(?:...)`` group of *pattern* at its own ``|`` signs."""
+    branches: list[str] = []
+    current = ""
+    depth = 0
+    in_class = False
+    escaped = False
+    for char in pattern:
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif in_class:
+            in_class = char != "]"
+        elif char == "[":
+            in_class = True
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and depth == 1:
+            branches.append(current)
+            current = ""
+            continue
+        current += char
+    branches.append(current)
+    return branches
+
+
+def test_the_vendor_token_forms_read_a_bounded_text() -> None:
+    pattern = get_pattern("vendor_token")
+    assert isinstance(pattern, re.Pattern)
+    branches = _top_level_branches(pattern.pattern)
+    assert [b for b in branches if "xox" in b] == [s for s in VENDOR_TOKEN_SHAPES if "xox" in s]
+    assert len([b for b in branches if "xox" in b]) == 3
+    for after_prefix in VENDOR_TOKEN_SHAPES:
+        assert "*" not in after_prefix
+        assert "+" not in after_prefix
+        assert re.search(r"\{\d*,\}", after_prefix) is None
+        assert "(?=" not in after_prefix
+        assert "(?!" not in after_prefix
 
 
 # ---------------------------------------------------------------------------
@@ -1071,6 +1138,302 @@ def test_default_policy_redacts_a_private_key_split_over_log_rows() -> None:
     ]
 
 
+def _key_line(kind: str, label: str) -> str:
+    return _PEM_DASHES + kind + " " + label + "PRIVATE " + "KEY" + _PEM_DASHES
+
+
+_KEY_TAIL_HIDDEN = "[REDACTED:pem_private_key_tail]"
+_KEY_HIDDEN = "[REDACTED:pem_private_key]"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        *(
+            pytest.param(
+                "madeupbody1\nmadeupbody2\n" + _key_line("END", label) + "\nafter\n",
+                _KEY_TAIL_HIDDEN + "\nafter\n",
+                id=f"end-line-only-{name}",
+            )
+            for label, name in (
+                ("RSA ", "rsa"),
+                ("EC ", "ec"),
+                ("OPENSSH ", "openssh"),
+                ("", "plain"),
+                ("ENCRYPTED ", "encrypted"),
+                ("RSA  ", "rsa-two-spaces"),
+            )
+        ),
+        pytest.param(
+            "before\n"
+            + _key_line("BEGIN", "RSA ")
+            + "\nbody\n"
+            + _key_line("END", "RSA ")
+            + "\nafter",
+            "before\n" + _KEY_HIDDEN + "\nafter",
+            id="full-block",
+        ),
+        pytest.param(
+            "before\n" + _key_line("BEGIN", "EC ") + "\nbody",
+            "before\n" + _KEY_HIDDEN,
+            id="begin-line-only",
+        ),
+        pytest.param(
+            "body\n" + _key_line("END", "EC ") + "\nlog\n" + _PEM_PRIVATE_KEY_FIXTURE_POS + "\nend",
+            _KEY_TAIL_HIDDEN + "\nlog\n" + _KEY_HIDDEN + "\nend",
+            id="end-line-then-full-block",
+        ),
+        pytest.param(
+            "a\n" + _key_line("END", "RSA ") + "\nb\n" + _key_line("END", "RSA ") + "\nc",
+            _KEY_TAIL_HIDDEN + "\nc",
+            id="two-end-lines",
+        ),
+        pytest.param("chain\n" + _CERTIFICATE_FIXTURE + "\nafter", None, id="certificate-end-line"),
+        pytest.param(_PEM_PUBLIC_KEY_FIXTURE_NEG + "\nafter", None, id="public-key-end-line"),
+        pytest.param("plain log row\nanother row\n", None, id="no-key-mark"),
+    ],
+)
+def test_default_policy_hides_a_key_whose_begin_line_is_before_the_text(
+    text: str, expected: str | None
+) -> None:
+    """An END line with no BEGIN line before it hides the text up to it; the rest stays."""
+    result = redact(text, get_default_policy())
+    assert result.redacted == (text if expected is None else expected)
+
+
+def test_pem_private_key_tail_stays_fast_on_long_text() -> None:
+    """A text of about 1 MB with many END lines is read in one pass."""
+    row = "madeupbody\n" + _key_line("END", "RSA ") + "\n"
+    text = row * (1_000_000 // len(row))
+    policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
+    started = time.perf_counter()
+    result = redact(text, policy)
+    elapsed = time.perf_counter() - started
+    assert result.redacted == _KEY_TAIL_HIDDEN + "\n"
+    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
+
+
+@pytest.mark.parametrize(
+    ("rows", "after_stays"),
+    [
+        pytest.param(
+            [
+                "madeuprsabody",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("END", "RSA "),
+                _key_line("END", "EC "),
+                "after",
+            ],
+            True,
+            id="second-key-ends-after-first",
+        ),
+        pytest.param(
+            [
+                "madeuprsabody",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("END", "RSA "),
+                "madeupecbody2",
+                _key_line("END", "EC "),
+                "after",
+            ],
+            True,
+            id="second-key-body-between-end-lines",
+        ),
+        pytest.param(
+            [
+                "madeuprsabody",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("END", "RSA "),
+                "madeupecbody2",
+                "after",
+            ],
+            False,
+            id="second-key-without-end-line",
+        ),
+    ],
+)
+def test_default_policy_hides_both_bodies_of_two_mixed_keys(
+    rows: list[str], after_stays: bool
+) -> None:
+    """Rows of two keys mixed in one text: each body is hidden up to its own END line."""
+    result = redact("\n".join(rows), get_default_policy())
+    assert isinstance(result.redacted, str)
+    for body in ("madeuprsabody", "madeupecbody", "madeupecbody2"):
+        assert body not in result.redacted
+    assert result.redacted.endswith("\nafter") is after_stays
+
+
+def test_shadow_mode_reports_a_key_tail_after_a_closed_block() -> None:
+    """A closed block counts as closed, so a later tail of its label is reported."""
+    rules = tuple(rule for rule in get_default_policy().rules if rule.pattern.startswith("pem_"))
+    assert [rule.pattern for rule in rules] == ["pem_private_key_tail", "pem_private_key"]
+    policy = RedactionPolicy(id="shadow-keys", version=1, mode="shadow", rules=rules)
+    text = _PEM_PRIVATE_KEY_FIXTURE_POS + "\nmadeupbody\n" + _key_line("END", "EC ") + "\nafter"
+    result = redact(text, policy)
+    assert result.redacted == text
+    assert "pem_private_key_tail" in {entry.pattern for entry in result.manifest}
+
+
+def test_default_policy_hides_the_body_of_a_third_key_mixed_into_two_keys() -> None:
+    """Keys whose lines are mixed in one text are hidden as one group, up to its last END line."""
+    rows = [
+        "madeuprsabody",
+        _key_line("BEGIN", "EC "),
+        _key_line("END", "RSA "),
+        _key_line("BEGIN", "OPENSSH "),
+        _key_line("END", "EC "),
+        "madeupopensshbody",
+        _key_line("END", "OPENSSH "),
+        "after",
+    ]
+    result = redact("\n".join(rows), get_default_policy())
+    assert isinstance(result.redacted, str)
+    assert "madeuprsabody" not in result.redacted
+    assert "madeupopensshbody" not in result.redacted
+    assert result.redacted.endswith("\nafter")
+
+
+def test_shadow_mode_reports_a_key_tail_when_another_key_starts_the_text() -> None:
+    """A tail inside an open block of another label is still reported as a tail.
+
+    Report-only mode names the same rows as enforce mode.
+    """
+    rules = tuple(rule for rule in get_default_policy().rules if rule.pattern.startswith("pem_"))
+    policy = RedactionPolicy(id="shadow-keys", version=1, mode="shadow", rules=rules)
+    rows = [
+        _key_line("BEGIN", "EC "),
+        _key_line("BEGIN", "RSA "),
+        "madeuprsabody",
+        _key_line("END", "RSA "),
+        "madeuptailbody",
+        _key_line("END", "RSA "),
+        _key_line("END", "EC "),
+    ]
+    text = "\n".join(rows)
+    result = redact(text, policy)
+    assert result.redacted == text
+    enforce = redact(text, policy.model_copy(update={"mode": "enforce"}))
+    assert result.manifest == enforce.manifest
+    assert "pem_private_key_tail" in {entry.pattern for entry in result.manifest}
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param(
+            [
+                "before",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("BEGIN", "DSA "),
+                "madeupdsabody",
+                _key_line("END", "EC "),
+                "madeupdsabody2",
+                _key_line("END", "DSA "),
+                "after",
+            ],
+            "before\n" + _KEY_HIDDEN + "\nafter",
+            id="two-full-blocks-mixed",
+        ),
+        pytest.param(
+            [
+                "before",
+                _key_line("BEGIN", "EC "),
+                "madeupecbody",
+                _key_line("BEGIN", "X "),
+                _key_line("END", "EC "),
+                "log1",
+                "log2",
+            ],
+            "before\n" + _KEY_HIDDEN,
+            id="unclosed-begin-line-inside-a-closed-block",
+        ),
+    ],
+)
+def test_default_policy_hides_full_blocks_whose_lines_are_mixed(
+    rows: list[str], expected: str
+) -> None:
+    """From the first BEGIN line of a group to the END line of its last open key, all is hidden."""
+    result = redact("\n".join(rows), get_default_policy())
+    assert result.redacted == expected
+
+
+def _key_block_rule_alone() -> RedactionPolicy:
+    """The block rule on its own, in enforce mode, as some callers use it."""
+    rules = tuple(rule for rule in get_default_policy().rules if rule.pattern == "pem_private_key")
+    return RedactionPolicy(id="key-block-only", version=1, rules=rules)
+
+
+def test_key_rules_hide_the_second_body_of_two_keys_of_one_label() -> None:
+    """Two open keys of one label count as two, so the first END line closes only one."""
+    rows = [
+        "before",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody1",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody2a",
+        _key_line("END", "RSA "),
+        "madeupbody2b",
+        "after",
+    ]
+    text = "\n".join(rows)
+    for policy in (get_default_policy(), _key_block_rule_alone()):
+        result = redact(text, policy)
+        assert isinstance(result.redacted, str)
+        for body in ("madeupbody1", "madeupbody2a", "madeupbody2b"):
+            assert body not in result.redacted
+        assert result.redacted.startswith("before\n")
+
+
+def test_key_rules_hide_two_closed_keys_of_one_label_as_one_block() -> None:
+    """Both END lines present: the block rule hides both keys, and the rows around them stay."""
+    rows = [
+        "before",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody1",
+        _key_line("BEGIN", "RSA "),
+        "madeupbody2a",
+        _key_line("END", "RSA "),
+        "madeupbody2b",
+        _key_line("END", "RSA "),
+        "after",
+    ]
+    text = "\n".join(rows)
+    alone = redact(text, _key_block_rule_alone())
+    assert isinstance(alone.redacted, str)
+    assert "madeupbody2b" not in alone.redacted
+    assert redact(text, get_default_policy()).redacted == "before\n" + _KEY_HIDDEN + "\nafter"
+
+
+def test_default_policy_hides_a_key_body_after_one_end_of_two_open_keys() -> None:
+    """Two BEGIN lines of one label and one END line: the body after it is hidden."""
+    rows = [
+        "before",
+        _key_line("BEGIN", "RSA "),
+        _key_line("BEGIN", "RSA "),
+        _key_line("END", "RSA "),
+        "madeupbody",
+    ]
+    result = redact("\n".join(rows), get_default_policy())
+    assert result.redacted == "before\n" + _KEY_HIDDEN
+
+
+def test_pem_private_key_rules_stay_fast_with_many_open_labels() -> None:
+    """About 1 MB of keys of many labels left open, then END lines of another label: one pass."""
+    count = 16_000
+    text = "".join(_key_line("BEGIN", f"L{index} ") + "\n" for index in range(count))
+    text += (_key_line("END", "Z ") + "\n") * count
+    policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
+    started = time.perf_counter()
+    result = redact(text, policy)
+    elapsed = time.perf_counter() - started
+    assert result.redacted == _KEY_TAIL_HIDDEN
+    assert elapsed < wallclock_limit(1.0), f"redaction took {elapsed:.2f}s"
+
+
 @pytest.mark.parametrize("resource", [DEFAULT_POLICY_RESOURCE, "example.yaml"])
 def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> None:
     """``private_key: -----BEGIN ...`` loses the whole block, and the label stays."""
@@ -1078,3 +1441,22 @@ def test_packaged_policies_hide_a_labelled_private_key_whole(resource: str) -> N
     text = "private_key: " + _PEM_PRIVATE_KEY_FIXTURE_POS + "\ntail"
     result = redact(text, policy)
     assert result.redacted == "private_key: [REDACTED:pem_private_key]\ntail"
+
+
+@pytest.mark.parametrize("label", ["bindpw", "rootpw", "  BINDPW", "\trootpw"])
+def test_api_key_hides_the_rest_of_a_bind_password_line(label: str) -> None:
+    value = "made-up value " + "7Qx"
+    text = f"base dc=example,dc=test\n{label} {value}\nbinddn cn=reader # bindpw is above\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert value not in redacted
+    assert "7Qx" not in redacted
+    assert "base dc=example,dc=test\n" in redacted
+    assert "binddn cn=reader # bindpw is above\n" in redacted
+    # The hiding is stable: a second pass changes nothing.
+    assert redact(redacted, get_default_policy()).redacted == redacted
+
+
+def test_api_key_hides_a_long_root_password_line_to_its_end() -> None:
+    text = "rootpw " + "x" * 4096 + "TAIL\nnext line\n"
+    redacted = redact(text, get_default_policy()).redacted
+    assert redacted == "[REDACTED:api_key]\nnext line\n"

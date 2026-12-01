@@ -21,6 +21,7 @@ func applyRequestContext(cmd *cobra.Command, args []string) error {
 	if err := applyProfile(cmd); err != nil {
 		return err
 	}
+	trustSavedCA(cmd, args)
 	if err := applyWorkRef(cmd, args); err != nil {
 		return err
 	}

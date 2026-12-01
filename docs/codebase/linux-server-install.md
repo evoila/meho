@@ -71,7 +71,7 @@ the line that names where to read the first-start list (see
 | File | What it holds |
 | --- | --- |
 | `install.sh` | Options, `--help`, the order of the steps, `--from-disk`, the error trap. |
-| `lib/common.sh` | Machine paths, the lists of download files, the Helm release name, `ok`, `warn`, `fail` and `usage_error`, and `take_host_lock`, the lock that `meho-host target-networks` shares (see [The target networks](#the-target-networks)). |
+| `lib/common.sh` | Machine paths, the lists of download files, the Helm release name, `ok`, `warn`, `fail` and `usage_error`, and `take_host_lock`, the lock that the `meho-host` commands that change the machine share (see [The target networks](#the-target-networks)). |
 | `lib/net.sh` | IPv4 helpers: the format of an address or a range, and whether two ranges overlap. |
 | `lib/checks.sh` | Step 1: one function per check. |
 | `lib/firewall.sh` | The host firewall: the checks of step 1 (`nft`, the admin network), the files and the start in step 2, `firewall_state` and `firewall_port_list`. |
@@ -79,7 +79,7 @@ the line that names where to read the first-start list (see
 | `lib/cis.sh` | RKE2's CIS profile: the pod security file that `config.yaml` names, the host steps of step 3 (the `etcd` user and group with the record of the parts the install created, the kernel settings), and `cis_state`. `meho-host` sources it too. |
 | `lib/rke2.sh` | Step 3: RKE2's installer, the start, and the wait with one time limit. For the update: the restart, and the wait for the new run of `rke2-server`. |
 | `lib/update.sh` | The update: finding the install, reading `install.json`, the refused options, the version step, the backup question, the OS packages of the appliance, the result lines. |
-| `lib/targets.sh` | The rule of the target networks (`parse_target_networks`), for `--target-networks` and `meho-host target-networks`; see [The target networks](#the-target-networks). `meho-host` sources it too. |
+| `lib/targets.sh` | The rule of the target networks (`parse_target_networks`), for `--target-networks` and `meho-host target-networks`, and the last block of `values-place.yaml` (`render_target_values`); see [The target networks](#the-target-networks). `meho-host` sources it too. |
 | `lib/core.sh` | Steps 4 to 6: the versions of the download, the place values, the Helm call, the two one-time files, the `meho` command, the console CA file, the install record, the result lines (with where to read the first-start list). |
 | `values-single-node.yaml` | The Helm values for one node. The download ships it as `chart/values-single-node.yaml`. |
 | `meho-host` | The host command: `check` (with the hardening lines), `support-bundle`, `admin-network`, `target-networks`, `log-server` (only on the appliance), `uninstall` and the others; see [linux-server-meho-host.md](linux-server-meho-host.md). |
@@ -225,12 +225,16 @@ CA the first-start list trusts only the system trust bundle, and its
 ConfigMap with the customer's CA and restarts the pod
 ([linux-server-meho-host.md](linux-server-meho-host.md), `certificate`).
 
-The last block of the file holds the target networks, when the install
-has a list: `config.targetSsrfAllowlist`, which the chart writes to
-`MEHO_TARGET_SSRF_ALLOWLIST` in the ConfigMap `meho-config`
-(`render_target_values`; see [The target networks](#the-target-networks)).
-Without a list there is no block, and the chart's default `""` keeps the
-target guard fully on.
+The last block of the file, `config`, is for the target guard
+(`render_target_values` in `lib/targets.sh`; see
+[The target networks](#the-target-networks)). It holds the target
+networks, when the install has a list: `config.targetSsrfAllowlist`,
+which the chart writes to `MEHO_TARGET_SSRF_ALLOWLIST` in the ConfigMap
+`meho-config`. Without a list there is no such line, and the chart's
+default `""` keeps the target guard fully on. It always holds the pod
+range and the service range of the install:
+`config.targetSsrfProtectedRanges`, which the chart writes to
+`MEHO_TARGET_SSRF_PROTECTED_RANGES` (#6869).
 
 The rule comes from the answers of the install, so the update writes it
 again with the ranges in `install.json`. When no address of this machine
@@ -644,7 +648,7 @@ sources it: `lib/net.sh` in `install.sh`, the own copies in `meho-host`.
 | IPv4 range | `10.20.0.0/16`, starting at its first address | the same rule as `--admin-network` |
 | IPv4 address | `10.30.0.5` | the guard makes it a `/32` |
 | address with a port | `10.30.0.5:443`, port 1 to 65535 | the guard admits it on that port only |
-| host name, with or without a port | refused | the guard trusts a listed name as it is (below) |
+| host name, with or without a port | refused | the list names the systems by their ranges and addresses (below) |
 | range with a port | refused | the guard cannot read it: a token with `/` must be a CIDR, and a bad one makes every target check fail |
 | IPv6 | refused | form 2 is IPv4 only, and the outgoing rule of the pod opens only `0.0.0.0/0` |
 | overlaps the pod or the service range | refused | these are MEHO's own parts; a site system there is not reachable anyway (see the chapter, "The pod and service ranges") |
@@ -652,16 +656,17 @@ sources it: `lib/net.sh` in `install.sh`, the own copies in `meho-host`.
 | a list with a line break | refused | `read` would keep only the first line, so the rest of the list would be lost without a message |
 | `none` | the empty list | the guard stays fully on |
 
-The guard trusts a listed host name as it is: `_screen` in
-`ssrf_guard.py` returns no addresses for it, and the connection dials the
-name without a check of its address. A short name such as `vc`, or a name
-such as `kubernetes.default`, can point to a service of the built-in
-Kubernetes, because the pod looks up names in its own cluster first, and
-a DNS record can change after the admin listed the name. So the rule
-refuses every host name until the guard checks the address of a listed
-name too (#6869). A target that the admin adds by its name needs no entry
-of its own: the guard looks the name up, checks every address against the
-listed ranges, and the connection uses the checked address.
+The rule refuses every host name. A target that the admin adds by its
+name needs no entry of its own: the guard looks the name up, checks every
+address against the listed ranges, and the connection uses the checked
+address. When #6828 added the rule, the guard trusted a listed host name
+as it was, and a short name such as `vc`, or a name such as
+`kubernetes.default`, can point to a service of the built-in Kubernetes,
+because the pod looks up names in its own cluster first. Since #6869 the
+guard looks up a listed name too and refuses it when an address is in a
+protected range: loopback, `0.0.0.0/8`, link-local, and the pod range and
+the service range, which the install gives it as
+`config.targetSsrfProtectedRanges`. The rule still takes no host name.
 
 So `10.0.0.0/8` is refused with the default ranges: the admin names the
 networks where the managed systems are. The guard accepts more forms than
@@ -674,9 +679,12 @@ Where the list goes:
 - `install.json`, key `target_networks` (`render_install_record`). The
   update reads it back (`use_install_answers`) and checks it again with the
   ranges of the record.
-- `values-place.yaml`, as the last block `config.targetSsrfAllowlist`
-  (`render_target_values`), only with a list. The chart writes it to the
-  ConfigMap `meho-config`, which the `meho` pod reads with `envFrom`.
+- `values-place.yaml`, in the last block `config`, as
+  `config.targetSsrfAllowlist` (`render_target_values` in
+  `lib/targets.sh`), only with a list. The same block always holds
+  `config.targetSsrfProtectedRanges`, the pod range and the service range
+  of the install (#6869). The chart writes both to the ConfigMap
+  `meho-config`, which the `meho` pod reads with `envFrom`.
 - The result line `Target networks:` of the install.
 
 `meho-host target-networks` writes the same two files, then patches the
@@ -688,25 +696,34 @@ list from `install.json`, so the patched value stays. Helm 3 compares the
 old manifest, the live object and the new manifest when it upgrades; the
 new manifest holds the list.
 
-`install.sh` and `meho-host target-networks` share one lock: the folder
-`/run/meho` itself, taken with `flock -n` (`take_host_lock` in
-`lib/common.sh`, and its copy in `meho-host`). `install.sh` takes it right
-after the root check, before it looks for the install or reads the
-record, for an install, an update and `--from-disk`, and holds it until
-it ends. Without it, an update that read the list and waits for the
-backup answer would write the old list back after `meho-host` changed
-it. A second run does not wait: it stops with a `[FAIL]` line before it
-reads or changes anything. `flock` holds the lock on the open folder, so
-it ends with the process, also after a crash.
+`install.sh` and every `meho-host` command that changes the machine
+share one lock: the folder `/run/meho` itself, taken with `flock -n`
+(`take_host_lock` in `lib/common.sh`, and its copy in `meho-host`).
+`install.sh` takes it right after the root check, before it looks for the
+install or reads the record, for an install, an update and `--from-disk`,
+and holds it until it ends. Without it, an update that read the list and
+waits for the backup answer would write the old list back after
+`meho-host` changed it. A second run does not wait: it stops with a
+`[FAIL]` line before it reads or changes anything. `flock` holds the lock
+on the open folder, so it ends with the process, also after a crash.
+`meho-host unseal` takes no lock, because a keyholder runs it while an
+update waits for the unseal, and `check` and `support-bundle` only read
+(#6870, [linux-server-meho-host.md](linux-server-meho-host.md#the-lock-of-installsh)).
 
 `flock` takes a lock on a folder that is open only for reading, so only
 root may open the folder: `mkdir -m 0700` makes a new one private at
-once, and a folder that is a link, is not root's, or has another mode
-than 0700 stops the run with a `[FAIL]` line that says to remove it. It
-is not repaired, because a repair could race with another run. The lock
-is the folder and not a file in it, so no link or second name of a file
-can reach it, and there is nothing to clean up. The other `meho-host`
-commands that change the machine do not take the lock yet (#6870).
+once. A link, something that is not a folder, a folder of another user or
+a folder with another mode than 0700 stops the run with a `[FAIL]` line
+that names the problem. It is not repaired, because a repair could race
+with another run. Nothing checks what is at that path, so the fix in the
+line deletes nothing that could hold data: the admin makes sure that no
+`install.sh` or `meho-host` command runs, looks with
+`sudo ls -la /run/meho`, and removes an empty folder with
+`sudo rmdir /run/meho`, which never deletes a file. A link or a file that
+no program needs is moved aside with `sudo mv -n /run/meho /run/meho.old`,
+which never replaces a file. A restart of the machine empties `/run` too.
+The lock is the folder and not a file in it, so no link or second name of
+a file can reach it, and there is nothing to clean up.
 
 ## The host firewall
 
@@ -1237,11 +1254,14 @@ the fake RKE2 run and the fake Helm list the release.
 `tests/test_target_networks.py` covers the target networks on the side of
 `install.sh` (#6828): the rule of `lib/targets.sh` for each kind of entry,
 each refused entry and the ranges of the install; `--target-networks` in
-the record, the values file and the result line; no block and an empty key
-without it; a wrong entry that stops before any change; `--from-disk`; the
-update that keeps the list, a record of an older `install.sh`, the refused
-option and a list changed by hand; and `helm template` with the two values
-files, which puts the list into `MEHO_TARGET_SSRF_ALLOWLIST` of
+the record, the values file and the result line; no list line and an
+empty key without it; the pod range and the service range of the install
+in the values file, with and without a list (#6869); a wrong entry that
+stops before any change; `--from-disk`; the update that keeps the list and
+writes the ranges of the record, a record of an older `install.sh`, the
+refused option and a list changed by hand; and `helm template` with the
+two values files, which puts the list into `MEHO_TARGET_SSRF_ALLOWLIST`
+and the two ranges into `MEHO_TARGET_SSRF_PROTECTED_RANGES` of
 `meho-config`.
 
 `tests/test_os_packages.py` covers `--os-packages` with a stub `apt-get`:

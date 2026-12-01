@@ -356,7 +356,7 @@ async def test_ssh_reuse_of_an_open_connection_names_the_reader(
     store = _Store({"username": "svc", "password": "made-up", "known_hosts_insecure": True})
     logins: list[MagicMock] = []
 
-    async def _dial(target: Any, auth_kwargs: dict[str, Any]) -> MagicMock:
+    async def _dial(target: Any, auth_kwargs: dict[str, Any], *_: Any) -> MagicMock:
         login = MagicMock()
         login.is_closed.return_value = False
         logins.append(login)

@@ -61,14 +61,18 @@ from pydantic import (
 )
 
 from meho_backplane.connectors.schemas import AuthModel
+from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.extras_limits import check_extras_size
 from meho_backplane.targets.field_rules import check_target_host, check_target_name
+from meho_backplane.targets.high_risk import HighRiskSource, high_risk_view, refuse_mark_keys
+from meho_backplane.targets.keycloak_realm_warnings import shown_fingerprint
 from meho_backplane.targets.ssrf_guard import assert_public_destination
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import Target as TargetORM
 
 __all__ = [
+    "NO_DESTINATION_SCREEN",
     "SECRET_FIELD_MAP_MAX_ENTRIES",
     "AuthModel",
     "SecretFieldName",
@@ -81,6 +85,29 @@ __all__ = [
     "project_target_to_summary",
     "validate_ca_pin_pem",
 ]
+
+#: Validation context key. With ``{NO_DESTINATION_SCREEN: True}`` the models
+#: skip the destination screen with the port, which can do a DNS lookup. The
+#: params check of ``targets.register`` and ``targets.update`` uses it, because
+#: that check must not do I/O. The handler of each op checks the model again
+#: without it, so the screen still runs before anything is stored.
+NO_DESTINATION_SCREEN = "no_destination_screen"
+
+
+_HIGH_RISK_DESCRIPTION = (
+    "True when the target is high risk: it has the stored mark, or it is one of "
+    "MEHO's own components (its secret store, login system or database). A "
+    "target change never sets or clears it."
+)
+_HIGH_RISK_SOURCE_DESCRIPTION = (
+    "Who set the high risk mark: `meho` (MEHO found its own component; nobody "
+    "can take it off) or `admin`. null when there is no mark."
+)
+
+
+def _screens_destination(info: ValidationInfo) -> bool:
+    return not (info.context or {}).get(NO_DESTINATION_SCREEN)
+
 
 #: One field name in a ``secret_field_map`` (#3711): a key in the target's
 #: secret. Names only, never a value.
@@ -122,8 +149,9 @@ def validate_ca_pin_pem(value: str | None) -> str | None:
     ctx = ssl.create_default_context()
     try:
         ctx.load_verify_locations(cadata=value)
-    except ssl.SSLError as exc:
-        raise ValueError(f"tls_ca_pin is not a valid PEM certificate bundle: {exc}") from exc
+    except (ssl.SSLError, TypeError) as exc:
+        # TypeError: the stdlib refuses non-ASCII text in cadata.
+        raise FixedMessageError(f"tls_ca_pin is not a valid PEM certificate bundle: {exc}") from exc
     return value
 
 
@@ -212,9 +240,18 @@ class TargetSummary(BaseModel):
     # #3272. Per-target capture tri-state (see :class:`Target`); listed so the
     # list row doesn't silently mask the detail field (api-shape-conventions §5).
     flight_recorder_capture: bool | None = None
+    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk_source: HighRiskSource | None = Field(
+        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+    )
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+    @field_validator("fingerprint")
+    @classmethod
+    def _shown_fingerprint(cls, value: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+        return shown_fingerprint(value)
 
 
 class TargetListResponse(BaseModel):
@@ -344,6 +381,10 @@ class Target(BaseModel):
     # #3272 / #3212 (F1). Per-target capture override, tri-state: ``None`` inherit
     # / ``True`` force ON / ``False`` force OFF (resolved by ``should_capture``).
     flight_recorder_capture: bool | None = None
+    high_risk: bool = Field(default=False, description=_HIGH_RISK_DESCRIPTION)
+    high_risk_source: HighRiskSource | None = Field(
+        default=None, description=_HIGH_RISK_SOURCE_DESCRIPTION
+    )
     created_at: datetime
     updated_at: datetime
     # Soft-delete timestamp (G0.14-T4 #1145). ``None`` for live
@@ -355,6 +396,11 @@ class Target(BaseModel):
     # observed the target through an audit-history surface, not a
     # live registry probe.
     deleted_at: datetime | None = None
+
+    @field_validator("fingerprint")
+    @classmethod
+    def _shown_fingerprint(cls, value: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+        return shown_fingerprint(value)
 
 
 class TargetWriteResult(Target):
@@ -457,7 +503,7 @@ class TargetCreate(BaseModel):
     @field_validator("extras")
     @classmethod
     def _check_extras_size(cls, value: Any) -> Any:
-        return check_extras_size(value)
+        return refuse_mark_keys(check_extras_size(value), "extras")
 
     @field_validator("name", "aliases")
     @classmethod
@@ -488,13 +534,16 @@ class TargetCreate(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _reject_non_public_destination_with_port(self) -> TargetCreate:
+    def _reject_non_public_destination_with_port(self, info: ValidationInfo) -> TargetCreate:
         """Run the SSRF guard with the target's port.
 
         A ``host:port`` allowlist entry admits a host on that port only,
         so the guard needs the port. It runs here, after every field is
         parsed, and screens ``host`` and ``fqdn`` with ``self.port``.
+        Skipped under :data:`NO_DESTINATION_SCREEN`.
         """
+        if not _screens_destination(info):
+            return self
         for value in (self.host, self.fqdn):
             if value is not None:
                 assert_public_destination(value, self.port)
@@ -512,7 +561,7 @@ class TargetCreate(BaseModel):
         API boundary so the contradiction never reaches the connector.
         """
         if self.tls_ca_pin is not None and not self.verify_tls:
-            raise ValueError(
+            raise FixedMessageError(
                 "tls_ca_pin and verify_tls=false are mutually exclusive: a "
                 "CA-pin already reaches a self-signed / internal-CA endpoint "
                 "securely (verification stays on against the pinned CA), so "
@@ -610,6 +659,11 @@ class TargetUpdate(BaseModel):
         default=None, max_length=2 * SECRET_FIELD_MAP_MAX_ENTRIES
     )
     extras: dict[str, Any] | None = None
+    # The merge form of ``extras``: a value sets or replaces that key and keeps
+    # its JSON type, ``null`` removes the key, a key that is not named stays.
+    # The merge runs when the change runs (``merge_extras_changes``). It cannot
+    # be sent together with ``extras``.
+    extras_changes: dict[str, Any] | None = None
     notes: str | None = None
     preferred_impl_id: str | None = Field(default=None, max_length=200)
     # #3272 / #3212 (F1). Patchable per-target capture override, **tri-state** --
@@ -629,7 +683,23 @@ class TargetUpdate(BaseModel):
     @field_validator("extras")
     @classmethod
     def _check_extras_size(cls, value: Any) -> Any:
-        return check_extras_size(value)
+        return refuse_mark_keys(check_extras_size(value), "extras")
+
+    @field_validator("extras_changes")
+    @classmethod
+    def _check_extras_changes(cls, value: dict[str, Any] | None) -> dict[str, Any]:
+        if not value:
+            raise FixedMessageError("extras_changes must name at least one key")
+        return refuse_mark_keys(check_extras_size(value), "extras_changes")
+
+    @model_validator(mode="after")
+    def _extras_or_extras_changes(self) -> TargetUpdate:
+        if "extras" in self.model_fields_set and "extras_changes" in self.model_fields_set:
+            raise FixedMessageError(
+                "send either extras (replaces the whole map) or extras_changes "
+                "(changes single keys), not both; nothing was changed"
+            )
+        return self
 
     @field_validator("aliases")
     @classmethod
@@ -653,16 +723,17 @@ class TargetUpdate(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _reject_non_public_destination_with_port(self) -> TargetUpdate:
+    def _reject_non_public_destination_with_port(self, info: ValidationInfo) -> TargetUpdate:
         """Run the SSRF guard when the body carries its own port.
 
         A ``host:port`` allowlist entry admits a host on that port only.
         When the body sends ``port``, the sent ``host`` / ``fqdn`` are
         screened with it here. When it does not, the port is the stored
         one, which only the route handler knows, so it screens them in
-        ``_validate_update_body_fields``.
+        ``_validate_update_body_fields``. Skipped under
+        :data:`NO_DESTINATION_SCREEN`.
         """
-        if self.port is not None:
+        if self.port is not None and _screens_destination(info):
             for value in (self.host, self.fqdn):
                 if value is not None:
                     assert_public_destination(value, self.port)
@@ -680,7 +751,7 @@ class TargetUpdate(BaseModel):
         only sees the request body.
         """
         if self.tls_ca_pin is not None and self.verify_tls is False:
-            raise ValueError(
+            raise FixedMessageError(
                 "tls_ca_pin and verify_tls=false are mutually exclusive: a "
                 "CA-pin already reaches a self-signed / internal-CA endpoint "
                 "securely, so disabling verification as well is contradictory. "
@@ -714,6 +785,7 @@ def project_target_to_summary(t: TargetORM) -> TargetSummary:
     # Call-time import: ``tenant_paths`` pulls in the Vault ops module.
     from meho_backplane.connectors.vault.tenant_paths import is_derived_secret_ref
 
+    high_risk, high_risk_source = high_risk_view(t)
     return TargetSummary(
         id=t.id,
         tenant_id=t.tenant_id,
@@ -740,6 +812,8 @@ def project_target_to_summary(t: TargetORM) -> TargetSummary:
         fingerprint=t.fingerprint,
         preferred_impl_id=t.preferred_impl_id,
         flight_recorder_capture=t.flight_recorder_capture,
+        high_risk=high_risk,
+        high_risk_source=high_risk_source,
         created_at=t.created_at,
         updated_at=t.updated_at,
         deleted_at=t.deleted_at,

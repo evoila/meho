@@ -42,7 +42,7 @@ import json
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn
 
 import pytest
 from fastapi.testclient import TestClient
@@ -71,6 +71,7 @@ from meho_backplane.operations.ingest import (
     EditOpWarning,
     LegacyTenantConnectorCopyError,
 )
+from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
 from tests.mcp_test_fixtures import (
     build_operator,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
@@ -111,12 +112,7 @@ class _FakeReviewService:
         warnings=(),
     )
 
-    #: Canned :meth:`enable_reads` count — class attribute for the same
-    #: lazy-construction reason as ``edit_op_warnings``. Default mirrors
-    #: a clean run that flipped two read-class ops.
-    enable_reads_count: ClassVar[int] = 2
-
-    #: When set, :meth:`get_review_payload` / :meth:`enable_reads` raise
+    #: When set, :meth:`get_review_payload` raises
     #: this instead of returning — class attribute for the same lazy-
     #: construction reason as ``edit_op_warnings``, so the ambiguous-scope
     #: mapping (#1910) can be exercised through the real handler. Default
@@ -244,17 +240,9 @@ class _FakeReviewService:
         if self.raise_not_found is not None:
             raise self.raise_not_found
 
-    async def enable_reads(self, connector_id: str, **kwargs: Any) -> int:
+    async def enable_reads(self, connector_id: str, **kwargs: Any) -> NoReturn:
         self.enable_reads_calls.append({"connector_id": connector_id, **kwargs})
-        if self.raise_forbidden is not None:
-            raise self.raise_forbidden
-        if self.raise_legacy_copy is not None:
-            raise self.raise_legacy_copy
-        if self.raise_not_found is not None:
-            raise self.raise_not_found
-        if self.raise_on_resolve is not None:
-            raise self.raise_on_resolve
-        return self.enable_reads_count
+        raise ReadsByVerbRetiredError
 
     async def disable_connector(self, connector_id: str, **_kwargs: Any) -> None:
         self.disable_calls.append(connector_id)
@@ -926,16 +914,11 @@ def test_call_meho_connector_enable_dispatches(
     [TenantRole.TENANT_ADMIN],
     indirect=True,
 )
-def test_call_meho_connector_enable_reads_dispatches(
+def test_call_meho_connector_enable_reads_is_refused(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     stubbed_services: dict[str, Any],
 ) -> None:
-    """``enable_reads`` calls ReviewService.enable_reads and echoes the count.
-
-    Pins the #1699 tenant-scope contract on the new tool: an omitted
-    ``tenant_id`` forwards ``None`` (global / built-in) to
-    :meth:`ReviewService.enable_reads`, mirroring the other mutators.
-    """
+    """``enable_reads`` answers -32602 ``reads_by_verb_retired`` with the refusal text."""
     client, _op = client_with_operator
     response = post_mcp(
         client,
@@ -945,23 +928,21 @@ def test_call_meho_connector_enable_reads_dispatches(
             "method": "tools/call",
             "params": {
                 "name": "meho_connector_enable_reads",
-                "arguments": {"connector_id": "vmware-rest-9.0"},
+                "arguments": {"connector_id": "vmware-rest-9.0", "prefer": "builtin"},
             },
         },
     )
     assert response.status_code == 200
-    payload = _unwrap_text_content(response.json())
-    assert payload == {
+    body = response.json()
+    assert body["error"]["code"] == -32602
+    assert "MEHO no longer decides by the HTTP verb" in body["error"]["message"]
+    assert "meho connector confirm-group" in body["error"]["message"]
+    assert body["error"]["data"] == {
+        "error_code": "reads_by_verb_retired",
         "connector_id": "vmware-rest-9.0",
-        "ops_enabled": 2,
-        "ok": True,
     }
-
     [review] = stubbed_services["review"]
-    # tenant_id + prefer both forward (prefer defaults to None) (#2029).
-    assert review.enable_reads_calls == [
-        {"connector_id": "vmware-rest-9.0", "tenant_id": None, "prefer": None},
-    ]
+    assert review.enable_reads_calls == [{"connector_id": "vmware-rest-9.0"}]
 
 
 @pytest.mark.parametrize(
@@ -990,36 +971,6 @@ def test_call_meho_connector_review_forwards_prefer(
     assert response.status_code == 200
     [review] = stubbed_services["review"]
     assert review.review_kwargs == [{"prefer": "tenant"}]
-
-
-@pytest.mark.parametrize(
-    "client_with_operator",
-    [TenantRole.TENANT_ADMIN],
-    indirect=True,
-)
-def test_call_meho_connector_enable_reads_forwards_prefer(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    stubbed_services: dict[str, Any],
-) -> None:
-    """#2029: ``meho_connector_enable_reads`` forwards ``prefer`` to the service."""
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "meho_connector_enable_reads",
-                "arguments": {"connector_id": "vmware-rest-9.0", "prefer": "builtin"},
-            },
-        },
-    )
-    assert response.status_code == 200
-    [review] = stubbed_services["review"]
-    assert review.enable_reads_calls == [
-        {"connector_id": "vmware-rest-9.0", "tenant_id": None, "prefer": "builtin"},
-    ]
 
 
 def test_review_tool_schema_advertises_prefer() -> None:
@@ -1247,7 +1198,7 @@ def test_operator_role_cannot_call_tenant_admin_mutator(
 #
 # When a connector_id maps to BOTH a tenant-curated row and a built-in
 # row, the shared resolver raises AmbiguousConnectorScopeError. The two
-# scope-resolving curation tools (review / enable_reads) must surface it
+# scope-resolving curation tool (review) must surface it
 # as a structured JSON-RPC -32602 carrying the candidate scopes on
 # error.data — the same envelope the REST 409 carries — rather than
 # falling through the dispatcher's generic catch-all to a bare
@@ -1320,30 +1271,6 @@ async def test_review_handler_maps_ambiguous_scope_to_invalid_params(
     _assert_ambiguous_scope_envelope(caught.value.data)
 
 
-async def test_enable_reads_handler_maps_ambiguous_scope_to_invalid_params(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``_enable_reads_handler`` raises -32602 (not -32603) with the candidates."""
-    import meho_backplane.mcp.tools.connector_admin as ca_mod
-
-    monkeypatch.setattr(
-        _FakeReviewService,
-        "raise_on_resolve",
-        _ambiguous_scope_error(),
-    )
-    monkeypatch.setattr(ca_mod, "ReviewService", _FakeReviewService)
-    op = build_operator(TenantRole.TENANT_ADMIN)
-
-    with pytest.raises(McpInvalidParamsError) as caught:
-        await ca_mod._enable_reads_handler(
-            op,
-            {"connector_id": "vrli-rest-9.0.2", "tenant_id": str(op.tenant_id)},
-        )
-
-    assert "ambiguous" in str(caught.value).lower()
-    _assert_ambiguous_scope_envelope(caught.value.data)
-
-
 @pytest.mark.parametrize(
     "client_with_operator",
     [TenantRole.OPERATOR],
@@ -1375,45 +1302,6 @@ def test_call_review_ambiguous_scope_returns_invalid_params_over_the_wire(
             "method": "tools/call",
             "params": {
                 "name": "meho_connector_review",
-                "arguments": {
-                    "connector_id": "vrli-rest-9.0.2",
-                    "tenant_id": str(op.tenant_id),
-                },
-            },
-        },
-    )
-    assert response.status_code == 200
-    body = response.json()
-    assert "error" in body, body
-    assert body["error"]["code"] == -32602
-    _assert_ambiguous_scope_envelope(body["error"].get("data"))
-
-
-@pytest.mark.parametrize(
-    "client_with_operator",
-    [TenantRole.TENANT_ADMIN],
-    indirect=True,
-)
-def test_call_enable_reads_ambiguous_scope_returns_invalid_params_over_the_wire(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    stubbed_services: dict[str, Any],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """End-to-end: ``tools/call meho_connector_enable_reads`` on an ambiguous label."""
-    monkeypatch.setattr(
-        _FakeReviewService,
-        "raise_on_resolve",
-        _ambiguous_scope_error(),
-    )
-    client, op = client_with_operator
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "meho_connector_enable_reads",
                 "arguments": {
                     "connector_id": "vrli-rest-9.0.2",
                     "tenant_id": str(op.tenant_id),
@@ -1470,11 +1358,6 @@ _NOT_FOUND_HANDLER_CASES: list[tuple[str, dict[str, Any], TenantRole]] = [
         TenantRole.TENANT_ADMIN,
     ),
     ("_enable_handler", {"connector_id": "ghost-rest-9.9"}, TenantRole.TENANT_ADMIN),
-    (
-        "_enable_reads_handler",
-        {"connector_id": "ghost-rest-9.9"},
-        TenantRole.TENANT_ADMIN,
-    ),
     ("_disable_handler", {"connector_id": "ghost-rest-9.9"}, TenantRole.TENANT_ADMIN),
     ("_delete_handler", {"connector_id": "ghost-rest-9.9"}, TenantRole.TENANT_ADMIN),
 ]
@@ -1541,7 +1424,6 @@ def _builtin_write_forbidden_error() -> BuiltinConnectorWriteForbiddenError:
 _FORBIDDEN_HANDLER_CASES: list[tuple[str, dict[str, Any]]] = [
     ("_enable_handler", {"connector_id": "vmware-rest-9.0"}),
     ("_disable_handler", {"connector_id": "vmware-rest-9.0"}),
-    ("_enable_reads_handler", {"connector_id": "vmware-rest-9.0"}),
     (
         "_edit_group_handler",
         {"connector_id": "vmware-rest-9.0", "group_key": "g", "when_to_use": "x"},
@@ -1907,7 +1789,6 @@ _LEGACY_COPY_HANDLER_CASES: list[tuple[str, dict[str, Any], TenantRole]] = [
         TenantRole.TENANT_ADMIN,
     ),
     ("_enable_handler", {"connector_id": "vrli-rest-9.0"}, TenantRole.TENANT_ADMIN),
-    ("_enable_reads_handler", {"connector_id": "vrli-rest-9.0"}, TenantRole.TENANT_ADMIN),
     ("_disable_handler", {"connector_id": "vrli-rest-9.0"}, TenantRole.TENANT_ADMIN),
 ]
 

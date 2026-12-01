@@ -217,12 +217,12 @@ async def test_probe_does_not_dial_a_name_that_did_not_resolve(
 
 
 @pytest.mark.asyncio
-async def test_probe_dials_a_name_listed_exactly_on_the_allowlist(
+async def test_probe_does_not_dial_a_listed_name_that_does_not_resolve(
     tls_server: tuple[int, x509.Certificate],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``localhost`` does not resolve through the check here, but it is listed."""
-    port, cert = tls_server
+    """``localhost`` is listed, but it does not resolve through the check here."""
+    port, _cert = tls_server
     monkeypatch.setenv("MEHO_TARGET_SSRF_ALLOWLIST", "localhost")
     monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
     monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda host: [])
@@ -237,5 +237,5 @@ async def test_probe_dials_a_name_listed_exactly_on_the_allowlist(
 
     out = await probe_presented_leaf("localhost", port, "host.example.test")
 
-    assert dialed == ["localhost"]
-    assert out == describe_certificate(cert.public_bytes(serialization.Encoding.DER))
+    assert dialed == []
+    assert out is None

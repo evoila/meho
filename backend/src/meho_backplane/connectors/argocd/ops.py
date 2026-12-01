@@ -85,6 +85,17 @@ class ArgoCdOp:
     safety_level: Literal["safe", "caution", "dangerous", "destructive"]
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
+    #: What a call can do for good (``register_typed_operation``): delete,
+    #: stop or overwrite something, and whether it gives or takes rights.
+    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
+    changes_rights: bool = False
+    #: What a call does (``register_typed_operation``). None means "not declared".
+    effect: Literal["read", "change"] | None = None
+    deletes: bool | None = None
+    cannot_be_undone: bool | None = None
+    runs_caller_code: bool | None = None
+    turns_off_safeguard: bool | None = None
+    interrupts_service: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -229,6 +240,12 @@ _APP_LIST = ArgoCdOp(
     tags=("read-only", "argocd", "gitops"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call first when the operator asks about the fleet of ArgoCD apps "
@@ -290,6 +307,12 @@ _APP_GET = ArgoCdOp(
     tags=("read-only", "argocd", "gitops"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator names a specific app and wants its full "
@@ -348,6 +371,12 @@ _APP_DIFF = ArgoCdOp(
     tags=("read-only", "argocd", "gitops", "diff"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when an app is OutOfSync and the operator wants the concrete "
@@ -410,6 +439,12 @@ _APP_RESOURCE_TREE = ArgoCdOp(
     tags=("read-only", "argocd", "gitops"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants the child-resource hierarchy of an "
@@ -463,6 +498,12 @@ _APPPROJECT_LIST = ArgoCdOp(
     tags=("read-only", "argocd", "gitops"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator asks which projects exist or what a "
@@ -513,6 +554,12 @@ _REPO_LIST = ArgoCdOp(
     tags=("read-only", "argocd", "gitops"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator asks which repos ArgoCD knows about, or to "
@@ -567,6 +614,12 @@ _CLUSTER_LIST = ArgoCdOp(
     tags=("read-only", "argocd", "gitops"),
     safety_level="safe",
     requires_approval=False,
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator asks which destination clusters ArgoCD "

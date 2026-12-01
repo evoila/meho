@@ -6,7 +6,7 @@
 Initiative #1839 (G10.13 Connector ingest & curation registry UI),
 Task #1885 (T1). Covers the ``GET /ui/connectors/registry`` role-scoped
 list (distinct from the ``/ui/connectors`` targets list) and the
-confirm-gated per-row enable / disable / enable-reads / delete verbs.
+confirm-gated per-row enable / disable / delete verbs.
 
 Acceptance criteria on issue #1885:
 
@@ -18,14 +18,13 @@ Acceptance criteria on issue #1885:
 * The literal ``/ui/connectors/registry`` route is registered BEFORE
   ``/ui/connectors/{name}`` in the built app router (first-match-wins)
   (``test_registry_route_registered_before_detail``).
-* The four per-row verbs reject a non-tenant_admin operator with 403; the
+* The three per-row verbs reject a non-tenant_admin operator with 403; the
   action buttons are absent for a non-admin (soft-hide) and present for a
   tenant_admin (``test_per_row_verbs_rbac``).
-* An ``enable-reads`` against a connector that maps to both a tenant and a
-  built-in row renders the ``409 connector_scope_ambiguous`` ``candidates``
-  panel inline (not a 500); an ``InvalidStateTransitionError`` 409 renders
-  an inline panel
-  (``test_enable_reads_ambiguous_scope_panel`` /
+* An ``enable`` of a built-in connector by a tenant_admin renders the
+  platform-admin panel inline (not a 500); an ``InvalidStateTransitionError``
+  409 renders an inline panel
+  (``test_enable_builtin_forbidden_panel`` /
   ``test_invalid_state_transition_panel``).
 * Every write verb requires the CSRF double-submit token (a POST without
   ``X-CSRF-Token`` is rejected by ``CSRFMiddleware``)
@@ -35,9 +34,9 @@ Harness shape mirrors :mod:`backend.tests.test_ui_corpus_collection_detail`
 (a real Keycloak-minted access token so ``resolve_role_probe`` /
 ``resolve_operator_or_403`` re-verify the role; the connector rows seeded
 into the autouse SQLite engine via ``OperationGroup`` /
-``EndpointDescriptor``, the same triple
-:mod:`backend.tests.test_api_v1_connectors_enable_reads` uses so the rows
-resolve through the dispatcher).
+``EndpointDescriptor``, a triple
+whose connector class is registered, so the rows resolve through the
+dispatcher).
 """
 
 from __future__ import annotations
@@ -63,6 +62,7 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest import (
     ConnectorInUseError,
     ConnectorUser,
@@ -104,7 +104,7 @@ _TENANT_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
 _OP_OPERATOR = "op-operator"
 _OP_ADMIN = "op-admin"
 
-#: The connector triple the enable-reads REST suite uses; it resolves
+#: The connector triple of these tests; it resolves
 #: through the dispatcher so the seeded rows surface in the listing.
 _PRODUCT = "harbor"
 _VERSION = "2.x"
@@ -210,6 +210,7 @@ def _seed_connector(
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
     app.mount(
@@ -479,7 +480,7 @@ def test_registry_route_registered_before_detail() -> None:
         "parametrised /ui/connectors/{name} detail route (first-match-wins)"
     )
     # Each literal-suffixed action route also precedes the bare detail GET.
-    for action in ("enable", "enable-reads", "disable"):
+    for action in ("enable", "disable"):
         action_index = paths.index(f"/ui/connectors/registry/{{connector_id}}/{action}")
         assert action_index < detail_index
 
@@ -506,10 +507,6 @@ def test_per_row_verbs_rbac() -> None:
             f"/ui/connectors/registry/{_CONNECTOR_ID}/enable",
             headers=_form_headers(op_csrf),
         )
-        enable_reads_403 = op_client.post(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/enable-reads",
-            headers=_form_headers(op_csrf),
-        )
         disable_403 = op_client.post(
             f"/ui/connectors/registry/{_CONNECTOR_ID}/disable",
             headers=_form_headers(op_csrf),
@@ -525,7 +522,7 @@ def test_per_row_verbs_rbac() -> None:
     # Soft-hide: the per-row action buttons are absent for a plain operator.
     assert "data-row-actions" not in list_resp.text
     assert f"/ui/connectors/registry/{_CONNECTOR_ID}/enable" not in list_resp.text
-    for resp in (enable_403, enable_reads_403, disable_403, delete_403):
+    for resp in (enable_403, disable_403, delete_403):
         assert resp.status_code == 403, resp.text
 
     # --- a tenant_admin: the action buttons are present ---
@@ -607,31 +604,6 @@ def test_enable_verb_succeeds_and_swaps_row() -> None:
     assert "enabled" in body
 
 
-def test_enable_reads_verb_succeeds() -> None:
-    """A tenant_admin enable-reads flips read-class ops + returns the OOB row swap."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A, methods=("GET", "POST"))
-
-    client, mock, csrf = _client_with_role(
-        tenant_id=_TENANT_A,
-        operator_sub=_OP_ADMIN,
-        role=TenantRole.TENANT_ADMIN,
-    )
-    try:
-        resp = client.post(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/enable-reads",
-            headers=_form_headers(csrf),
-        )
-    finally:
-        mock.stop()
-
-    assert resp.status_code == 200, resp.text
-    body = resp.text
-    assert f'id="registry-row-{_CONNECTOR_ID}"' in body
-    # One of two ingested ops (the GET) flipped to enabled.
-    assert "ops: 1 / 2" in body
-
-
 def test_delete_verb_removes_row() -> None:
     """A tenant_admin delete removes the ingested rows + returns the empty OOB stub.
 
@@ -670,43 +642,11 @@ def test_delete_verb_removes_row() -> None:
 
 
 # ---------------------------------------------------------------------------
-# AC: 409 connector_scope_ambiguous panel; invalid-state-transition panel
+# AC: platform-admin panel; invalid-state-transition panel
 # ---------------------------------------------------------------------------
 
 
-def test_enable_reads_ambiguous_scope_panel() -> None:
-    """A label mapping to both a tenant + built-in row renders the 409 candidates panel."""
-    _seed_tenant(_TENANT_A, "tenant-a")
-    # Seed BOTH a tenant-A row and a built-in row for the same triple so the
-    # label resolves ambiguously (the #1801 scope-ambiguous case).
-    _seed_connector(tenant_id=_TENANT_A)
-    _seed_connector(tenant_id=None)
-
-    client, mock, csrf = _client_with_role(
-        tenant_id=_TENANT_A,
-        operator_sub=_OP_ADMIN,
-        role=TenantRole.TENANT_ADMIN,
-    )
-    try:
-        resp = client.post(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/enable-reads",
-            headers=_form_headers(csrf),
-        )
-    finally:
-        mock.stop()
-
-    assert resp.status_code == 409, resp.text
-    body = resp.text
-    # The inline panel, not a 500 / stack trace.
-    assert "data-registry-error" in body
-    assert "ambiguous" in body.lower()
-    assert "Traceback" not in body
-    # The candidates list enumerates the built-in + tenant rows.
-    assert "built-in" in body
-    assert f"tenant_id={_TENANT_A}" in body
-
-
-def test_enable_reads_builtin_forbidden_panel() -> None:
+def test_enable_builtin_forbidden_panel() -> None:
     """A tenant_admin enabling a built-in-only connector renders the 403 panel.
 
     The built-in (global) row is shared by every tenant, so writing it
@@ -724,7 +664,7 @@ def test_enable_reads_builtin_forbidden_panel() -> None:
     )
     try:
         resp = client.post(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/enable-reads",
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/enable",
             headers=_form_headers(csrf),
         )
     finally:

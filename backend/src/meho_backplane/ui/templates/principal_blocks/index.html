@@ -8,12 +8,12 @@
   <header class="max-w-3xl space-y-1">
     <h1 class="text-2xl font-semibold">Blocked people</h1>
     <p class="text-sm text-muted">
-      MEHO refuses every request of a blocked person within a few seconds. A platform admin blocks and unblocks a person in every tenant. A tenant admin blocks and unblocks a person in their own tenant.
+      MEHO refuses every request of a blocked login within a few seconds. To stop an agent, pick it from the agent list. A platform admin blocks and unblocks a login in every tenant. A tenant admin blocks and unblocks a login in their own tenant.
     </p>
   </header>
 
   <section class="space-y-3" aria-labelledby="block-heading">
-    <h2 id="block-heading" class="text-lg font-semibold">Block a person</h2>
+    <h2 id="block-heading" class="text-lg font-semibold">Block a login</h2>
     <div id="block-form">
       {% include "principal_blocks/_form.html" %}
     </div>
@@ -24,22 +24,25 @@
     <div class="overflow-x-auto rounded-box border border-base-300">
       <table class="table table-sm">
         <thead><tr>
-          <th>Login id</th><th>Tenant</th><th>Reason</th><th>Blocked by</th><th>Blocked at</th><th><span class="sr-only">Actions</span></th>
+          <th>Login id</th><th>Agent</th><th>Tenant</th><th>Reason</th><th>Blocked by</th><th>Blocked at</th><th><span class="sr-only">Actions</span></th>
         </tr></thead>
         <tbody>
           {% for person in blocked %}
             <tr data-blocked-sub="{{ person.sub }}">
               <td class="max-w-xs break-all font-mono text-xs">{{ person.sub }}</td>
+              <td class="max-w-xs break-all font-mono text-xs" data-blocked-agent>{{ person.agent or "" }}</td>
               <td class="max-w-xs break-all text-xs">{% if person.scope == scope_all %}All tenants{% else %}<span class="font-mono">{{ person.scope }}</span>{% endif %}</td>
               <td class="max-w-md break-words text-xs">{{ person.reason }}</td>
               <td class="max-w-xs break-all font-mono text-xs">{{ person.blocked_by_sub }}</td>
               <td class="whitespace-nowrap text-xs">{{ person.blocked_at }}</td>
               <td class="text-right">
                 {% if person.sub == own_sub %}
-                  {% if person.scope == scope_all %}
-                    <span class="text-xs text-muted" data-own-login>Your own login, blocked in all tenants: another platform admin removes this block.</span>
+                  {% if not platform_admin %}
+                    <span class="text-xs text-muted" data-own-login>Your own login: the console never removes a block on the admin's own login. A tenant admin cannot remove a block on their own login. Another tenant admin of that tenant removes a block of that tenant, and a platform admin with <span class="font-mono">tenant_admin</span> in the current tenant removes every block of another login, on the Blocked people page or with <span class="font-mono">meho principal unblock</span>. Only a platform admin removes a block in every tenant.</span>
+                  {% elif person.scope == scope_all %}
+                    <span class="text-xs text-muted" data-own-login>Your own login, blocked in all tenants: the console never removes a block on the admin's own login. A block in every tenant stays until another platform admin removes it.</span>
                   {% else %}
-                    <span class="text-xs text-muted" data-own-login>Your own login: in tenant <span class="font-mono">{{ person.scope }}</span>, run <span class="font-mono">meho principal unblock &lt;sub&gt; --reason &lt;text&gt;</span> with a fresh sign-in. It removes only the block of that tenant.</span>
+                    <span class="text-xs text-muted" data-own-login>Your own login: the console never removes a block on the admin's own login. A platform admin removes a block on their own login with <span class="font-mono">meho principal unblock &lt;sub&gt; --reason &lt;text&gt;</span>, run in the tenant of that block (<span class="font-mono">{{ person.scope }}</span>), with a fresh sign-in. It removes only the block of that tenant.</span>
                   {% endif %}
                 {% else %}
                   <form method="post" action="/ui/blocked-people/unblock">
@@ -51,7 +54,7 @@
               </td>
             </tr>
           {% else %}
-            <tr><td colspan="6" class="py-8 text-center text-muted">Nobody is blocked.</td></tr>
+            <tr><td colspan="7" class="py-8 text-center text-muted">Nobody is blocked.</td></tr>
           {% endfor %}
         </tbody>
       </table>

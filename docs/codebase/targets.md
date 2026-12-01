@@ -53,6 +53,20 @@ console ([settings.md](settings.md)). The guard
 the target registry that makes or changes a target can be covered by a
 standing grant, a run approval or an agent grant.
 
+**A call the target model refuses is refused at once.** `targets.register`
+and `targets.update` each register a params check
+(`model_params_problem` in `connectors/targets/ops.py`). It runs
+`TargetCreate` or `TargetUpdate` on the params before the policy gate,
+so such a call gets `invalid_params` and no approval request is stored.
+The check skips only the destination check with the port, because that
+check can look up a name in DNS and a params check does no I/O
+(`NO_DESTINATION_SCREEN` in `targets/schemas.py`). The handler runs the
+model again with every check. Each refusal names the field, the message
+and the kind of error, never the sent input (`model_refusal`), because
+the text reaches the answer, the stored result and the audit row. The
+MCP tools add each `validation_errors` entry to the error message. Tests:
+`tests/test_targets_model_refusal_stores_no_value.py`.
+
 `vpn_required` (boolean, default `false`) records that a
 VPN must be up to reach the target. MEHO does not act on it; it is
 shown to the people and agents that read the target (#5075). Every
@@ -275,12 +289,76 @@ key with the value the request would store:
   its role.
 - A key is added, changed or removed, and the operator has no
   `platform_admin`: HTTP 403 `vault_login_role_requires_platform_admin`,
-  and the row is not changed. Values are compared as stored, so a blank
-  string is a change like any other.
+  and the row is not changed. Values are compared as stored, with their
+  JSON type, so a blank string is a change like any other, and so is a
+  change of only the type (`1` to `true` or `1.0`).
 
 `targets.register` calls `create_target`, so the same rule holds there:
 the operation answers with an invalid-parameters error that names the
 403 detail.
+
+## The high risk mark
+
+Every target stores `high_risk` (yes or no) and `high_risk_source`:
+who set the mark, `meho` or `admin`. Migration `0199` adds both
+columns; a CHECK allows only `meho`, `admin` or `NULL` as the source.
+The code is in `targets/high_risk.py`. No decision reads the mark yet.
+
+**MEHO marks its own components by itself**, with the source `meho`
+(`meho_own_reason`):
+
+- `secret_store`: every target with product `vault`. The secret-store
+  connector always uses MEHO's own `VAULT_ADDR`, so every such target
+  is MEHO's own secret store.
+- `login_system`: a `keycloak` target whose `host`, `fqdn` or
+  `tls_server_name` is the host of `KEYCLOAK_ISSUER_URL`,
+  `KEYCLOAK_ADMIN_URL` or `KEYCLOAK_DISCOVERY_URL`.
+- `database`: a `postgres` target whose `host`, `fqdn` or
+  `tls_server_name` is the host of `DATABASE_URL`.
+
+Addresses are compared in lower case, without a trailing dot and
+without a port. A name is never resolved to an IP, or an IP to a name.
+When MEHO cannot read its settings, every Keycloak target counts as its
+login system (fail closed).
+
+**When MEHO checks.** `create_target` and `apply_target_update` call
+`mark_after_write` after the change. The REST routes, the web console,
+the settings file, `targets.register` and `targets.update` all go
+through these two functions. `apply_target_update` also calls
+`mark_meho_own` before the change, so a row from before the mark keeps
+its `meho` mark when its address changes.
+
+- A `meho` mark is never taken off, also when the address changes later.
+- A target at the same `host` or `fqdn` as a marked live target of the
+  same tenant gets the mark with the source `admin`.
+- A fail-closed answer is not stored: a stored `meho` mark never goes
+  away, and the reader gives the fail-closed answer by itself.
+
+**A target change never sets or clears the mark.** `high_risk` and
+`high_risk_source` are not fields of `TargetCreate` or `TargetUpdate`,
+so a body that sends them gets 422. The two names are refused as keys
+of `extras` and `extras_changes` too (`refuse_mark_keys`).
+
+**Reading the mark.** `is_high_risk(target)` says yes when the stored
+mark is yes, or when `meho_own_reason` says yes now. The read surfaces
+show `high_risk_view(target)`: the same answer, and its source (`meho`
+for a component of MEHO that has no stored mark yet). They are
+`GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
+`list_targets`, `meho targets list` (column `HIGH RISK`),
+`meho targets describe` (line `high_risk:`) and the console target
+list (a "high risk" badge next to the name).
+
+**What an agent reads.** The rows of MCP `list_targets`, and the
+near-miss rows of a `no_target` / `ambiguous_target` answer of
+`call_operation`, carry `high_risk` and `high_risk_source` only while
+the switch `AGENT_TARGET_HIGH_RISK` is on (off by default,
+`Settings.agent_target_high_risk`, `agent_sees_mark`). With the switch
+off, these answers are as before.
+
+**Existing rows.** The data step of migration `0199` marks every live
+`vault` row, a `postgres` row at the host of the database it runs on,
+and a `keycloak` row at the host of the Keycloak addresses in its
+environment.
 
 ## Control flow — listing targets
 
@@ -309,8 +387,11 @@ context window, which the REST front does not feed.
    exists or not, and MEHO reads no tenant row but the caller's own. A
    platform admin naming a tenant that does not exist gets
    `no tenant matches`.
-2. **One query.** A single SELECT of the five projected columns —
-   `id`, `name`, `aliases`, `product`, `host` — keyset on `name`,
+2. **One query.** A single SELECT of the projected columns —
+   `id`, `name`, `aliases`, `product`, `host`, plus `fqdn`,
+   `tls_server_name`, `high_risk` and `high_risk_source` for the high
+   risk mark (see "The high risk mark"; the rows carry it only while
+   `AGENT_TARGET_HIGH_RISK` is on) — keyset on `name`,
    `limit` default 100 / max 500, optionally narrowed by the product
    component of `connector_id`. No joins, no per-row follow-up query,
    and the `fingerprint` / `extras` JSON and CA pin are never loaded.
@@ -607,6 +688,12 @@ params={"target_id": "<target-uuid>"})`. It is the opposite of
 - **Approval.** `dangerous` with `requires_approval=True`; the name ends in
   `.remove`, so the delete rules apply. A second person must approve every
   call. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
+- **A change of rights.** A removal counts as a change of rights inside
+  MEHO (`changes_rights=True`): a target's address and sign-in settings
+  decide where MEHO sends its logins. With the switch `CUSTOM_POLICY` on,
+  the fixed rule `target_rights_waits` holds it. In sandbox mode a live
+  delete grant still lets a service login run it at once, also with the
+  switch on; a person's call and an agent's call still wait.
 - **Preview.** `preview_operation` shows the target (id, name, host), its
   product and the `graph_node` count, and says whether the call would
   remove the target, fail, or return `unchanged`.
@@ -683,6 +770,12 @@ with the operator-plane MCP tool `meho_targets_update`. People also have
 `meho targets update` on the CLI, which calls `PATCH`. A `PATCH` made
 with a token becomes a call of this op.
 
+- **A change of rights.** A change of a target counts as a change of
+  rights inside MEHO (`changes_rights=True`): its address and sign-in
+  settings decide where MEHO sends its logins. With the switch
+  `CUSTOM_POLICY` on, the fixed rule `target_rights_waits` holds it, also
+  in sandbox mode: no grant covers it there either. Only the removal of a
+  target keeps the delete grant of sandbox mode.
 - **One code path.** The handler finds the target by id in the caller's
   tenant (`resolve_target_by_id` with `for_update=True`, which locks the
   row until the change commits) and hands that row to
@@ -702,6 +795,42 @@ with a token becomes a call of this op.
   approval request always holds `changes`. The agent's own
   `preview_operation` holds it only with the `PREVIEW_TYPED_WRITES`
   switch on (off by default).
+- **Change one extra.** `extras_changes` is the merge form of `extras`: a
+  map from a key to a value. A value sets or replaces that key and keeps
+  its JSON type (text, number, `true` or `false`, list, map). `null`
+  removes the key. A key that is not named keeps its value and its type.
+  `extras` replaces the whole map, and a body with both is refused
+  (`TargetUpdate`, and for `targets.update` a params check before the call
+  can wait for approval, so no approval request is stored). The merge (`targets/extras_changes.py`) runs when the
+  change runs, on the map stored then, so a key added while the call
+  waited stays. The merged map goes through the checks of a full `extras`:
+  the size limit, the platform-admin check of the Vault login keys and the
+  Keycloak realm check. The approval card shows, for each named key, its
+  stored and its new value. Values are hidden on the whole stored map and
+  the whole map after the change first, so the card hides what the card of
+  a full `extras` change hides. The audit row carries the key names that
+  were set and removed (`extras_keys_set`, `extras_keys_removed`), never
+  the values. The answer of the operation holds the same two lists, and no
+  value of `extras`, because it is also stored in the audit row and in the
+  approval request; read the target to see the values. A realm warning in
+  that answer names the key `managed_realm`, not the realm. When the
+  request runs, or ends without a run (rejected, withdrawn, expired),
+  MEHO replaces each value of `extras_changes` in the stored params with
+  the marker it uses for a secret value; the key names stay
+  (`declare_hidden_stored_map_values` in `op_classes.py`). A value can be
+  secret only next to a stored key, so every value goes. A run again
+  without params then needs the params. A change in the web
+  console runs at once and answers with the whole target. It locks the
+  target row (`SELECT ... FOR UPDATE`) and merges into the extras of that
+  locked read, so two changes of different keys at the same time both
+  stay. A change of only the JSON type of a value (`1` to `true`) is
+  stored. The Vault login keys (`vault_role`, `vault_mount`) are compared
+  with their JSON type too, so a change of only the type needs a platform
+  admin. CLI:
+  `meho targets update <target> --set-extra key=value` (text),
+  `--set-extra-json key=<json>` (typed) and `--unset-extra key`, each
+  repeatable. To correct the realm of a Keycloak target:
+  `meho targets update <target> --set-extra managed_realm=<realm>`.
 - **Fields.** Every field of `TargetUpdate` except `name`. Only the sent
   fields change; an explicit `null` clears a nullable field. A call with
   no field besides `target_id` is refused, and nothing changes.

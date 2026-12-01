@@ -354,6 +354,8 @@ TOOLS_THAT_RUN: Final[list[tuple[str, str]]] = [
         ("docker exec -i mysql ", ""),
         ("./", ""),
         ("Nov 15 agent[41]: exec ", ""),
+        ("kubectl exec -n default pod/curl -- ", ""),
+        ("kubectl exec -n default curl -- ", ""),
     )
 ]
 

@@ -277,9 +277,10 @@ one list of secret shapes. These places use it:
   the shared name rule (also `pw`, `cookie`, `otp`, `pin`, `psk`,
   `preshared`, `read_community`, `PGPASSWORD`, `REDISCLI_AUTH`). A
   certificate pin stays clear there too (`certificatePin`: `tls_ca_pin`,
-  `cert_pin`, `ca_pin`, `spki_pin`, `public_key_pin`). Its
-  `unsureSecret` reads the label `pw:` too. A value there holds the session
-  back as unsure; the bytes that the check replaces stay the same.
+  `cert_pin`, `ca_pin`, `spki_pin`, `public_key_pin`), unless a secret
+  word or key pair stands before it, as on the server (`secretAnywhere`:
+  `private_key_cert_pin`). Its `unsureSecret` reads the label `pw:` too.
+  A value there holds the session back as unsure; the bytes that the check replaces stay the same.
 
 `tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
 Go check) keeps the vendor token patterns of v0.48.0 as fixed text. It runs

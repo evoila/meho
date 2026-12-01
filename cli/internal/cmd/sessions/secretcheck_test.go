@@ -273,6 +273,7 @@ func TestCheckIsNotSureAboutMoreSecretNames(t *testing.T) {
 		"PGPASSWORD", "SQLCMDPASSWORD", "REDISCLI_AUTH",
 		"key_pin", "ssh_key_pin", "secret_key_pin", "shared_key_pin", "auth_key_pin",
 		"signing_key_pin", "hmac_key_pin", "private_key_pin",
+		"private_key_cert_pin", "apikey_tls_pin", "password_ca_pin",
 	} {
 		got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n"))
 		if len(got.Unsure) != 1 || got.Unsure[0] != reasonPossible {

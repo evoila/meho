@@ -105,6 +105,12 @@ var (
 	// name rule. Every other key_pin (ssh_key_pin) stays a secret name.
 	certificatePin = regexp.MustCompile(
 		`(?i)(?:^|[_-])(?:ca|cert|certificate|tls|spki|pubkey|pub[_-]key|public[_-]key)[_-]pin$`)
+	// A secret word or key pair anywhere in the name, as in the server's
+	// name rule. It keeps a certificate pin name secret (private_key_cert_pin).
+	secretAnywhere = regexp.MustCompile(
+		`(?i)(?:^|[_-])(?:passwords?|passwd|pwd|passphrases?|pass[_-]?phrases?|kubeconfig` +
+			`|(?:api|access|private|encryption|product)[_-]?key|licen[cs]e[_-]?keys?` +
+			`|secret[_-]?(?:id|value|data)|shared[_-]?secret)(?:[_-]|$)`)
 	notAValue = regexp.MustCompile(`^(?:\[REDACTED|\$|<|\{|\*{3})`)
 	// A quoted BIND value that runs to the end of the text: its closing
 	// quote is not there yet. See bindValueOpen.
@@ -278,7 +284,8 @@ func (c *lineCheck) walk(node any) any {
 		for key, value := range v {
 			checked := c.walk(value)
 			if s, ok := checked.(string); ok && secretName.MatchString(key) &&
-				!certificatePin.MatchString(key) && len(s) >= 6 && !notAValue.MatchString(s) {
+				(!certificatePin.MatchString(key) || secretAnywhere.MatchString(key)) &&
+				len(s) >= 6 && !notAValue.MatchString(s) {
 				c.unsure = true
 			}
 			v[key] = checked

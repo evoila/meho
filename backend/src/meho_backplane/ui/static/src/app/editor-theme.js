@@ -34,12 +34,22 @@
 //   the person uses the theme switch in the top bar (data-theme on <html>
 //   changes), or when the computer's setting changes.
 //
+// The script keeps no list of editors. On a theme change it finds the
+// editors that are on the page (`.cm-editor`, EditorView.findFromDOM), and
+// what it knows about each one sits in a WeakMap keyed by the view. An
+// editor that leaves the page -- a removed runbook step, a swapped-out
+// dialog -- is not held here, whether or not the theme ever changes.
+//
 // One plain file, no build. Loaded with `defer` after the vendored bundle.
 (function () {
   "use strict";
 
-  // The editors that follow the theme: {view, slot, CM, dark}.
-  var followed = [];
+  // What each followed editor needs for a theme change: {slot, CM, dark}.
+  // Weak: an entry never keeps its editor alive.
+  var followed = new WeakMap();
+
+  // The CodeMirror bundle, from the first editor: findFromDOM lives on it.
+  var cmLibrary = null;
 
   function pageIsDark() {
     try {
@@ -107,16 +117,27 @@
     return parts;
   }
 
+  // The editors on the page now. Only an editor that is on the page can
+  // be found, so a removed one is never touched.
+  function editorsOnPage() {
+    var found = [];
+    var nodes = document.querySelectorAll(".cm-editor");
+    for (var i = 0; i < nodes.length; i++) {
+      var view = cmLibrary && cmLibrary.EditorView.findFromDOM(nodes[i]);
+      var f = view && followed.get(view);
+      if (f) {
+        found.push({ view: view, f: f });
+      }
+    }
+    return found;
+  }
+
   function refresh() {
     var dark = pageIsDark();
-    // An editor whose element left the page is gone for good.
-    followed = followed.filter(function (f) {
-      return f.view.dom && f.view.dom.isConnected;
-    });
-    followed.forEach(function (f) {
-      if (f.dark !== dark) {
-        f.dark = dark;
-        f.view.dispatch({ effects: f.slot.reconfigure(darkParts(f.CM, dark)) });
+    editorsOnPage().forEach(function (e) {
+      if (e.f.dark !== dark) {
+        e.f.dark = dark;
+        e.view.dispatch({ effects: e.f.slot.reconfigure(darkParts(e.f.CM, dark)) });
       }
     });
   }
@@ -124,10 +145,11 @@
   window.mehoEditorTheme = function (CM) {
     var slot = new CM.Compartment();
     var dark = pageIsDark();
+    cmLibrary = cmLibrary || CM;
     return {
       extensions: [consoleTheme(CM), slot.of(darkParts(CM, dark))],
       follow: function (view) {
-        followed.push({ view: view, slot: slot, CM: CM, dark: dark });
+        followed.set(view, { slot: slot, CM: CM, dark: dark });
         return view;
       },
     };
@@ -147,9 +169,4 @@
       query.addEventListener("change", refresh);
     }
   }
-
-  // For tests: the editors currently followed.
-  window.mehoEditorTheme.followedCount = function () {
-    return followed.length;
-  };
 })();

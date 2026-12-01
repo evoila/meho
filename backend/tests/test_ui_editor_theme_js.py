@@ -45,8 +45,10 @@ requires_node = pytest.mark.skipif(
 #   ["make"]                    mehoEditorTheme(CM), new view, follow(view)
 #   ["switch"]                  the theme switch changed data-theme
 #   ["computer"]                the computer's setting changed
-#   ["detach", i]               view i left the page
-# The driver prints the extensions of each made editor and every dispatch.
+#   ["detach", i]               view i's element left the page
+# The fake page lists its ``.cm-editor`` elements, and ``findFromDOM`` gives
+# the view of one, as CodeMirror's does. The driver prints the extensions of
+# each made editor and every dispatch.
 _DRIVER = r"""
 "use strict";
 const fs = require("fs");
@@ -58,11 +60,13 @@ let observer = null;
 let mediaListener = null;
 const dispatched = [];
 const made = [];
+const page = [];  // the .cm-editor elements on the page
 
 const CM = {
   EditorView: {
     theme: (spec) => ({ theme: Object.keys(spec) }),
     darkTheme: { of: (v) => ({ darkTheme: v }) },
+    findFromDOM: (el) => el.view || null,
   },
   Compartment: class {
     constructor() { this.id = Math.random(); }
@@ -82,21 +86,26 @@ const window = {
     addEventListener: (ev, fn) => { mediaListener = { ev, fn, q }; },
   }),
 };
-vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"),
-  { window, document: { documentElement }, Object, Math });
+const document = {
+  documentElement,
+  querySelectorAll: (sel) => (sel === ".cm-editor" ? page.slice() : []),
+};
+vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), { window, document, Object, Math });
 
 for (const step of steps) {
   if (step[0] === "scheme") scheme = step[1];
   if (step[0] === "make") {
     const look = window.mehoEditorTheme(CM);
     const i = made.length;
-    const view = { dom: { isConnected: true }, dispatch: (tr) => dispatched.push({ view: i, tr }) };
+    const view = { dispatch: (tr) => dispatched.push({ view: i, tr }) };
+    view.dom = { view };
+    page.push(view.dom);
     look.follow(view);
     made.push({ extensions: look.extensions, view });
   }
   if (step[0] === "switch") observer.cb([]);
   if (step[0] === "computer") mediaListener.fn({});
-  if (step[0] === "detach") made[step[1]].view.dom.isConnected = false;
+  if (step[0] === "detach") page.splice(page.indexOf(made[step[1]].view.dom), 1);
 }
 process.stdout.write(JSON.stringify({
   made: made.map((m) => m.extensions),
@@ -204,6 +213,87 @@ def test_an_editor_that_left_the_page_is_not_touched(tmp_path: Path) -> None:
         tmp_path,
     )
     assert [d["view"] for d in result["dispatched"]] == [1]
+
+
+# The case from the review: a runbook with one editor open while 50 steps
+# are added and removed, and no theme change in between. The script must
+# not keep the removed editors alive. The driver keeps a WeakRef to each
+# removed view, drops every other reference, runs node's garbage collector
+# and counts the views still alive.
+_GC_DRIVER = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const page = [];
+const CM = {
+  EditorView: {
+    theme: (spec) => ({ theme: Object.keys(spec) }),
+    darkTheme: { of: (v) => ({ darkTheme: v }) },
+    findFromDOM: (el) => el.view || null,
+  },
+  Compartment: class {
+    of(e) { return { slot: e }; }
+    reconfigure(e) { return { reconfigure: e }; }
+  },
+};
+const documentElement = {};
+const window = {
+  getComputedStyle: () => ({ colorScheme: "light" }),
+  MutationObserver: class { constructor() {} observe() {} },
+  matchMedia: () => ({ addEventListener: () => {} }),
+};
+const document = {
+  documentElement,
+  querySelectorAll: (sel) => (sel === ".cm-editor" ? page.slice() : []),
+};
+vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), { window, document, Object, Math });
+
+function editor() {
+  const look = window.mehoEditorTheme(CM);
+  const view = { dispatch: () => {}, doc: new Array(10000).fill("x") };
+  view.dom = { view };
+  page.push(view.dom);
+  look.follow(view);
+  return view;
+}
+
+const active = editor();
+const removed = [];
+for (let i = 0; i < 50; i++) {
+  const view = editor();
+  removed.push(new WeakRef(view));
+  page.splice(page.indexOf(view.dom), 1);  // the step is removed
+}
+
+(async () => {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    global.gc();
+  }
+  const alive = removed.filter((w) => w.deref() !== undefined).length;
+  process.stdout.write(JSON.stringify({ alive, active: !!active }));
+})();
+"""
+
+
+@requires_node
+def test_removed_editors_are_released_while_the_theme_stays_the_same(tmp_path: Path) -> None:
+    """The script keeps no list of editors: what it knows about each one is
+    in a WeakMap, and it finds the editors on the page when the theme
+    changes. So 50 removed runbook steps are freed although the theme never
+    changed, while the open editor stays."""
+    driver = tmp_path / "editor-theme-gc.js"
+    driver.write_text(_GC_DRIVER, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", "--expose-gc", str(driver), str(_SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result == {"alive": 0, "active": True}
 
 
 def _editor_templates() -> list[Path]:

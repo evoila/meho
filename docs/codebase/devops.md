@@ -3125,8 +3125,8 @@ give it shards 2, 3 and 4, and 4 give it shard 4 only.
 
 **How many reads one pick makes.** The job token may make 1,000 API reads
 per hour in this repository. So one pick has a fixed upper limit of 13
-reads for the second site: the list of smoke passes, the jobs of the newest
-pass, at most 2 pages of 100 pull request runs of `ci.yml`, open and
+reads for the second site: the list of finished smoke runs, the jobs of the
+newest run, at most 2 pages of 100 pull request runs of `ci.yml`, open and
 finished (`run_pages`), 1 page of smoke runs, and at most 8 job list pages.
 A job list of 100 or more jobs is read on a second page, and that page is
 one of the 8. A list that goes on after its last allowed page is a doubt,
@@ -3290,8 +3290,8 @@ same reads.
 
 **How many reads.** When both sites are still in the running, the pick reads
 each open run's job list once and counts the waiting jobs of both labels
-from it. The third site adds 3 reads: its list of smoke passes, the jobs of
-its newest pass, and 1 page of its smoke runs. So one pick makes at most 16
+from it. The third site adds 3 reads: its list of finished smoke runs, the
+jobs of its newest run, and 1 page of its smoke runs. So one pick makes at most 16
 reads, and at 30 pull request runs per hour at most 480 reads per hour.
 The extra shards (below) need no read of their own.
 

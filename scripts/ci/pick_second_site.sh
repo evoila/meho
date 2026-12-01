@@ -80,8 +80,9 @@
 # of one pick together are at most max_open_runs. A list that goes on after
 # that is a doubt. So one pick makes at most
 # 2 + run_pages(ci.yml) + 1 + max_open_runs reads for the second site: 13
-# with the values below. The third site adds its smoke pass, the jobs of that
-# pass and its smoke runs: 16 in all when both sites are on.
+# with the values below. The third site adds its list of finished smoke runs,
+# the jobs of its newest run and its smoke runs: 16 in all when both sites
+# are on.
 set -uo pipefail
 
 # The job lists of at most this many open runs are read: the newest ones.

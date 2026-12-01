@@ -4487,7 +4487,12 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>Before a step of a multi-step operation runs after approval, MEHO checks the params of its parent operation against a hash made when the step's request was stored (new column <code>approval_request.resume_parent_params_hash</code>, migration <code>0197</code>). A step request stored before this release has no such hash: MEHO does not run it and answers with <code>approval_resume_params_unavailable</code>. A call refused because the encrypted one-time store has no valid key now writes a <code>denied</code> row in the audit log, also for a step.</td>
+<td>A step of a multi-step operation that is waiting for approval, or approved and not yet run, while <code>PARAMS_HASH_KEY</code> is set or changed does not run after the change: MEHO answers with <code>approval_resume_params_unavailable</code>.</td>
+<td>After you set or change <code>PARAMS_HASH_KEY</code>, ask again for each such step.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>Before a step of a multi-step operation runs after approval, MEHO checks its whole stored parent operation (operation id, params, saved state and saved steps) against a check value made when the step's request was stored (new column <code>approval_request.resume_parent_params_hash</code>, migration <code>0197</code>). A step request stored before this release has no such value: MEHO does not run it and answers with <code>approval_resume_params_unavailable</code>. A call refused because the encrypted one-time store has no valid key now writes a <code>denied</code> row in the audit log, also for a step.</td>
 <td>After the upgrade, ask again for each step of a multi-step operation that was waiting for approval or approved and not yet run.</td>
 </tr>
 <tr>

@@ -61,12 +61,27 @@ def egress_values(
     )
 
 
+def target_values(
+    target_list: str = "",
+    pod_range: str = "10.42.0.0/16",
+    service_range: str = "10.43.0.0/16",
+) -> str:
+    """The last block of values-place.yaml: the target networks, and the two
+    ranges of the install that the target guard protects (#6869)."""
+    allowlist = f'  targetSsrfAllowlist: "{target_list}"\n' if target_list else ""
+    return f'config:\n{allowlist}  targetSsrfProtectedRanges: "{pod_range},{service_range}"\n'
+
+
 def place_values(
     hostname: str = "meho.example.com",
     tenant_id: str = TENANT_ID,
     admin: str = "admin",
     pod_range: str = "10.42.0.0/16",
+    target_list: str | None = "",
 ) -> str:
+    """values-place.yaml as install.sh writes it. target_list None leaves
+    out the last block, config."""
+    config = "" if target_list is None else target_values(target_list, pod_range=pod_range)
     return textwrap.dedent(f"""\
         # Written by MEHO install.sh: the answers of this place. A later run of
         # install.sh passes this file to Helm again. It holds no secret.
@@ -77,7 +92,7 @@ def place_values(
           firstTenantId: "{tenant_id}"
           firstLogin:
             adminUsername: "{admin}"
-        """) + egress_values(pod_range=pod_range)
+        """) + egress_values(pod_range=pod_range) + config
 
 
 class CoreInstallTests(InstallTestCase):

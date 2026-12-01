@@ -63,6 +63,7 @@ from tests import test_ui_agent_grants
 from tests._oidc_jwt_helpers import mint_token
 from tests._secret_reason import assert_no_trace, made_up_key
 from tests._vault_fakes import install_fake_vault
+from tests.conftest import MehoLogs
 from tests.test_ui_agent_grants import (
     _TENANT_A,
     _TENANT_B,
@@ -1126,13 +1127,13 @@ def test_a_file_in_the_reason_field_is_no_reason() -> None:
 
 
 def test_a_reason_that_looks_like_a_secret_is_refused_and_writes_nothing(
-    caplog: pytest.LogCaptureFixture, capfd: pytest.CaptureFixture[str]
+    meho_logs: MehoLogs,
 ) -> None:
     key = made_up_key()
     _seed_tenants()
     client, mock, csrf = _client()
     try:
-        with caplog.at_level("DEBUG"):
+        with meho_logs.caplog.at_level("DEBUG"):
             applied = _apply(client, csrf, _file({"announce_gate_enabled": False}), f"CHG-1 {key}")
     finally:
         mock.stop()
@@ -1141,9 +1142,7 @@ def test_a_reason_that_looks_like_a_secret_is_refused_and_writes_nothing(
     assert REASON_HOLDS_SECRET in applied.text
     assert _state() == _UNCHANGED
     rows = asyncio.run(_all(AuditLog))
-    assert_no_trace(
-        key, applied.text, [row.payload for row in rows], caplog.text, capfd.readouterr().out
-    )
+    assert_no_trace(key, applied.text, [row.payload for row in rows], meho_logs.text())
     assert all("reason" not in row.payload for row in rows)
 
 
@@ -1161,7 +1160,7 @@ def test_a_plain_reason_is_still_stored_in_the_audit_row() -> None:
 
 
 def test_apply_import_refuses_a_reason_that_looks_like_a_secret(
-    capfd: pytest.CaptureFixture[str],
+    meho_logs: MehoLogs,
 ) -> None:
     key = made_up_key()
     _seed_tenants()
@@ -1185,4 +1184,4 @@ def test_apply_import_refuses_a_reason_that_looks_like_a_secret(
     message = asyncio.run(_do())
     assert message == REASON_HOLDS_SECRET
     assert _state() == _UNCHANGED
-    assert_no_trace(key, message, capfd.readouterr().out)
+    assert_no_trace(key, message, meho_logs.text())

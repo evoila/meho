@@ -127,6 +127,7 @@ import structlog
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor
@@ -142,6 +143,12 @@ from meho_backplane.operations.ingest.connector_registration import (
     ensure_connector_class_registered,
 )
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
+from meho_backplane.operations.ingest.group_attributes import (
+    AnswerChange,
+    clear_marks_of_changed_answers,
+    pack_confirmer,
+    person_marks,
+)
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
@@ -381,6 +388,7 @@ async def _run_upsert_loop(
     coords: _BatchCoordinates,
     operations: Sequence[EndpointDescriptorProto],
     embedding_service: EmbeddingService | None,
+    operator: Operator | None,
 ) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
     """Dispatch to :func:`_register_in_session` with the right session ownership.
 
@@ -396,6 +404,7 @@ async def _run_upsert_loop(
             coords=coords,
             operations=operations,
             embedding_service=embedding_service,
+            operator=operator,
             commit=False,
         )
 
@@ -406,6 +415,7 @@ async def _run_upsert_loop(
             coords=coords,
             operations=operations,
             embedding_service=embedding_service,
+            operator=operator,
             commit=True,
         )
 
@@ -422,6 +432,7 @@ async def register_ingested_operations(
     session: AsyncSession | None = None,
     embedding_service: EmbeddingService | None = None,
     register_shim: bool = True,
+    operator: Operator | None = None,
 ) -> IngestionResult:
     """Bulk-upsert parsed operations into ``endpoint_descriptor``.
 
@@ -460,6 +471,12 @@ async def register_ingested_operations(
             stamp a dispatchable ``ProfiledRestConnector`` under the same
             triple from an operator-selected ``auth_scheme``; a bare shim
             would occupy the triple and make that stamp a no-op.
+        operator: The person or login that runs the import. When the
+            import changes a stored answer or an operation of a group a
+            person confirmed, the group loses its mark, and the audit row
+            of that change names this operator. Without an operator such
+            an import stops with an error and writes nothing. The ingest
+            pipeline always passes it.
 
     Returns:
         :class:`IngestionResult` with per-action counts +
@@ -476,6 +493,10 @@ async def register_ingested_operations(
             this ``op_id`` from a different ``spec_source`` (raised
             per-row in :func:`_upsert.upsert_one_operation`); the
             exception names both colliding specs.
+        ImportNeedsOperatorError: The import would clear the mark of a
+            group a person confirmed, and *operator* is ``None``. A
+            helper-owned session is rolled back; a caller-owned session
+            must be rolled back by the caller.
     """
     # Security floor (T3-F01): drop any parsed op outside the product's
     # declared ingest allowlist BEFORE persistence, so it is never staged and
@@ -518,6 +539,7 @@ async def register_ingested_operations(
         coords=coords,
         operations=floored_operations,
         embedding_service=embedding_service,
+        operator=operator,
     )
     return _build_ingestion_result(
         counts,
@@ -657,6 +679,7 @@ async def _register_in_session(
     coords: _BatchCoordinates,
     operations: Sequence[EndpointDescriptorProto],
     embedding_service: EmbeddingService | None,
+    operator: Operator | None,
     commit: bool,
 ) -> tuple[dict[str, int], tuple[SafetyChange, ...], tuple[RefusedOp, ...]]:
     """Upsert every op in *operations* against *session*.
@@ -676,6 +699,15 @@ async def _register_in_session(
     counts: dict[str, int] = {"inserted": 0, "updated": 0, "skipped": 0}
     shifts: list[SafetyLevelChange] = []
     refused: list[RefusedOp] = []
+    answer_changes: list[AnswerChange] = []
+    marks_cleared: dict[UUID, str] = {}
+    marks_before = await person_marks(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
 
     for proto in operations:
         ctx = build_upsert_context(
@@ -687,11 +719,14 @@ async def _register_in_session(
             proto=proto,
             now=now,
         )
-        action, safety_shift = await upsert_one_operation(
+        action, safety_shift, changed, cleared_mark = await upsert_one_operation(
             session,
             ctx,
             embedding_service=embedding_service,
         )
+        answer_changes.extend(changed)
+        if cleared_mark is not None:
+            marks_cleared.setdefault(*cleared_mark)
         if action == "refused":
             refused.append(RefusedOp(op_id=proto.op_id, reason=_refusal_reason(proto.op_id)))
             log.warning(
@@ -722,6 +757,17 @@ async def _register_in_session(
         shifts=shifts,
         log=log,
     )
+    await clear_marks_of_changed_answers(
+        session,
+        answer_changes,
+        marks_before=marks_before,
+        marks_cleared=marks_cleared,
+        pack_confirmer_id=pack_confirmer(coords.product, coords.version),
+        connector_id=build_connector_id(coords.product, coords.version, coords.impl_id),
+        operator_sub=None if operator is None else operator.sub,
+        operator_tenant_id=None if operator is None else operator.tenant_id,
+    )
+    await session.flush()
 
     if commit:
         # One commit per register call (= per spec): the batch is a single

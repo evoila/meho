@@ -304,6 +304,12 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "cluster", "health"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call for a one-shot cluster health snapshot — how many nodes "
@@ -342,6 +348,12 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "cluster", "quorum"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read the cluster's quorum configuration — which "
@@ -372,6 +384,12 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         tags=("read-only", "cluster", "validation"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see which cluster validation reports exist and when "
@@ -432,6 +450,12 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         tags=("write", "cluster", "validation", "long-running"),
         safety_level="caution",
         requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
         llm_instructions={
             "when_to_use": (
                 "Run cluster validation (e.g. before adding a node or after a "

@@ -63,6 +63,7 @@ from meho_backplane.policy.classification import (
     Taxonomy,
     classify,
 )
+from meho_backplane.policy.fixed_rules import changes_rights_in_force
 from meho_backplane.policy.limits import personal_agent_limit
 from meho_backplane.policy.store import connector_id_of
 
@@ -164,7 +165,7 @@ async def _rule_ops(
                 connector_id=connector_id,
                 op_id=row.op_id,
                 level=_level(row, policy),
-                changes_rights=bool(row.changes_rights),
+                changes_rights=changes_rights_in_force(row),
                 keeps_waiting=_keeps_waiting(row, classified, policy),
                 lowest_role=_lowest_role(row.op_id),
             )

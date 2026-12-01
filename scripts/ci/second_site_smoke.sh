@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 #
-# Checks one runner of the second runner site. The result decides if CI may
-# use the site, so it fails on every doubt.
+# Checks one runner of the second or third runner site. The result decides
+# if CI may use the site, so it fails on every doubt.
 #
-# Usage: second_site_smoke.sh --image <image> <url>...
+# Usage: second_site_smoke.sh [--site <site>] --image <image> <url>...
+#   --site   the site this runner must be on: site2 (the default) or site3
 #   --image  a public test image; `docker pull` must get it (on the site it
 #            comes through the site's own Docker Hub cache)
 #   <url>    the URLs this runner must reach. Name a file that exists: the
@@ -17,8 +18,8 @@
 # does not fail the check. A failed try prints one line with its exit code.
 # The addresses this runner must NOT reach get one try only, see below.
 #
-# The runner must have MEHO_CI_SITE=site2 in its pod env. It proves the job
-# reached the second site.
+# The runner must have MEHO_CI_SITE=<site> in its pod env, for example
+# MEHO_CI_SITE=site2. It proves the job reached that site.
 #
 # The addresses this runner must NOT reach come from the private pod env
 # MEHO_CI_DENY_PROBE_HOSTS, a list of host or host:port. A comma or a line
@@ -41,8 +42,10 @@ reach_max_seconds=30
 tries=3
 pause_seconds=10
 
+site="site2"
+title="Second runner site smoke"
 fail() {
-  echo "::error title=Second runner site smoke::${1}"
+  echo "::error title=${title}::${1}"
   exit 1
 }
 
@@ -52,8 +55,17 @@ is_zero() {
   [[ "${1}" =~ ^0*(\.0*)?$ ]]
 }
 
-if [[ "${MEHO_CI_SITE:-}" != "site2" ]]; then
-  fail "MEHO_CI_SITE is not 'site2' on this runner, so this job did not reach the second site."
+if [[ "${1:-}" == "--site" ]]; then
+  site="${2:-}"
+  shift 2 || shift $#
+fi
+case "${site}" in
+  site2) name="second" ;;
+  site3) name="third"; title="Third runner site smoke" ;;
+  *) fail "No known site to check was given (--site site2 or --site site3)." ;;
+esac
+if [[ "${MEHO_CI_SITE:-}" != "${site}" ]]; then
+  fail "MEHO_CI_SITE is not '${site}' on this runner, so this job did not reach the ${name} site."
 fi
 image=""
 if [[ "${1:-}" == "--image" ]]; then
@@ -185,11 +197,11 @@ for (( i = 0; i < total; i++ )); do
     echo "address $(( i + 1 )) of ${total}: exit code ${code}"
     continue
   fi
-  echo "::error title=Second runner site smoke::Address $(( i + 1 )) of ${total}: exit code ${code}. ${why}"
+  echo "::error title=${title}::Address $(( i + 1 )) of ${total}: exit code ${code}. ${why}"
   bad=1
 done
 
 if [[ "${bad}" -ne 0 ]]; then
   exit 1
 fi
-echo "Second runner site smoke passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."
+echo "${title} passed: ${#} URL(s) reached, 1 test image pulled, ${total} address(es) timed out."

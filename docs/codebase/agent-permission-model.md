@@ -80,9 +80,13 @@ Who may approve follows the approval groups
 An op marked `requires_approval` also waits for approval, for every kind of
 login. There are two exceptions. A refusal for an agent login stays a
 refusal. A service account's standing grant can still let the op run, but
-never a `destructive` one, and never an op that shows a secret: also an
-ingested op whose row stores `credential_read`, set by a connector floor
-([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)).
+never a `destructive` one. No standing grant, agent grant or run approval
+covers an op of any credential class (`credential_read`, `credential_write`,
+`credential_mint` or `credential_use`), whether the class comes from its op
+id or is stored on its row by a connector floor
+([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)):
+a person approves each call (`credential_grant_reason` in
+`operations/service_grants.py`).
 
 With the switch `CUSTOM_POLICY` on, the plain mark (`requires_approval`
 with no reason behind it) no longer decides by itself. A `safe` or
@@ -698,7 +702,7 @@ Two fields of `Operator` feed it:
   web push recipient give `person`; the rebuilt requester of a secondary
   target and the made-up login of `meho policy explain` give the kind of
   the login they stand for; the runner executor gives `runner`. A test
-  (`tests/test_in_code_logins_have_a_kind.py`) scans the source and fails
+  (`tests/cross/test_in_code_logins_have_a_kind.py`) scans the source and fails
   when such a place has no kind. It also finds `Operator` under another
   import name and the `model_validate*` and `model_construct` class
   methods. `tests/test_caller_kind.py` builds every place the scan finds.

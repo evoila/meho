@@ -396,7 +396,7 @@ def test_the_request_preview_shows_no_secret_value_from_the_body_or_the_query(
         operator=_bare_operator(),
         connector_id="standin-1.x",
         op_id=STANDIN_OPS[op_class],
-        descriptor=SimpleNamespace(source_kind="openapi"),  # type: ignore[arg-type]
+        descriptor=SimpleNamespace(source_kind="openapi", op_id=STANDIN_OPS[op_class]),  # type: ignore[arg-type]
         request=request,
     )
 

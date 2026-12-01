@@ -148,7 +148,8 @@ _JWT = re.compile(
 #   ``api[_-]?key``, ``access[_-]?token``, ``refresh[_-]?token``,
 #   ``auth[_-]?token``, ``session[_-]?token``, ``token`` (bare),
 #   ``secret(?:[_-]?(?:key|id))?``, ``private[_-]?key``,
-#   ``password``, ``passwd``, ``pwd``, ``client[_-]?secret``,
+#   ``password``, ``passwd``, ``pwd``, ``pw`` (``pw: ...``, ``DB_PW=...``),
+#   ``client[_-]?secret``,
 #   and ``bindpw`` / ``rootpw`` as the first word of a line (see below)
 #
 # More-specific ``*_token`` / ``secret[_-]?id`` / ``private[_-]?key``
@@ -216,7 +217,7 @@ _API_KEY = re.compile(
     r"|session[_-]?token"
     r"|secret(?:[_-]?(?:key|id))?"
     r"|private[_-]?key"
-    r"|password|passwd|pwd"
+    r"|password|passwd|pwd|pw"
     r"|client[_-]?secret"
     r"|token"
     r")"

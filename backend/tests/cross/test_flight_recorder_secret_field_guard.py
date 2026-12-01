@@ -162,6 +162,11 @@ def _flagged_fields(schema: Any) -> list[str]:
         if isinstance(properties, Mapping):
             for name, sub in properties.items():
                 declared = sub.get("type") if isinstance(sub, Mapping) else None
+                if isinstance(declared, list):
+                    # A list of types (``["integer", "null"]``) holds no secret
+                    # only when each type is one that holds none.
+                    plain = set(declared) - {"null"} <= _NON_SECRET_JSON_TYPES
+                    declared = "integer" if plain and declared != ["null"] else None
                 secret = is_secret_param_name(str(name)) and declared not in _NON_SECRET_JSON_TYPES
                 if secret or _is_spec_name(str(name)):
                     found.append(str(name))

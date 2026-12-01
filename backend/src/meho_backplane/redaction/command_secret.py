@@ -20,7 +20,8 @@ Hidden is a value that is one plain shell word (no quote, no ``\\``):
   ``sshpass -p VALUE``; ``-pVALUE`` of the programs that take a password
   after ``-p`` (``mysql``, ``mysqldump``, ``mariadb``); ``-P VALUE`` of
   ``sqlcmd``, ``bcp``, ``osql`` and ``nsrsqlsv``; ``-w VALUE`` of
-  ``ldapsearch`` and ``ldapmodify``; the part after the first ``:`` of
+  ``ldapsearch`` and ``ldapmodify``; the SNMP community after ``-c`` of
+  the Net-SNMP commands (``snmpwalk``, ``snmpget``); the part after the first ``:`` of
   ``curl -u`` or ``--user``; the part after the first ``%`` of
   ``smbclient -U``. A short option may also carry its value glued to it
   (``-wVALUE``);
@@ -69,6 +70,7 @@ from typing import Final
 from meho_backplane.redaction.shell_words import (
     OPERATOR_CHARS,
     SHELL_TOKEN,
+    SNMP_COMMUNITY_PROGRAMS,
     takes_password_after_p,
 )
 
@@ -129,6 +131,7 @@ _TOOL_OPTIONS: Final[dict[str, dict[str, str]]] = {
     **{tool: {"-w": ""} for tool in ("ldapsearch", "ldapmodify")},
     "curl": {"-u": ":", "--user": ":"},
     "smbclient": {"-U": "%"},
+    **{tool: {"-c": ""} for tool in SNMP_COMMUNITY_PROGRAMS},
 }
 #: The options of ``sshpass`` that take the next word, and the one of them
 #: whose value is the password.

@@ -987,7 +987,13 @@ _SECRET_NAME_TOKENS_ANYWHERE: Final[frozenset[str]] = frozenset(
 #: k8s/Vault references) -- those carry no secret material and must
 #: not collapse a vetted full-detail write broadcast to aggregate.
 #: ``psk`` is the pre-shared key of an IPsec VPN session (``psk``,
-#: ``ipsec_psk``); ``psk_length`` would be an attribute of it.
+#: ``ipsec_psk``); ``psk_length`` would be an attribute of it. The same
+#: holds for the other words here: ``preshared`` (a pre-shared key),
+#: ``pw`` (a short password word: ``DB_PW``, ``adminPw``), ``cookie`` (a
+#: session cookie), ``otp`` / ``totp`` / ``hotp`` (a one-time code) and
+#: ``pin``. Followed by more words they name a setting, not the value:
+#: ``cookie_policy``, ``pw_length``, ``otp_enabled``, ``pin_count``. A word
+#: that only holds these letters (``pinned``, ``opinion``) is another word.
 _SECRET_NAME_TOKENS_FINAL: Final[frozenset[str]] = frozenset(
     {
         "secret",
@@ -996,8 +1002,43 @@ _SECRET_NAME_TOKENS_FINAL: Final[frozenset[str]] = frozenset(
         "credential",
         "credentials",
         "psk",
+        "preshared",
+        "pw",
+        "cookie",
+        "cookies",
+        "otp",
+        "totp",
+        "hotp",
+        "pin",
     }
 )
+
+#: A ``pin`` after one of these words is the fingerprint of a certificate
+#: or a public key that a connection checks (``tls_ca_pin``, ``cert_pin``),
+#: not a secret code. It stays readable, so the approver sees which
+#: certificate a target trusts.
+_CERTIFICATE_PIN_WORDS: Final[frozenset[str]] = frozenset(
+    {"ca", "cert", "certificate", "tls", "spki", "key", "pubkey"}
+)
+
+#: Endings of a last word that make it a password name: the environment
+#: variables of database clients write the program and the word as one
+#: (``PGPASSWORD``, ``SQLCMDPASSWORD``), and a name in capitals has no word
+#: boundary (``DBPW``, ``ADMINPW``, ``SESSIONCOOKIE``). ``pwd`` is not
+#: here: ``OLDPWD`` is a folder. ``pin`` is not here either: ``spin``
+#: ends in it.
+_SECRET_WORD_ENDINGS: Final[tuple[str, ...]] = (
+    "password",
+    "passwords",
+    "passphrase",
+    "pw",
+    "cookie",
+    "cookies",
+)
+
+#: Whole names that hold a password with no secret word in them: the
+#: password variable of the Redis command line client.
+_SECRET_WHOLE_NAMES: Final[frozenset[str]] = frozenset({"rediscli_auth"})
 
 #: Adjacent token pairs that mark a key as secret-bearing when the
 #: positional rules above don't (``api_key``, ``private_key``,
@@ -1041,9 +1082,21 @@ _SECRET_NAME_FINAL_TOKEN_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("secret", "key"),
         ("shared", "key"),
         ("preshared", "key"),
+        ("pre", "shared"),
         ("connection", "string"),
         ("connection", "strings"),
+        ("otp", "code"),
+        ("pin", "code"),
     }
+)
+
+#: An SNMP community named by its access: ``read_community``,
+#: ``rwCommunity``, ``trap_communities``. A bare ``community`` is a plain
+#: word outside an SNMP place (:func:`is_snmp_community_key`).
+_SNMP_COMMUNITY_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
+    (access, word)
+    for access in ("read", "write", "ro", "rw", "readonly", "readwrite", "only", "trap")
+    for word in ("community", "communities")
 )
 
 #: Adjacent token pairs that name a device or protocol key: an SNMP
@@ -1061,6 +1114,7 @@ _SECRET_KEY_FINAL_TOKEN_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("snmp", "community"),
         ("community", "string"),
         ("community", "strings"),
+        *_SNMP_COMMUNITY_PAIRS,
         ("auth", "key"),
         ("priv", "key"),
         ("tacacs", "key"),
@@ -1136,7 +1190,9 @@ def _tokens_are_secret(normalised: str) -> bool:
         return False
     if any(token in _SECRET_NAME_TOKENS_ANYWHERE for token in tokens):
         return True
-    if tokens[-1] in _SECRET_NAME_TOKENS_FINAL:
+    if tokens[-1] in _SECRET_NAME_TOKENS_FINAL or tokens[-1].endswith(_SECRET_WORD_ENDINGS):
+        return not _is_certificate_pin(tokens)
+    if normalised in _SECRET_WHOLE_NAMES:
         return True
     if tuple(tokens[-2:]) in _SECRET_NAME_FINAL_TOKEN_PAIRS:
         return True
@@ -1150,6 +1206,11 @@ def _tokens_are_secret(normalised: str) -> bool:
     if any(token in _SECRET_NAME_PAIRS_AS_WORD for token in tokens):
         return True
     return any(pair in _SECRET_NAME_TOKEN_PAIRS for pair in itertools.pairwise(tokens))
+
+
+def _is_certificate_pin(tokens: list[str]) -> bool:
+    """True for a name that ends in ``pin`` after a certificate word (``tls_ca_pin``)."""
+    return len(tokens) > 1 and tokens[-1] == "pin" and tokens[-2] in _CERTIFICATE_PIN_WORDS
 
 
 def is_secret_param_name(name: str) -> bool:
@@ -1258,6 +1319,8 @@ def is_secret_param_name_lowercased(name: str) -> bool:
     tokens = [token for token in flat.split("_") if token]
     if not tokens:
         return False
+    if flat in _SECRET_WHOLE_NAMES:
+        return True
     if any(word in token for token in tokens for word in _SECRET_NAME_TOKENS_ANYWHERE):
         return True
     if any(tokens[-1].endswith(word) for word in _SECRET_NAME_TOKENS_FINAL):
@@ -1407,7 +1470,7 @@ def _last_words_are_secret(normalised: str) -> bool:
     if not tokens:
         return False
     if _tokens_are_secret(tokens[-1]):
-        return True
+        return not _is_certificate_pin(tokens)
     return tuple(tokens[-2:]) in _SECRET_NAME_TOKEN_PAIRS_LOOSE
 
 

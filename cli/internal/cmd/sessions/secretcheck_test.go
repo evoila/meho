@@ -265,3 +265,26 @@ func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckIsNotSureAboutMoreSecretNames(t *testing.T) {
+	for _, key := range []string{
+		"cookie", "session_cookie", "DB_PW", "admin-pw", "ADMINPW", "otp", "totp", "pin",
+		"read_community", "rocommunity", "rw-community", "preshared", "psk",
+		"PGPASSWORD", "SQLCMDPASSWORD", "REDISCLI_AUTH",
+	} {
+		got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n"))
+		if len(got.Unsure) != 1 || got.Unsure[0] != reasonPossible {
+			t.Errorf("%q: unsure = %v", key, got.Unsure)
+		}
+	}
+	for _, key := range []string{
+		"pinned", "opinion", "cookie_policy", "pw_length", "otp_enabled", "community", "pgpassfile",
+	} {
+		if got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n")); len(got.Unsure) != 0 {
+			t.Errorf("%q: unsure = %v", key, got.Unsure)
+		}
+	}
+	if got := checkFile([]byte("pw: madeup12\n")); len(got.Unsure) != 1 {
+		t.Errorf("pw label: unsure = %v", got.Unsure)
+	}
+}

@@ -40,6 +40,7 @@ from meho_backplane.redaction.command_line import (
     hide_in_text,
     is_secret_shaped_name,
     reads_shell_script,
+    takes_community_after_c,
     takes_password_after_p,
 )
 
@@ -273,7 +274,9 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     follows a ``NAME=`` (or ``--name=``) with a secret-shaped name, the
     password in a URL, tokens with a known vendor prefix, the argument after
     a secret-shaped flag (``--password x``, ``-p x``) and the password in
-    ``user:password`` after ``-u`` or ``--user``. A flag and its value may be
+    ``user:password`` after ``-u`` or ``--user``, and the SNMP community
+    after ``-c`` in a command of a Net-SNMP tool (``snmpwalk -c x``, also
+    ``-cx``). A flag and its value may be
     two list items or two words of one string. An argument YAML reads as a
     number, a yes/no value or a date is read as its text, so
     ``--password 123456`` is hidden too; an argument with nothing hidden
@@ -301,13 +304,16 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     pending: str | None = None
     previous = ""
     p_program = False
+    snmp = False
     for part in parts:
         text = _argument_text(part)
         if text is None:
             hidden.append(part)
             previous = ""
             continue
-        if pending is not None and (
+        if snmp and pending is None and text.startswith("-c"):
+            shown, pending = (text, "secret") if text == "-c" else (f"-c{HIDDEN}", None)
+        elif pending is not None and (
             p_after_programs or not (isinstance(part, str) and part.startswith("-"))
         ):
             shown = hide_flag_value(pending, text)
@@ -320,6 +326,7 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
             )
         if not reads_shell_script(previous) and takes_password_after_p(text):
             p_program = True
+        snmp = snmp or (not reads_shell_script(previous) and takes_community_after_c(text))
         hidden.append(part if shown == text else shown)
         previous = text
     return hidden

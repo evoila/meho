@@ -14,6 +14,8 @@ words stay, so the approver still reads what runs. Hidden are:
 * the argument after a secret flag (``--password x``, ``--token x``,
   ``-p x``);
 * the password in ``user:password`` after ``-u`` or ``--user``;
+* the SNMP community after ``-c`` (also glued: ``-cVALUE``) in a command of
+  a Net-SNMP tool (``snmpwalk``, ``snmpget``);
 * the password in a URL that carries a user and password;
 * the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that
   are not one of the labels above, wherever they are: vendor access tokens
@@ -49,6 +51,7 @@ from meho_backplane.redaction.shell_words import (
     PASSWORD_P_PROGRAMS,
     SHELL_SPACE,
     SHELL_TOKEN,
+    takes_community_after_c,
     takes_password_after_p,
 )
 
@@ -61,6 +64,7 @@ __all__ = [
     "hide_shell_script",
     "is_secret_shaped_name",
     "reads_shell_script",
+    "takes_community_after_c",
     "takes_password_after_p",
 ]
 
@@ -284,32 +288,39 @@ def hide_command_text(
     previous = ""
     p_start = _P_FLAG if p_programs is None else _P_NONE
     p_rule = _P_GLUED if p_programs is not None and p_program_before else p_start
+    snmp = False
     for index, word in enumerate(words):
         if word.isspace() or (shell and _SHELL_SPACE_TOKEN.fullmatch(word)):
             if p_programs is not None and "\n" in word.replace("\\\n", ""):
                 pending = None
                 p_rule = p_start
+                snmp = False
             continue
         if shell and word[0] in OPERATOR_CHARS:
             pending = None
             previous = ""
             p_rule = p_start
+            snmp = False
             continue
         if shell and not _QUOTED_STRING.fullmatch(word):
             # The shell removes a line continuation inside a word too: ``-u\\``
             # and a new line is the flag ``-u``. A quoted string is read as it is.
             word = word.replace("\\\n", "")
         previous, prior = word, previous
-        hidden, pending = _hide_word(
-            word,
-            words,
-            index,
-            prior=prior,
-            pending=pending,
-            shell=shell,
-            p_rule=p_rule,
-            p_programs=p_programs,
-        )
+        if snmp and pending is None and word.startswith("-c"):
+            hidden, pending = (None, "secret") if word == "-c" else (f"-c{HIDDEN}", None)
+        else:
+            hidden, pending = _hide_word(
+                word,
+                words,
+                index,
+                prior=prior,
+                pending=pending,
+                shell=shell,
+                p_rule=p_rule,
+                p_programs=p_programs,
+            )
+        snmp = snmp or takes_community_after_c(word)
         if p_programs is not None and p_programs.fullmatch(word.rsplit("/", 1)[-1]):
             p_rule = _P_GLUED
         if hidden is None:

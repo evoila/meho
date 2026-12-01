@@ -67,6 +67,43 @@ _SECRET_NAMES = [
     "store_key",
     "application_key",
     "snmp_community",
+    "cookie",
+    "session_cookie",
+    "db_pw",
+    "admin_pw",
+    "otp",
+    "otp_code",
+    "totp",
+    "pin",
+    "pin_code",
+    "read_community",
+    "write_community",
+    "ro_community",
+    "rw_community",
+    "read_only_community",
+    "trap_community",
+    "read_communities",
+    "preshared",
+    "pre_shared",
+    "psk",
+]
+
+#: Names as programs and products write them, checked as they are.
+_SECRET_NAMES_AS_WRITTEN = [
+    "DB_PW",
+    "adminPw",
+    "ADMINPW",
+    "Cookie",
+    "OTP",
+    "PIN",
+    "readCommunity",
+    "rocommunity",
+    "rwcommunity",
+    "PSK",
+    "PGPASSWORD",
+    "SQLCMDPASSWORD",
+    "REDISCLI_AUTH",
+    "MYSQL_PWD",
 ]
 
 #: Names that end in ``ref`` and are hidden, in snake case. Main hides the
@@ -99,6 +136,19 @@ _PLAIN_NAMES = [
     "partition_key",
     "sort_key",
     "authentication_key_id",
+    "pinned",
+    "pinned_version",
+    "opinion",
+    "spinner",
+    "cookie_policy",
+    "cookie_name",
+    "pw_length",
+    "otp_enabled",
+    "pin_count",
+    "community_name",
+    "pgpassfile",
+    "tls_ca_pin",
+    "cert_pin",
 ]
 
 
@@ -127,6 +177,7 @@ _ALL_SECRET = [spelling for name in _SECRET_NAMES for spelling in _spellings(nam
 _ALL_SECRET += [spelling for name in _SECRET_REF_NAMES for spelling in _four_spellings(name)]
 _ALL_PLAIN = [spelling for name in _PLAIN_NAMES for spelling in _spellings(name)[:4]]
 # Older names, hidden before this table: the capital spelling is one word.
+_ALL_SECRET += _SECRET_NAMES_AS_WRITTEN
 _ALL_SECRET += ["sharedSecret", "shared_secret", "shared-secret", "PassPhrase", "PASSPHRASE"]
 _ALL_PLAIN += ["snmpCommunityId", "snmp_public_key", "snmpKeyId"]
 

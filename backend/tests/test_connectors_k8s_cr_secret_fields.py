@@ -228,7 +228,7 @@ async def test_cr_list_of_another_kind_hides_credential_fields_in_excerpt_and_fi
     assert _shown_fakes(result) == []
     (row,) = result["rows"]
     spec = json.loads(row["spec_excerpt"])
-    assert spec["auth"] == {"user": "app", "password": _MARKER, "pin": 12345678}
+    assert spec["auth"] == {"user": "app", "password": _MARKER, "pin": _MARKER}
     assert spec["engine"] == "postgres"
     assert spec["enabled"] is True
     assert json.loads(spec["bootstrap"]) == {"admin": {"user": "root", "secret": _MARKER}}

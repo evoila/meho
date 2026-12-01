@@ -85,12 +85,20 @@ var (
 	// A secret-like name, maybe quoted or escaped, then ":" or "=", then a
 	// value of at least 6 characters, as in the server's check.
 	unsureSecret = regexp.MustCompile(
-		`(?i)(?:^|[^A-Za-z0-9])(?:password|passwd|pwd|passphrase|secret|client[_-]?secret` +
+		`(?i)(?:^|[^A-Za-z0-9])(?:password|passwd|pwd|pw|passphrase|secret|client[_-]?secret` +
 			`|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token)` +
 			`(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([^\s"'\\,}]{6,})`)
+	// A JSON key that names a secret by its last word, as in the server's
+	// name rule: also a short password word (DB_PW), a cookie, a one-time
+	// code, a PIN, a pre-shared key, an SNMP community named by its access
+	// (read_community, rocommunity) and the password variables of database
+	// clients (PGPASSWORD, SQLCMDPASSWORD, REDISCLI_AUTH).
 	secretName = regexp.MustCompile(
-		`(?i)(?:^|[_-])(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key` +
-			`|access[_-]?key|secret[_-]?key|private[_-]?key|token)$`)
+		`(?i)(?:(?:^|[_-])(?:pwd|secret|client[_-]?secret|api[_-]?key` +
+			`|access[_-]?key|secret[_-]?key|private[_-]?key|token` +
+			`|[th]?otp|pin|psk|preshared` +
+			`|(?:read|write|ro|rw|readonly|readwrite|only|trap)[_-]?communit(?:y|ies))` +
+			`|password|passwd|passphrase|pw|cookies?|^rediscli_auth)$`)
 	notAValue = regexp.MustCompile(`^(?:\[REDACTED|\$|<|\{|\*{3})`)
 	// A quoted BIND value that runs to the end of the text: its closing
 	// quote is not there yet. See bindValueOpen.

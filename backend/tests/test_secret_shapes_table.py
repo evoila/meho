@@ -394,6 +394,21 @@ SHAPES = (
         others=_OTHERS,
         pattern="api_key",
     ),
+    # The short password word: as a label, and as the last word of a name.
+    Shape(
+        "pw: value",
+        lambda: "pw: " + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
+        pattern="api_key",
+    ),
+    Shape(
+        "NAME_PW=value",
+        lambda: "DB_PW=" + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        others=_OTHERS,
+        pattern="api_key",
+    ),
     Shape(
         "placeholder after a label",
         lambda: "pass" + "word: <from-openbao>",
@@ -453,6 +468,22 @@ SHAPES = (
         lambda: "ldapsearch -x -w " + _word(12, string.ascii_letters),
         **_HIDDEN_ONLY,
         pattern="command_line_secret",
+    ),
+    # The SNMP community after -c of a Net-SNMP tool, also glued to it. The
+    # command preview hides it with its own rule for options.
+    *(
+        Shape(
+            f"SNMP community on a command line {form}",
+            lambda command=command: command.format(_word(12, string.ascii_letters)),
+            **_HIDDEN_ONLY,
+            others=frozenset({"command"}),
+            pattern="command_line_secret",
+        )
+        for form, command in (
+            ("after -c", "snmpwalk -v2c -c {} agent.example.test"),
+            ("glued to -c", "snmpgetnext -v1 -c{} agent.example.test sysDescr"),
+            ("of a tool by its path", "/usr/bin/snmpbulkwalk -v 2c -c {} agent.example.test"),
+        )
     ),
     # No clear prefix: shown unless a label stands in front of it.
     Shape("three random parts", lambda: f"{_word(20)}.{_word(30)}.{_word(30)}", **_SHOWN),

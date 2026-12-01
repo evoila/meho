@@ -1311,6 +1311,7 @@ is in the service, so every way in gets it.
 | `requires_approval=false` on a destructive operation | anyone | - | always refused, `approval_off_destructive` |
 | `requires_approval=false` on an operation with a caller-address parameter | anyone | - | always refused, `approval_off_caller_address` |
 | `requires_approval=false` on an operation registered as a change of rights (`register_rights_change_op`, `register_grant_op`) | anyone | - | always refused, `approval_off_rights_change`; an older override row with approval off does not count either |
+| `requires_approval=false` on `targets.update` | anyone | - | with the switch `CUSTOM_POLICY` on: always refused, `approval_off_fixed_rule` (the fixed rule `target_rights_waits`); with the switch off, the rows above decide |
 
 For an operation that a connector marked with `declare_per_call_approval`,
 the edit "approval off" also ends the per-call wait. After it, a person in the

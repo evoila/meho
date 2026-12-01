@@ -688,6 +688,12 @@ params={"target_id": "<target-uuid>"})`. It is the opposite of
 - **Approval.** `dangerous` with `requires_approval=True`; the name ends in
   `.remove`, so the delete rules apply. A second person must approve every
   call. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
+- **A change of rights.** A removal counts as a change of rights inside
+  MEHO (`changes_rights=True`): a target's address and sign-in settings
+  decide where MEHO sends its logins. With the switch `CUSTOM_POLICY` on,
+  the fixed rule `target_rights_waits` holds it. In sandbox mode a live
+  delete grant still lets a service login run it at once, also with the
+  switch on; a person's call and an agent's call still wait.
 - **Preview.** `preview_operation` shows the target (id, name, host), its
   product and the `graph_node` count, and says whether the call would
   remove the target, fail, or return `unchanged`.
@@ -764,6 +770,12 @@ with the operator-plane MCP tool `meho_targets_update`. People also have
 `meho targets update` on the CLI, which calls `PATCH`. A `PATCH` made
 with a token becomes a call of this op.
 
+- **A change of rights.** A change of a target counts as a change of
+  rights inside MEHO (`changes_rights=True`): its address and sign-in
+  settings decide where MEHO sends its logins. With the switch
+  `CUSTOM_POLICY` on, the fixed rule `target_rights_waits` holds it, also
+  in sandbox mode: no grant covers it there either. Only the removal of a
+  target keeps the delete grant of sandbox mode.
 - **One code path.** The handler finds the target by id in the caller's
   tenant (`resolve_target_by_id` with `for_update=True`, which locks the
   row until the change commits) and hands that row to

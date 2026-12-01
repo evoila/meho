@@ -333,10 +333,14 @@ passes a real mark yet.
    changes rights, or whose `credential` is `write` or `mint`, is
    `destructive`. A `changes_rights` that is not declared counts as yes.
    Every other operation keeps its level, and the raise never lowers. The
-   reason is added only when the raise changes the level. Today six
+   reason is added only when the raise changes the level. Today eight
    built-in operations of MEHO itself move: `policy.apply`,
    `policy.classify`, `secret.handoff.export`, `secret.handoff.import`,
-   `secret.move` and `tools.sign_out`.
+   `secret.move`, `targets.remove`, `targets.update` and `tools.sign_out`.
+   A change and a removal of a target count as a change of rights: a
+   target's address and sign-in settings decide where MEHO sends its
+   logins. So only an Admin or a Platform Admin approves them, also for a
+   target without the mark "high risk".
    `backend/tests/test_policy_meho_itself.py` fails when a built-in
    connector whose handlers live in MEHO's own connector packages is
    missing from the list.

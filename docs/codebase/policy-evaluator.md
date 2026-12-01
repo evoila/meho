@@ -157,7 +157,7 @@ id and one sentence (`FIXED_RULES`):
 | `delete_waits` | A delete waits for approval, except an Admin's own change of rights in the web console that is not destructive, after a fresh sign-in (a tenant Admin outside MEHO's own login realm, or a platform admin); in sandbox mode a delete grant may cover a delete. |
 | `caller_address_waits` | A call to an address that the caller gives always waits for approval. |
 | `root_shell_waits` | A command that runs as root on a host always waits for approval. No run approval covers it; a standing grant made for the operation may. |
-| `target_rights_waits` | With the switch `CUSTOM_POLICY` on, a change of rights in a target system (the field `changes_rights`) waits for approval, and no standing grant and no run approval covers it. |
+| `target_rights_waits` | With the switch `CUSTOM_POLICY` on, a change of rights in a target system, or a change or removal of a target inside MEHO (`targets.update`, `targets.remove`) (the field `changes_rights`), waits for approval, and no standing grant and no run approval covers it; in sandbox mode a delete grant may cover the removal of a target. |
 
 `fixed_rule_for(descriptor, caller)` names the rule that holds for one
 call, or `None`. It wraps today's checks (`is_rights_change_op`, the

@@ -114,17 +114,20 @@ def _verify_reason(code: int | None) -> str:
 def _normal_host(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | str:
     """*host* in one form, so that two spellings of the same host compare equal.
 
-    Brackets and a zone id (``%en0``, in a URL ``%25en0``) are taken off. An
-    IP address becomes its value; an IPv4-mapped IPv6 address becomes the
-    IPv4 value. A name is lower case, with no trailing dot.
+    Brackets, a zone id (``%en0``, in a URL ``%25en0``) and a trailing dot are
+    taken off. An IP address becomes its value; an IPv4-mapped or
+    IPv4-compatible IPv6 address becomes the IPv4 value. A name is lower case.
     """
-    bare = host.strip().removeprefix("[").removesuffix("]").split("%", 1)[0]
+    bare = host.strip().removeprefix("[").removesuffix("]").split("%", 1)[0].rstrip(".")
     try:
         value = ipaddress.ip_address(bare)
     except ValueError:
-        return bare.lower().rstrip(".")
-    if isinstance(value, ipaddress.IPv6Address) and value.ipv4_mapped is not None:
-        return value.ipv4_mapped
+        return bare.lower()
+    if isinstance(value, ipaddress.IPv6Address):
+        if value.ipv4_mapped is not None:
+            return value.ipv4_mapped
+        if 1 < int(value) < 2**32:
+            return ipaddress.IPv4Address(int(value))
     return value
 
 

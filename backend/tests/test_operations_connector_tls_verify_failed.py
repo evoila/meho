@@ -1102,6 +1102,9 @@ _MAPPED = "::ffff:a00:7"
 _MAPPED_V4 = str(ipaddress.IPv6Address(_MAPPED).ipv4_mapped)
 _V6_FORMS = ("fd00::5", "fd00:0:0:0:0:0:0:5", "fd00:0000::0005")
 _MAPPED_FORMS = (_MAPPED_V4, _MAPPED, f"::ffff:{_MAPPED_V4}")
+#: The same IPv4 address as an IPv4-compatible IPv6 address (96 zero bits first).
+_COMPAT = "::a00:7"
+_COMPAT_FORMS = (_MAPPED_V4, _COMPAT, f"::{_MAPPED_V4}")
 _EXPIRED_MESSAGE = "certificate has expired (zqxlibraryword)"
 
 #: (store URL, failing URL, every spelling of the store host): the same host.
@@ -1115,6 +1118,10 @@ _STORE_HOST_SPELLINGS: list[tuple[str, str, tuple[str, ...]]] = [
     ("https://keeper.example.:8200", "https://keeper.example:8200/token", ("keeper.example",)),
     ("https://keeper.example:8200", "https://keeper.example.:8200/token", ("keeper.example",)),
     ("https://[fd00::5]:8200", "https://[fd00::5]:9443/token", _V6_FORMS),
+    (f"https://{_MAPPED_V4}:8200", f"https://[{_COMPAT}]:8200/token", _COMPAT_FORMS),
+    (f"https://[{_COMPAT}]:8200", f"https://{_MAPPED_V4}:8200/token", _COMPAT_FORMS),
+    (f"https://{_MAPPED_V4}:8200", f"https://{_MAPPED_V4}.:8200/token", _MAPPED_FORMS),
+    (f"https://{_MAPPED_V4}.:8200", f"https://{_MAPPED_V4}.:8200/token", _MAPPED_FORMS),
 ]
 
 

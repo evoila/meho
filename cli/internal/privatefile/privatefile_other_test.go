@@ -115,6 +115,33 @@ func TestLockFileHasMode0600(t *testing.T) {
 	}
 }
 
+// A lock file with a second name is refused, and the other file keeps
+// its rights.
+func TestLockRefusesALockFileWithASecondNameAndKeepsItsRights(t *testing.T) {
+	dir := t.TempDir()
+	other := filepath.Join(dir, "tool")
+	if err := os.WriteFile(other, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "credentials.json")
+	if err := os.Link(other, path+".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(path, time.Second); !errors.Is(err, ErrNotRegularFile) {
+		t.Fatalf("Lock on a lock file with a second name returned %v, want ErrNotRegularFile", err)
+	}
+	info, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o755 {
+		t.Fatalf("the other file has mode %o after Lock, want 755", perm)
+	}
+}
+
 func TestLockDoesNotFollowALink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "elsewhere")

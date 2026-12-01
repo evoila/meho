@@ -8,6 +8,7 @@ package privatefile
 import (
 	"errors"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -54,13 +55,18 @@ func unlockFile(f *os.File) error {
 	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
 }
 
-// checkLockFile returns an error unless f is a regular file.
+// checkLockFile returns an error unless f is a regular file with
+// exactly one name. A second name (a hard link) makes the file another
+// file too, and Lock must not change the rights of another file.
 func checkLockFile(f *os.File) error {
 	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
 	if !fi.Mode().IsRegular() {
+		return ErrNotRegularFile
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
 		return ErrNotRegularFile
 	}
 	return nil

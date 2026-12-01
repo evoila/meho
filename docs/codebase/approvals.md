@@ -1083,6 +1083,13 @@ own approval (floor:rights_change_waits)`. A fixed rule is named as
 `floor:<rule id>`; otherwise the reason ends in `(requires_approval)`,
 `(no_run_approval_covers_it)` or `(approver_may_not_approve_step_level)`.
 
+A direct call of a service login names the fixed rule too. With the switch
+on, when a fixed rule holds the call, MEHO adds `floor:<rule id>` to the
+`wait_reason` of its `approval.request` audit row, right after the reason
+of the policy answer and before any note the gate adds after it (for
+`targets.update` the note that it connects to an address the caller
+gives). With the switch off, the reason stays as it was.
+
 One exception: a credential read that the run sent at once before the
 wait, and that a resume sends again, is sent again with no new wait, so
 the run can finish. A re-sent read whose policy makes it wait is still
@@ -4207,6 +4214,10 @@ operation. The edit is refused for a destructive operation
 (`approval_off_destructive`), for an operation with a caller-address
 parameter (`approval_off_caller_address`), and for a change of rights
 (`approval_off_rights_change`).
+With the switch `CUSTOM_POLICY` on, the edit for `targets.update` is
+refused with `approval_off_fixed_rule`, because the fixed rule
+`target_rights_waits` holds it. With the switch off, the checks of today
+decide.
 An operation that writes or makes a credential, for example `harbor.robot.create`
 or `pfsense.openvpn.user.create`, keeps its approval: the edit does not end its
 wait. The edit

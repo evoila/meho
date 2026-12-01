@@ -75,3 +75,19 @@ func TestCheckKeyBlocksSharedRows(t *testing.T) {
 		})
 	}
 }
+
+// The laptop hides an END line with no BEGIN line inside the block of
+// another key together with that block.
+func TestCheckKeyBlocksEndLineInsideAnotherKey(t *testing.T) {
+	text := expandKeyRow([]string{"before", "{BEGIN EC}", "keybody-b1", "{END RSA}", "keybody-b2", "{END EC}", "after"})
+	got := checkFile([]byte(text))
+	if want := expandKeyRow([]string{"before", "{HIDDEN}", "after"}); string(got.Content) != want {
+		t.Fatalf("content\n got %q\nwant %q", got.Content, want)
+	}
+	if len(got.Unsure) != 0 {
+		t.Fatalf("unsure = %v, want none", got.Unsure)
+	}
+	if got.Redactions != 1 {
+		t.Fatalf("redactions = %d, want 1", got.Redactions)
+	}
+}

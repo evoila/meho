@@ -604,3 +604,32 @@ def test_a_role_explanation_survives_a_path_that_shares_a_word() -> None:
 
     assert response.status_code == 403
     assert "agent_write_requires_tenant_admin" in response.text
+
+
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [("a" * 400, "latin"), ("д" * 201, "cyrillic"), ("!" * 40, "punctuation only")],
+)
+def test_a_long_name_stays_off_the_page_in_any_script(name: str, label: str) -> None:
+    """The word check must see a name written in any script.
+
+    An ASCII-only word class found nothing in a Cyrillic name, so the
+    comparison had nothing to compare and the address went onto the
+    page -- a regression against the substring check it replaced. A
+    value made only of punctuation yields no word either, and falls
+    back to asking whether it is simply there.
+    """
+    app = FastAPI()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+
+    @app.get("/ui/connectors/{target}")
+    async def connector(target: str) -> None:
+        raise HTTPException(status_code=404, detail=f"target {target!r} not found")
+
+    with TestClient(app) as client:
+        response = client.get(f"/ui/connectors/{name}", headers=_NAVIGATION)
+
+    assert response.status_code == 404, label
+    assert 'data-error-page="404"' in response.text
+    assert name[:30] not in response.text, f"{label}: the address reached the page"
+    assert 'data-field="error-reason"' not in response.text

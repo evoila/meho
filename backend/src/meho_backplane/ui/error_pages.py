@@ -139,7 +139,12 @@ _REASON_MAX: Final[int] = 200
 _CAPABILITY_MAX: Final[int] = 120
 
 #: What counts as one word when comparing a reason with the address.
-_WORD = re.compile(r"[A-Za-z0-9_-]+")
+#:
+#: ``\w`` is Unicode-aware for ``str`` patterns, so a name written in
+#: another script is still words. An ASCII-only class found nothing in
+#: such a name, the comparison had nothing to compare, and the address
+#: went onto the page -- which the older substring check had caught.
+_WORD = re.compile(r"[\w-]+")
 
 
 def _echoes_the_address(text: str, request: Request) -> bool:
@@ -163,13 +168,22 @@ def _echoes_the_address(text: str, request: Request) -> bool:
     if not params:
         return False
     words = {w.casefold() for w in _WORD.findall(text)}
+    lowered = text.casefold()
     for raw in (str(v) for v in params.values()):
         if not raw:
             continue
         # ``f"{x!r}"`` is how several of these are built, and repr
         # doubles a backslash, so the escaped form is the address too.
         for form in (raw, repr(raw)[1:-1]):
-            if any(w.casefold() in words for w in _WORD.findall(form)):
+            found = _WORD.findall(form)
+            if found:
+                if any(w.casefold() in words for w in found):
+                    return True
+            elif form.casefold() in lowered:
+                # No word in the value at all -- punctuation, say. There
+                # is nothing to compare word-wise, so fall back to asking
+                # whether it is simply there. A value that yields no word
+                # must not become a value that is never checked.
                 return True
     return False
 

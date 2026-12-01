@@ -606,9 +606,46 @@ fallback. Every other caller keeps its response untouched.
 
 **The page carries the route's own explanation.** A 403 is rarely just
 "no": the routes name the role required, or which account to sign in
-with. The page renders `detail` under the heading when the raiser set
-one, and drops it when Starlette filled it with the status phrase —
-repeating "Forbidden" under "Not allowed" tells the reader nothing.
+with. How that reaches the page depends on the shape of `detail`.
+
+**A structured refusal is read by its fields, not as prose.** The
+citations 403 carries `required_capability`, and the sentence on the
+page is built from it. Its own `message` names the capability last, so
+a long collection key and a UUID account id pushed it past the page's
+length cap — and a reader who cannot see which permission to ask for
+has been told nothing. Building from the field means no cap can reach
+it. A capability longer than any real one yields the generic page
+rather than an unbounded string.
+
+The capability is not itself checked against the address, and for this
+route that is right: the collection is looked up before the 403, so the
+key naming it is one the caller may see. A route that built a
+capability out of an unchecked path value would put that value on the
+page, so a new structured refusal is worth a second look.
+
+**Prose is dropped when it repeats the address.** Several routes build
+a message by interpolating a path parameter — `f"target {name!r} not
+found"` — and the page is meant to explain the refusal, not echo what
+was typed.
+
+The comparison is **word by word** against the matched path parameters,
+not substring, and not against the whole path. Substring was wrong in
+both directions: a connector named `xy` slipped a length floor onto the
+page, while `admin` suppressed `agent_write_requires_tenant_admin`,
+which is one word. Words are Unicode (`[\w-]+`) — an ASCII-only class
+found nothing in a name written in another script, so there was nothing
+to compare and the address went onto the page. A value holding no word
+at all, such as pure punctuation, falls back to plain containment: a
+value that yields no word must not become a value that is never
+checked.
+
+The check errs toward silence. An agent named `requires`, on a route
+whose refusal contains the word `requires`, gets the generic page. A
+withheld explanation is recoverable; an address rendered back is not.
+
+Starlette fills `detail` with the status phrase when the raiser passed
+none, and those are dropped too — repeating "Forbidden" under "Not
+allowed" tells the reader nothing.
 
 ### Two things that are easy to get wrong here
 

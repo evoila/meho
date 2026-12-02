@@ -343,9 +343,10 @@ def _add_other_read(
     *plain* and *manifests* are the plain read (:func:`redact`). The
     other read walks the same *payload* on its own. A text that only one
     read changes is taken from it. A text that the two reads change in
-    two ways is hidden whole, with the key block rule; so is a text that
-    only the plain read changes, when a key rule has the ``mask``
-    action. *manifests* stays as it is. An entry of the other read is
+    two ways is hidden whole, with the key block rule. When a key rule
+    has the ``mask`` action, so is a text that only the plain read
+    changes, and every text for which the plain read records a key
+    match. *manifests* stays as it is. An entry of the other read is
     returned, to be added after all of them, only for a rule and text
     that the plain read has no entry for. The paths name each text by
     its keys (:func:`_join_path`).
@@ -356,6 +357,13 @@ def _add_other_read(
         (rule for rule in rules if rule.pattern in _KEY_BLOCK_PATTERNS),
         key=lambda rule: rule.pattern != "pem_private_key",
     )
+    masked = any(rule.action == "mask" for rule in keys)
+    keyed = frozenset(
+        entry.path
+        for own in manifests
+        for entry in own
+        if masked and entry.pattern in _KEY_BLOCK_PATTERNS
+    )
     taken: set[str] = set()
     merged = _merge_texts(
         payload,
@@ -364,7 +372,8 @@ def _add_other_read(
         path="",
         taken=taken,
         block=keys[0] if keys else None,
-        masked=any(rule.action == "mask" for rule in keys),
+        masked=masked,
+        keyed=keyed,
     )
     added: list[RedactionManifestEntry] = []
     for own, other in zip(manifests, found, strict=True):
@@ -382,15 +391,18 @@ def _merge_texts(
     taken: set[str],
     block: RedactionRule | None,
     masked: bool = False,
+    keyed: frozenset[str] = frozenset(),
 ) -> object:
     """Return *new*, with each text that *plain* changed in another way taken or hidden whole.
 
     With *masked* (a key rule has the ``mask`` action) a text that only
     *plain* changed is hidden whole too: the mask of *plain* keeps the
-    last characters of a key line.
+    last characters of a key line. A text at a path in *keyed* (the
+    plain read records a key match for it) is hidden whole, also when
+    it is the same in the two reads.
     """
     if isinstance(new, str) and isinstance(original, str):
-        if plain in (original, new):
+        if plain in (original, new) and path not in keyed:
             return new
         taken.add(path)
         if block is None or (new == original and not masked):
@@ -406,6 +418,7 @@ def _merge_texts(
                 taken=taken,
                 block=block,
                 masked=masked,
+                keyed=keyed,
             )
             for key, value in new.items()
         }
@@ -419,6 +432,7 @@ def _merge_texts(
                 taken=taken,
                 block=block,
                 masked=masked,
+                keyed=keyed,
             )
             for index, value in enumerate(new)
         ]

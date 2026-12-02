@@ -115,7 +115,9 @@ once, however many rules the policy has. The engine returns:
   the replacement of the `pem_private_key` rule (of the
   `pem_private_key_tail` rule in a policy without the first). When a
   key rule has the `mask` action, a text that only the plain read
-  changes is hidden whole too.
+  changes is hidden whole too, and so is every text for which the
+  plain read records a key match, also a text that the two reads leave
+  as it is (a key line that holds `*` in the payload).
   The audit record is the list of entries of the plain read, as it
   comes out. The other read adds an entry after all of them only for
   a rule and text with no plain-read entry; where both count a text, the

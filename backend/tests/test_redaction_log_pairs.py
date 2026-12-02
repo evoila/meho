@@ -531,6 +531,36 @@ def test_mask_leaves_no_character_of_a_key_line_that_only_the_plain_read_finds(
         assert body not in json.dumps(scrubbed)
 
 
+#: A key body line that holds ``*`` in the payload: the mask of the plain
+#: read gives the same text, so the two reads leave it as it is.
+_STARRED_BODY: Final = "*" * 8 + "abcd"
+
+
+@pytest.mark.parametrize(
+    "policy", [_mask_policy(), _masked_trace_policy()], ids=["answer", "trace"]
+)
+def test_mask_hides_a_key_line_that_holds_stars_in_the_payload(policy: RedactionPolicy) -> None:
+    payload = [
+        [
+            {"message": _key_line("BEGIN")},
+            {"message": _STARRED_BODY},
+            {"message": _key_line("END")},
+        ],
+        [{"message": "a"}, {"message": "b"}, {"message": "c"}],
+    ]
+    result = redact(payload, policy)
+    assert result.redacted == [
+        [{"message": "*" * len(line["message"])} for line in payload[0]],
+        payload[1],
+    ]
+    assert [(entry.pattern, entry.path) for entry in result.manifest] == [
+        (_PEM, "0.0.message"),
+        (_PEM, "0.1.message"),
+        (_PEM, "0.2.message"),
+        ("pem_private_key_tail", "0.2.message"),
+    ]
+
+
 def test_mask_on_a_whole_key_in_one_text_leaves_no_character() -> None:
     text = "\n".join([_key_line("BEGIN"), *_BODY, _key_line("END")])
     assert redact(text, _mask_policy()).redacted == "*" * len(text)

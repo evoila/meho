@@ -173,6 +173,12 @@ def list_op(
         tags=(*TAGS, *tags),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": when_to_call,
             "output_shape": (
@@ -228,6 +234,12 @@ def show_op(
         tags=(*TAGS, *tags),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions={
             "when_to_call": when_to_call,
             "output_shape": f"{{entry}}: {entry}. {_ATTRIBUTES_NOTE}",
@@ -287,12 +299,12 @@ def write_op(
     dependent_required: dict[str, list[str]] | None = None,
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None,
     changes_rights: bool = False,
-    effect: Literal["read", "change"] | None = None,
-    deletes: bool | None = None,
-    cannot_be_undone: bool | None = None,
-    runs_caller_code: bool | None = None,
-    turns_off_safeguard: bool | None = None,
-    interrupts_service: bool | None = None,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> FreeipaTypedOp:
     """A write. It always waits until a second person approves.
 

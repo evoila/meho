@@ -197,7 +197,10 @@ CSP does not allow.
     `row_count`; the query filter never broadcasts.
   - `credential_mint` (`vault.token.create`,
     `vault.auth.approle.generate_secret_id`, `harbor.robot.create`) —
-    **response** carries a freshly-minted secret; aggregate-only.
+    the operation makes a new credential; aggregate-only. The AppRole
+    SecretID and the Harbor robot operations store it in Vault and answer
+    with the place, never the value; `vault.token.create` refuses every
+    call.
   - `credential_write` (`vault.kv.put`, `vault.auth.userpass.write` /
     `.update_password`, `k8s.secret.create`, G11.7-T1 #1401) —
     **request params** carry the secret; aggregate-only.

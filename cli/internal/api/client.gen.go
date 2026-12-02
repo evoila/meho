@@ -2254,9 +2254,11 @@ type ApprovalSignInStatusState string
 // second person must approve (“four_eyes_enforced“) or one operator
 // may approve their own request (“single_operator_break_glass“).
 // “delegated_decision_posture“ says whether a decision made on
-// someone else's instruction is allowed. The three values come from
-// :func:`meho_backplane.features.build_features_block`; they are state
-// words only, never a key value. “sign_in“ is the state of the
+// someone else's instruction is allowed: “lab_class_delegation_allowed“
+// only while test mode (“YOLO_MODE“) is on, else
+// “production_own_hand_only“. The first two values come from
+// :func:`meho_backplane.features.build_features_block`; all three are
+// state words only, never a key value. “sign_in“ is the state of the
 // approval client's own login flow in Keycloak
 // (:mod:`meho_backplane.auth.approval_sign_in_flow`). “sign_in_level“
 // is the value of “APPROVAL_SIGN_IN_LEVEL“: “off“,
@@ -7384,6 +7386,11 @@ type HTTPValidationError struct {
 // by a service principal. “meho status“ prints one line when it is on.
 // The default “"off"“ keeps older response decoders working.
 //
+// “yolo_mode“ is “"on"“ or “"off"“: whether test mode
+// (“YOLO_MODE“, :mod:`meho_backplane.yolo_mode`) is on for this
+// install. With it on, one robot login approves waiting requests in the
+// web console. “meho status“ and “meho login“ print a warning then.
+//
 // “readiness“, “approvals“ and “features“ (#4830) let an operator
 // confirm an upgrade through MEHO: the same checks “/ready“ returns
 // (:class:`ReadinessStatus`), the approval settings in force
@@ -7427,9 +7434,11 @@ type HealthResponse struct {
 	// second person must approve (``four_eyes_enforced``) or one operator
 	// may approve their own request (``single_operator_break_glass``).
 	// ``delegated_decision_posture`` says whether a decision made on
-	// someone else's instruction is allowed. The three values come from
-	// :func:`meho_backplane.features.build_features_block`; they are state
-	// words only, never a key value. ``sign_in`` is the state of the
+	// someone else's instruction is allowed: ``lab_class_delegation_allowed``
+	// only while test mode (``YOLO_MODE``) is on, else
+	// ``production_own_hand_only``. The first two values come from
+	// :func:`meho_backplane.features.build_features_block`; all three are
+	// state words only, never a key value. ``sign_in`` is the state of the
 	// approval client's own login flow in Keycloak
 	// (:mod:`meho_backplane.auth.approval_sign_in_flow`). ``sign_in_level``
 	// is the value of ``APPROVAL_SIGN_IN_LEVEL``: ``off``,
@@ -7608,7 +7617,8 @@ type HealthResponse struct {
 	// With ``checked=false``, ``reachable`` and ``read_ok`` are false and say
 	// nothing about the backend. The ``True`` default keeps older response
 	// decoders working.
-	Vault VaultStatus `json:"vault"`
+	Vault    VaultStatus `json:"vault"`
+	YoloMode *string     `json:"yolo_mode,omitempty"`
 }
 
 // ImportedSensor What the import did, or would do, to one Sensor.
@@ -15486,6 +15496,12 @@ type UiConnectorsEditFieldsUiConnectorsTargetFormEditNameFieldsGetParams struct 
 	DeclaredPort    *string `form:"declared_port,omitempty" json:"declared_port,omitempty"`
 }
 
+// UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams defines parameters for UiConnectorsCredentialCardUiConnectorsNameCredentialGet.
+type UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams struct {
+	Approval *string `form:"approval,omitempty" json:"approval,omitempty"`
+	Seen     *string `form:"seen,omitempty" json:"seen,omitempty"`
+}
+
 // UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams defines parameters for UiConnectorsDeleteSubmitUiConnectorsNameDeletePost.
 type UiConnectorsDeleteSubmitUiConnectorsNameDeletePostParams struct {
 	Force *bool `form:"force,omitempty" json:"force,omitempty"`
@@ -19805,7 +19821,7 @@ type ClientInterface interface {
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCredentialCardUiConnectorsNameCredentialGet request
-	UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPost request
 	UiConnectorsCredentialStoreUiConnectorsNameCredentialPost(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26272,8 +26288,8 @@ func (c *Client) UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBody(ctx
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(c.Server, name)
+func (c *Client) UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(c.Server, name, params)
 	if err != nil {
 		return nil, err
 	}
@@ -50388,7 +50404,7 @@ func NewUiConnectorsEditSubmitUiConnectorsNamePatchRequestWithBody(server string
 }
 
 // NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest generates requests for UiConnectorsCredentialCardUiConnectorsNameCredentialGet
-func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server string, name string) (*http.Request, error) {
+func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server string, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -50411,6 +50427,44 @@ func NewUiConnectorsCredentialCardUiConnectorsNameCredentialGetRequest(server st
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Approval != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "approval", runtime.ParamLocationQuery, *params.Approval); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Seen != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "seen", runtime.ParamLocationQuery, *params.Seen); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -58764,7 +58818,7 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsEditSubmitUiConnectorsNamePatchWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsEditSubmitUiConnectorsNamePatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsEditSubmitUiConnectorsNamePatchResponse, error)
 
 	// UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request
-	UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error)
+	UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error)
 
 	// UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse request
 	UiConnectorsCredentialStoreUiConnectorsNameCredentialPostWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialStoreUiConnectorsNameCredentialPostResponse, error)
@@ -74741,8 +74795,8 @@ func (c *ClientWithResponses) UiConnectorsEditSubmitUiConnectorsNamePatchWithFor
 }
 
 // UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse request returning *UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse
-func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
-	rsp, err := c.UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx, name, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsCredentialCardUiConnectorsNameCredentialGetWithResponse(ctx context.Context, name string, params *UiConnectorsCredentialCardUiConnectorsNameCredentialGetParams, reqEditors ...RequestEditorFn) (*UiConnectorsCredentialCardUiConnectorsNameCredentialGetResponse, error) {
+	rsp, err := c.UiConnectorsCredentialCardUiConnectorsNameCredentialGet(ctx, name, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

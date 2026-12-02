@@ -282,8 +282,12 @@ def test_shard_step_leaves_the_light_set_out_on_a_full_run_only() -> None:
     assert full_run.index("_light_tests.py --exclude") < full_run.index("_unit_shard_split.py")
     picked = script[: script.index("\nelse\n")]
     assert "_light_tests.py" not in picked
-    # The hosted and second-site shard jobs share the same step.
-    for job in ("python-unit-shard-hosted", "python-unit-shard-second-site"):
+    # The hosted, second-site and third-site shard jobs share the same step.
+    for job in (
+        "python-unit-shard-hosted",
+        "python-unit-shard-second-site",
+        "python-unit-shard-third-site",
+    ):
         step = _step(job, "Pytest (unit shard ${{ matrix.shard }}/6)")
         assert step["run"].replace("${{ matrix.shard }}", "1") == script
 

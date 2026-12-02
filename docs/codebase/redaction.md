@@ -71,10 +71,66 @@ once, however many rules the policy has. The engine returns:
   of each entry (time, unit) stay. No other rule sees the joined
   values. The manifest keeps its paths (`rows.3.message`) and its walk
   order.
+  A list of two or more lists of one length is walked the same way,
+  with the positions as fields, for the two key rules. Every other
+  rule reads each inner list as one text, joined with line breaks, as
+  for a list of texts, so a label in one position and its value in the
+  next position are found (`["password:", "<value>"]`). So the `[time, line]` pairs of
+  `loki.query` and `loki.query_range` (`data.result[].values`) give
+  one text per position, and the line column is scanned as one text.
+  Each stream of a Loki answer has its own `values` list, so a key in
+  one stream hides no line of another stream.
+  The two key rules also read each inner list as one text, in position
+  order, as for a list of texts (`redaction/key_rows.py`), and a span
+  found either way is hidden. A whole key inside one inner list is
+  hidden there and is left out of the column scan, so a row with no
+  key below it stays as it is. Part of a key inside one inner list is
+  hidden there too. The row scan leaves it when the column holds that
+  key whole, and the plain read (below) hides it. The entry time is
+  left out of the row scan.
+  A log read can return the newest entry first (Loki's default
+  `direction=backward`). So an operation can say where the time of
+  each entry is, with `declare_entry_time(key, op_ids)` in
+  `redaction/entry_time.py`: a field name for objects, a position for
+  lists. The Loki connector declares position 0 for `loki.query`,
+  `loki.query_range` and `loki.get`. For such an operation the two
+  private key rules join the entries oldest first: a list that goes
+  from newest to oldest is read backwards, and a list in no time order
+  is read sorted by time. Each entry is written back at its place in
+  the answer, and the manifest keeps the answer's paths. When an entry
+  has no time that is a number or a text of digits, the list order is
+  used. The engine reads the declaration by the call's op id, so the
+  answer, the audit replay and the trace of the call (the flight
+  recorder passes the op id to `scrub_content`) all read the entries
+  in the same order.
+  The engine first reads the whole payload the plain way: every list
+  in list order, with no time and no column read, each inner list on
+  its own. Inside this read the `mask` of a key rule keeps the last 4
+  characters, so a later rule sees the text as with any other masked
+  rule; the answer never shows them. When the payload has a list that
+  is read by column or in time order, or a key rule has the `mask`
+  action, the engine reads the payload a second time, on its own, with
+  the column and time read. A text that either read changes is hidden.
+  A text that the two reads change in two ways is hidden whole, with
+  the replacement of the `pem_private_key` rule (of the
+  `pem_private_key_tail` rule in a policy without the first). When a
+  key rule has the `mask` action, a text that only the plain read
+  changes is hidden whole too, and so is every text for which the
+  plain read records a key match, also a text that the two reads leave
+  as it is (a key line that holds `*` in the payload).
+  The audit record is the list of entries of the plain read, as it
+  comes out. The other read adds an entry after all of them only for
+  a rule and text with no plain-read entry; where both count a text, the
+  plain read's count stands, also when the other read finds more there.
+  Texts are told apart by their keys, also a key with a dot and an
+  empty key. So the column read and the time order can only hide more.
+  A time that the plain read hides (the time of an `END` line) is
+  hidden too.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
-  rule come first, then those of the next rule, each in walk order. C1-b will persist this
+  rule come first, then those of the next rule, each in walk order.
+  Entries that only the column or time read adds come after all of them. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -153,7 +209,7 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `pw` (`pw: ...`, `DB_PW=...`), `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
@@ -243,12 +299,27 @@ one list of secret shapes. These places use it:
   uploaded session file (`session_store/secret_check.py`), through
   `listed_patterns` in `secret_shapes.py`. A place that leaves a shape out
   names it there, with the reason. The command preview leaves out the shapes
-  whose match holds a label (`api_key`, `Authorization:`, `Bearer`, `key =`),
-  the link rule (it has its own, which keeps the user), `kubeconfig` and
-  `bind_key_secret`, and `pem_private_key_tail` (a command is shown whole, so a
-  key in it starts with its `BEGIN` line). The knowledge page check leaves out
-  `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it
-  follows the `BEGIN` and `END` lines of a key over the parts of a file itself.
+  whose match holds a label (`api_key`, `Authorization:`, `Bearer`),
+  the link rule (it has its own, which keeps the user), `kubeconfig`, and
+  `pem_private_key_tail` (a command is shown whole, so a key in it starts with
+  its `BEGIN` line).
+
+  The shared table of secret shapes (`tests/test_secret_shapes_table.py`) is
+  the exact list of the BIND key and Ceph key forms that the command preview
+  and the secret checks find. Examples, each a row of the table (`<key>`
+  stands for the made-up key of the row):
+  * `key "rndc-key" { algorithm hmac-sha256; secret "<key>"; };`: row `BIND key hmac-sha256 ends in =`;
+  * `key "k" /* c */ { algorithm hmac-sha256; secret "<key>"; };`: row `BIND key in a script, a block comment before the brace, plain`;
+  * `options { cookie-secret /* c */ "<key>"; };`: row `BIND key in a script, a comment after cookie-secret, plain`;
+  * `echo "key \"k\" { algorithm hmac-sha256; secret \"<key>\"; };" > rndc.key`: row `BIND key in a script, echo with escaped quotes, plain`;
+  * `sed -i 's/secret ".*";/secret "<key>";/' /etc/bind/rndc.key`: row `BIND key in a script, a lone secret line, plain`;
+  * `key = <key>`: row `Ceph key that holds pwd`;
+  * `key: <key>`: row `Ceph key that holds key`.
+
+  The knowledge page check refuses a page
+  with a BIND key secret and names the rule and the line. It leaves out
+  `kubeconfig`. The session upload check leaves out `pem_private_key_tail`: it follows the `BEGIN` and
+  `END` lines of a key over the parts of a file itself.
   All three leave out `command_line_secret`: the command preview has its own
   word-by-word rule for options, product pages show example commands, and the
   Go copy of the session upload check has no copy of this finder;
@@ -257,7 +328,15 @@ one list of secret shapes. These places use it:
   list, so the Go file keeps a copy of `VENDOR_TOKEN_SHAPES`.
   `tests/test_secret_shapes_go_list.py` fails when the two lists differ.
   The Go check also keeps the two token patterns of the CLI of v0.48.0, with
-  their names, so an open session keeps its bytes after an upgrade.
+  their names, so an open session keeps its bytes after an upgrade. Its
+  `secretName` (a JSON key that names a secret) follows the last words of
+  the shared name rule (also `pw`, `cookie`, `otp`, `pin`, `psk`,
+  `preshared`, `read_community`, `PGPASSWORD`, `REDISCLI_AUTH`). A
+  certificate pin stays clear there too (`certificatePin`: `tls_ca_pin`,
+  `cert_pin`, `ca_pin`, `spki_pin`, `public_key_pin`), unless a secret
+  word or key pair stands before it, as on the server (`secretAnywhere`:
+  `private_key_cert_pin`). Its `unsureSecret` reads the label `pw:` too.
+  A value there holds the session back as unsure; the bytes that the check replaces stay the same.
 
 `tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
 Go check) keeps the vendor token patterns of v0.48.0 as fixed text. It runs
@@ -294,6 +373,12 @@ table test checks every shape in every place (hidden, and refused or not,
 and for the command preview, the knowledge page check and the session upload
 check, caught or not): alone, inside a sentence, and after a secret-like
 label. It also checks that every rule of the default policy has a row.
+The made-up values come from one fixed seed, set again before each test, so
+every run checks the same values. Fixed rows
+keep BIND key commands whose base64 value ends in `=` or `==`, for each HMAC
+algorithm BIND knows, in every place. Fixed rows also keep each example of
+BIND keys and Ceph keys in the list above. A test checks that every example
+in that list is a row of the table.
 
 ## A password on a command line
 
@@ -427,7 +512,26 @@ broadcast scrub and the approval echo use. The full word list:
   `passphrase`, `passphrases` (also written `pass_phrase`), `apikey`,
   `kubeconfig`;
 - at the end of the name: `secret`, `secrets`, `token`, `credential`,
-  `credentials`, `psk` (the pre-shared key of a VPN session);
+  `credentials`, `psk` (the pre-shared key of a VPN session), `preshared`,
+  `pw` (`DB_PW`, `adminPw`), `cookie`, `cookies`, `otp`, `totp`, `hotp`
+  (a one-time code) and `pin`. Followed by more words they name a setting
+  and stay plain (`cookie_policy`, `pw_length`, `otp_enabled`,
+  `pin_count`). A word that only holds these letters is another word
+  (`pinned`, `opinion`, `spinner`). A `pin` after a certificate word
+  (`ca`, `cert`, `certificate`, `tls`, `spki`, `pubkey`, or `key` after
+  `public` or `pub`) is the fingerprint of a certificate that a connection
+  checks (`tls_ca_pin`, `public_key_pin`), so it stays plain. Every other
+  name that ends in `key_pin` is hidden (`key_pin`, `ssh_key_pin`,
+  `secret_key_pin`, `private_key_pin`). On the approval card
+  and in the stored request of a waiting call this holds for a number
+  value too;
+- a last word that ends in `password`, `passwords`, `passphrase`, `pw`,
+  `cookie` or `cookies`: the password variables of database clients write
+  the program and the word as one (`PGPASSWORD`, `SQLCMDPASSWORD`), and a
+  name in capitals has no word boundary (`ADMINPW`, `SESSIONCOOKIE`).
+  `PGPASSFILE` (a file path) and `NOPASSWD` (a sudo setting) stay plain;
+- the whole name `REDISCLI_AUTH` (the password variable of the Redis
+  command line client);
 - the pairs `api_key`, `access_key`, `private_key`, `encryption_key`,
   `license_key`, `licence_key`, `license_keys`, `licence_keys`,
   `product_key`, `secret_id`, `secret_value`, `secret_data`, `pass_phrase`
@@ -436,12 +540,16 @@ broadcast scrub and the approval echo use. The full word list:
   `connection_string`, `connection_strings` only at the end of the name
   (`secret_key_ref` is the name of a Kubernetes Secret and stays plain).
   `pre_shared_key` ends in `shared_key`, and `license_key` counts
-  anywhere;
+  anywhere. `pre_shared`, `otp_code` and `pin_code` count at the end of
+  the name too;
 - the device and protocol key pairs `authentication_key` and
   `privacy_key` (the SNMP keys), `auth_key`, `priv_key`,
   `community_string`, `community_strings`, `tacacs_key`, `radius_key`,
   `hmac_key`, `signing_key`, `store_key`, `application_key`,
-  `snmp_community` at the end of the name, or right before a last word
+  `snmp_community`, and an SNMP community named by its access
+  (`read_community`, `write_community`, `ro_community`, `rw_community`,
+  `read_only_community`, `trap_community`, also with `communities`) at
+  the end of the name, or right before a last word
   `ref` (`auth_key_ref` is hidden; `auth_key_id` and
   `authentication_key_id` stay plain). The list is
   `_SECRET_KEY_FINAL_TOKEN_PAIRS`;
@@ -581,7 +689,7 @@ capture.
 | Action | Replacement |
 | --- | --- |
 | `redact` | `[REDACTED:<pattern>]` (fixed marker; default) |
-| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable) |
+| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) every character of the match becomes `*`, so a key printed one entry per line shows no character of any line. Where the plain read finds the match (see the engine above), the whole text is hidden: every character becomes `*`, also the words around the match, or the text becomes the `pem_private_key` mark when that rule has the `redact` action |
 | `hash` | `hmac-sha256:<first-12-hex-of-keyed-fingerprint(match)>` (stable inside one install; replay-correlatable) |
 
 Choose `redact` for raw secrets, `mask` when downstream consumers
@@ -868,8 +976,12 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   are not rewritten; they age off with the 90-day `raw_payload` retention.
 - **Credential mints.** An op that makes a new credential
   (`classify_op(op_id) == "credential_mint"`, for example
-  `vault.auth.approle.generate_secret_id` or `harbor.robot.create`) is
-  the other way round. The caller gets the new secret, but
+  `vault.auth.approle.generate_secret_id` or `harbor.robot.create`): a
+  built-in op of this class stores the new secret and answers with the
+  place. Its answer
+  goes through the same default view as every other answer, so a
+  secret-named field is hidden from the caller too. A `reveal_secret: true`
+  does not change that view for such an op. In addition,
   `dispatcher._apply_redaction_middleware` runs the key-name walk over
   `redaction.raw`, so the audit `raw_payload` keeps only the other fields
   (`[REDACTED:param_name]` in place of the secret).

@@ -19,6 +19,7 @@ from meho_backplane.connectors.secret.handoff import (
     secret_handoff_import,
 )
 from meho_backplane.connectors.secret.ops import SECRET_REF_PROPERTY
+from meho_backplane.operations._secret_values import register_plain_fields
 from meho_backplane.operations.typed_register import register_typed_operation
 
 if TYPE_CHECKING:
@@ -282,3 +283,8 @@ async def register_secret_handoff_operations(
         llm_instructions=_IMPORT_LLM_INSTRUCTIONS,
         **common,
     )
+
+
+# The export answers with the one-time handoff, not with the value. The
+# caller hands it to ``secret.handoff.import`` on the other instance.
+register_plain_fields("secret.handoff.export", ("handoff_token",))

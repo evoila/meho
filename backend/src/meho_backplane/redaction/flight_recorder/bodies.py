@@ -187,6 +187,7 @@ def redact_body(
     paths: tuple[str, ...] = (),
     content_type: str | None = None,
     truncated: bool = False,
+    op_id: str | None = None,
 ) -> RedactionOutcome:
     """Redact one body against its connector's declared *paths*, fail-closed.
 
@@ -204,6 +205,8 @@ def redact_body(
     truncated
         ``True`` when the capture layer cut this body at a cap. Forces an
         uncertain verdict: a secret split across the cut is unverifiable.
+    op_id
+        The op id of the call, when known (see :func:`scrub_content`).
 
     Returns a :class:`RedactionOutcome`. ``uncertain=True`` means the
     caller must degrade this trace to operator-only.
@@ -225,7 +228,7 @@ def redact_body(
     try:
         path_redacted = _apply_path_redaction(parsed, paths)
         prop_redacted = _redact_ovf_property_values(path_redacted)
-        scrubbed, _fired = scrub_content(prop_redacted)
+        scrubbed, _fired = scrub_content(prop_redacted, op=op_id)
     except Exception as exc:  # any walk/glob/scrub fault fails closed (F2 uncertainty)
         # Covers a RecursionError from an adversarially deep pre-parsed
         # body handed straight in (bypassing the guarded JSON parse), so

@@ -51,6 +51,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.operations import (
     PassThroughReducer,
+    _validate,
     dispatch,
     register_plain_fields,
     register_typed_operation,
@@ -729,19 +730,22 @@ async def test_reveal_by_an_agent_is_refused_on_a_plain_read(
     assert row.payload["reveal_secret"] is True
 
 
-async def test_an_operation_that_makes_a_credential_still_returns_it(
-    stub_embedding_service: AsyncMock,
+async def test_an_operation_that_makes_a_credential_answers_in_the_default_view(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The caller gets the new SecretID; the audit row keeps only the other fields."""
+    """A new SecretID in the answer is hidden like any secret field; the accessor stays."""
     op_id = "vault.auth.approle.generate_secret_id"
+    # The stand-in takes no store place: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, op_id)
     await _register(op_id, _mint_handler, stub_embedding_service)
 
     # It waits for a person: this is the run after the approval.
     result = await _read(_operator(PrincipalKind.USER), reveal=False, op_id=op_id, approved=True)
 
     assert result.status == "ok", result.error
-    assert result.result["secret_id"] == _TOKEN
+    assert result.result["secret_id"] == _HIDDEN_FIELD
     assert result.result["secret_id_accessor"] == "accessor-1"
+    assert _TOKEN not in json.dumps(result.model_dump(mode="json"))
     (row,) = await _audit_rows(op_id)
     assert _TOKEN not in json.dumps(row.raw_payload)
     assert row.raw_payload["secret_id"] == _HIDDEN_FIELD

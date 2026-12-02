@@ -29,9 +29,10 @@ Acceptance criteria on issue #1778:
   in-process.
 * CSRF: a decision POST without the double-submit token is rejected 403.
 
-Suite shape mirrors ``tests/test_ui_corpus.py``: ``_build_app`` wires
-StaticFiles + the BFF auth router + the UI surface router (approvals ahead
-of stubs) + ``UISessionMiddleware`` outermost + ``CSRFMiddleware`` next.
+The tests share one console app per test process
+(:func:`tests._console_app.console_app`): StaticFiles + the BFF auth router
++ the UI surface router (approvals ahead of stubs) + ``UISessionMiddleware``
+outermost + ``CSRFMiddleware`` next.
 ``ApprovalRequest`` rows are seeded into the autouse SQLite engine; the
 operator-reconstruction seam
 (:func:`~meho_backplane.ui.routes.approvals.routes._resolve_operator`) is
@@ -57,7 +58,6 @@ import pytest
 import respx
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,7 +72,6 @@ from meho_backplane.db.models import (
     Target,
     Tenant,
 )
-from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations._errors import (
     result_already_resumed,
     result_target_gone_since_approval,
@@ -80,11 +79,7 @@ from meho_backplane.operations._errors import (
 from meho_backplane.operations.approval_context import ReviewerContext, resolve_reviewer_context
 from meho_backplane.operations.approval_queue import claim_resume, persist_resume_result
 from meho_backplane.settings import get_settings
-from meho_backplane.ui.auth import (
-    SESSION_COOKIE_NAME,
-    UISessionMiddleware,
-)
-from meho_backplane.ui.auth import build_router as build_ui_auth_router
+from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.flow import (
     clear_discovery_cache,
     reset_verifier_store_for_testing,
@@ -96,14 +91,17 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
     CSRF_HEADER_NAME,
-    CSRFMiddleware,
     mint_csrf_token,
 )
 from meho_backplane.ui.paths import static_root_dir
-from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.approvals import routes as approvals_routes
 from meho_backplane.ui.routes.work_ref_form import WORK_REF_REFUSED_HEADER
 from meho_backplane.ui.templating import reset_templating_for_testing
+from tests._console_app import (  # noqa: F401 -- autouse guard
+    build_console_app,
+    console_app,
+    console_app_guard,
+)
 from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
 
 # ---------------------------------------------------------------------------
@@ -171,24 +169,8 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _build_app() -> FastAPI:
-    """Minimal FastAPI app wired for approvals UI tests.
-
-    Mirrors production + the corpus / kb UI tests: StaticFiles at
-    ``/ui/static``, BFF auth router, UI surface router (approvals ahead of
-    stubs), ``UISessionMiddleware`` outermost + ``CSRFMiddleware`` next.
-    """
-    app = FastAPI()
-    app.add_middleware(RequestContextMiddleware)
-    app.add_middleware(CSRFMiddleware)
-    app.add_middleware(UISessionMiddleware)
-    app.mount(
-        "/ui/static",
-        StaticFiles(directory=str(static_root_dir()), check_dir=False),
-        name="ui_static",
-    )
-    app.include_router(build_ui_auth_router())
-    app.include_router(build_ui_router())
-    return app
+    """A new console app for other test files that import this helper."""
+    return build_console_app()
 
 
 def _seed_tenant(tenant_id: uuid.UUID, slug: str) -> None:
@@ -316,7 +298,7 @@ def _seed_session_sync(
 
 def _authenticated_client(session_id: uuid.UUID) -> TestClient:
     """Return a TestClient with the session cookie pre-set."""
-    client = TestClient(_build_app(), follow_redirects=False)
+    client = TestClient(console_app(), follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     return client
 
@@ -374,7 +356,7 @@ def _dispatch_result() -> dict[str, object]:
 def test_badge_unauthenticated_redirects_to_login() -> None:
     """``GET /ui/approvals/badge`` without a session 302s to the BFF login."""
     with respx.mock(assert_all_called=False):
-        client = TestClient(_build_app(), follow_redirects=False)
+        client = TestClient(console_app(), follow_redirects=False)
         response = client.get("/ui/approvals/badge")
     assert response.status_code == 302
     assert response.headers["location"].startswith("/ui/auth/login?return_to=")
@@ -388,7 +370,7 @@ def test_approve_unauthenticated_is_blocked() -> None:
     """
     rid = uuid.uuid4()
     with respx.mock(assert_all_called=False):
-        client = TestClient(_build_app(), follow_redirects=False)
+        client = TestClient(console_app(), follow_redirects=False)
         response = client.post(f"/ui/approvals/{rid}/approve")
     assert response.status_code in (302, 403)
 
@@ -3304,7 +3286,8 @@ def test_delegated_reject_renders_delegation_on_outcome_and_detail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A delegated deny shows the delegation on the outcome card and the decided modal."""
-    monkeypatch.setenv("APPROVAL_ALLOW_DELEGATED_DECISION", "true")
+    monkeypatch.setenv("YOLO_MODE", "true")
+    monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
     get_settings.cache_clear()
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REQUESTER_SUB)

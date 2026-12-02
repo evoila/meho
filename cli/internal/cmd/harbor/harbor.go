@@ -16,7 +16,7 @@
 //   - `meho harbor artifact list <project> <repo> [--target T]`   — harbor.artifact.list
 //   - `meho harbor artifact info <project> <repo> <ref> [--target T]` — harbor.artifact.info
 //   - `meho harbor robot list [--target T]`                    — harbor.robot.list
-//   - `meho harbor robot create --name <n> --project <p> --duration <d>` — harbor.robot.create
+//   - `meho harbor robot create --name <n> --project <p> --duration <d> --vault-target <t>` — harbor.robot.create
 //   - `meho harbor robot delete --project <p> --id <id>`       — harbor.robot.delete
 //   - `meho harbor operation search "<query>"`                  — search pre-scoped
 //   - `meho harbor operation call <op_id> ...`                  — call pre-scoped

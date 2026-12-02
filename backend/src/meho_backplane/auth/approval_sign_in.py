@@ -115,10 +115,11 @@ __all__ = [
     "has_approval_level",
     "has_fresh_web_approval_sign_in",
     "is_approval_sign_in",
+    "test_mode_robot_auth",
 ]
 
 ApprovalChannel = Literal["rest", "web"]
-ApprovalMethod = Literal["fresh_sign_in", "one_time_code"]
+ApprovalMethod = Literal["fresh_sign_in", "one_time_code", "test_mode_robot_session"]
 
 #: The ``acr`` Keycloak gives a sign-in that did not ask for credentials.
 _NO_CREDENTIAL_ACR: Final[str] = "0"
@@ -226,6 +227,11 @@ class ApprovalAuth:
     row then says so next to the ``acr`` it saw. ``level_in_force`` is what
     MEHO did with the level for this approve (``off``, ``observe`` or
     ``required``); the audit row records it too.
+
+    ``test_mode_robot`` is ``True`` when the robot login of test mode
+    (``YOLO_MODE``) approved in the web console without the approval
+    sign-in (:func:`test_mode_robot_auth`). The proof is then the
+    session's own sign-in, and the audit row says so.
     """
 
     channel: ApprovalChannel
@@ -237,6 +243,7 @@ class ApprovalAuth:
     binding: TouchBinding | None = None
     level_missing: bool = False
     level_in_force: str | None = None
+    test_mode_robot: bool = False
 
     def sign_in_key(self, sub: str) -> str:
         """A short hash that names one sign-in of *sub*.
@@ -267,6 +274,8 @@ class ApprovalAuth:
             payload["level_missing"] = True
         if self.level_in_force is not None:
             payload["level_in_force"] = self.level_in_force
+        if self.test_mode_robot:
+            payload["test_mode_robot"] = True
         if self.presence is not None:
             payload["presence"] = self.presence.audit_payload()
         if self.binding is not None:
@@ -362,6 +371,24 @@ def _approval_auth(
         acr=operator.acr,
         level_missing=level_missing,
         level_in_force=level_in_force,
+    )
+
+
+def test_mode_robot_auth(operator: Operator) -> ApprovalAuth:
+    """The proof for a console decision by the robot login of test mode.
+
+    The session's own sign-in, not a fresh one: the method is
+    ``test_mode_robot_session`` and the proof is marked ``test_mode_robot``. The caller
+    checks first that test mode is on and that *operator* is its robot
+    login (:func:`~meho_backplane.yolo_mode.is_test_mode_robot`).
+    """
+    return ApprovalAuth(
+        channel="web",
+        method="test_mode_robot_session",
+        auth_time=operator.auth_time or 0,
+        sid=operator.sid,
+        acr=operator.acr,
+        test_mode_robot=True,
     )
 
 

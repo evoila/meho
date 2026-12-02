@@ -30,12 +30,15 @@ from __future__ import annotations
 import base64
 import json
 import random
+import re
 import string
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
+from meho_backplane.connectors.linux.script_preview import shown_script
 from meho_backplane.instance_settings.schema import (
     contains_secret,
     find_secret_shaped_values,
@@ -193,6 +196,55 @@ def _cookie_part() -> str:
     return _word(19) + _RNG.choice(string.digits)
 
 
+#: The HMAC algorithms of a BIND key (``tsig-keygen -a``).
+_BIND_ALGORITHMS = (
+    "hmac-md5",
+    "hmac-sha1",
+    "hmac-sha224",
+    "hmac-sha256",
+    "hmac-sha384",
+    "hmac-sha512",
+)
+#: Made-up BIND key values, by their ``=`` padding: valid base64 of a key
+#: size of BIND (20 and 16 bytes) that holds a secret word (``key``, ``pWD``).
+_BIND_VALUES = {"=": "keyQDwKWoxbmpQATtEAJLTNHxkU=", "==": "pWDqDwKWoxbmpQATtEAJLg=="}
+#: Made-up BIND keys for the script forms: a 32-byte key that holds ``Pwd``,
+#: a 16-byte key that holds ``key``, and a 32-byte key with no such word.
+_SCRIPT_KEYS = {
+    "Pwd": "xQzmPwdTqrLkavNbusYzbaHcgeFgjJoauWiwpDqRtcA=",
+    "key": "aBcmkeyTqrLkVvNbusYzTg==",
+    "plain": "aBcmRxtLzQkavNbusYzbaHcgeFgjJoauWiwpDqRtXyk=",
+}
+#: Script forms that write a BIND key; ``{v}`` is the key.
+_BIND_SCRIPT_FORMS = {
+    "echo with escaped quotes": (
+        'echo "key \\"k\\" {{ algorithm hmac-sha256; secret \\"{v}\\"; }};" > rndc.key'
+    ),
+    "a lone secret line": 'sed -i \'s/secret ".*";/secret "{v}";/\' /etc/bind/rndc.key',
+    "a block comment before the brace": (
+        'key "k" /* c */ {{ algorithm hmac-sha256; secret "{v}"; }};'
+    ),
+    "a line comment before the brace": 'key "k" // c\n{{ algorithm hmac-sha256; secret "{v}"; }};',
+    "a hash comment before the brace": 'key "k" # c\n{{ algorithm hmac-sha256; secret "{v}"; }};',
+    "a comment after cookie-secret": 'options {{ cookie-secret /* c */ "{v}"; }};',
+}
+
+#: Made-up Ceph keys (28 bytes, valid base64) that hold a secret word.
+#: Built from parts, so no line of this file holds a whole key.
+_CEPH_KEYS = {
+    "pwd": "AQ" + "gfyZUfMFzJgVKEyIRwWLnFupwdbwNWykWjCg==",
+    "key": "AQ" + "DkeyjwPmhJGRAAtYzWnqvXbCkf5xG2oL3uTg==",
+}
+
+
+def _bind_script(form: str, value: str) -> str:
+    return _BIND_SCRIPT_FORMS[form].format(v=value)
+
+
+def _bind_key(algorithm: str, value: str) -> str:
+    return f'key "rndc-key" {{ algorithm {algorithm}; secret "{value}"; }};'
+
+
 _SURE = {"hidden": True, "refused": True}
 _HIDDEN_ONLY = {"hidden": True, "refused": False}
 _SHOWN = {"hidden": False, "refused": False}
@@ -321,7 +373,7 @@ SHAPES = (
         "key body and end line",
         lambda: f"{_word(63)}\n-----END RSA {_KEY_LINE}",
         **_HIDDEN_ONLY,
-        others=frozenset({"knowledge"}),
+        others=frozenset({"knowledge", "session"}),
         pattern="pem_private_key_tail",
     ),
     Shape(
@@ -377,6 +429,21 @@ SHAPES = (
         others=_OTHERS,
         pattern="api_key",
     ),
+    # The short password word: as a label, and as the last word of a name.
+    Shape(
+        "pw: value",
+        lambda: "pw: " + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
+        pattern="api_key",
+    ),
+    Shape(
+        "NAME_PW=value",
+        lambda: "DB_PW=" + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        others=_OTHERS,
+        pattern="api_key",
+    ),
     Shape(
         "placeholder after a label",
         lambda: "pass" + "word: <from-openbao>",
@@ -400,19 +467,59 @@ SHAPES = (
         "Ceph key",
         lambda: "key = " + "AQ" + _word(36, string.ascii_letters) + "==",
         **_HIDDEN_ONLY,
-        others=_PAGE_AND_SESSION,
+        others=_OTHERS,
         pattern="ceph_key",
     ),
     Shape(
         "BIND key",
         lambda: (
             'key "rndc-key" { algorithm hmac-sha256; secret "'
-            + _word(24, string.ascii_letters)
+            + _word(21, string.ascii_letters)
+            + _RNG.choice("AQgw")
             + '=="; };'
         ),
         **_HIDDEN_ONLY,
-        others=_PAGE_AND_SESSION,
+        others=_OTHERS,
         pattern="bind_key_secret",
+    ),
+    # Fixed BIND key commands. Each value holds a secret word right before
+    # its ``=`` padding, so the whole value must be hidden, not only the
+    # part after the first ``=``.
+    *(
+        Shape(
+            f"BIND key {algorithm} ends in {padding}",
+            lambda text=text: text,
+            **_HIDDEN_ONLY,
+            others=_OTHERS,
+        )
+        for algorithm in _BIND_ALGORITHMS
+        for padding, value in _BIND_VALUES.items()
+        for text in (_bind_key(algorithm, value),)
+    ),
+    # Fixed script forms that write a BIND key, with each made-up key.
+    *(
+        Shape(
+            f"BIND key in a script, {form}, {word}",
+            lambda text=text: text,
+            **_HIDDEN_ONLY,
+            others=_OTHERS,
+        )
+        for form in _BIND_SCRIPT_FORMS
+        for word, value in _SCRIPT_KEYS.items()
+        for text in (_bind_script(form, value),)
+    ),
+    # Fixed Ceph keys that hold a secret word.
+    *(
+        Shape(
+            f"Ceph key that holds {word}",
+            lambda text=text: text,
+            **_HIDDEN_ONLY,
+            others=_OTHERS,
+        )
+        for word, text in (
+            ("pwd", "key = " + _CEPH_KEYS["pwd"]),
+            ("key", "key: " + _CEPH_KEYS["key"]),
+        )
     ),
     # A password as one plain word after a short option of a known tool. The
     # command preview has its own rule for options and leaves this one out;
@@ -472,6 +579,58 @@ def test_a_chat_token_is_hidden_whole(shape: Shape, place: Place) -> None:
     assert left == _sentence(_TOKEN_MARKERS[place.name])
 
 
+#: What a hiding place puts in place of a BIND key value.
+_BIND_MARKERS = {
+    "card": "[REDACTED:bind_key_secret]",
+    "stored": "[REDACTED:bind_key_secret]",
+    "session": "[REDACTED:bind_key_secret]",
+    "command": HIDDEN,
+}
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "padding", "place"),
+    [
+        pytest.param(algorithm, padding, place, id=f"{algorithm}-{padding}-{place.name}")
+        for algorithm in _BIND_ALGORITHMS
+        for padding in _BIND_VALUES
+        for place in PLACES
+        if place.name in _BIND_MARKERS
+    ],
+)
+def test_a_bind_key_is_hidden_whole(algorithm: str, padding: str, place: Place) -> None:
+    value = _BIND_VALUES[padding]
+    left = place.run(_sentence(_bind_key(algorithm, value)))
+    hidden = _bind_key(algorithm, value).replace(f'"{value}"', _BIND_MARKERS[place.name])
+    assert left == _sentence(hidden)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'kubectl delete secret "obsolete";',
+        "sh -c 'kubectl delete secret \"obsolete\";'",
+    ],
+)
+def test_the_command_preview_keeps_the_name_of_a_secret_object(command: str) -> None:
+    assert _command(command) == command
+
+
+#: A made-up BIND key value for the row with a closed key block.
+_BIND_VALUE_IN_SCRIPT = "pWDqDwKWoxbmpQATtEAJLg=="
+
+
+def test_the_command_preview_after_a_closed_key_block() -> None:
+    script = (
+        f'key "rndc-key" {{ algorithm hmac-sha256; secret "{_BIND_VALUE_IN_SCRIPT}"; }};\n'
+        'kubectl delete secret "obsolete";'
+    )
+    left = _command(script)
+    assert left == script.replace(f'"{_BIND_VALUE_IN_SCRIPT}"', HIDDEN)
+    assert left.count(HIDDEN) == 1
+    assert 'kubectl delete secret "obsolete";' in left
+
+
 @pytest.mark.parametrize(
     ("shape", "place"),
     [
@@ -518,17 +677,146 @@ def test_every_rule_of_the_default_policy_has_words_and_a_row() -> None:
 #: A "BIND key" value from a failed run of the table. Its secret holds
 #: ``Pwd`` (in ``MPwdc``), a word that a rule of the command preview hides.
 _BIND_KEY_WITH_A_HIDDEN_WORD = (
-    'key "rndc-key" { algorithm hmac-sha256; secret "' + "ltDUPXQfIxMPwdcBCRSysJWJ" + '=="; };'
+    'key "rndc-key" { algorithm hmac-sha256; secret "' + "ltDUPXQfIxMPwdcBCRSysA" + '=="; };'
 )
 
 
 def test_a_bind_key_whose_secret_holds_a_word_another_rule_hides() -> None:
     value = _BIND_KEY_WITH_A_HIDDEN_WORD
-    # The command preview reads the secret as a name that holds "pwd", and
-    # hides only what comes after its "=". The rest of the secret stays.
-    # This pins what the preview does today; it does not say it is right.
-    assert _command(value) == value.replace('=="', "=" + HIDDEN + '"')
+    # The command preview hides the whole secret with one marker.
+    assert _command(value) == value.replace('"ltDUPXQfIxMPwdcBCRSysA=="', HIDDEN)
     bind_key = next(shape for shape in SHAPES if shape.name == "BIND key")
     for place in PLACES:
         if place.name != "command":
             assert (value in place.run(value)) is (place.name not in bind_key.caught)
+
+
+def _approval(text: str) -> str:
+    return "".join(shown_script(text).pages or ())
+
+
+#: The places that show a script form with its BIND key hidden, and the
+#: marker each puts in place of the key: the command preview, the approval
+#: page of a script, the approval card, the stored result, the session file.
+_SCRIPT_PLACES = {
+    "command": (_command, HIDDEN),
+    "approval": (_approval, HIDDEN),
+    "card": (_card, "[REDACTED:bind_key_secret]"),
+    "stored": (_stored, "[REDACTED:bind_key_secret]"),
+    "session": (_session, "[REDACTED:bind_key_secret]"),
+}
+
+
+def _quoted_key(form: str, value: str) -> str:
+    """The key as the form writes it: in quotes, escaped in an ``echo`` string."""
+    return f'\\"{value}\\"' if form == "echo with escaped quotes" else f'"{value}"'
+
+
+@pytest.mark.parametrize(
+    ("form", "word", "place"),
+    [
+        pytest.param(form, word, place, id=f"{form}-{word}-{place}")
+        for form in _BIND_SCRIPT_FORMS
+        for word in _SCRIPT_KEYS
+        for place in _SCRIPT_PLACES
+    ],
+)
+def test_a_bind_key_in_a_script_form_is_one_marker(form: str, word: str, place: str) -> None:
+    value = _SCRIPT_KEYS[word]
+    script = _bind_script(form, value)
+    run, marker = _SCRIPT_PLACES[place]
+    assert run(script) == script.replace(_quoted_key(form, value), marker)
+
+
+@pytest.mark.parametrize("form", list(_BIND_SCRIPT_FORMS))
+def test_the_knowledge_check_refuses_a_bind_key_in_a_script_form(form: str) -> None:
+    for value in _SCRIPT_KEYS.values():
+        assert find_secret(_bind_script(form, value)) is not None
+
+
+@pytest.mark.parametrize("place", ["command", "approval"])
+@pytest.mark.parametrize("word", list(_CEPH_KEYS))
+def test_the_command_preview_hides_a_whole_ceph_key(word: str, place: str) -> None:
+    value = _CEPH_KEYS[word]
+    run, _marker = _SCRIPT_PLACES[place]
+    for line in (f"key = {value}", f"key: {value}", f'"key": "{value}"'):
+        assert run(line) == line.replace(value, HIDDEN)
+
+
+def test_the_command_preview_hides_a_cookie_secret() -> None:
+    value = "0123456789abcdef0123456789abcdef"
+    script = f'options {{ cookie-secret "{value}"; }};'
+    assert _command(script) == script.replace(f'"{value}"', HIDDEN)
+
+
+#: A made-up value of 24 bytes in base64: no key size of BIND, so only the
+#: place of the value (its key block or ``cookie-secret``) decides.
+_VALUE_OF_ANOTHER_SIZE = "xQzmRxtLzQkavNbusYzbaHcgeFgjJoau"
+#: A made-up hex cookie secret: no base64 of a key size of BIND either.
+_HEX_COOKIE = "0123456789abcdef0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(f'options {{ cookie-secret /* c */ "{_HEX_COOKIE}"; }};', id="cookie-block"),
+        pytest.param(f'options {{ cookie-secret // c\n"{_HEX_COOKIE}"; }};', id="cookie-line"),
+        pytest.param(f'options {{ cookie-secret # c\n"{_HEX_COOKIE}"; }};', id="cookie-hash"),
+        pytest.param(f'key "k" /* c */ {{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="key-block"),
+        pytest.param(f'key "k" // c\n{{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="key-line"),
+        pytest.param(f'key "k" # c\n{{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="key-hash"),
+        pytest.param(f'key a/b {{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="name-with-slash"),
+        pytest.param(f'key a#b {{ secret "{_VALUE_OF_ANOTHER_SIZE}"; }};', id="name-with-hash"),
+    ],
+)
+def test_the_command_preview_finds_the_place_of_a_value_of_another_size(script: str) -> None:
+    value = _HEX_COOKIE if "cookie-secret" in script else _VALUE_OF_ANOTHER_SIZE
+    assert _command(script) == script.replace(f'"{value}"', HIDDEN)
+
+
+#: The docs page that names examples of the table, one per line:
+#: ``* `<example>`: row `<row name>`;``, with ``<key>`` for the made-up key.
+_DOCS_PAGE = Path(__file__).resolve().parents[2] / "docs" / "codebase" / "redaction.md"
+_DOCS_EXAMPLE = re.compile(r"\s*\* `(?P<text>.+)`: row `(?P<row>[^`]+)`[;.]")
+_MADE_UP_KEYS = (*_BIND_VALUES.values(), *_SCRIPT_KEYS.values(), *_CEPH_KEYS.values())
+
+
+def test_every_example_on_the_docs_page_is_a_row_of_the_table() -> None:
+    lines = [
+        line for line in _DOCS_PAGE.read_text(encoding="utf-8").splitlines() if ": row `" in line
+    ]
+    assert lines
+    rows = {shape.name: shape for shape in SHAPES}
+    for line in lines:
+        example = _DOCS_EXAMPLE.fullmatch(line)
+        assert example is not None, line
+        assert example["row"] in rows, line
+        made = rows[example["row"]].make()
+        assert any(example["text"].replace("<key>", key) == made for key in _MADE_UP_KEYS), line
+
+
+def test_the_command_preview_hides_a_bind_key_in_a_kubernetes_command() -> None:
+    value = _SCRIPT_KEYS["Pwd"]
+    script = (
+        "kubectl exec -n dns deploy/bind -- sh -c "
+        f'\'printf "%s\\n" "key \\"rndc-key\\" {{ secret \\"{value}\\"; }};" '
+        "> /etc/bind/rndc.key'"
+    )
+    left = _command(script)
+    assert value not in left
+    assert left.count(HIDDEN) == 1
+    assert left.startswith("kubectl exec -n dns deploy/bind -- sh -c ")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'for n in a b; do { kubectl delete secret "obsolete"; }; done',
+        'echo "kubectl delete secret \\"obsolete\\";"',
+        'kubectl delete secret "aBcmkeyTqrLkVvNbusYzTg";',
+    ],
+)
+def test_the_command_preview_keeps_the_name_of_a_secret_object_in_every_new_form(
+    command: str,
+) -> None:
+    assert _command(command) == command

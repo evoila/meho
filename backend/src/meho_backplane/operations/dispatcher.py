@@ -482,6 +482,10 @@ from meho_backplane.operations._target_connector_limit import (
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
+from meho_backplane.operations._tls_other_host import (
+    other_host_of_failure,
+    result_other_host_tls_verify_failed,
+)
 from meho_backplane.operations._tls_presented import probe_presented_leaf
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
@@ -1070,7 +1074,7 @@ async def _execute_and_audit(
     params: dict[str, Any],
     params_hash: str,
     started: float,
-    secret_view: SecretView | None = None,
+    secret_view: SecretView = "hidden",
 ) -> OperationResult:
     """Run the source_kind branch, redact, reduce, audit, broadcast, return.
 
@@ -1166,7 +1170,7 @@ async def _execute_and_audit_inner(
     params_hash: str,
     audit_id: uuid.UUID,
     started: float,
-    secret_view: SecretView | None = None,
+    secret_view: SecretView = "hidden",
 ) -> OperationResult:
     """The redact -> reduce -> audit success/error body of :func:`_execute_and_audit`.
 
@@ -1262,7 +1266,7 @@ async def _execute_and_audit_inner(
 #: operation: the secret-named fields without their values, and for a secret
 #: read every value. ``"revealed"`` is a ``reveal_secret: true`` by a person
 #: or a service principal: the secret fields as the connector returned them.
-#: ``None`` is an operation that makes a new credential; the caller gets it.
+#: An operation that makes a new credential always gets ``"hidden"``.
 SecretView = Literal["hidden", "revealed"]
 
 
@@ -1270,7 +1274,7 @@ async def _protect_secret_values(
     redaction: RedactionMiddlewareResult,
     *,
     op_id: str,
-    secret_view: SecretView | None,
+    secret_view: SecretView,
     error_cleanup: bool = False,
 ) -> RedactionMiddlewareResult:
     """Build what the caller sees and what the audit row stores.
@@ -1281,8 +1285,9 @@ async def _protect_secret_values(
     principal asked for the values; then the fields the default view hides
     are put back as the connector returned them (:func:`reveal_hidden_values`),
     and the redaction of the other fields stays. An operation that makes a
-    new credential (*secret_view* is ``None``) returns the redacted answer,
-    so the caller gets the credential it asked for. A revealed answer is
+    new credential gets the same view: it stores the credential in Vault and
+    answers with the place, and a secret field in its answer is hidden like
+    in any other answer. A revealed answer is
     marked (:func:`~meho_backplane.no_store.mark_answer_holds_secret`), so
     the HTTP answer that carries it says ``Cache-Control: no-store``.
 
@@ -1306,24 +1311,15 @@ async def _protect_secret_values(
     shown = await asyncio.to_thread(hide_secret_values, op_id, redacted, raw=redaction.raw)
     if error_cleanup:
         redacted, shown = redact_error_payload(redacted), redact_error_payload(shown)
-    if secret_view == "hidden":
-        caller = shown
-    elif secret_view == "revealed":
+    if secret_view == "revealed":
         caller = reveal_hidden_values(redaction.raw, redacted, shown)
         # The answer carries the values: no browser or proxy may keep it.
         mark_answer_holds_secret()
     else:
-        caller = redacted
+        caller = shown
     return redaction.model_copy(
         update={"raw": fingerprint_hidden_values(redaction.raw, shown), "redacted": caller}
     )
-
-
-def _secret_view(*, makes_new_secret: bool, reveal_secret: bool) -> SecretView | None:
-    """The view of a dispatch: ``None`` for an operation that makes a new credential."""
-    if makes_new_secret:
-        return None
-    return "revealed" if reveal_secret else "hidden"
 
 
 async def _agent_step_refusal(
@@ -1612,7 +1608,7 @@ async def _reduce_and_audit_composite_error(
     redaction: RedactionMiddlewareResult,
     started: float,
     error_code: str,
-    secret_view: SecretView | None = None,
+    secret_view: SecretView = "hidden",
 ) -> OperationResult:
     """Reduce a composite terminal-error envelope, audit it as ``error``, return it.
 
@@ -1993,51 +1989,12 @@ async def _run_branch_with_error_handling(
             started=started,
         )
     except httpx.ConnectError as conn_exc:
-        # #1782 (Initiative #1774 T3): a ConnectError carries no
-        # ``.response``, so it skips the HTTPStatusError arm above and used
-        # to flatten into the generic ``connector_error: ConnectError``
-        # below -- discarding the SSL cause, so an operator hitting a
-        # self-signed / internal-CA appliance saw only
-        # ``[SSL: CERTIFICATE_VERIFY_FAILED]`` with no guidance. When the
-        # ConnectError is a TLS-verify failure, emit the structured
-        # ``connector_tls_verify_failed`` instead (names the host + both
-        # remediations per docs/codebase/error-message-shape.md). The arm
-        # sits ahead of the generic ``except Exception`` so the structured
-        # shape wins; ``httpx.ConnectError`` (TransportError) and the
-        # earlier arms' exception types are disjoint, so no prior
-        # classification is perturbed.
-        #
-        # The connectors' shared ``HttpConnector._retryable`` already
-        # retried this ConnectError on idempotent verbs, so by here the
-        # retries are exhausted -- a TLS-verify failure is deterministic
-        # and never resolves on replay.
-        #
-        # Narrowing: a TLS-verify failure surfaces as a ConnectError whose
-        # ``__cause__`` is an ``ssl.SSLCertVerificationError`` (verified
-        # against httpx 0.28.1: the transport raises ConnectError ``from``
-        # the underlying ssl error). The ``CERTIFICATE_VERIFY_FAILED``
-        # substring is a belt-and-suspenders fallback for the case the
-        # cause chain is ever empty. A non-SSL ConnectError (DNS failure,
-        # connection refused, connect timeout) matches neither and MUST
-        # fall through to ``result_connector_error`` -- never mislabelled
-        # as a TLS fault.
+        # #1782: a TLS-verify failure gets ``connector_tls_verify_failed``
+        # (see :func:`_connect_error_result`); this arm sits ahead of the
+        # generic ``except Exception`` so the structured shape wins.
         duration_ms = _elapsed_ms(started)
-        is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
-            "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
-        )
-        presented = (
-            await probe_presented_leaf(
-                getattr(target, "host", None) or "",
-                getattr(target, "port", None),
-                getattr(target, "tls_server_name", None),
-            )
-            if is_tls_verify_failure and getattr(target, "tls_ca_pin", None)
-            else None
-        )
-        conn_result = (
-            result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
-            if is_tls_verify_failure
-            else result_connector_error(op_id, conn_exc, duration_ms)
+        conn_result = await _connect_error_result(
+            op_id, conn_exc, connector_instance, target, duration_ms
         )
         return await _audit_error_and_return(
             conn_result,
@@ -2855,6 +2812,53 @@ async def _session_ended_not_resent(
     )
 
 
+async def _connect_error_result(
+    op_id: str,
+    conn_exc: httpx.ConnectError,
+    connector_instance: Connector | None,
+    target: Any,
+    duration_ms: float,
+) -> OperationResult:
+    """The answer for a ``ConnectError``, on the first try and after a new sign-in.
+
+    A failed certificate check on another host (for example the sign-in
+    host) names that host; one on the target's own host gives the target's
+    TLS advice. Any other ``ConnectError`` is ``connector_error``.
+    """
+    # The connectors' shared ``HttpConnector._retryable`` already
+    # retried this ConnectError on idempotent verbs, so by here the
+    # retries are exhausted -- a TLS-verify failure is deterministic
+    # and never resolves on replay.
+    #
+    # Narrowing: a TLS-verify failure surfaces as a ConnectError whose
+    # ``__cause__`` is an ``ssl.SSLCertVerificationError`` (verified
+    # against httpx 0.28.1: the transport raises ConnectError ``from``
+    # the underlying ssl error). The ``CERTIFICATE_VERIFY_FAILED``
+    # substring is a belt-and-suspenders fallback for the case the
+    # cause chain is ever empty. A non-SSL ConnectError (DNS failure,
+    # connection refused, connect timeout) matches neither and MUST
+    # fall through to ``result_connector_error`` -- never mislabelled
+    # as a TLS fault.
+    is_tls_verify_failure = isinstance(conn_exc.__cause__, ssl.SSLCertVerificationError) or (
+        "CERTIFICATE_VERIFY_FAILED" in str(conn_exc)
+    )
+    if not is_tls_verify_failure:
+        return result_connector_error(op_id, conn_exc, duration_ms)
+    other_origin = other_host_of_failure(conn_exc, connector_instance, target)
+    if other_origin is not None:
+        return result_other_host_tls_verify_failed(op_id, conn_exc, other_origin, duration_ms)
+    presented = (
+        await probe_presented_leaf(
+            getattr(target, "host", None) or "",
+            getattr(target, "port", None),
+            getattr(target, "tls_server_name", None),
+        )
+        if getattr(target, "tls_ca_pin", None)
+        else None
+    )
+    return result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
+
+
 async def _retry_after_expired_session_answer(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
@@ -2952,6 +2956,10 @@ async def _retry_after_expired_session_answer(
             _elapsed_ms(started),
             relogin="attempted_failed",
         )
+    except httpx.ConnectError as retry_exc:
+        result = await _connect_error_result(
+            op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
+        )
     except Exception as retry_exc:
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
@@ -3008,9 +3016,10 @@ async def _retry_after_session_invalidation(
     not be caught by the sibling arms and would breach the never-raises
     contract. ``HTTPStatusError`` is classified through the same status map as
     the first failure (a second auth failure => ``connector_auth_failed``;
-    every other status => its usual shape); any other exception (a
-    second-attempt ``ConnectError``, a loader ``RuntimeError`` from the
-    re-login itself, ...) flattens to ``connector_error``.
+    every other status => its usual shape); a ``ConnectError`` gets the same
+    answer as on the first try (:func:`_connect_error_result`); any other
+    exception (a loader ``RuntimeError`` from the re-login itself, ...)
+    flattens to ``connector_error``.
 
     The hook gets the *rejected* request (#5033). A connector whose token is
     shared by several targets drops its cached token only when the rejected
@@ -3098,6 +3107,18 @@ async def _retry_after_session_invalidation(
             params_hash=params_hash,
             duration_ms=duration_ms,
         )
+    except httpx.ConnectError as retry_exc:
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except Exception as retry_exc:
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
@@ -3154,8 +3175,8 @@ def _apply_redaction_middleware(
     For a ``credential_mint`` op (an op whose answer holds a new
     credential, such as a Vault SecretID or a Harbor robot secret) the
     ``raw`` copy that goes to the audit row gets the secret-named values
-    replaced (:func:`scrub_secret_named_values`). The caller-bound
-    ``redacted`` copy is unchanged.
+    replaced (:func:`scrub_secret_named_values`). What the caller sees is
+    built later, by the default view (:func:`_protect_secret_values`).
     """
     tenant = str(operator.tenant_id) if operator.tenant_id is not None else None
     try:
@@ -3169,8 +3190,8 @@ def _apply_redaction_middleware(
         return result_connector_error(op_id, exc, 0.0)
     if op_class != "credential_mint":
         return redaction
-    # An op that makes a new credential returns it to the caller, but the
-    # audit row's raw copy keeps only the other fields.
+    # The audit row's raw copy of an op that makes a new credential keeps
+    # only the other fields.
     audit_raw, _ = scrub_secret_named_values(redaction.raw)
     return redaction.model_copy(update={"raw": audit_raw})
 
@@ -4377,8 +4398,13 @@ def _params_error(
     op_id: str,
     params: dict[str, Any],
     started: float,
+    *,
+    stored: bool = False,
 ) -> OperationResult | None:
     """Validate *params* against the descriptor's schema; ``None`` when they pass.
+
+    With *stored* (a run after an approval: its refusal is stored), a map key
+    the caller sent is named by its place in the error entries.
 
     #293 (security review S05): for an ingested (generic-connector) op,
     validate against a schema that forbids undeclared params. Freshly
@@ -4392,7 +4418,7 @@ def _params_error(
     if descriptor.source_kind == "ingested":
         schema_to_validate = ingested_schema_for_validation(schema_to_validate)
     try:
-        validation_errors = validate_params(schema_to_validate, params)
+        validation_errors = validate_params(schema_to_validate, params, stored=stored)
     except InvalidOpSchemaError as exc:
         # #3095: the stored schema itself is broken (dangling $ref) --
         # the descriptor is at fault, not the caller. Structured error
@@ -4701,8 +4727,7 @@ async def _dispatch_now(
     # journal entry: it decides whether the entry may keep the result.
     note_child_op_class(op_id, op_class)
     secret_read = op_class == "credential_read" or hides_secret_values(op_id)
-    makes_new_secret = op_class == "credential_mint"
-    params_error = _params_error(descriptor, op_id, params, started)
+    params_error = _params_error(descriptor, op_id, params, started, stored=_approved)
     if params_error is not None and _approved:
         # A run that a person approved has an audit row, also when its
         # params are refused now. A new call is refused with no row and
@@ -5277,11 +5302,12 @@ async def _dispatch_now(
             started=started,
             # Every answer hides its secret-named fields, and a secret read
             # every value, unless a person or a service principal asked for
-            # the values. An operation that makes a new credential returns
-            # it. The audit row stores fingerprints in place of the hidden
-            # values either way.
-            secret_view=_secret_view(
-                makes_new_secret=makes_new_secret, reveal_secret=reveal_secret
+            # the values. An operation that makes a new credential stores it
+            # and answers with the place: its answer is never revealed. The
+            # audit row stores fingerprints in place of the hidden values
+            # either way.
+            secret_view=(
+                "revealed" if reveal_secret and op_class != "credential_mint" else "hidden"
             ),
         )
     finally:

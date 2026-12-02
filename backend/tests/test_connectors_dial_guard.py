@@ -146,6 +146,23 @@ def test_name_that_does_not_resolve_is_refused(host: str) -> None:
         screen_dial_addresses(host)
 
 
+@pytest.mark.usefixtures("_live")
+def test_the_unresolved_refusal_names_the_env_var_and_the_linux_server_command() -> None:
+    # The list of meho-host takes no host names, so on a Linux server the
+    # message points to an IP address instead of a listed name.
+    with pytest.raises(DialHostUnresolvedError) as excinfo:
+        screen_dial_addresses("gone.example.test", name_for_proxy=True)
+
+    message = str(excinfo.value)
+    assert message.startswith("target host name does not resolve")
+    assert "list the exact host name in MEHO_TARGET_SSRF_ALLOWLIST;" in message
+    assert (
+        "on a Linux server install, sudo meho-host target-networks <list> takes no host"
+        " names, so use an IP address there" in message
+    )
+    assert "gone.example.test" not in message
+
+
 def test_listed_name_that_does_not_resolve_is_refused(_live: pytest.MonkeyPatch) -> None:
     # A driver that looked the name up itself could get an answer that
     # nobody checked, so a listed name gets no pass either.

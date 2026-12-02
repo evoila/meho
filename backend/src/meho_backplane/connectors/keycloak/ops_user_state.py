@@ -320,6 +320,12 @@ USER_STATE_OPS: tuple[KeycloakOp, ...] = (
                 "keycloak.role_mapping.get for the roles."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     KeycloakOp(
         op_id=_SESSIONS_OP,
@@ -353,5 +359,11 @@ USER_STATE_OPS: tuple[KeycloakOp, ...] = (
                 "(it waits for a second person to approve)."
             ),
         },
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

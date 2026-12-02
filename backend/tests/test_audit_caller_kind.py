@@ -21,6 +21,13 @@ A waiting request stores the requester's kind in
 audit API sends ``caller_kind`` for a row that has one and leaves the field
 out for an older row. With the switch off, nothing changes.
 
+``CUSTOM_POLICY`` also turns on the compare of the policy evaluator, and a
+page that asks "may this person approve?" starts a write of its result in
+the background. The test client here closes its event loop at the end of
+each request, and a write cut off in that close can keep the loop from
+stopping. The shared test setup drops that write for every test
+(``tests/conftest.py``); one test here shows that it reaches this file.
+
 Fixture values are made up.
 """
 
@@ -43,6 +50,11 @@ from meho_backplane.db.models import ApprovalRequest, AuditEventClass, AuditLog
 from meho_backplane.main import app as main_app
 from meho_backplane.memory.audit import write_internal_audit_row
 from meho_backplane.settings import get_settings
+from tests._compare_write_helpers import (
+    TEST_LIMIT_SECONDS,
+    approval_compares,
+    slow_compare_write,
+)
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as mock_jwks
 from tests.test_ui_operations import (
@@ -412,6 +424,32 @@ def test_the_card_names_a_service_login_by_its_stored_name(
     assert modal.status_code == 200, modal.text
     assert "The service agent Alice asked." in modal.text
     assert f"The service agent {account} asked." not in modal.text
+
+
+@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
+def test_opening_a_card_without_a_client_block_starts_no_write(
+    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
+) -> None:
+    _switch(monkeypatch, on=True)
+    _seed()
+    assert tokens.call(_CAUTION_OP, tokens.token(_PERSON))["status"] == "awaiting_approval"
+    (request,) = _requests()
+    started = slow_compare_write(monkeypatch)
+    compares = approval_compares()
+
+    clear_jwks_cache()
+    client, mock, _ = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_CONSOLE_PERSON, role=TenantRole.TENANT_ADMIN
+    )
+    with mock:
+        modal = client.get(f"/ui/approvals/{request.id}")
+    assert modal.status_code == 200, modal.text
+
+    # The compare ran, but its write did not start on the request's event
+    # loop, which the test client closes right after. Had it started, the
+    # slow write would hold that close open past the time limit.
+    assert approval_compares() > compares
+    assert started == []
 
 
 # ----------------------------------------------------------- the switch off

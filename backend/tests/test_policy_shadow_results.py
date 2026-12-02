@@ -14,6 +14,8 @@ With ``POLICY_ENGINE_SHADOW`` on:
 * an approval difference is stored too.
 
 With the switch off nothing is stored and nothing is counted.
+The tests here request ``real_compare_write``: the shared test setup drops
+the write that starts in the background, and these tests check that write.
 ``GET /api/v1/audit/policy-shadow`` answers the counts and the differences
 of a time range; a machine login reads only its own, as in the audit log.
 """
@@ -59,7 +61,7 @@ from ._oidc_jwt_helpers import (
 from ._time_limits import wallclock_limit
 from .test_policy_shadow import _TENANT, _descriptor, _gate, _operator, _request
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("real_compare_write")]
 
 _KEY = make_rsa_keypair("kid-policy-shadow")
 _MADE_UP_VALUE = "made-up-value-7567-do-not-store"

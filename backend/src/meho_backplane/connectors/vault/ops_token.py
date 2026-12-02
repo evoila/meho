@@ -6,9 +6,10 @@
 The token group surfaces the core Vault ``token`` auth backend (always
 mounted):
 
-* ``vault.token.create`` makes a client token (``requires_approval=True``).
-  MEHO does not show the new token: the result has only its accessor and
-  policies. To get a token you can use, call ``vault.token.create_and_store``.
+* ``vault.token.create`` refuses every call before Vault is asked: a new
+  token must have a place to go. The refusal names
+  ``vault.token.create_and_store``, which makes the token, stores it and
+  answers with the place.
 * ``vault.token.revoke_accessor`` surgically revokes a single token by
   accessor (``requires_approval=True``).
 * ``vault.token.list_accessors`` lists accessor handles
@@ -25,15 +26,12 @@ recover from one leak (the vault skill's loudest Don't-rule). There is
 likewise no bulk full-detail lookup: an agent that needs many tokens'
 detail lists accessors then looks up each of interest.
 
-**The new token is never returned or stored.** The handler drops
-``client_token`` from Vault's answer, so the result, the audit row's raw
-copy, the approval result and the run record hold only the accessor and
-policies. :func:`meho_backplane.broadcast.events.classify_op` still maps the
-op to ``credential_mint`` (aggregate-only broadcast, no flight-recorder
-bodies). MEHO makes the token under its own Vault login for this call;
-Vault revokes a child token when that login is revoked at the end of the
-call. ``vault.token.create_and_store`` makes an orphan token that stays
-valid and writes it where the caller says. A token **accessor**
+**No token is made here.** A params check refuses every call of
+``vault.token.create`` before the call can wait for approval, and the
+handler refuses too, without a Vault call.
+:func:`meho_backplane.broadcast.events.classify_op` still maps the op to
+``credential_mint``. ``vault.token.create_and_store`` makes an orphan token
+and writes it where the caller says. A token **accessor**
 (``revoke_accessor`` / ``lookup_accessor`` param, ``list_accessors``
 response) is a reference handle, not the token secret; ``lookup_accessor``'s
 response also omits the token ``id`` (Vault blanks it).
@@ -52,7 +50,7 @@ core (always mounted); ``list_accessors`` normalises an empty-store
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.send_check import to_thread_checked
@@ -72,10 +70,14 @@ from meho_backplane.connectors.vault.ops_token_schemas import (
     VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA,
 )
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
+from meho_backplane.operations._validate import params_problem, register_params_check
 
 __all__ = [
+    "TOKEN_CREATE_REFUSAL",
     "TOKEN_OP_SPECS",
     "TOKEN_WHEN_TO_USE",
+    "VaultTokenCreateRefusedError",
+    "check_token_create",
     "vault_token_create",
     "vault_token_list_accessors",
     "vault_token_lookup_accessor",
@@ -96,52 +98,38 @@ def _hvac_invalid_path() -> type[BaseException]:
     return invalid_path
 
 
-#: token.create config keys forwarded to hvac verbatim when present.
-#: ``ttl_period`` is handled separately (maps onto hvac's ``period=``).
-_TOKEN_CREATE_FIELDS: tuple[str, ...] = (
-    "policies",
-    "ttl",
-    "explicit_max_ttl",
-    "display_name",
-    "num_uses",
-    "renewable",
-    "no_parent",
-    "entity_alias",
+#: The refusal of every ``vault.token.create`` call.
+TOKEN_CREATE_REFUSAL: Final = (
+    "vault.token.create makes no token, because the new token would have no place "
+    "to go: call vault.token.create_and_store, which stores the token in a Vault KV "
+    "path or a Kubernetes Secret and answers with the place."
 )
+
+
+class VaultTokenCreateRefusedError(Exception):
+    """``vault.token.create`` was called. The message is ``remediation`` too."""
+
+    def __init__(self) -> None:
+        super().__init__(TOKEN_CREATE_REFUSAL)
+        self.remediation = TOKEN_CREATE_REFUSAL
+
+
+def check_token_create(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Params check: refuse every call, before it can wait for approval."""
+    del params
+    return params_problem("op_id", "vault.token.create_and_store", TOKEN_CREATE_REFUSAL)
 
 
 async def vault_token_create(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:
-    """Make a Vault client token and return its accessor, never the token.
+    """Refuse the call without asking Vault; see :data:`TOKEN_CREATE_REFUSAL`.
 
-    Op-id: ``vault.token.create``. Delegates to hvac's
-    ``client.auth.token.create(policies=..., ttl=..., ...)``. Each call
-    makes a new token, so the op is non-idempotent.
-
-    Vault's answer carries the new ``client_token``. The handler keeps only
-    the ``accessor`` (a non-secret handle for ``vault.token.lookup_accessor``
-    and ``vault.token.revoke_accessor``) and the ``policies``. So the token
-    is in no result, audit row, approval result or run record. To get a
-    token you can use, call ``vault.token.create_and_store``.
+    Op-id: ``vault.token.create``. The params check refuses every call
+    first; this handler refuses a call that gets past it all the same.
     """
-    kwargs: dict[str, Any] = {}
-    for field in _TOKEN_CREATE_FIELDS:
-        if field in params and params[field] is not None:
-            kwargs[field] = params[field]
-    # ``ttl_period`` maps onto hvac's ``period=`` (periodic-token knob);
-    # renamed in the schema to avoid clashing with the ``ttl`` field.
-    if params.get("ttl_period") is not None:
-        kwargs["period"] = params["ttl_period"]
-
-    async with vault_client_for_target(operator, target) as client:
-        payload = await to_thread_checked(client.auth.token.create, **kwargs)
-
-    auth = dict(payload["auth"])
-    result: dict[str, Any] = {"accessor": auth["accessor"]}
-    if "policies" in auth:
-        result["policies"] = list(auth["policies"])
-    return result
+    del operator, target, params
+    raise VaultTokenCreateRefusedError
 
 
 async def vault_token_revoke_accessor(
@@ -212,9 +200,7 @@ async def vault_token_lookup_accessor(
 # --- spec table ------------------------------------------------------------
 
 TOKEN_WHEN_TO_USE: str = (
-    "Use to manage Vault TOKEN lifecycle: make a client token and get "
-    "only its accessor (vault.token.create -- requires approval; MEHO "
-    "never shows the new token), surgically revoke ONE token by its "
+    "Use to manage Vault TOKEN lifecycle: surgically revoke ONE token by its "
     "accessor (vault.token.revoke_accessor -- requires approval), "
     "list active token accessors (vault.token.list_accessors -- safe), "
     "and look up one token's TTL/policies/expiry by its accessor "
@@ -247,21 +233,14 @@ TOKEN_OP_SPECS: tuple[dict[str, Any], ...] = (
         "interrupts_service": False,
         "handler": vault_token_create,
         "group_key": "token",
-        "summary": "Make a Vault client token and return only its accessor.",
+        "summary": "Refused: use vault.token.create_and_store to make a Vault token.",
         "description": (
-            "Makes a new Vault client token with explicit policies/TTL "
-            "(POST /v1/auth/token/create). NON-IDEMPOTENT: each call makes "
-            "a new token. MEHO never shows the new token: the result holds "
-            "only the accessor and the policies, and the token is in no "
-            "result, audit row, approval result or run record. The token is "
-            "made under MEHO's own Vault login for this call, so Vault "
-            "revokes it with that login unless it is an orphan. To get a "
-            "token you can use, call vault.token.create_and_store, which "
-            "makes an orphan token and writes it to a Vault KV path or a "
-            "Kubernetes Secret. Classified credential_mint (aggregate-only "
-            "broadcast). safety_level=dangerous, requires_approval=True. "
-            "The accessor is a non-secret handle for "
-            "vault.token.lookup_accessor and vault.token.revoke_accessor."
+            "MEHO refuses every call of this operation before Vault is "
+            "asked: a new token must have a place to go. Call "
+            "vault.token.create_and_store, which makes an orphan token, "
+            "writes it to a Vault KV path or a Kubernetes Secret and answers "
+            "with the place, never the token. Classified credential_mint. "
+            "safety_level=dangerous, requires_approval=True."
         ),
         "parameter_schema": VAULT_TOKEN_CREATE_PARAMETER_SCHEMA,
         "response_schema": VAULT_TOKEN_CREATE_RESPONSE_SCHEMA,
@@ -357,3 +336,6 @@ TOKEN_OP_SPECS: tuple[dict[str, Any], ...] = (
         "llm_instructions": VAULT_TOKEN_LOOKUP_ACCESSOR_LLM_INSTRUCTIONS,
     },
 )
+
+
+register_params_check("vault.token.create", check_token_create)

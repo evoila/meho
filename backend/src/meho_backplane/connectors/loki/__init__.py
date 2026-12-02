@@ -47,6 +47,7 @@ from meho_backplane.connectors.loki.read_only import (
 )
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.operations.typed_register import register_typed_op_registrar
+from meho_backplane.redaction.entry_time import declare_entry_time
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 
@@ -99,6 +100,11 @@ register_connector_v2(
 # (``run_typed_op_registrars``) iterates after ``_eager_import_connectors`` so
 # the descriptor rows land before the first dispatch.
 register_typed_op_registrar(register_loki_typed_operations)
+
+# A log query answers ``values`` as ``[time, line]`` pairs, newest first by
+# default (``direction=backward``). The time is position 0, so the private
+# key rules read the lines oldest first (:mod:`meho_backplane.redaction.entry_time`).
+declare_entry_time(0, ("loki.query", "loki.query_range", "loki.get"))
 
 __all__ = [
     "LOKI_OPS",

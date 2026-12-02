@@ -63,6 +63,7 @@ __all__ = [
     "PATTERN_NAMES",
     "VENDOR_TOKEN_SHAPES",
     "SecretFinder",
+    "ends_with_key_end",
     "get_pattern",
     "secret_spans",
 ]
@@ -148,7 +149,8 @@ _JWT = re.compile(
 #   ``api[_-]?key``, ``access[_-]?token``, ``refresh[_-]?token``,
 #   ``auth[_-]?token``, ``session[_-]?token``, ``token`` (bare),
 #   ``secret(?:[_-]?(?:key|id))?``, ``private[_-]?key``,
-#   ``password``, ``passwd``, ``pwd``, ``client[_-]?secret``,
+#   ``password``, ``passwd``, ``pwd``, ``pw`` (``pw: ...``, ``DB_PW=...``),
+#   ``client[_-]?secret``,
 #   and ``bindpw`` / ``rootpw`` as the first word of a line (see below)
 #
 # More-specific ``*_token`` / ``secret[_-]?id`` / ``private[_-]?key``
@@ -216,7 +218,7 @@ _API_KEY = re.compile(
     r"|session[_-]?token"
     r"|secret(?:[_-]?(?:key|id))?"
     r"|private[_-]?key"
-    r"|password|passwd|pwd"
+    r"|password|passwd|pwd|pw"
     r"|client[_-]?secret"
     r"|token"
     r")"
@@ -293,6 +295,12 @@ _VENDOR_TOKEN = re.compile(
 
 #: The ``BEGIN`` or ``END`` line of a private key.
 _PEM_PRIVATE_KEY_MARK = re.compile(r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----")
+
+
+def ends_with_key_end(text: str, stop: int) -> bool:
+    """Return whether ``text[:stop]`` ends with the ``END`` line of a private key."""
+    start = text.rfind("-----END ", 0, stop)
+    return start >= 0 and _PEM_PRIVATE_KEY_MARK.fullmatch(text, start, stop) is not None
 
 
 def _pem_key_marks(text: str) -> tuple[int, list[tuple[int, int]]]:

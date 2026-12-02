@@ -42,6 +42,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op, redact_payload
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.connectors.vault import register_vault_typed_operations
+from meho_backplane.connectors.vault.ops_auth_approle_secret_id import SecretIdStoreError
 from meho_backplane.connectors.vault.ops_auth_write import (
     vault_auth_approle_generate_secret_id,
     vault_auth_userpass_write,
@@ -89,6 +90,10 @@ async def _registered_vault_typed_ops(
     """Upsert every Vault typed-op descriptor row (incl. the six auth-write ops)."""
     await register_vault_typed_operations(embedding_service=stub_embedding_service)
     yield
+
+
+_KV_PATH = f"tenants/{UUID(int=0)}/ci/approle"
+_STORE = {"vault_kv": {"path": _KV_PATH}}
 
 
 def _make_operator(jwt: str = "fake.jwt.value") -> Operator:
@@ -336,25 +341,36 @@ async def test_approle_delete_removes_role(
 # ---------------------------------------------------------------------------
 
 
-async def test_generate_secret_id_returns_minted_secret(
+async def test_generate_secret_id_stores_the_secret_id_and_answers_with_the_place(
     monkeypatch: pytest.MonkeyPatch,
     _registered_vault_typed_ops: None,
 ) -> None:
-    """The minted SecretID reaches the caller's OperationResult (the point of minting)."""
+    """The new SecretID goes to the Vault KV place; the answer has the place, never the value."""
     fake = install_fake_client(monkeypatch)
     sentinel = "minted-secret-id-sentinel-1411"
     fake.auth.approle.secret_id = sentinel
 
     result = await _dispatch_vault(
         "vault.auth.approle.generate_secret_id",
-        {"role_name": "deploy"},
+        {"role_name": "deploy", "store": _STORE},
     )
 
     assert result.status == "ok", result.error
-    assert result.result["secret_id"] == sentinel
-    assert result.result["role_name"] == "deploy"
+    assert sentinel not in str(result.model_dump())
+    assert "secret_id" not in result.result
+    assert result.result["status"] == "stored"
+    assert result.result["stored_to"] == {
+        "kind": "vault_kv",
+        "mount": "secret",
+        "path": _KV_PATH,
+        "field": "secret_id",
+        "version": fake.secrets.kv.v2.version + 1,
+    }
+    assert result.result["length"] == len(sentinel)
+    assert len(result.result["value_fingerprint"]) == 64
     assert result.result["secret_id_accessor"] == "fake-secret-id-accessor"
     assert result.result["secret_id_ttl"] == 600
+    assert fake.secrets.kv.v2.patch_calls[0]["secret"] == {"secret_id": sentinel}
     assert fake.auth.approle.generate_secret_id_calls[0]["role_name"] == "deploy"
 
 
@@ -364,9 +380,10 @@ async def test_generate_secret_id_is_non_idempotent(
 ) -> None:
     """Two calls hit hvac twice — the op mints a fresh SecretID each time."""
     fake = install_fake_client(monkeypatch)
+    params = {"role_name": "deploy", "store": _STORE}
 
-    await _dispatch_vault("vault.auth.approle.generate_secret_id", {"role_name": "deploy"})
-    await _dispatch_vault("vault.auth.approle.generate_secret_id", {"role_name": "deploy"})
+    await _dispatch_vault("vault.auth.approle.generate_secret_id", params)
+    await _dispatch_vault("vault.auth.approle.generate_secret_id", params)
 
     assert len(fake.auth.approle.generate_secret_id_calls) == 2
 
@@ -445,7 +462,7 @@ async def test_write_backend_not_mounted_surfaces_structured_error(
         ),
         (
             "vault.auth.approle.generate_secret_id",
-            {"role_name": "deploy"},
+            {"role_name": "deploy", "store": _STORE},
             "approle",
         ),
     ],
@@ -480,7 +497,7 @@ async def test_probe_reclassifies_backend_absent_on_404(
         ),
         (
             "vault.auth.approle.generate_secret_id",
-            {"role_name": "ghost"},
+            {"role_name": "ghost", "store": _STORE},
             "approle",
         ),
     ],
@@ -595,7 +612,47 @@ async def test_generate_secret_id_handler_omits_optional_response_keys(
     monkeypatch.setattr(fake.auth.approle, "generate_secret_id", _minimal)
 
     result = await vault_auth_approle_generate_secret_id(
-        _make_operator(), None, {"role_name": "deploy"}
+        _make_operator(), None, {"role_name": "deploy", "store": _STORE}
     )
 
-    assert result == {"secret_id": "only-the-id", "role_name": "deploy", "mount": "approle"}
+    assert set(result) == {
+        "role_name",
+        "mount",
+        "status",
+        "stored_to",
+        "value_fingerprint",
+        "length",
+    }
+    assert "only-the-id" not in str(result)
+
+
+async def test_generate_secret_id_refuses_a_store_path_outside_the_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store path outside the caller's tenant is refused before a SecretID is made."""
+    fake = install_fake_client(monkeypatch)
+    other_tenant = _make_operator().model_copy(update={"tenant_id": UUID(int=1)})
+
+    with pytest.raises(SecretIdStoreError, match="outside tenant namespace"):
+        await vault_auth_approle_generate_secret_id(
+            other_tenant, None, {"role_name": "deploy", "store": _STORE}
+        )
+
+    assert fake.auth.approle.generate_secret_id_calls == []
+
+
+async def test_generate_secret_id_keeps_an_item_another_writer_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new item is written with cas=0: when another writer made it first, the call fails."""
+    fake = install_fake_client(monkeypatch)
+    fake.secrets.kv.v2.patch_exc = hvac.exceptions.InvalidPath("no secret")
+    fake.secrets.kv.v2.put_exc = hvac.exceptions.InvalidRequest("check-and-set mismatch")
+
+    with pytest.raises(SecretIdStoreError, match="MEHO destroyed the new SecretID"):
+        await vault_auth_approle_generate_secret_id(
+            _make_operator(), None, {"role_name": "deploy", "store": _STORE}
+        )
+
+    assert [call["cas"] for call in fake.secrets.kv.v2.put_calls] == [0]
+    assert len(fake.auth.approle.destroy_calls) == 1

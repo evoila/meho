@@ -39,6 +39,8 @@ _UNCHECKED_PLACES = {
     # The removal of the staged script of a VPN user create.
     "connectors/pfsense/ops_write.py": "cleanup",
     "connectors/vault/ops_token_store.py": "cleanup",
+    # The destroy of a new SecretID that could not be stored.
+    "connectors/vault/ops_auth_approle_secret_id.py": "cleanup",
     "connectors/rke2/ops_write.py": "finish",
     "connectors/vault/userpass_password.py": "finish",
 }

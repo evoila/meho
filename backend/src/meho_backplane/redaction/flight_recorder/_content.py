@@ -151,7 +151,7 @@ _CONTENT_POLICY: Final[RedactionPolicy] = RedactionPolicy.model_validate(
 )
 
 
-def scrub_content(payload: Any) -> tuple[Any, bool]:
+def scrub_content(payload: Any, *, op: str | None = None) -> tuple[Any, bool]:
     """Redact credential-shaped strings anywhere in *payload*.
 
     Returns ``(redacted, fired)`` where *fired* is ``True`` when at
@@ -167,9 +167,14 @@ def scrub_content(payload: Any) -> tuple[Any, bool]:
     name is replaced too, as in the normal answer. *fired* is ``True`` for
     that step too.
 
+    *op* is the op id of the call, when known: an operation that says
+    where the time of its log entries is
+    (:mod:`meho_backplane.redaction.entry_time`) has its entries read
+    oldest first by the private key rules, as in the normal answer.
+
     Never raises for input shape: non-str / non-container leaves pass
     through untouched (the engine's documented contract).
     """
     fields_scrubbed = scrub_secret_fields(payload, hide_numbers=True)
-    result = redact(fields_scrubbed, _CONTENT_POLICY)
+    result = redact(fields_scrubbed, _CONTENT_POLICY, op=op)
     return result.redacted, bool(result.manifest) or fields_scrubbed != payload

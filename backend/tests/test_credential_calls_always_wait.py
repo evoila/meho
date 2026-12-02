@@ -56,7 +56,12 @@ from meho_backplane.db.models import (
     ServicePrincipalGrant,
 )
 from meho_backplane.op_classes import _DECLARED, declare_op_classes, declared_op_ids
-from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations import (
+    _validate,
+    dispatch,
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, policy_gate
@@ -676,8 +681,10 @@ def vault_stub() -> Iterator[None]:
     ("op_id", "status"), [(_MINT, "awaiting_approval"), ("vault.sys.mount.tune", "ok")]
 )
 async def test_an_approved_run_does_not_cover_a_child_call_that_makes_a_credential(
-    op_id: str, status: str
+    op_id: str, status: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The stand-in child takes no params: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, op_id, raising=False)
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
     embedding.encode.return_value = [[0.1] * 384]

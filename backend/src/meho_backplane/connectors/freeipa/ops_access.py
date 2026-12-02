@@ -74,6 +74,12 @@ HBAC_TEST_OP = FreeipaTypedOp(
             f"{UNTRUSTED_TEXT_NOTE}"
         ),
     },
+    effect="read",
+    deletes=False,
+    cannot_be_undone=False,
+    runs_caller_code=False,
+    turns_off_safeguard=False,
+    interrupts_service=False,
 )
 
 ACCESS_OPS: tuple[FreeipaTypedOp, ...] = (

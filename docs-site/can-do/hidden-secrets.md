@@ -30,9 +30,10 @@ More rules:
   `reveal_secret: true`. An agent is refused. When the operation reads a
   secret, such as a Vault secret read, the request waits until a second
   person approves it. For every request with `reveal_secret` that waits
-  for approval, also one that creates a credential, approving does not
-  run the operation. The person who asked then runs it and gets the
-  value. This works once, and only for 15 minutes after the approval. The
+  for approval, approving does not run the operation. The person who
+  asked then runs it. When the operation reads an existing secret, the
+  answer has the value. This works once, and only for 15 minutes after
+  the approval. The
   person who approved does not see the value, and MEHO does not store it.
   No browser or proxy keeps the answer with the value: it says
   `Cache-Control: no-store`. The same is true when a person sees the
@@ -49,8 +50,11 @@ More rules:
       switch `MCP_REVEAL_FETCH`, which is off by default. With it off, a
       person who works through MCP uses the command line or the console.
     - A second try is refused, and it shows no value.
-- An operation that makes a new credential still gives it to the
-  caller once.
+- A built-in operation that makes a new credential stores it (in Vault,
+  or for `vault.token.create_and_store` also in a Kubernetes Secret) and
+  answers with the place, never the value. The answer of every operation
+  that makes a credential hides secret fields like every other answer,
+  also when a person asks with `reveal_secret: true`.
 - A connector can mark a field that only looks secret, such as a date
   or a count, so that it stays whole.
 

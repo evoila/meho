@@ -477,10 +477,13 @@ async def test_failed_write_over_an_older_version_names_no_version_and_no_ready_
         "otp_ref": None,
         "vault_version": None,
         "vault_error": "Forbidden",
-        "next_step": answer["next_step"],
+        "next_step": (
+            "The host exists, but nobody knows its one-time password. Delete the host with "
+            "freeipa.host.delete, then run freeipa.host.create again."
+        ),
     }
-    assert "nobody knows its one-time password" in answer["next_step"]
-    assert "freeipa.host.delete" in answer["next_step"]
+    texts = [value.lower() for value in answer.values() if isinstance(value, str)]
+    assert not [text for text in texts if "ready" in text or "is stored" in text]
     answer_text = json.dumps(answer)
     assert _vault_path(target) not in answer_text
     assert str(older_version) not in answer_text

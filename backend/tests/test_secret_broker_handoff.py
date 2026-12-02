@@ -20,14 +20,17 @@ runs.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import secrets
+import time
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import hvac.exceptions
@@ -35,8 +38,15 @@ import pytest
 import requests.exceptions
 import structlog
 from cryptography.fernet import Fernet
+from fastapi import Request, Response
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.agent import approval_wait
+from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
+from meho_backplane.api.v1.approval_reveal import reveal_approved_request
+from meho_backplane.api.v1.approvals import DecideRequestBody, decide_approval_request
+from meho_backplane.api.v1.operations import post_call
 from meho_backplane.auth import vault as vault_module
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op
@@ -61,14 +71,37 @@ from meho_backplane.connectors.secret.handoff_preview import (
 )
 from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, OperationRun
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.main import app
+from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.tools.operations import _call_operation_handler
+from meho_backplane.operations import approval_queue, dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import PreviewContext
+from meho_backplane.operations._secret_values import (
+    CALLER_ONLY_VALUE_MARK,
+    without_caller_only_fields,
+)
 from meho_backplane.operations._validate import compute_value_fingerprint
 from meho_backplane.operations._vendor_text import VENDOR_TEXT_WITHHELD
+from meho_backplane.operations.approval_queue import (
+    approve_request,
+    resume_dispatch_after_approval,
+)
+from meho_backplane.operations.approved_reveal import (
+    WAITING_FOR_REQUESTER,
+    RevealFetchRefusedError,
+    run_once_for_requester,
+    waits_for_requester,
+)
+from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
+from meho_backplane.operations.meta_tools import CallOperationBody
+from meho_backplane.operations.operation_run_service import OperationRunService
+from meho_backplane.operations.requester_run_text import HOSTED_WAIT_ENDED_STEP
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.ssrf_guard import TARGET_SSRF_ALLOWLIST_ENV
+from tests.mcp_test_fixtures import post_mcp
 
 #: The moved value. Generated so no literal secret sits in the source.
 _VALUE = f"handoff-value-{secrets.token_hex(6)}"
@@ -867,6 +900,20 @@ async def test_move_between_two_stores_with_matching_audit_hashes(
     assert export_rows[0].raw_payload["value_fingerprint"] == fingerprint
     assert import_rows[0].raw_payload["value_fingerprint"] == fingerprint
 
+    # The caller got the handoff; the export's audit row keeps the other
+    # fields and a fixed mark in its place.
+    assert export_rows[0].raw_payload == {
+        "status": "exported",
+        "value_fingerprint": fingerprint,
+        "length": len(_VALUE.encode()),
+        "handoff_token": CALLER_ONLY_VALUE_MARK,
+        "handoff_ttl_seconds": exported.result["handoff_ttl_seconds"],
+    }
+    # No audit row on either side holds the handoff, also not the import's
+    # row of the call that used it.
+    for row in (*export_rows, *import_rows):
+        assert token not in json.dumps([row.payload, row.raw_payload], default=str)
+
     # The value is in no result and no audit column on either side, and
     # neither is its plain hash.
     for result in (exported, imported):
@@ -877,6 +924,784 @@ async def test_move_between_two_stores_with_matching_audit_hashes(
         assert _VALUE_SHA256 not in json.dumps(row.payload, default=str)
         assert _VALUE_SHA256 not in json.dumps(row.raw_payload, default=str)
         assert _VALUE not in json.dumps(row.raw_payload, default=str)
+
+
+async def _row_blob(model: Any, key: UUID) -> str:
+    async with get_sessionmaker()() as session:
+        row = await session.get(model, key)
+        assert row is not None
+        columns = {c.key: getattr(row, c.key, None) for c in model.__mapper__.column_attrs}
+    return json.dumps(columns, default=str)
+
+
+_CALL = {"connector_id": "secret-broker-1.x", "op_id": "secret.handoff.export"}
+_APPROVER_SUB = "approver-a"
+
+
+def _switches(monkeypatch: pytest.MonkeyPatch, **on: bool) -> None:
+    """Set the MCP switches by name (``status``, ``reveal``, ``run``)."""
+    names = {
+        "status": "MCP_OWN_REQUEST_STATUS",
+        "reveal": "MCP_REVEAL_FETCH",
+        "run": "MCP_RUN_APPROVED_REQUEST",
+    }
+    for key, env in names.items():
+        monkeypatch.setenv(env, "true" if on.get(key) else "false")
+    get_settings.cache_clear()
+
+
+def _approver() -> Operator:
+    return _operator(_TENANT_A).model_copy(
+        update={"sub": _APPROVER_SUB, "tenant_role": TenantRole.TENANT_ADMIN}
+    )
+
+
+async def _approve_export_request(*, reveal: bool = False) -> UUID:
+    """Ask for the export, approve it the inline and the background way; return the request."""
+    params: dict[str, Any] = {"from": _FROM, **({"reveal_secret": True} if reveal else {})}
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", params, approved=False)
+    assert parked.status == "awaiting_approval", parked.error
+    request_id = UUID(parked.extras["approval_request_id"])
+    if not reveal:
+        assert parked.extras["requester_runs_once"] is True
+        assert f"run_approved_request: {request_id}" in parked.extras["next_step"]
+        assert f"--approval {request_id}" in parked.extras["next_step"]
+    async with get_sessionmaker()() as session:
+        request = await approve_request(session, request_id, operator=_approver())
+        await session.commit()
+    assert waits_for_requester(request)
+    inline = await resume_dispatch_after_approval(operator=_approver(), request=request)
+    service = OperationRunService()
+    run_id = await service.submit_approval_resume(_approver(), request, params=None)
+    await service._store[run_id].task
+    background = await service.poll(_approver(), run_id)
+    # Approving ran nothing.
+    assert inline.status == WAITING_FOR_REQUESTER
+    assert background.result["status"] == WAITING_FOR_REQUESTER
+    return request_id
+
+
+async def _still_usable(request_id: UUID) -> bool:
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        return row.resumed_at is None
+
+
+async def _rest_run(operator: Operator, request_id: UUID, response: Response | None = None) -> Any:
+    body = CallOperationBody(**_CALL, run_approved_request=request_id)
+    return await post_call(body, None, response or Response(), operator=operator)  # type: ignore[arg-type]
+
+
+async def _outcomes(path: str) -> list[str]:
+    return sorted(str(row.payload["outcome"]) for row in await _audit_rows(path))
+
+
+@pytest.mark.parametrize("status_on", [False, True])
+@pytest.mark.parametrize("reveal_on", [False, True])
+async def test_a_status_call_on_an_approved_export_runs_nothing(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    status_on: bool,
+    reveal_on: bool,
+) -> None:
+    _switches(monkeypatch, status=status_on, reveal=reveal_on)
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+
+    # approval_request_id keeps the meanings of its switches. It never runs the call.
+    try:
+        answer = await _call_operation_handler(
+            asker, {**_CALL, "approval_request_id": str(request_id)}
+        )
+    except McpInvalidParamsError:
+        assert not status_on and not reveal_on
+    else:
+        assert answer["status"] in {"pending", "denied"}, answer
+        if status_on:
+            assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
+            assert "run_approved_request" in answer["extras"]["next_step"]
+    assert instances.store_a.handoffs == {}
+    assert await _still_usable(request_id)
+
+    # The one who asked runs it with run_approved_request: once, on REST.
+    response = Response()
+    ran = await _rest_run(asker, request_id, response)
+    assert ran["status"] == "ok", ran
+    assert ran["result"]["handoff_token"] in instances.store_a.handoffs
+    assert response.headers["Cache-Control"] == "no-store"
+    again = await _rest_run(asker, request_id)
+    assert again["status"] == "denied"
+    assert again["extras"]["error_code"] == "already_used"
+    assert len(instances.store_a.handoffs) == 1
+
+
+async def test_the_one_who_asked_runs_the_export_once_and_the_rest_is_refused(
+    instances: _Instances, store_target: None, _registered_ops: None
+) -> None:
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+
+    # Another login of the tenant is refused and recorded; another tenant is
+    # refused with no row; a send after the time is refused. Nothing ran.
+    other = asker.model_copy(update={"sub": "someone-else"})
+    other_tenant = _operator(_TENANT_B).model_copy(update={"sub": asker.sub})
+    for caller, code in (
+        (other, "not_request_owner"),
+        (other_tenant, "approval_request_not_found"),
+    ):
+        refused = await _rest_run(caller, request_id)
+        assert refused["status"] == "denied"
+        assert refused["extras"]["error_code"] == code
+    rows = await _audit_rows("approval.requester_run")
+    assert [(row.operator_sub, row.payload["outcome"]) for row in rows] == [
+        ("someone-else", "not_request_owner")
+    ]
+    assert rows[0].payload["approval_request_id"] == str(request_id)
+    late = datetime.now(UTC) + timedelta(days=1)
+    with pytest.raises(RevealFetchRefusedError) as excinfo:
+        await run_once_for_requester(asker, request_id, way="call", now=late)
+    assert excinfo.value.code == "window_passed"
+    assert instances.store_a.handoffs == {}
+
+    ran = await _rest_run(asker, request_id)
+    token = ran["result"]["handoff_token"]
+
+    # The token completes an import on the other instance.
+    instances.on_b()
+    imported = await _dispatch(_TENANT_B, "secret.handoff.import", _import_params(token))
+    assert imported.status == "ok", imported.error
+
+    # No stored place holds the token.
+    rows = [
+        *await _audit_rows("secret.handoff.export"),
+        *await _audit_rows("approval.requester_run"),
+    ]
+    async with get_sessionmaker()() as session:
+        runs = list((await session.scalars(select(OperationRun))).all())
+    for blob in (
+        await _row_blob(ApprovalRequest, request_id),
+        *[await _row_blob(OperationRun, run.id) for run in runs],
+        *(json.dumps([row.payload, row.raw_payload], default=str) for row in rows),
+    ):
+        assert token not in blob
+        assert _VALUE not in blob
+
+
+async def test_two_sends_at_once_write_one_run_and_one_refusal(
+    instances: _Instances, store_target: None, _registered_ops: None
+) -> None:
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+
+    answers = await asyncio.gather(_rest_run(asker, request_id), _rest_run(asker, request_id))
+
+    assert sorted(answer["status"] for answer in answers) == ["denied", "ok"]
+    assert len(instances.store_a.handoffs) == 1
+    assert await _outcomes("approval.requester_run") == ["already_used", "run"]
+
+
+async def test_on_mcp_the_run_needs_its_switch_and_the_wait_says_so(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instances.on_a()
+    asker = _operator(_TENANT_A)
+    params = {"from": _FROM}
+
+    # Switch off: the waiting answer says this tool cannot collect it, and
+    # the input is refused.
+    _switches(monkeypatch)
+    waiting = await _call_operation_handler(asker, {**_CALL, "params": params})
+    request_id = waiting["extras"]["approval_request_id"]
+    step = waiting["extras"]["next_step"]
+    assert "this tool cannot collect its answer" in step
+    assert f"--approval {request_id}" in step
+    with pytest.raises(McpInvalidParamsError):
+        await _call_operation_handler(asker, {**_CALL, "run_approved_request": request_id})
+
+    # Switch on: the waiting answer names the input, and it runs once.
+    _switches(monkeypatch, run=True)
+    waiting = await _call_operation_handler(asker, {**_CALL, "params": params})
+    step = waiting["extras"]["next_step"]
+    assert f"run_approved_request: {waiting['extras']['approval_request_id']}" in step
+    assert "cannot collect" not in step
+    request_id = str(await _approve_export_request())
+    refused = await _call_operation_handler(
+        _approver(), {**_CALL, "run_approved_request": request_id}
+    )
+    assert refused["extras"]["error_code"] == "not_request_owner"
+    answer = await _call_operation_handler(asker, {**_CALL, "run_approved_request": request_id})
+    assert answer["status"] == "ok", answer
+    assert answer["result"]["handoff_token"] in instances.store_a.handoffs
+
+
+@pytest.mark.parametrize("reveal_on", [False, True])
+async def test_an_export_asked_with_reveal_names_only_ways_that_give_the_token(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal_on: bool,
+) -> None:
+    _switches(monkeypatch, reveal=reveal_on, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=True)
+    asker = _operator(_TENANT_A)
+
+    # run_approved_request names the ways that give this answer, and uses nothing up.
+    refused = await _rest_run(asker, request_id)
+    assert refused["extras"]["error_code"] == "is_a_reveal"
+    text = refused["error"]
+    assert f"POST /api/v1/approvals/{request_id}/reveal" in text
+    assert "meho secret read" not in text
+    assert "Show value" not in text
+    assert ("approval_request_id" in text) is reveal_on
+    assert await _still_usable(request_id)
+
+    # Each named way gives the token: the REST route ...
+    fetched = await reveal_approved_request(request_id, Response(), operator=asker)
+    assert fetched.status == "ok", fetched.error
+    assert isinstance(fetched.result, dict)
+    assert fetched.result["handoff_token"] in instances.store_a.handoffs
+    if not reveal_on:
+        return
+    # ... and the MCP input while its switch is on.
+    request_id = await _approve_export_request(reveal=True)
+    assert "approval_request_id" in (await _rest_run(asker, request_id))["error"]
+    answer = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert answer["status"] == "ok", answer
+    assert answer["result"]["handoff_token"] in instances.store_a.handoffs
+
+
+async def test_the_approver_reads_the_next_step_on_rest(
+    instances: _Instances, store_target: None, _registered_ops: None
+) -> None:
+    instances.on_a()
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
+    request_id = UUID(parked.extras["approval_request_id"])
+
+    # A person who just signed in for the approve.
+    signed_in = _approver().model_copy(
+        update={
+            "auth_time": int(time.time()),
+            "sid": str(uuid4()),
+            "azp": "meho-cli-approve",
+            "acr": "1",
+        }
+    )
+    decided = await decide_approval_request(
+        request_id,
+        DecideRequestBody(decision="approved"),
+        Request({"type": "http", "headers": []}),
+        operator=signed_in,
+    )
+
+    assert decided.dispatch_status == WAITING_FOR_REQUESTER
+    assert decided.dispatch_next_step is not None
+    assert f"run_approved_request: {request_id}" in decided.dispatch_next_step
+    assert f"--approval {request_id}" in decided.dispatch_next_step
+    assert instances.store_a.handoffs == {}
+
+
+async def _decide_as_signed_in_approver(request_id: UUID) -> Any:
+    """Approve *request_id* on REST as a person who just signed in for the approve."""
+    signed_in = _approver().model_copy(
+        update={
+            "auth_time": int(time.time()),
+            "sid": str(uuid4()),
+            "azp": "meho-cli-approve",
+            "acr": "1",
+        }
+    )
+    return await decide_approval_request(
+        request_id,
+        DecideRequestBody(decision="approved"),
+        Request({"type": "http", "headers": []}),
+        operator=signed_in,
+    )
+
+
+@pytest.mark.parametrize("reveal_on", [False, True])
+async def test_the_approval_of_an_export_asked_with_reveal_names_a_way_that_gives_the_token(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal_on: bool,
+) -> None:
+    _switches(monkeypatch, reveal=reveal_on)
+    instances.on_a()
+    params = {"from": _FROM, "reveal_secret": True}
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", params, approved=False)
+    request_id = UUID(parked.extras["approval_request_id"])
+
+    decided = await _decide_as_signed_in_approver(request_id)
+
+    # The step names only the ways that give this answer.
+    assert decided.dispatch_status == WAITING_FOR_REQUESTER
+    step = decided.dispatch_next_step
+    assert step is not None
+    assert f"`POST /api/v1/approvals/{request_id}/reveal`" in step
+    assert "meho secret read" not in step
+    assert "Show value" not in step
+    assert ("approval_request_id" in step) is reveal_on
+    assert instances.store_a.handoffs == {}
+
+    # Following the step gives the token.
+    asker = _operator(_TENANT_A)
+    if reveal_on:
+        answer = await _call_operation_handler(
+            asker, {**_CALL, "approval_request_id": str(request_id)}
+        )
+        assert answer["status"] == "ok", answer
+        token = answer["result"]["handoff_token"]
+    else:
+        fetched = await reveal_approved_request(request_id, Response(), operator=asker)
+        assert fetched.status == "ok", fetched.error
+        assert isinstance(fetched.result, dict)
+        token = fetched.result["handoff_token"]
+    assert token in instances.store_a.handoffs
+
+
+async def test_a_hosted_wait_that_ended_says_to_ask_again(
+    instances: _Instances, _registered_ops: None
+) -> None:
+    instances.on_a()
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
+
+    answer = await resume_or_surface_awaiting_approval(
+        operator=_operator(_TENANT_A),
+        call_arguments={**_CALL, "params": {"from": _FROM}},
+        awaiting_envelope=parked.model_dump(mode="json"),
+        timeout_seconds=0.05,
+    )
+
+    assert answer["extras"]["error_code"] == "awaiting_approval_timeout"
+    assert answer["extras"]["next_step"] == HOSTED_WAIT_ENDED_STEP
+    assert "run_approved_request" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize(
+    ("reveal", "path"), [(False, "approval.requester_run"), (True, "approval.reveal")]
+)
+async def test_a_cancel_after_the_claim_keeps_the_row_of_the_try(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+    path: str,
+) -> None:
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    way = "reveal" if reveal else "call"
+
+    async def cancelled(**_kwargs: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "_dispatch_resume_with_bound_context", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way=way)
+
+    # The approval is used, and its row names the try that used it.
+    assert not await _still_usable(request_id)
+    rows = await _audit_rows(path)
+    assert [(row.operator_sub, row.payload["outcome"]) for row in rows] == [(asker.sub, "run")]
+    assert rows[0].payload["approval_request_id"] == str(request_id)
+    with pytest.raises(RevealFetchRefusedError) as excinfo:
+        await run_once_for_requester(asker, request_id, way=way)
+    assert excinfo.value.code == "already_used"
+    assert await _outcomes(path) == ["already_used", "run"]
+
+
+@pytest.mark.parametrize(
+    ("reveal", "path"), [(False, "approval.requester_run"), (True, "approval.reveal")]
+)
+async def test_a_cancel_after_a_refused_claim_keeps_the_row_of_the_try(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+    path: str,
+) -> None:
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    way = "reveal" if reveal else "call"
+
+    # MEHO was updated after the approval: the run is refused, and the
+    # refusal takes the one-run claim. The task is cancelled right after it.
+    monkeypatch.setattr(approval_queue, "running_release_id", lambda: "release-after-approval")
+
+    async def cancelled(_request: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "_discard_refused_handoff", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way=way)
+
+    # The approval is used, and its row names the try and the refusal.
+    assert not await _still_usable(request_id)
+    rows = await _audit_rows(path)
+    assert [(row.operator_sub, row.payload["outcome"]) for row in rows] == [
+        (asker.sub, "release_changed_while_waiting")
+    ]
+    assert rows[0].payload["approval_request_id"] == str(request_id)
+    assert instances.store_a.handoffs == {}
+    # Nothing ran, so the stored result is not "uncertain".
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        assert row.resume_result is not None
+        assert row.resume_result["extras"]["error_code"] == "run_ended_without_outcome"
+        assert "execution_outcome" not in row.resume_result["extras"]
+
+
+@pytest.mark.parametrize("reveal", [False, True])
+async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+
+    async def cancelled(**_kwargs: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "_dispatch_resume_with_bound_context", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way="reveal" if reveal else "call")
+
+    status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+
+    # The status says the approval was used and no outcome was recorded.
+    # It does not say the operation is running, and names no step to run it.
+    text = json.dumps(status)
+    assert status["status"] == "error", status
+    assert status["extras"]["error_code"] == "run_ended_without_outcome"
+    assert "The approval was used" in status["error"]
+    assert "is running" not in text
+    assert "run_approved_request" not in text
+    assert "/reveal" not in text
+    assert "--approval" not in text
+    # An export changes something: MEHO does not know if it happened.
+    assert status["extras"]["result_state"] == "uncertain"
+    assert status["extras"]["remediation"].startswith("MEHO does not know")
+
+
+class _CommitFailedError(Exception):
+    """The commit of the one-run claim fails: its transaction rolls back."""
+
+
+@pytest.mark.parametrize("other_claims", [False, True])
+@pytest.mark.parametrize("reveal", [False, True])
+async def test_a_claim_whose_commit_fails_stores_no_result(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+    other_claims: bool,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    way = "reveal" if reveal else "call"
+    real_claim = approval_queue.claim_resume
+
+    async def claim_whose_commit_fails(claim_id: UUID, **kwargs: Any) -> bool:
+        on_claim = kwargs.pop("on_claim")
+
+        async def write_then_fail(session: Any) -> None:
+            await on_claim(session)
+            raise _CommitFailedError
+
+        try:
+            return await real_claim(claim_id, on_claim=write_then_fail, **kwargs)
+        finally:
+            if other_claims:
+                # Another resumer wins the claim before this try ends.
+                assert await real_claim(claim_id)
+
+    monkeypatch.setattr(approval_queue, "claim_resume", claim_whose_commit_fails)
+    with pytest.raises(_CommitFailedError):
+        await run_once_for_requester(asker, request_id, way=way)
+    monkeypatch.setattr(approval_queue, "claim_resume", real_claim)
+
+    # This try did not take the claim, so it stored no result.
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        assert row.resume_result is None
+    status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert "run_ended_without_outcome" not in json.dumps(status)
+    assert "The approval was used" not in json.dumps(status)
+    if other_claims:
+        return
+    # The approval is unused, and the next run works as a first run.
+    assert await _still_usable(request_id)
+    result = await run_once_for_requester(asker, request_id, way=way)
+    assert result.status == "ok", result.error
+    assert len(instances.store_a.handoffs) == 1
+    assert await _outcomes(f"approval.{'reveal' if reveal else 'requester_run'}") == ["run"]
+
+
+@pytest.mark.parametrize("reveal", [False, True])
+async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    real_claim = approval_queue.claim_resume
+
+    async def claim_then_cancel(claim_id: UUID, **kwargs: Any) -> bool:
+        await real_claim(claim_id, **kwargs)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "claim_resume", claim_then_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way="reveal" if reveal else "call")
+
+    # The claim is committed, so the status says the approval was used.
+    assert not await _still_usable(request_id)
+    status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert status["extras"]["error_code"] == "run_ended_without_outcome", status
+    assert "is running" not in json.dumps(status)
+
+
+#: The response size limit of the size tests, and a handoff token that makes
+#: the answer of the export just over it (the answer counts the token twice
+#: on MCP: in the text block and in ``structuredContent``).
+_SIZE_LIMIT = 2048
+_JUST_OVER = 410
+
+
+def _mcp_run(operator: Operator, request_id: UUID) -> tuple[dict[str, Any], int]:
+    """Send the run on the MCP route; return the answer and the bytes of its two blocks."""
+    call = {
+        "name": "call_operation",
+        "arguments": {**_CALL, "run_approved_request": str(request_id)},
+    }
+    try:
+        with _mcp_client(operator) as client:
+            sent = post_mcp(
+                client, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+            )
+    finally:
+        app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+    result = sent.json()["result"]
+    (block,) = result["content"]
+    structured = result["structuredContent"]
+    size = len(block["text"].encode()) + len(
+        json.dumps(structured, separators=(",", ":"), ensure_ascii=False).encode()
+    )
+    return structured, size
+
+
+@pytest.mark.parametrize("token_length", [_JUST_OVER, 2048])
+@pytest.mark.parametrize("over", ["rest", "mcp"])
+async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    over: str,
+    token_length: int,
+) -> None:
+    _switches(monkeypatch, run=True)
+    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(_SIZE_LIMIT))
+    get_settings.cache_clear()
+    long_token = "wrap-" + "x" * token_length
+
+    def long_wrap(self: _FakeStoreClient, payload: dict[str, Any], ttl: int) -> dict[str, Any]:
+        self.store.handoffs[long_token] = dict(payload)
+        return {"wrap_info": {"token": long_token, "ttl": ttl}}
+
+    monkeypatch.setattr(_FakeStoreClient, "_wrap", long_wrap)
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+
+    response = Response()
+    if over == "rest":
+        answer = await _rest_run(asker, request_id, response)
+        size = len(json.dumps(answer, separators=(",", ":"), ensure_ascii=False).encode())
+    else:
+        answer, size = _mcp_run(asker, request_id)
+
+    # The receipt the caller gets fits the limit, as sent and as MEHO counts it.
+    assert size <= _SIZE_LIMIT
+    assert measure_delivered_wire_bytes(answer) <= _SIZE_LIMIT
+    if token_length == _JUST_OVER:
+        assert answer["extras"]["delivered_bytes"] <= _SIZE_LIMIT + 16
+    # The caller gets the fixed receipt: no part of the answer, and the next step.
+    assert answer["status"] == "ok"
+    assert answer["delivery"] == "unavailable"
+    assert answer["result"] is None
+    assert answer["handle"] is None
+    assert answer["extras"]["delivery_max_bytes"] == _SIZE_LIMIT
+    assert answer["extras"]["delivered_bytes"] > _SIZE_LIMIT
+    assert "send a new call without `run_approved_request`" in answer["extras"]["next_step"]
+    assert "remediation" not in answer["extras"]
+    assert long_token not in json.dumps(answer)
+    assert "Cache-Control" not in response.headers
+    # The approval is used; the try's rows say why, with the sizes only.
+    assert not await _still_usable(request_id)
+    rows = await _audit_rows("approval.requester_run")
+    assert sorted(row.payload["outcome"] for row in rows) == ["answer_too_large", "run"]
+    too_large = next(row for row in rows if row.payload["outcome"] == "answer_too_large")
+    assert too_large.payload["delivery_max_bytes"] == _SIZE_LIMIT
+    assert too_large.payload["delivered_bytes"] == answer["extras"]["delivered_bytes"]
+    # No stored place holds the token.
+    stored_rows = [*rows, *await _audit_rows("secret.handoff.export")]
+    async with get_sessionmaker()() as session:
+        runs = list((await session.scalars(select(OperationRun))).all())
+    for blob in (
+        await _row_blob(ApprovalRequest, request_id),
+        *[await _row_blob(OperationRun, run.id) for run in runs],
+        *(json.dumps([row.payload, row.raw_payload], default=str) for row in stored_rows),
+    ):
+        assert long_token not in blob
+
+
+async def test_a_status_read_while_the_run_goes_names_no_step_to_run_it(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+    status_call = {**_CALL, "approval_request_id": str(request_id)}
+
+    # Before the claim, the status names the step.
+    before = await _call_operation_handler(asker, status_call)
+    assert f"run_approved_request: {request_id}" in before["extras"]["next_step"]
+
+    started, go = asyncio.Event(), asyncio.Event()
+    run = approval_queue._dispatch_resume_with_bound_context
+
+    async def slow(**kwargs: Any) -> Any:
+        started.set()
+        await go.wait()
+        return await run(**kwargs)
+
+    monkeypatch.setattr(approval_queue, "_dispatch_resume_with_bound_context", slow)
+    first = asyncio.create_task(_rest_run(asker, request_id))
+    await started.wait()
+
+    # While the first call runs, and after it, no answer says to run it again.
+    during = await _call_operation_handler(asker, status_call)
+    assert during["extras"]["result_state"] == "started"
+    assert "run_approved_request" not in json.dumps(during)
+    assert "did not run" not in during["extras"]["next_step"]
+    go.set()
+    ran = await first
+    assert ran["status"] == "ok", ran
+    after = await _call_operation_handler(asker, status_call)
+    assert "run_approved_request" not in json.dumps(after)
+    assert ran["result"]["handoff_token"] not in json.dumps(after)
+
+
+@pytest.mark.parametrize("decision", ["rejected", "expired", "withdrawn"])
+async def test_a_hosted_wait_that_ends_without_a_run_names_no_step_to_run_it(
+    instances: _Instances,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str,
+) -> None:
+    instances.on_a()
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
+    assert parked.extras["requester_runs_once"] is True
+    monkeypatch.setattr(
+        approval_wait, "wait_for_approval_decision", AsyncMock(return_value=decision)
+    )
+
+    answer = await resume_or_surface_awaiting_approval(
+        operator=_operator(_TENANT_A),
+        call_arguments={**_CALL, "params": {"from": _FROM}},
+        awaiting_envelope=parked.model_dump(mode="json"),
+        timeout_seconds=5,
+    )
+
+    assert answer["extras"]["error_code"] == f"approval_{decision}"
+    assert "next_step" not in answer["extras"]
+    assert "requester_runs_once" not in answer["extras"]
+    assert "run_approved_request" not in json.dumps(answer)
+
+
+def _mcp_client(operator: Operator) -> TestClient:
+    async def verified() -> Operator:
+        return operator
+
+    app.dependency_overrides[verify_mcp_jwt_and_bind] = verified
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("run_on", [False, True])
+async def test_the_mcp_answers_show_the_run_field_only_with_its_switch(
+    instances: _Instances,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    run_on: bool,
+) -> None:
+    _switches(monkeypatch, run=run_on)
+    instances.on_a()
+    call = {"name": "call_operation", "arguments": {**_CALL, "params": {"from": _FROM}}}
+    try:
+        with _mcp_client(_operator(_TENANT_A)) as client:
+            listed = post_mcp(client, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            called = post_mcp(
+                client, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call}
+            )
+    finally:
+        app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+
+    tools = {tool["name"]: tool for tool in listed.json()["result"]["tools"]}
+    assert ("run_approved_request" in json.dumps(tools["call_operation"])) is run_on
+    extras = called.json()["result"]["structuredContent"]["extras"]
+    assert extras["error_code"] == "awaiting_approval"
+    assert ("requester_runs_once" in extras) is run_on
+    if run_on:
+        assert extras["requester_runs_once"] is True
+        assert "run_approved_request" in extras["next_step"]
+    else:
+        assert "this tool cannot collect its answer" in extras["next_step"]
+
+
+def test_only_declared_top_level_fields_get_the_mark() -> None:
+    answer = {"status": "exported", "handoff_token": "t", "nested": {"handoff_token": "n"}}
+    assert without_caller_only_fields("secret.handoff.export", answer) == {
+        "status": "exported",
+        "handoff_token": CALLER_ONLY_VALUE_MARK,
+        "nested": {"handoff_token": "n"},
+    }
+    assert without_caller_only_fields("secret.handoff.import", answer) is answer
+    assert without_caller_only_fields("secret.handoff.export", ["t"]) == ["t"]
 
 
 async def test_both_steps_wait_for_approval(
@@ -900,6 +1725,9 @@ async def test_both_steps_wait_for_approval(
     assert imported.status == "awaiting_approval", imported.error
     assert instances.store_a.unwrap_calls == 0
     assert instances.store_b.writes == []
+    # The waiting import's request row does not hold the handoff it got.
+    request_blob = await _row_blob(ApprovalRequest, UUID(imported.extras["approval_request_id"]))
+    assert "some-handoff" not in request_blob
 
 
 # ---------------------------------------------------------------------------

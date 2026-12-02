@@ -982,6 +982,16 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   policy, is fingerprinted too; when the cleanup fails, the stored copy is
   one fingerprint of the whole envelope. Rows written before this change
   are not rewritten; they age off with the 90-day `raw_payload` retention.
+- **Caller-only fields** (`register_caller_only_fields(op_id, names)` in
+  `operations/_secret_values.py`). A top-level answer field the caller
+  needs but no stored copy may keep. The caller gets it as is. The audit
+  row's `raw_payload` and the stored answer of a background run
+  (`operation_run.result`, written by `operation_run.succeed_run`) and the
+  saved events of a hosted agent run (`session_store/hosted_runs.py`)
+  hold the fixed mark `[NOT_STORED:caller_only]` in its place
+  (`without_caller_only_fields`). The policy replay treats the mark like a
+  fingerprint (`fingerprinted_paths`). Declared for `handoff_token` of
+  `secret.handoff.export` ([connectors-secret-broker.md](connectors-secret-broker.md)).
 - **Credential mints.** An op that makes a new credential
   (`classify_op(op_id) == "credential_mint"`, for example
   `vault.auth.approle.generate_secret_id` or `harbor.robot.create`): a

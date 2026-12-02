@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
 	"github.com/evoila/meho/cli/internal/api"
@@ -56,6 +57,7 @@ type CallResult struct {
 //	  [--work-ref <ticket>]                    # external change-ticket reference
 //	  [--preview-hash <hash>]                  # destructive-tier binding from `operation preview` (#3197)
 //	  [--async]                                # start in the background, print a run id
+//	  [--approval <id>]                        # send an approved call once more
 //	  [--json]                                 # machine-readable output
 //	  [--backplane <url>]                      # override the backplane URL
 //
@@ -74,6 +76,7 @@ func newCallCmd() *cobra.Command {
 		previewHash       string
 		jsonOut           bool
 		async             bool
+		approvalID        string
 		backplaneOverride string
 	)
 	cmd := &cobra.Command{
@@ -106,7 +109,12 @@ func newCallCmd() *cobra.Command {
 			"with a run id. The command does not wait, so a VPN or proxy limit " +
 			"cannot cut the answer. Read the run later, also from another " +
 			"terminal, with `meho operation run-status <run id>` (add --wait to " +
-			"wait for the end).",
+			"wait for the end).\n\n" +
+			"--approval runs your own approved request once. Some operations " +
+			"answer with a field that only the caller gets; their approval runs " +
+			"nothing. After the approval, send the same connector and operation " +
+			"once more with --approval <approval_request_id>. It runs once, as " +
+			"it was stored, and only you get the answer.",
 		Args:          cobra.ExactArgs(2),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -120,6 +128,7 @@ func newCallCmd() *cobra.Command {
 				PreviewHash:       previewHash,
 				JSONOut:           jsonOut,
 				Async:             async,
+				ApprovalID:        approvalID,
 				BackplaneOverride: backplaneOverride,
 			})
 		},
@@ -137,6 +146,8 @@ func newCallCmd() *cobra.Command {
 		"emit the full OperationResult envelope as JSON instead of the human render")
 	cmd.Flags().BoolVar(&async, "async", false,
 		"start the operation in the background and return at once with a run id; read it with `meho operation run-status`")
+	cmd.Flags().StringVar(&approvalID, "approval", "",
+		"after its approval, run your own approved request with this approval_request_id once")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
 	return cmd
@@ -151,6 +162,7 @@ type callOptions struct {
 	PreviewHash       string
 	JSONOut           bool
 	Async             bool
+	ApprovalID        string
 	BackplaneOverride string
 }
 
@@ -214,7 +226,7 @@ func renderCallOutcome(
 		w := cmd.OutOrStdout()
 		fmt.Fprintf(w, "%s %s — status=%s (%.0fms)\n",
 			connectorID, opID, result.Status, result.DurationMs)
-		dispatch.WriteParkedHint(w, result.Extras)
+		dispatch.WriteParkedHintForCall(w, result.Extras, connectorID, opID)
 		// A multi-step operation that stops for approval already has
 		// its own audit row; show its id like every other status (#4833).
 		dispatch.WriteAuditReceipt(w, result.AuditID)
@@ -333,6 +345,13 @@ func sendCall(
 		h := opts.PreviewHash
 		body.PreviewHash = &h
 	}
+	if opts.ApprovalID != "" {
+		id, err := uuid.Parse(opts.ApprovalID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("--approval: %w", err)
+		}
+		body.RunApprovedRequest = &id
+	}
 	// Left nil without --async so a bare call keeps the old wire shape.
 	if opts.Async {
 		a := true
@@ -400,6 +419,10 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 		if r.Delivery != nil {
 			fmt.Fprintf(w, "delivery: %s\n", *r.Delivery)
 		}
+		if step := approvedRunStep(r); step != "" {
+			fmt.Fprintf(w, "next step: %s\n", output.SafeText(step))
+			return
+		}
 		if r.Delivery != nil && (*r.Delivery == "unavailable" || *r.Delivery == "partial") {
 			fmt.Fprintln(w, "delivery incomplete: operation already executed; do not re-invoke it.")
 			if *r.Delivery == "partial" {
@@ -423,6 +446,25 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 		Status: r.Status, OpID: r.OpID, Error: r.Error,
 		Extras: r.Extras, AuditID: r.AuditID,
 	})
+}
+
+// approvedRunStep is the server's next step of the receipt that the one
+// who asked gets when the answer of their approved run was too large to
+// send: delivery "unavailable", with approval_request_id and next_step in
+// extras. The approval is used, so the step says how to ask again. It is
+// "" for every other answer.
+func approvedRunStep(r *CallResult) string {
+	if r.Delivery == nil || *r.Delivery != "unavailable" || len(r.Extras) == 0 {
+		return ""
+	}
+	var extras struct {
+		ApprovalRequestID string `json:"approval_request_id"`
+		NextStep          string `json:"next_step"`
+	}
+	if err := json.Unmarshal(r.Extras, &extras); err != nil || extras.ApprovalRequestID == "" {
+		return ""
+	}
+	return extras.NextStep
 }
 
 // prettyJSON indents the raw JSON as it is. It does not decode it into

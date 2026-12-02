@@ -1358,6 +1358,7 @@ def result_awaiting_approval(
     audit_id: uuid.UUID | None = None,
     note: str | None = None,
     already_approved: bool = False,
+    reveal: bool = False,
 ) -> OperationResult:
     """Policy gate issued a ``needs-approval`` verdict; pending row created.
 
@@ -1403,6 +1404,13 @@ def result_awaiting_approval(
     shorter form), which is about who must approve, and keeps the rest, in ``error`` and in
     ``extras["approval_note"]``. ``status`` and the ``extras`` keys stay the
     same.
+
+    For an operation whose answer has a field only the caller gets, and a
+    request without ``reveal_secret`` (*reveal*), the approval runs nothing:
+    the one who asked runs it once. ``extras["requester_runs_once"]`` is
+    ``True`` and ``extras["next_step"]`` names the REST field and the
+    command line flag for it
+    (:func:`~meho_backplane.operations.requester_run_text.rest_cli_step`).
     """
     extras: dict[str, Any] = {
         "error_code": "awaiting_approval",
@@ -1418,6 +1426,15 @@ def result_awaiting_approval(
     if note:
         extras["approval_note"] = note
         error = f"{error}. {note}"
+    from meho_backplane.operations._secret_values import has_caller_only_fields
+    from meho_backplane.operations.requester_run_text import (
+        REQUESTER_RUNS_ONCE,
+        rest_cli_step,
+    )
+
+    if has_caller_only_fields(op_id) and not reveal:
+        extras[REQUESTER_RUNS_ONCE] = True
+        extras["next_step"] = rest_cli_step(approval_request_id)
     return OperationResult(
         status="awaiting_approval",
         op_id=op_id,

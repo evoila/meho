@@ -71,6 +71,10 @@ from meho_backplane.mcp.tools._call_operation_reveal import (
     fetch_reveal_over_mcp,
     reveal_fetch_for_settings,
 )
+from meho_backplane.mcp.tools._call_operation_run_approved import (
+    run_approved_for_settings,
+    run_approved_over_mcp,
+)
 from meho_backplane.mcp.tools._call_operation_status import (
     is_approved_reveal,
     read_own_request_over_mcp,
@@ -133,6 +137,7 @@ from meho_backplane.operations.meta_tools import (
     search_operations,
 )
 from meho_backplane.operations.operation_run_service import MAX_RUN_WAIT_SECONDS
+from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST, with_mcp_step
 from meho_backplane.recall import RECALL_KEY
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
@@ -254,16 +259,24 @@ async def _call_operation_handler(
     secret reveal instead (:mod:`._call_operation_reveal`); it writes no
     call record. With ``MCP_OWN_REQUEST_STATUS`` on, any other
     ``approval_request_id`` reads the state of the caller's own request
-    (:mod:`._call_operation_status`); nothing runs. A reveal call cannot run in the background:
+    (:mod:`._call_operation_status`); nothing runs. With
+    ``MCP_RUN_APPROVED_REQUEST`` on, ``run_approved_request`` runs the
+    caller's approved request once (:mod:`._call_operation_run_approved`).
+    The answer of a call that the one who asked runs once after its approval
+    carries the MCP next step
+    (:func:`~meho_backplane.operations.requester_run_text.with_mcp_step`).
+    A reveal call cannot run in the background:
     ``reveal_secret: true`` with ``async: true`` is refused
     (``reveal_secret_with_async``).
     """
+    if RUN_APPROVED_REQUEST in arguments:
+        return await run_approved_over_mcp(operator, arguments)
     if APPROVAL_REQUEST_ID in arguments:
         settings = get_settings()
         if settings.mcp_own_request_status and not (
             settings.mcp_reveal_fetch and await is_approved_reveal(operator, arguments)
         ):
-            return await read_own_request_over_mcp(operator, arguments)
+            return with_mcp_step(await read_own_request_over_mcp(operator, arguments))
         return await fetch_reveal_over_mcp(operator, arguments)
     call_arguments = dict(arguments)
     _clean_work_ref_argument(call_arguments)
@@ -282,7 +295,11 @@ async def _call_operation_handler(
                 data={"reason": "async_with_run_id"},
             )
         return with_data_notice(
-            await poll_call(operator, call_arguments, str(run_id), wait_seconds=wait_seconds or 0)
+            with_mcp_step(
+                await poll_call(
+                    operator, call_arguments, str(run_id), wait_seconds=wait_seconds or 0
+                )
+            )
         )
     if run_async and asks_reveal(call_arguments.get("params")):
         raise McpInvalidParamsError(
@@ -302,7 +319,7 @@ async def _call_operation_handler(
             transport="mcp",
             run=lambda: call_operation(operator, call_arguments),
         )
-    answer = with_data_notice(result)
+    answer = with_data_notice(with_mcp_step(result))
     return await with_recall(
         operator,
         call_arguments,
@@ -796,12 +813,15 @@ _call_operation_short_text = with_short_text(CALL_OPERATION_SHORT, then=recall_s
 def _call_operation_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """``call_operation`` as shown under the current settings.
 
-    The fetch text of ``MCP_REVEAL_FETCH`` and the status text of
-    ``MCP_OWN_REQUEST_STATUS`` are added last, so the short text of
+    The fetch text of ``MCP_REVEAL_FETCH``, the status text of
+    ``MCP_OWN_REQUEST_STATUS`` and the run text of
+    ``MCP_RUN_APPROVED_REQUEST`` are added last, so the short text of
     ``MCP_SHORT_TOOL_TEXTS`` does not replace them.
     """
-    return status_for_settings(
-        reveal_fetch_for_settings(_call_operation_short_text(definition, operator))
+    return run_approved_for_settings(
+        status_for_settings(
+            reveal_fetch_for_settings(_call_operation_short_text(definition, operator))
+        )
     )
 
 

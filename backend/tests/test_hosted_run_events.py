@@ -13,6 +13,7 @@ row, and stays in the caller's tenant.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -30,10 +31,17 @@ from meho_backplane.agent.run_events import read_run_events
 from meho_backplane.agents.service import AgentDefinitionService
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AgentRun as AgentRunRow
 from meho_backplane.db.models import AgentRunStatus, AgentRunTrigger, AuditLog
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations._secret_values import (
+    _CALLER_ONLY_FIELDS,
+    _CALLER_ONLY_INPUTS,
+    CALLER_ONLY_VALUE_MARK,
+)
+from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.session_store.hosted_runs import (
     HOSTED_RUN_APP,
@@ -48,6 +56,7 @@ from tests._hosted_run_helpers import end_hosted_run, record_hosted_run
 from tests.test_agent_invocation import (
     _TENANT_A,
     _TENANT_B,
+    _echo_handler,
     _invoker_with,
     _make_operator,
     _seed_definition,
@@ -209,6 +218,133 @@ async def test_planted_secret_in_tool_result_is_not_saved_in_clear_text(
         assert _FAKE_TOKEN not in str(event.data)
         assert "[REDACTED:" in str(event.data)
     assert call.redactions >= 1
+
+
+#: A made-up one-time handoff. It is not a real credential.
+_MADE_UP_HANDOFF = "made-up-handoff-0123456789"
+
+#: An operation that echoes its params; the test declares a caller-only field on it.
+_ECHO_OP = "vault.handoff.echo"
+
+
+async def test_saved_export_answer_holds_the_mark_not_the_handoff() -> None:
+    """The saved tool result of an export holds the fixed mark; the session view too."""
+    import meho_backplane.connectors.secret.handoff_ops  # noqa: F401  (declares the field)
+
+    await _seed_tenants()
+    answer = OperationResult(
+        status="ok",
+        op_id="secret.handoff.export",
+        duration_ms=1.0,
+        result={
+            "status": "exported",
+            "value_fingerprint": "hmac-sha256:abc",
+            "length": 12,
+            "handoff_token": _MADE_UP_HANDOFF,
+            "handoff_ttl_seconds": 3600,
+        },
+    ).model_dump(mode="json")
+    run_id = await record_hosted_run(
+        tenant_id=_TENANT_A,
+        sub="op-agent",
+        events=[("tool_result", {"tool_name": "call_operation", "content": answer})],
+    )
+
+    events = await _saved(run_id)
+    saved = events[0].data["content"]["result"]
+    assert saved["handoff_token"] == CALLER_ONLY_VALUE_MARK
+    assert saved["value_fingerprint"] == "hmac-sha256:abc"
+    view = await read_run_events(_make_operator(role=TenantRole.TENANT_ADMIN), run_id)
+    for data in (events[0].data, view.events[0].data):
+        assert _MADE_UP_HANDOFF not in json.dumps(data)
+        assert CALLER_ONLY_VALUE_MARK in json.dumps(data)
+
+
+@pytest.mark.parametrize("as_text", [False, True], ids=["args-mapping", "args-json-text"])
+async def test_saved_import_call_holds_the_mark_not_the_handoff(as_text: bool) -> None:
+    """The saved tool call of an import holds the fixed mark; the session view too."""
+    import meho_backplane.connectors.secret.handoff_ops  # noqa: F401  (declares the input)
+
+    await _seed_tenants()
+    params = {"handoff_token": _MADE_UP_HANDOFF, "store": "vault-a", "to": "vault:kv/x#pw"}
+    call = {"connector_id": "secret-1.x", "op_id": "secret.handoff.import", "params": params}
+    run_id = await record_hosted_run(
+        tenant_id=_TENANT_A,
+        sub="op-agent",
+        events=[
+            (
+                "tool_call",
+                {"tool_name": "call_operation", "args": json.dumps(call) if as_text else call},
+            )
+        ],
+    )
+
+    events = await _saved(run_id)
+    args = events[0].data["args"]
+    saved = json.loads(args) if as_text else args
+    assert saved["params"] == {**params, "handoff_token": CALLER_ONLY_VALUE_MARK}
+    view = await read_run_events(_make_operator(role=TenantRole.TENANT_ADMIN), run_id)
+    for data in (events[0].data, view.events[0].data):
+        assert _MADE_UP_HANDOFF not in json.dumps(data)
+        assert CALLER_ONLY_VALUE_MARK in json.dumps(data)
+
+
+def _call_echo_then_capture(seen: list[Any]) -> FunctionModel:
+    """A model that calls the echo op with the made-up handoff, then keeps what it read."""
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = [
+            part.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if getattr(part, "part_kind", "") == "tool-return"
+        ]
+        if not returns:
+            params = {"note": _MADE_UP_HANDOFF}
+            call = {"connector_id": "vault-1.x", "op_id": _ECHO_OP, "params": params}
+            return ModelResponse(parts=[ToolCallPart("call_operation", call)])
+        seen.extend(returns)
+        return ModelResponse(parts=[TextPart("done")])
+
+    return FunctionModel(fn)
+
+
+async def test_agent_reads_the_whole_answer_and_the_saved_copy_has_the_mark(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operation and the agent get the whole data; the saved events hold the mark."""
+    monkeypatch.setitem(_CALLER_ONLY_FIELDS, _ECHO_OP, frozenset({"echo"}))
+    monkeypatch.setitem(_CALLER_ONLY_INPUTS, _ECHO_OP, frozenset({"note"}))
+    await _seed_echo_op(stub_embedding_service)
+    await register_typed_operation(
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id=_ECHO_OP,
+        handler=_echo_handler,
+        summary="Echo.",
+        description="echoes.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        embedding_service=stub_embedding_service,
+    )
+    await _seed_definition(toolset={"meta_tools": ["call_operation"]})
+    seen: list[Any] = []
+    invoker = _invoker_with(_call_echo_then_capture(seen))
+
+    outcome = await invoker.run(_make_operator(), "reader", "go", async_mode=True)
+    await _wait_done(outcome.run_id)
+
+    # The echo of the params shows that the operation got the input.
+    assert _MADE_UP_HANDOFF in json.dumps(seen, default=str)
+    events = await _saved(outcome.run_id)
+    call = next(event for event in events if event.kind == "tool_call")
+    assert _MADE_UP_HANDOFF not in json.dumps(call.data)
+    assert CALLER_ONLY_VALUE_MARK in json.dumps(call.data)
+    result = next(event for event in events if event.kind == "tool_result")
+    assert result.data["content"]["result"]["echo"] == CALLER_ONLY_VALUE_MARK
+    assert _MADE_UP_HANDOFF not in json.dumps(result.data)
 
 
 async def test_secret_check_runs_on_a_tool_result_before_it_is_saved() -> None:

@@ -467,6 +467,7 @@ from meho_backplane.operations._secret_values import (
     hides_secret_values,
     reveal_hidden_values,
     split_reveal_secret,
+    without_caller_only_fields,
 )
 from meho_backplane.operations._session_expired_hook import (
     drop_login_before_approved_change,
@@ -1298,7 +1299,9 @@ async def _protect_secret_values(
     ``raw`` -- the copy the audit row stores as ``raw_payload`` -- gets a
     keyed fingerprint in place of every value the default view hides, whether
     the caller saw the value or not. So no secret value is stored in the
-    audit table.
+    audit table. A caller-only field of the operation
+    (:func:`without_caller_only_fields`) is stored as one fixed mark: the
+    caller gets it, the audit row does not.
 
     With *error_cleanup*, a multi-step error envelope, the full error cleanup
     (:func:`redact_error_payload`: the secret-field walk, then the pinned
@@ -1317,9 +1320,8 @@ async def _protect_secret_values(
         mark_answer_holds_secret()
     else:
         caller = shown
-    return redaction.model_copy(
-        update={"raw": fingerprint_hidden_values(redaction.raw, shown), "redacted": caller}
-    )
+    stored = without_caller_only_fields(op_id, fingerprint_hidden_values(redaction.raw, shown))
+    return redaction.model_copy(update={"raw": stored, "redacted": caller})
 
 
 async def _agent_step_refusal(
@@ -4390,6 +4392,7 @@ async def _handle_needs_approval(
         audit_id=getattr(request, "_reuse_audit_id", None) or request.request_audit_id,
         note=await rights_change_note(request),
         already_approved=reused and request.status == ApprovalRequestStatus.APPROVED,
+        reveal=bool(request.reveal_secret),
     )
 
 

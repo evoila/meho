@@ -372,8 +372,30 @@ the value once, so it is handled as a credential:
   the approval row.
 - The import's approval preview (`handoff_preview.py`) shows the store
   target, the sink and `expect_fingerprint`, never the token.
-- The export result returns the token to the caller, and A's audit row
-  keeps the result like any other result.
+- The export needs approval, and approving it runs nothing. A hosted agent
+  run that still waits runs it in its wait. Else the person who asked runs
+  it once with `run_approved_request` (REST, `meho operation call ...
+  --approval <id>`, or MCP with `MCP_RUN_APPROVED_REQUEST` on). It runs
+  under their login, and only they get the token
+  ([approvals.md](approvals.md)). The approver never gets it.
+- The export result returns the token to the caller. No copy that MEHO
+  stores keeps it: `handoff_ops.py` declares `handoff_token` caller-only
+  (`register_caller_only_fields` in `operations/_secret_values.py`). A's
+  audit row (`raw_payload`), the stored answer of a background run
+  (`operation_run.result`) and the saved events of a hosted agent run
+  (`agent_session_event.data`, written by `session_store/hosted_runs.py`)
+  keep `status`, `value_fingerprint`, `length` and `handoff_ttl_seconds`,
+  and the fixed mark `[NOT_STORED:caller_only]` in place of the token. The
+  agent itself reads the whole answer in its run. The stored copy on the approval request keeps no
+  answer at all, like every operation that makes a new credential. The
+  export and import audit rows match by `value_fingerprint`.
+- The import gets the token as an input. `handoff_ops.py` declares that
+  input caller-only too (`register_caller_only_inputs`). The import runs
+  with the token. The saved copy of the import call in a hosted agent run
+  (`agent_session_event.data`, the `tool_call` event) holds the fixed mark
+  in its place. The import's audit row and its run row keep no params
+  (only their hash), and the params of a waiting import are stored
+  encrypted (`approval_handoff.py`).
 
 **Errors** (`handoff.py`, all subclasses of `SecretHandoffError`). Each
 message names the store, the Vault path and the next step, never the

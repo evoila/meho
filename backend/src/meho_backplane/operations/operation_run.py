@@ -61,6 +61,7 @@ from meho_backplane.db.models import (
     OperationRunOrigin,
     OperationRunStatus,
 )
+from meho_backplane.operations._secret_values import without_caller_only_fields
 
 __all__ = [
     "ALLOWED_TRANSITIONS",
@@ -474,7 +475,8 @@ async def succeed_run(
     ``model_dump(mode="json")``-shaped) before the transition so a reader
     observing the run as ``succeeded`` always sees the durable envelope.
     This is the dropped-response-class fix: the envelope survives the
-    submitting connection.
+    submitting connection. A field that the operation gives only to its
+    caller is stored as a fixed mark (:func:`without_caller_only_fields`).
 
     Args:
         session: Open :class:`AsyncSession`; flushed, not committed.
@@ -488,6 +490,8 @@ async def succeed_run(
         IllegalOperationRunTransitionError: ``succeeded`` is not reachable
             from the row's current status (e.g. the run already terminated).
     """
+    if "result" in result:
+        result = {**result, "result": without_caller_only_fields(row.op_id, result["result"])}
     row.result = result
     return await transition(session, row, OperationRunStatus.SUCCEEDED)
 

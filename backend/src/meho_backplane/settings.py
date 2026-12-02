@@ -1662,6 +1662,16 @@ class Settings(BaseModel):
         the tool has no text about this and refuses the input. The
         measurement that must come before it goes on is tracked in
         evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
+    mcp_run_approved_request:
+        Off by default. When on, ``call_operation`` on MCP takes
+        ``run_approved_request``: the one who asked for an operation whose
+        answer has a field only the caller gets runs the approved request
+        once, and only they get the answer
+        (:mod:`meho_backplane.mcp.tools._call_operation_run_approved`). When
+        off, the tool has no text about this and refuses the input; the
+        answer of such a call names the command line and REST ways. The
+        issue "measure the MCP input that runs an approved call, then decide
+        its default" tracks the measurement. Env ``MCP_RUN_APPROVED_REQUEST``.
     mcp_approval_exit_code:
         Off by default. When on, the ``resume_outcome`` of an approval on the
         MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
@@ -2743,6 +2753,7 @@ class Settings(BaseModel):
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
     mcp_reveal_fetch: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -4049,6 +4060,9 @@ def get_settings() -> Settings:
         ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),
+        ),
+        mcp_run_approved_request=parse_bool_env(
+            os.environ.get("MCP_RUN_APPROVED_REQUEST"),
         ),
         mcp_approval_exit_code=parse_bool_env(
             os.environ.get("MCP_APPROVAL_EXIT_CODE"),

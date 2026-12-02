@@ -19,7 +19,11 @@ from meho_backplane.connectors.secret.handoff import (
     secret_handoff_import,
 )
 from meho_backplane.connectors.secret.ops import SECRET_REF_PROPERTY
-from meho_backplane.operations._secret_values import register_plain_fields
+from meho_backplane.operations._secret_values import (
+    register_caller_only_fields,
+    register_caller_only_inputs,
+    register_plain_fields,
+)
 from meho_backplane.operations.typed_register import register_typed_operation
 
 if TYPE_CHECKING:
@@ -172,7 +176,9 @@ _EXPORT_LLM_INSTRUCTIONS: dict[str, Any] = {
         "handoff in this instance's Vault. You never see the value."
     ),
     "preconditions": (
-        "A second person must approve. The source ref must be inside your "
+        "A second person must approve. The approval runs nothing: the one "
+        "who asked runs it once, and only they get the handoff. The answer of "
+        "the call says how. The source ref must be inside your "
         "tenant. Run secret.handoff.import on the other instance before the "
         "handoff expires."
     ),
@@ -286,5 +292,9 @@ async def register_secret_handoff_operations(
 
 
 # The export answers with the one-time handoff, not with the value. The
-# caller hands it to ``secret.handoff.import`` on the other instance.
+# caller hands it to ``secret.handoff.import`` on the other instance. The
+# handoff can fetch the value once, so every copy MEHO stores holds a fixed
+# mark in its place: of the export's answer, and of the import's call.
 register_plain_fields("secret.handoff.export", ("handoff_token",))
+register_caller_only_fields("secret.handoff.export", ("handoff_token",))
+register_caller_only_inputs("secret.handoff.import", ("handoff_token",))

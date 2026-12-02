@@ -3938,6 +3938,7 @@ Invoke an operation through the dispatcher
 meho operation call <connector_id> <op_id> [flags]
 ```
 
+- `--approval` — after its approval, run your own approved request with this approval_request_id once
 - `--async` — start the operation in the background and return at once with a run id; read it with `meho operation run-status`
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON instead of the human render

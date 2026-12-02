@@ -78,7 +78,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -198,8 +198,8 @@ from meho_backplane.operations.approval_resume_checks import (
 from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
 from meho_backplane.operations.approved_reveal import (
-    is_secret_reveal,
     result_waiting_for_requester,
+    waits_for_requester,
     without_secret_values,
 )
 from meho_backplane.operations.grant_approval import (
@@ -259,6 +259,7 @@ __all__ = [
     "ApprovalSignInReusedError",
     "ApprovalSignInTooOldError",
     "ChainPosition",
+    "ClaimRowWriter",
     "DelegatedDecisionForbiddenError",
     "DelegatedReasonInvalidError",
     "Delegation",
@@ -3202,10 +3203,48 @@ async def end_run_input(session: AsyncSession, request: ApprovalRequest) -> None
         request.resume_parent = parent
 
 
+#: Writes the audit row of the try that won the one-run claim, in the
+#: claim's transaction. The second argument is the outcome of the try:
+#: ``run``, or the error code of a refusal that took the claim.
+ClaimRowWriter = Callable[[AsyncSession, str], Awaitable[None]]
+
+
+#: The row writer of the run by the one who asked, while
+#: :func:`resume_dispatch_after_approval` runs its refusal checks. Set only
+#: around those checks, so a refusal of another resume never writes it.
+_REFUSAL_CLAIM_ROW: ContextVar[ClaimRowWriter | None] = ContextVar(
+    "approval_refusal_claim_row", default=None
+)
+
+
+def _with_outcome(
+    on_claim: ClaimRowWriter | None, outcome: str
+) -> Callable[[AsyncSession], Awaitable[None]] | None:
+    """*on_claim* with its outcome bound, for :func:`claim_resume`."""
+    if on_claim is None:
+        return None
+    writer = on_claim
+
+    async def write(session: AsyncSession) -> None:
+        await writer(session, outcome)
+
+    return write
+
+
+async def _claim(
+    request_id: uuid.UUID, on_claim: Callable[[AsyncSession], Awaitable[None]] | None
+) -> bool:
+    """:func:`claim_resume`, with *on_claim* only when there is one."""
+    if on_claim is None:
+        return await claim_resume(request_id)
+    return await claim_resume(request_id, on_claim=on_claim)
+
+
 async def claim_resume(
     request_id: uuid.UUID,
     *,
     now: datetime | None = None,
+    on_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> bool:
     """Win the exactly-one-resumer claim for *request_id* (#2293, G0.30).
 
@@ -3256,6 +3295,10 @@ async def claim_resume(
     a marker: the row keeps them only until the run starts. A later re-run
     of a failed run needs the params sent again
     (:func:`~meho_backplane.operations.approval_rerun.rerun_failed_request`).
+
+    *on_claim* runs in the same transaction when the claim is won, before
+    the commit. The run of the one who asked writes its audit row there, so
+    a used approval always has the row of the try that used it.
     """
     from meho_backplane.db.engine import get_sessionmaker
 
@@ -3284,6 +3327,8 @@ async def claim_resume(
                 .values(params=hidden)
                 .execution_options(synchronize_session=False)
             )
+        if won and on_claim is not None:
+            await on_claim(session)
         await session.commit()
     return won
 
@@ -3401,6 +3446,7 @@ async def resume_dispatch_after_approval(
     request: ApprovalRequest,
     params: dict[str, Any] | None = None,
     requester_fetch: bool = False,
+    on_claim: ClaimRowWriter | None = None,
 ) -> Any:
     """Re-hydrate the stored target and re-dispatch an approved op (#1503, G11.7-T1).
 
@@ -3469,36 +3515,47 @@ async def resume_dispatch_after_approval(
     (:func:`refuse_resume_if_preview_changed`). Either change refuses the
     run, and the requester asks again.
 
-    A secret reveal (``reveal_secret`` on the row) does not run here on an
-    approve: the answer is :func:`result_waiting_for_requester`, and nothing
-    is claimed. Only the fetch of the person who asked runs it
+    A secret reveal (``reveal_secret`` on the row), and a call whose answer
+    has a field only the caller gets, do not run here on an approve
+    (:func:`~meho_backplane.operations.approved_reveal.waits_for_requester`):
+    the answer is :func:`result_waiting_for_requester`, and nothing is
+    claimed. Only the fetch of the person who asked runs it
     (*requester_fetch*,
     :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`).
+    *on_claim* runs in the transaction of a won claim (:func:`claim_resume`),
+    with the outcome ``run``, or with the error code of a refusal that took
+    the claim (:func:`_refuse_resume`).
     """
     # #5024: a stopping pod starts no new run. The claim stays free, so
     # nothing is used up and nothing was sent.
     if is_draining():
         return shutting_down_result(request.op_id)
-    if is_secret_reveal(request) and not requester_fetch:
+    if waits_for_requester(request) and not requester_fetch:
         return result_waiting_for_requester(request)
     # The requester's reveal choice is on the request row, outside the
     # params and the hash (``create_pending_request``). It goes on the
     # params of the run only.
     effective_params, reveal_secret = _stored_call(request, params)
-    if effective_params is None and request.execution_handle is None:
-        return await _refuse_resume_params_unavailable(operator, request)
+    # A refusal below takes the claim; the row of the one who asked is
+    # written in its transaction (:func:`_refuse_resume`).
+    row_token = _REFUSAL_CLAIM_ROW.set(on_claim)
+    try:
+        if effective_params is None and request.execution_handle is None:
+            return await _refuse_resume_params_unavailable(operator, request)
 
-    release_refusal = await refuse_resume_if_release_changed(operator, request)
-    if release_refusal is not None:
-        return release_refusal
+        release_refusal = await refuse_resume_if_release_changed(operator, request)
+        if release_refusal is not None:
+            return release_refusal
 
-    blocked_refusal = await refuse_resume_if_asker_blocked(operator, request)
-    if blocked_refusal is not None:
-        return blocked_refusal
+        blocked_refusal = await refuse_resume_if_asker_blocked(operator, request)
+        if blocked_refusal is not None:
+            return blocked_refusal
 
-    resolved_target, target_refusal = await refuse_resume_if_target_changed(operator, request)
-    if target_refusal is not None:
-        return target_refusal
+        resolved_target, target_refusal = await refuse_resume_if_target_changed(operator, request)
+        if target_refusal is not None:
+            return target_refusal
+    finally:
+        _REFUSAL_CLAIM_ROW.reset(row_token)
 
     # Exactly-one-resumer claim (#2293): win the atomic conditional UPDATE
     # right before executing. A refusal above (no params to run with,
@@ -3514,7 +3571,7 @@ async def resume_dispatch_after_approval(
     # last point at which nothing is used up yet.
     if is_draining():
         return shutting_down_result(request.op_id)
-    if not await claim_resume(request.id):
+    if not await _claim(request.id, _with_outcome(on_claim, "run")):
         _log().info(
             "approval_resume_already_claimed",
             approval_request_id=str(request.id),
@@ -3822,7 +3879,10 @@ async def _refuse_resume(
       run later. A lost claim means another resumer already took the
       request; the usual ``already_resumed`` result is returned and nothing
       is recorded here. The claim itself hides the secret-named values of
-      the stored params.
+      the stored params. The row writer of a run by the one who asked
+      (:data:`_REFUSAL_CLAIM_ROW`) runs in the claim's transaction with the
+      refusal's error code, so their try has its row also when the task
+      ends right after the claim.
     * The stored run input (the credential-write custody row) is deleted,
       the same as on every other way a request ends.
     * One audit row records the refusal (``path`` ``approval.resume``,
@@ -3831,10 +3891,10 @@ async def _refuse_resume(
     * The refusal is stored as the request's run result, so every read
       surface shows the run as refused with that error code.
     """
-    if not await claim_resume(request.id):
+    error_code = str((refusal.extras or {}).get("error_code"))
+    if not await _claim(request.id, _with_outcome(_REFUSAL_CLAIM_ROW.get(), error_code)):
         return result_already_resumed(request.op_id, request.id, 0.0)
     await _discard_refused_handoff(request)
-    error_code = str((refusal.extras or {}).get("error_code"))
     audit_id = await _audit_resume_refusal(
         operator, request, extra_payload={"result_status": error_code, **audit_payload}
     )

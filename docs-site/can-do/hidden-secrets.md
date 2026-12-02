@@ -41,9 +41,10 @@ More rules:
 - A call with `reveal_secret: true` cannot run in the background. With
   `async: true` it is refused. It runs at once, or through an approval.
 - How the person who asked gets the value:
-    - **Command line:** `meho secret read --approval <id> --field <name>`.
-    - **Console:** "Show value" in the Vault view.
-    - **REST:** `POST /api/v1/approvals/<id>/reveal`.
+    - **REST, for every operation:** `POST /api/v1/approvals/<id>/reveal`.
+    - **Command line, for a Vault secret read (`vault.kv.read`):**
+      `meho secret read --approval <id> --field <name>`.
+    - **Console, for a Vault secret read:** "Show value" in the Vault view.
     - **MCP (an AI tool such as Claude Code):** call `call_operation`
       again with the same `connector_id` and `op_id`, and
       `approval_request_id: <id>`. Send nothing else. This needs the

@@ -1634,7 +1634,7 @@ func TestApproveWaitDoesNotWaitForASecretRead(t *testing.T) {
 	if strings.Contains(stderr, "Waiting until it ends") || strings.Contains(stdout, "The operation is running") {
 		t.Errorf("no run to wait for; got stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
-	if !strings.Contains(stdout, requesterFetchNote(stubID)) {
+	if !strings.Contains(stdout, requesterFetchNote(stubID, nil)) {
 		t.Errorf("stdout must say how the person who asked gets the value; got:\n%s", stdout)
 	}
 }
@@ -1893,7 +1893,7 @@ func TestApproveWaitWithALostAnswerDoesNotWaitForASecretRead(t *testing.T) {
 	if strings.Contains(stderr, "Waiting until it ends") || strings.Contains(stdout, "The operation is running") {
 		t.Errorf("no run to wait for; got stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
-	if !strings.Contains(stdout, lostAnswerNote) || !strings.Contains(stdout, requesterFetchNote(stubID)) {
+	if !strings.Contains(stdout, lostAnswerNote) || !strings.Contains(stdout, requesterFetchNote(stubID, nil)) {
 		t.Errorf("stdout must say the answer was lost and how the person who asked gets the value; got:\n%s", stdout)
 	}
 }
@@ -1992,5 +1992,40 @@ func TestPrintDecisionShowsTheExitCode(t *testing.T) {
 		if tc.code == 0 && strings.Contains(out, "failed") {
 			t.Errorf("exit 0 printed a failure:\n%s", out)
 		}
+	}
+}
+
+// TestRequesterNoteForACallSentAgain — a request without reveal_secret
+// waits for the person who asked to send the call once more.
+func TestRequesterNoteForACallSentAgain(t *testing.T) {
+	no := false
+	note := requesterFetchNote(stubID, &api.ApprovalRequestView{RevealSecret: &no})
+	if !strings.Contains(note, "--approval "+stubID) || strings.Contains(note, "secret read") {
+		t.Errorf("note must say to send the call once more; got %q", note)
+	}
+}
+
+// TestApprovedStepNamesOnlyWaysThatGiveTheValue — after the approve of a
+// reveal, the CLI prints the server's step when the answer has one. Its
+// own text names the REST route for every operation, and `meho secret read`
+// and the console button as ways only for vault.kv.read.
+func TestApprovedStepNamesOnlyWaysThatGiveTheValue(t *testing.T) {
+	yes := true
+	export := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "secret.handoff.export"}
+	note := approvedStep(nil, stubID, export)
+	if !strings.Contains(note, ": POST /api/v1/approvals/"+stubID+"/reveal (only for a vault.kv.read request also") {
+		t.Errorf("an export must name the REST route, and the command line only for vault.kv.read; got %q", note)
+	}
+	read := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "vault.kv.read"}
+	if note := approvedStep(nil, stubID, read); !strings.Contains(note, "meho secret read --approval "+stubID) {
+		t.Errorf("vault.kv.read must name `meho secret read`; got %q", note)
+	}
+	server := "Approved. The operation did not run. It runs once: `POST /api/v1/approvals/x/reveal`."
+	if note := approvedStep(&server, stubID, export); note != server {
+		t.Errorf("the server's step must win; got %q", note)
+	}
+	empty := ""
+	if note := approvedStep(&empty, stubID, export); note != requesterFetchNote(stubID, export) {
+		t.Errorf("an empty server step must fall back; got %q", note)
 	}
 }

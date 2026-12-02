@@ -118,6 +118,12 @@ Mapping rules the importer applies:
   it, dispatch fails with `connector_tls_verify_failed`, carrying
   Python's own *"IP address mismatch"* text inside
   `extras.exception_message`.
+- Some appliances also need their name when you reach them by IP,
+  because they pick the organisation from the name in the request. VCF
+  Automation and Aria Automation 8 (`product: vcfa`) work this way. Set
+  **`fqdn`** to the appliance's DNS name (`--fqdn` on
+  `meho targets add`), next to `tls_server_name`. See
+  [What VCF Automation reads](#what-vcf-automation-reads).
 - If a target has a `tls_ca_pin` and TLS fails, the error says the pin
   is stale. It does not tell you to set a pin. `extras.pin_stale` is
   `true`, and `extras.presented_certificate` shows the issuer, the
@@ -137,10 +143,9 @@ that run side by side. Each part has its own address and its own login,
 so **each part is its own target**. Add one target for each part you
 want MEHO to operate.
 
-The `product` value of a target is the first part of the connector id
-(the name before the first dash that is followed by a digit). For
-example `vmware-rest-9.0` gives `vmware`, and `sddc-rest-9.0` gives
-`sddc`. This table lists the value for each VCF part. The connector ids
+The `product` value of a target is the first part of the connector id:
+the part before the first dash. For example `vmware-rest-9.0` gives
+`vmware`, `sddc-vcf5-5.0` gives `sddc`, and `vault-1.x` gives `vault`. This table lists the value for each VCF part. The connector ids
 are in the [connector reference](../reference/connectors.md#evoilas-enterprise-pack).
 
 | VCF part | `product` value | Connector ids |
@@ -335,8 +340,11 @@ built-in OpenBao. It is not for Google Secret Manager (see below).
     #   approval id: 4b1c… — inspect with: meho approvals show 4b1c…
     ```
 
-    You need no `--target` for this. MEHO logs in to Vault with your own
-    token. The `--data` flag reads a file with `@<file>`. It does not read
+    You need no `--target` for this, also not on the built-in OpenBao.
+    MEHO logs in to its own Vault with your own login, so you need no
+    Vault token of your own. If you registered the Vault as a target,
+    `--target <its name>` works too, as in
+    [Add a tenant, Step 8](tenant-bootstrap.md#step-8-check-the-first-login-and-the-secret-access). The `--data` flag reads a file with `@<file>`. It does not read
     standard input, and you should never put the password in the command
     itself. If MEHO refuses the path, check that the mount is `secret` and
     that the path is the `secret_ref` from step 1.
@@ -602,7 +610,9 @@ folder.
 
 To move a target into the folder:
 
-1. Copy the secret into the tenant's folder with your own store tooling.
+1. Store the secret again in the tenant's folder, with
+   `meho vault kv put` as in
+   [Store the credential through MEHO](#store-the-credential-through-meho).
    With the default folder, that is `tenants/<tenant-id>/<target-name>`
    in the `secret` mount.
 2. Run `meho targets update <name> --secret-ref <new path>`. With the

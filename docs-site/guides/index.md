@@ -12,6 +12,7 @@ one:
 |---|---|
 | [Register targets and secrets](targets-and-secrets.md) | Your systems registered as targets, credentials staged in your secret store, and a green probe proving MEHO can reach and identify each one. |
 | [Run your first operations](first-operations.md) | The discover → groups → search → preview → call ladder, exercised end to end against a real target, including how to page large results and what the safety flags mean. |
+| [From a fresh install to the first VMware call](first-vmware-call.md) | A shortcut for a vCenter on a fresh install on your own Kubernetes: its address allowed, the target added, its login stored, a green probe and a first read. |
 | [Watch your estate with sensors](sensors-quickstart.md) | A sensor evaluating a real check on a schedule, a dashboard rolling it up, and a triage walk of the five-state vocabulary when something breaks. |
 
 Then, when an operation needs a second pair of eyes:

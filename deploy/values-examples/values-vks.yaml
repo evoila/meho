@@ -20,8 +20,11 @@
 #
 # Pass it before your own values file, which sets at least `image.tag`,
 # `ingress.host`, `coreKeycloak.hostname` (the same name),
-# `coreKeycloak.firstTenantId` (a UUID you pick once and keep) and
-# `networkPolicy.extraEgress` (the vCenter and NSX networks MEHO manages):
+# `coreKeycloak.firstTenantId` (a UUID you pick once and keep),
+# `networkPolicy.extraEgress` (the vCenter and NSX networks MEHO manages) and
+# `config.targetSsrfAllowlist` (the same networks, comma-separated, for
+# example "192.0.2.0/24"). Without the allow-list, MEHO refuses every target
+# on a private address with 422 "target destination is not a public address".
 #
 #   helm install meho oci://ghcr.io/evoila/meho-chart --version <version> \
 #     -n <namespace> -f values-vks.yaml -f values-site.yaml \
@@ -37,11 +40,11 @@ networkPolicy:
   # Only Traefik may reach the backplane.
   ingressControllerNamespace: traefik
 # The web console at https://<host>/ui/. Off by default in the chart. The
-# install makes the Secret `<release>-core-ui-auth`: with a release name
-# other than `meho`, change the name below.
+# install makes its Secret `<release>-core-ui-auth`. An empty secretName
+# means that Secret, so any release name works.
 uiConsole:
   enabled: true
-  secretName: meho-core-ui-auth
+  secretName: ""
 config:
   # The schema asks for the console's Keycloak client when the console is on.
   uiKeycloakClientId: meho-web

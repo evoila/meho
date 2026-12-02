@@ -106,6 +106,7 @@ nav:
   - Do real work:
       - guides/index.md
       - guides/targets-and-secrets.md
+      - First VMware call: guides/first-vmware-call.md
       - guides/first-operations.md
       - guides/sensors-quickstart.md
       - Approvals and break-glass: guides/approvals-and-break-glass.md

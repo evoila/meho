@@ -38,6 +38,7 @@ from meho_backplane.operations._secret_values import SECRET_VALUE_PLACEHOLDER
 __all__ = [
     "CLEAR_BATCH_SIZE",
     "CREDENTIAL_CONNECTORS",
+    "CREDENTIAL_CONNECTOR_PARTS",
     "CREDENTIAL_FIELDS",
     "RowStore",
     "add_md5_to_sqlite",
@@ -57,12 +58,18 @@ CREDENTIAL_FIELDS: Final[Mapping[str, str]] = {
     "vault.token.create": "client_token",
 }
 
-#: The connector id each operation of :data:`CREDENTIAL_FIELDS` was always
-#: registered under.
+#: The implementation id and the version each operation of
+#: :data:`CREDENTIAL_FIELDS` was always registered under.
+CREDENTIAL_CONNECTOR_PARTS: Final[Mapping[str, tuple[str, str]]] = {
+    "vault.auth.approle.generate_secret_id": ("vault", "1.x"),
+    "harbor.robot.create": ("harbor-rest", "2.x"),
+    "vault.token.create": ("vault", "1.x"),
+}
+
+#: The connector id of each operation: its two parts joined as the registry joins them.
 CREDENTIAL_CONNECTORS: Final[Mapping[str, str]] = {
-    "vault.auth.approle.generate_secret_id": "vault-1.x",
-    "harbor.robot.create": "harbor-rest-2.x",
-    "vault.token.create": "vault-1.x",
+    op_id: f"{impl_id}-{version}"
+    for op_id, (impl_id, version) in CREDENTIAL_CONNECTOR_PARTS.items()
 }
 
 #: What a store's clear function gives back for one row: the op id the row

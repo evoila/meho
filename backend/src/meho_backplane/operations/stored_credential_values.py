@@ -48,6 +48,7 @@ from meho_backplane.db.models import AuditEventClass
 from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
 from meho_backplane.operations._credential_rows import (
     CLEAR_BATCH_SIZE,
+    CREDENTIAL_CONNECTOR_PARTS,
     CREDENTIAL_CONNECTORS,
     CREDENTIAL_FIELDS,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "CLEAR_PATH",
     "CLEAR_TENANT_ID",
     "CREDENTIAL_CONNECTORS",
+    "CREDENTIAL_CONNECTOR_PARTS",
     "CREDENTIAL_FIELDS",
     "STORES",
     "ClearedCount",

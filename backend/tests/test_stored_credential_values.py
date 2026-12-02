@@ -43,6 +43,7 @@ from meho_backplane.operations import _credential_rows as rows_module
 from meho_backplane.operations import stored_credential_stores as stores_module
 from meho_backplane.operations._secret_values import SECRET_VALUE_PLACEHOLDER
 from meho_backplane.operations.stored_credential_values import (
+    CREDENTIAL_CONNECTOR_PARTS,
     CREDENTIAL_CONNECTORS,
     answer_without_credential,
     clear_stored_credential_values,
@@ -381,10 +382,10 @@ def _note_queries() -> list[str]:
 
 
 async def _audit_row(
-    op_id: str, raw_payload: Any, method: str = "DISPATCH", connector: str | None = None
+    op_id: str, raw_payload: Any, method: str = "DISPATCH", connector: tuple[str, str] | None = None
 ) -> uuid.UUID:
     audit_id = uuid.uuid4()
-    impl, version = (connector or CREDENTIAL_CONNECTORS.get(op_id, "made-up-1.x")).rsplit("-", 1)
+    impl, version = connector or CREDENTIAL_CONNECTOR_PARTS.get(op_id, ("made-up", "1.x"))
     async with get_sessionmaker()() as session:
         session.add(
             AuditLog(
@@ -430,7 +431,7 @@ async def test_the_count_queries_of_the_upgrade_note_count_the_rows_with_a_value
     await _audit_row(_TOKEN, None)
     await _audit_row("vault.kv.read", {"secret_id": _MADE_UP})
     await _audit_row(_ROBOT, {"secret": _MADE_UP}, method="INTERNAL")
-    await _audit_row(_ROBOT, {"secret": _MADE_UP}, connector="made-up-rest-2.x")
+    await _audit_row(_ROBOT, {"secret": _MADE_UP}, connector=("made-up-rest", "2.x"))
 
     assert await _note_counts() == [
         {_APPROLE: 1, _TOKEN: 1},

@@ -44,6 +44,7 @@ from meho_backplane.db.models import (
     RunbookTemplate,
 )
 from meho_backplane.operations._credential_rows import (
+    CREDENTIAL_CONNECTOR_PARTS,
     CREDENTIAL_CONNECTORS,
     CREDENTIAL_FIELDS,
     Cleared,
@@ -146,7 +147,8 @@ async def clear_audit_raw_copies(changed: dict[str, int], batch_size: int) -> in
                 *(
                     and_(
                         AuditLog.path == op_id,
-                        impl + "-" + version == CREDENTIAL_CONNECTORS[op_id],
+                        impl == CREDENTIAL_CONNECTOR_PARTS[op_id][0],
+                        version == CREDENTIAL_CONNECTOR_PARTS[op_id][1],
                         text.contains(f'"{name}"'),
                     )
                     for op_id, name in CREDENTIAL_FIELDS.items()

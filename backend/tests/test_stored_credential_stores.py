@@ -37,7 +37,6 @@ from meho_backplane.operations.stored_credential_values import (
     CLEAR_OPERATOR_SUB,
     CLEAR_PATH,
     CLEAR_TENANT_ID,
-    CREDENTIAL_CONNECTORS,
     ClearedCount,
     clear_stored_credential_values,
 )
@@ -50,6 +49,7 @@ _APPROLE = "vault.auth.approle.generate_secret_id"
 _ROBOT = "harbor.robot.create"
 _TOKEN = "vault.token.create"
 _FIELDS = {_APPROLE: "secret_id", _ROBOT: "secret", _TOKEN: "client_token"}
+_CONNECTORS = {_APPROLE: ("vault", "1.x"), _ROBOT: ("harbor-rest", "2.x"), _TOKEN: ("vault", "1.x")}
 
 
 @pytest.fixture(autouse=True)
@@ -101,9 +101,9 @@ def _no_change(count: ClearedCount) -> bool:
 
 
 def _audit(
-    op_id: str, raw: Any, method: str = "DISPATCH", connector: str | None = None
+    op_id: str, raw: Any, method: str = "DISPATCH", connector: tuple[str, str] | None = None
 ) -> AuditLog:
-    impl, version = (connector or CREDENTIAL_CONNECTORS.get(op_id, "made-up-1.x")).rsplit("-", 1)
+    impl, version = connector or _CONNECTORS.get(op_id, ("made-up", "1.x"))
     return AuditLog(
         id=uuid.uuid4(),
         operator_sub="op-1",
@@ -125,8 +125,9 @@ async def test_the_raw_copy_of_an_audit_row_with_the_field_is_emptied() -> None:
     no_field = _audit(_APPROLE, {"name": "made-up"})
     other_op = _audit("vault.kv.read", {"secret_id": _MADE_UP})
     other_method = _audit(_ROBOT, {"secret": _MADE_UP}, method="INTERNAL")
-    other_connector = _audit(_ROBOT, {"secret": _MADE_UP}, connector="made-up-rest-2.x")
-    await _add(*rows.values(), no_field, other_op, other_method, other_connector)
+    other_connector = _audit(_ROBOT, {"secret": _MADE_UP}, connector=("made-up-rest", "2.x"))
+    same_joined_id = _audit(_ROBOT, {"secret": _MADE_UP}, connector=("harbor", "rest-2.x"))
+    await _add(*rows.values(), no_field, other_op, other_method, other_connector, same_joined_id)
 
     count = await clear_stored_credential_values()
 
@@ -139,6 +140,7 @@ async def test_the_raw_copy_of_an_audit_row_with_the_field_is_emptied() -> None:
     assert (await _get(AuditLog, other_op.id)).raw_payload == {"secret_id": _MADE_UP}
     assert (await _get(AuditLog, other_method.id)).raw_payload == {"secret": _MADE_UP}
     assert (await _get(AuditLog, other_connector.id)).raw_payload == {"secret": _MADE_UP}
+    assert (await _get(AuditLog, same_joined_id.id)).raw_payload == {"secret": _MADE_UP}
     assert _no_change(await clear_stored_credential_values())
 
 

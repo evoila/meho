@@ -2882,9 +2882,9 @@ for the person who asked, not a run. The code is in
   (`no_store.py`). The dispatcher marks the answer when it puts the
   values in (`_protect_secret_values` calls
   `no_store.mark_answer_holds_secret`). `fetch_approved_reveal` also
-  marks every approved reveal that ran with `status: ok`, so the answer
-  with a new credential (for example a new AppRole secret ID) is marked
-  too. Each route opens
+  marks every approved reveal that ran with `status: ok`. This covers an
+  operation that makes a new credential too, although its answer has only
+  the place where the credential is stored, not the value. Each route opens
   `no_store.answer_scope` around the run and sets the headers only when
   the answer was marked: `POST /api/v1/approvals/{id}/reveal`, `POST
   /api/v1/operations/call`, MCP, and the console's operation page, Vault
@@ -2920,9 +2920,13 @@ for the person who asked, not a run. The code is in
   The audit row of the run keeps
   fingerprints only, as for every reveal. The same holds for every
   approved run of a `credential_mint` operation (its class stored on the
-  row or given by its op id), also without `reveal_secret`: the person
-  who approved gets the new credential in the answer of the run, and
-  `resume_result` has no answer (`persist_resume_result`). Each fetch attempt writes one
+  row or given by its op id), also without `reveal_secret`:
+  `resume_result` has no answer (`persist_resume_result`). The answer of
+  such a run hides its secret fields, also with `reveal_secret: true`.
+  `harbor.robot.create` and `vault.auth.approle.generate_secret_id`
+  store the new credential in Vault and answer with the place, a keyed
+  fingerprint and the length, never the value; `vault.token.create`
+  refuses every call. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code).
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.

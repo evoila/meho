@@ -42,6 +42,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op, redact_payload
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.connectors.vault import register_vault_typed_operations
+from meho_backplane.connectors.vault.ops_auth_approle_secret_id import SecretIdStoreError
 from meho_backplane.connectors.vault.ops_auth_write import (
     vault_auth_approle_generate_secret_id,
     vault_auth_userpass_write,
@@ -623,3 +624,35 @@ async def test_generate_secret_id_handler_omits_optional_response_keys(
         "length",
     }
     assert "only-the-id" not in str(result)
+
+
+async def test_generate_secret_id_refuses_a_store_path_outside_the_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store path outside the caller's tenant is refused before a SecretID is made."""
+    fake = install_fake_client(monkeypatch)
+    other_tenant = _make_operator().model_copy(update={"tenant_id": UUID(int=1)})
+
+    with pytest.raises(SecretIdStoreError, match="outside tenant namespace"):
+        await vault_auth_approle_generate_secret_id(
+            other_tenant, None, {"role_name": "deploy", "store": _STORE}
+        )
+
+    assert fake.auth.approle.generate_secret_id_calls == []
+
+
+async def test_generate_secret_id_keeps_an_item_another_writer_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new item is written with cas=0: when another writer made it first, the call fails."""
+    fake = install_fake_client(monkeypatch)
+    fake.secrets.kv.v2.patch_exc = hvac.exceptions.InvalidPath("no secret")
+    fake.secrets.kv.v2.put_exc = hvac.exceptions.InvalidRequest("check-and-set mismatch")
+
+    with pytest.raises(SecretIdStoreError, match="MEHO destroyed the new SecretID"):
+        await vault_auth_approle_generate_secret_id(
+            _make_operator(), None, {"role_name": "deploy", "store": _STORE}
+        )
+
+    assert [call["cas"] for call in fake.secrets.kv.v2.put_calls] == [0]
+    assert len(fake.auth.approle.destroy_calls) == 1

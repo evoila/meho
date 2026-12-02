@@ -490,8 +490,8 @@ user read, the KV password read of
 version inside `vault.kv.patch` (noted also when the write after it fails)) and
 the Google Secret Manager read
 (`connectors/_shared/gsm_creds.py`) note the login id after the store returned
-the secret. `vault.token.create_and_store` and `harbor.robot.create` with a
-`vault_target` store the new secret with the `vault.kv.patch` handler, so their
+the secret. `vault.token.create_and_store` and `harbor.robot.create` (which needs a
+`vault_target`) store the new secret with the `vault.kv.patch` handler, so their
 rows name the caller the same way when that read returned the existing item. A
 login that passed, followed by a refused read or by no read at all, notes
 nothing. For Vault the id is the `sub` of the token MEHO sent. The

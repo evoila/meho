@@ -103,6 +103,43 @@ class MintReviewAppTokenTests(unittest.TestCase):
         )
         self.assertFalse((self.temp / "arguments.log").exists(), "no source or GitHub call")
 
+    RETIRED_SOURCE_LINE = (
+        b"mint-review-app-token: governed-vault is no longer supported; "
+        b"use --key-file or --credential-source 1password\n"
+    )
+
+    def test_old_guide_command_is_refused_before_later_options(self) -> None:
+        cases = (
+            ("command_line", ("--credential-source", "governed-vault",
+                              "--vault-target", "example", "--vault-path", "example"), {}),
+            ("setting", ("--vault-target", "example", "--vault-path", "example"),
+             {"MEHO_REVIEW_APP_CREDENTIAL_SOURCE": "governed-vault"}),
+        )
+        for name, args, extra in cases:
+            with self.subTest(name=name):
+                result = self.run_helper(*args, **extra)
+                self.assertEqual(2, result.returncode, result.stderr.decode())
+                self.assertEqual(b"", result.stdout)
+                self.assertEqual(self.RETIRED_SOURCE_LINE, result.stderr)
+
+    def test_retired_source_is_refused_before_tools_are_looked_up(self) -> None:
+        bare = self.temp / "bare-bin"
+        bare.mkdir()
+        bash = subprocess.run(
+            ["sh", "-c", "command -v bash"], capture_output=True, check=True, text=True
+        ).stdout.strip()
+        (bare / "bash").symlink_to(bash)
+        # Only bash is on the path: no OpenSSL, curl, jq or op.
+        result = subprocess.run(
+            [str(HELPER), "--credential-source", "governed-vault"],
+            capture_output=True,
+            env={"PATH": str(bare)},
+            check=False,
+        )
+        self.assertEqual(2, result.returncode, result.stderr.decode())
+        self.assertEqual(b"", result.stdout)
+        self.assertEqual(self.RETIRED_SOURCE_LINE, result.stderr)
+
     def test_explicit_1password_fallback_mints(self) -> None:
         result = self.run_helper(
             "--credential-source", "1password", "--op-vault", "test-vault",

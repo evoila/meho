@@ -66,11 +66,25 @@ usage_exit() {
   exit 2
 }
 
+# Stop as soon as the retired source is read: before later options are
+# checked and before the tools are looked up.
+refuse_retired_source() {
+  if [[ "$1" = "governed-vault" ]]; then
+    err "governed-vault is no longer supported; use --key-file or --credential-source 1password"
+    exit 2
+  fi
+}
+
+refuse_retired_source "$CREDENTIAL_SOURCE"
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --client-id) [[ $# -ge 2 ]] || usage_exit "missing value for --client-id"; CLIENT_ID="$2"; shift 2 ;;
     --key-file)  [[ $# -ge 2 ]] || usage_exit "missing value for --key-file";  KEY_FILE="$2";  shift 2 ;;
-    --credential-source) [[ $# -ge 2 ]] || usage_exit "missing value for --credential-source"; CREDENTIAL_SOURCE="$2"; shift 2 ;;
+    --credential-source)
+      [[ $# -ge 2 ]] || usage_exit "missing value for --credential-source"
+      refuse_retired_source "$2"
+      CREDENTIAL_SOURCE="$2"; shift 2 ;;
     --op-vault) [[ $# -ge 2 ]] || usage_exit "missing value for --op-vault"; OP_VAULT="$2"; shift 2 ;;
     --op-item) [[ $# -ge 2 ]] || usage_exit "missing value for --op-item"; OP_ITEM="$2"; shift 2 ;;
     --op-client-id-field) [[ $# -ge 2 ]] || usage_exit "missing value for --op-client-id-field"; OP_CLIENT_ID_FIELD="$2"; shift 2 ;;
@@ -110,10 +124,6 @@ case "$CREDENTIAL_SOURCE" in
     # The signing pipeline gets its own stdin for JWT bytes. Preserve the
     # caller's streamed PEM on a separate inherited descriptor first.
     [[ "$KEY_FILE" != "-" ]] || exec 3<&0
-    ;;
-  governed-vault)
-    err "governed-vault is no longer supported; use --key-file or --credential-source 1password"
-    exit 2
     ;;
   1password)
     command -v op >/dev/null 2>&1 || { err "missing dependency: op (required for 1password)"; exit 3; }

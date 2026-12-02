@@ -236,22 +236,39 @@ meho harbor robot create \
 # The request waits until a second person approves it.
 # The command prints the approval id.
 
-# After the approval, MEHO runs the create and writes the secret to
-# the Vault place. The person who approves gets the answer of the run:
-#   id:                42
-#   name:              robot$myproject+ci-push
-#   status:            stored
-#   stored_to:         {kind, mount, path, field, version}
-#   value_fingerprint: <keyed fingerprint>
-#   length:            <length of the secret>
+# A second person approves. MEHO runs the create in the background and
+# writes the secret to the Vault place. --wait waits until the run ends:
+meho approvals approve 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70 --wait
+#   Approved. The operation is running. Waiting until it ends ...
+#   approval_request 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70 → approved
+#   reviewed by: Jane Doe (5e0b9c3d-8a7f-4d21-b6e4-1c9a0f3e7d52)
+#   decided at:  2026-12-02T10:15:04Z
+#   Run:          ok
+#   Run started:  2026-12-02T10:15:04Z
+#   Run result:   ok
+#   Run audit:    9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37 (meho audit show 9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37)
+
+# The person who sent the request reads how the run ended:
+meho approvals result 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70
+#   Run: harbor.robot.create — status=ok (412ms)
+#   audit receipt: 9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37
+
+# Find the id of the new robot:
+meho harbor robot list --target prod-harbor
 ```
 
-The answer never has the secret. The machine that uses the robot (for
-example a CI/CD job) reads it from the Vault place in `--vault-target`.
+The answer of the operation `harbor.robot.create` has the robot `id` and
+`name`, `status: stored`, `stored_to` (the Vault mount, path, field and
+version), a keyed fingerprint of the secret (`value_fingerprint`) and its
+length. It never has the secret.
 
-`meho approvals result <approval-id>` shows the person who sent the
-request whether the run ended `ok`. It shows no answer: the approval request
-keeps no copy of the answer of a run that makes a credential.
+Neither command above prints these fields. `meho approvals approve`
+prints the state of the approval request and how the run ended.
+`meho approvals result` prints the status of the run and its audit id:
+the approval request keeps no copy of the answer of a run that makes a
+credential. To get the robot `id`, use `meho harbor robot list`. The
+secret is at the Vault place in `--vault-target`. The machine that uses
+the robot (for example a CI/CD job) reads it from there.
 
 The secret also does **not** appear in:
 - The SSE broadcast stream (`credential_mint` aggregate-only collapse).
@@ -261,7 +278,7 @@ The secret also does **not** appear in:
 ### Delete a robot
 
 ```bash
-# Use the numeric ID from the create response (or from 'robot list').
+# Use the numeric ID that 'meho harbor robot list' shows.
 meho harbor robot delete \
   --project myproject \
   --id 42 \
@@ -354,9 +371,11 @@ Optional: `--duration` (days, default `-1`).
 The op is on the `caution` risk level and needs approval. The result is
 `status=awaiting_approval`; the create runs when a second person approves
 it. MEHO writes the new secret to the Vault place in `--vault-target`.
-The answer of the run has the robot `id` and `name` and the stored place
-(`stored to: <mount>/<path>#<field>`), never the secret. The machine that
-uses the robot reads the secret from that Vault place.
+The answer of the operation has the robot `id` and `name` and the stored
+place (`stored_to`), never the secret. `meho approvals approve` and
+`meho approvals result` print how the run ended, not these fields. To get
+the robot `id`, use `meho harbor robot list`. The machine that uses the
+robot reads the secret from that Vault place.
 
 ### `meho harbor robot delete`
 

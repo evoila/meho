@@ -1,0 +1,97 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  "Test connection" card of the target page. Tenant admin only.
+
+  Rendered two ways:
+    * Included by ``detail.html`` with no ``check``: the button only.
+    * Returned by ``POST /ui/connectors/{name}/test-connection`` with
+      ``check``: the three steps (credential, product and version, first
+      read), each ok or failed, plus the result of the read or the list of
+      reads to pick from.
+
+  The card never shows a value of the credential or the raw text of the
+  system: every sentence comes from the check module.
+-#}
+{% from "_components.html" import badge %}
+{%- set _name = check.target_name if check is defined else target.name -%}
+<article
+  id="test-connection-card"
+  class="card bg-base-100 border-base-300 border shadow-sm"
+  aria-label="Test connection"
+>
+  <div class="card-body space-y-2">
+    <header class="flex items-center justify-between">
+      <h2 class="card-title text-base">Test connection</h2>
+      <button
+        type="button"
+        class="btn btn-primary btn-xs"
+        hx-post="/ui/connectors/{{ _name | urlencode }}/test-connection"
+        hx-target="#test-connection-card"
+        hx-swap="outerHTML"
+        hx-disabled-elt="this"
+        aria-label="Test connection of {{ _name }}"
+      >
+        Test connection
+      </button>
+    </header>
+
+    {% if check is defined %}
+      <ol class="space-y-2 text-sm" data-test-connection-steps>
+        {% for step in check.steps %}
+          <li data-step-state="{{ step.state }}">
+            <div class="flex items-center gap-2">
+              {% if step.state == "ok" %}
+                {{ badge("ok", variant="success") }}
+              {% elif step.state == "failed" %}
+                {{ badge("failed", variant="error") }}
+              {% else %}
+                {{ badge("not run", variant="quiet") }}
+              {% endif %}
+              <span class="font-semibold">{{ loop.index }}. {{ step.title }}</span>
+            </div>
+            {% if step.text %}
+              <p class="text-xs [overflow-wrap:anywhere] whitespace-pre-line">{{ step.text }}</p>
+            {% endif %}
+            {% if step.todo %}
+              <p class="text-xs text-muted [overflow-wrap:anywhere]">{{ step.todo }}</p>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+
+      {% if check.choices %}
+        <ul class="space-y-1" data-test-connection-choices>
+          {% for choice in check.choices %}
+            <li>
+              <form
+                hx-post="/ui/connectors/{{ check.target_name | urlencode }}/test-connection"
+                hx-target="#test-connection-card"
+                hx-swap="outerHTML"
+                hx-disabled-elt="find button"
+                class="flex items-center gap-2"
+              >
+                <input type="hidden" name="op_id" value="{{ choice.op_id }}">
+                <button type="submit" class="btn btn-outline btn-xs">Run</button>
+                <span class="font-mono text-xs">{{ choice.op_id }}</span>
+                {% if choice.summary %}
+                  <span class="text-xs text-muted">{{ choice.summary }}</span>
+                {% endif %}
+              </form>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+
+      {% if check.envelope %}
+        {% include "operations/_result.html" %}
+      {% endif %}
+    {% else %}
+      <p class="text-sm text-muted">
+        Checks the credential, detects the product and version, and runs one
+        read on this target.
+      </p>
+    {% endif %}
+  </div>
+</article>

@@ -988,3 +988,20 @@ func TestWriteParkedHintShowsTheNote(t *testing.T) {
 		t.Errorf("the note is not the only addition; got %q", with.String())
 	}
 }
+
+// TestWriteParkedHintForACallTheRequesterRuns — a parked call whose approval
+// runs nothing prints the --approval step, not ParkedHint and not
+// `meho approvals result`.
+func TestWriteParkedHintForACallTheRequesterRuns(t *testing.T) {
+	var b bytes.Buffer
+	WriteParkedHintForCall(&b, json.RawMessage(`{"approval_request_id":"ar-1","requester_runs_once":true}`),
+		"secret-broker-1.x", "secret.handoff.export")
+	got := b.String()
+	if !strings.Contains(got, "meho operation call secret-broker-1.x secret.handoff.export --approval ar-1") {
+		t.Errorf("hint must name the --approval step; got:\n%s", got)
+	}
+	if strings.Contains(got, ParkedHint) || strings.Contains(got, "approving it executes") ||
+		strings.Contains(got, "meho approvals result") {
+		t.Errorf("hint must not say that the approval runs it; got:\n%s", got)
+	}
+}

@@ -42,8 +42,13 @@ switch picks the candidate query, and both states keep their index.
 Dialect-aware
 =============
 
-PostgreSQL routes through the FTS GIN + pgvector IVFFlat operators
-that migration ``0005`` installed; SQLite (used by unit tests) falls
+PostgreSQL routes the keyword half through the FTS GIN index that
+migration ``0005`` installed. The meaning half is an exact search: it
+orders by ``1 - distance DESC``, an expression, so pgvector does not use
+the approximate IVFFlat index. That index reads 1 of its 100 lists by
+default and was built on an empty table, so it lost most of the real
+nearest operations (#7642). The search is limited to one connector, so
+the exact scan stays small. SQLite (used by unit tests) falls
 back to a deterministic application-layer ranking (substring match
 on the summary + description blob, plus Python cosine math against
 each row's stored embedding). The fallback path is what the unit tests
@@ -248,6 +253,8 @@ _BM25_CUSTOM_CANDIDATES_SQL = text(
         """
 )
 
+# An all-zero vector has no cosine distance: pgvector returns NaN, which
+# PostgreSQL sorts first under DESC. Such a row is not a meaning candidate.
 _COSINE_CANDIDATES_SQL = text(
     """
         SELECT id, 1 - (embedding <=> CAST(:emb AS vector)) AS score
@@ -278,10 +285,11 @@ _COSINE_CANDIDATES_SQL = text(
                AND concat_ws(chr(31), product, version, impl_id, op_id)
                    = ANY(CAST(:left_out_keys AS text[])))
           AND embedding IS NOT NULL
+          AND (embedding <=> CAST(:emb AS vector)) <> 'NaN'::float8
           AND (CAST(:group_id AS uuid) IS NULL OR group_id = :group_id)
           AND (NOT CAST(:typed_only AS boolean)
                OR source_kind IN ('typed', 'composite'))
-        ORDER BY embedding <=> CAST(:emb AS vector)
+        ORDER BY 1 - (embedding <=> CAST(:emb AS vector)) DESC, id
         LIMIT :limit
         """
 )
@@ -472,7 +480,7 @@ async def _hybrid_search_pg(
     keep_best_meaning: bool,
     typed_only: bool,
 ) -> list[OperationSearchHit]:
-    """PostgreSQL path -- FTS GIN + pgvector IVFFlat + RRF fusion.
+    """PostgreSQL path -- FTS GIN + exact pgvector distance + RRF fusion.
 
     The BM25 candidate query matches against the keyword expression of the
     current switch state (:func:`_bm25_candidates_sql`), the expression its

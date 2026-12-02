@@ -1,54 +1,76 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Stored answers of two operations that make a credential keep no value.
+"""Stored answers of three operations that make a credential keep no value.
 
-``vault.auth.approle.generate_secret_id`` and ``harbor.robot.create`` store
-the new credential in Vault and answer with its place. A run row
-(``operation_run.result``) or an approval copy
-(``approval_request.resume_result``) stored by an older release can
-hold the value in the answer field ``secret_id`` or ``secret``. Only rows of
-the connector each operation belongs to (:data:`CREDENTIAL_CONNECTORS`)
-change.
+``vault.auth.approle.generate_secret_id``, ``harbor.robot.create`` and
+``vault.token.create`` keep the new credential out of their answer. A row
+stored by an older release can still hold it in the answer field
+``secret_id``, ``secret`` or ``client_token``
+(:data:`~meho_backplane.operations._credential_rows.CREDENTIAL_FIELDS`).
 
-:func:`clear_stored_credential_values` runs at start-up. In each such row it
-replaces that one field with
-:data:`~meho_backplane.operations._secret_values.SECRET_VALUE_PLACEHOLDER`.
-Every other field stays as stored: the status, ``extras``, the SecretID
-accessor, the robot id.
+:func:`clear_stored_credential_values` runs at start-up. It cleans each
+store of :mod:`~meho_backplane.operations.stored_credential_stores`:
 
-* It reads *batch_size* rows per transaction, in the order of their id, so
-  the rows are never all in memory.
-* It writes a row only when the stored answer is still the one it read. It
-  compares an ``md5`` of the stored text, made by the database, so the
-  statement carries no value. A row that changed in between keeps the
-  newer answer.
-* A row whose field is empty or already the placeholder is not written,
-  so a second run changes nothing.
-* It logs how many rows it changed for each operation, never a value.
+* ``operation_run.result`` and ``approval_request.resume_result``;
+* ``audit_log.raw_payload`` (set to NULL);
+* the ``tool_result`` events of hosted agent runs
+  (``agent_session_event.data``);
+* the check answers of runbook steps (``runbook_run_step_states``);
+* the answers runners sent for a command (``gateway_command.result``).
+
+The field gets
+:data:`~meho_backplane.operations._secret_values.SECRET_VALUE_PLACEHOLDER`;
+every other field stays as stored.
+
+* Each store is cleaned on its own. A store that fails is logged with the
+  error type only, and the next store is cleaned. The next start tries
+  again.
+* Rows are read in batches, and a row is written only when it is still
+  what was read (:func:`~meho_backplane.operations._credential_rows.clear_rows`).
+* A second run changes nothing.
+* It logs the number of changed rows per store and op id, never a value.
+  When a row changed or a store failed, it writes one ``INTERNAL`` audit
+  row with the same counts (:data:`CLEAR_PATH`).
 """
 
 from __future__ import annotations
 
-import hashlib
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Final
 
 import structlog
-from sqlalchemy import ColumnElement, Text, and_, cast, func, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute
 
-from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, OperationRun
-from meho_backplane.operations._secret_values import SECRET_VALUE_PLACEHOLDER
+from meho_backplane.db.models import AuditEventClass
+from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
+from meho_backplane.operations._credential_rows import (
+    CLEAR_BATCH_SIZE,
+    CREDENTIAL_CONNECTOR_PARTS,
+    CREDENTIAL_CONNECTORS,
+    CREDENTIAL_FIELDS,
+)
+from meho_backplane.operations.stored_credential_stores import (
+    answer_without_credential,
+    clear_agent_run_events,
+    clear_approval_copies,
+    clear_audit_raw_copies,
+    clear_operation_runs,
+    clear_runbook_steps,
+    clear_runner_results,
+)
 
 __all__ = [
     "CLEAR_BATCH_SIZE",
+    "CLEAR_OPERATOR_SUB",
+    "CLEAR_PATH",
+    "CLEAR_TENANT_ID",
     "CREDENTIAL_CONNECTORS",
+    "CREDENTIAL_CONNECTOR_PARTS",
     "CREDENTIAL_FIELDS",
+    "STORES",
     "ClearedCount",
     "answer_without_credential",
     "clear_stored_credential_values",
@@ -56,152 +78,81 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-#: Rows read and written per transaction.
-CLEAR_BATCH_SIZE: Final[int] = 500
+#: ``operator_sub`` of the audit row of a run of the step.
+CLEAR_OPERATOR_SUB: Final[str] = "system:stored-credential-clear"
 
-#: The answer field (under ``result``) that held the new credential.
-CREDENTIAL_FIELDS: Final[Mapping[str, str]] = {
-    "vault.auth.approle.generate_secret_id": "secret_id",
-    "harbor.robot.create": "secret",
-}
+#: ``path`` of the audit row of a run of the step.
+CLEAR_PATH: Final[str] = "operations.stored_credentials.clear"
 
-#: The connector id each operation of :data:`CREDENTIAL_FIELDS` was always
-#: registered under. A row of another connector with the same op id stays.
-CREDENTIAL_CONNECTORS: Final[Mapping[str, str]] = {
-    "vault.auth.approle.generate_secret_id": "vault-1.x",
-    "harbor.robot.create": "harbor-rest-2.x",
+#: ``tenant_id`` of the audit row. The step works on the rows of every
+#: tenant, so the row names no real tenant.
+CLEAR_TENANT_ID: Final[uuid.UUID] = uuid.UUID("00000000-0000-0000-0000-000000000050")
+
+_Clear = Callable[[dict[str, int], int], Awaitable[int]]
+
+#: The stores, by table name, in the order they are cleaned.
+STORES: Final[dict[str, _Clear]] = {
+    "operation_run": clear_operation_runs,
+    "approval_request": clear_approval_copies,
+    "audit_log": clear_audit_raw_copies,
+    "agent_session_event": clear_agent_run_events,
+    "runbook_run_step_states": clear_runbook_steps,
+    "gateway_command": clear_runner_results,
 }
 
 
 @dataclass
 class ClearedCount:
-    """What one clean-up did: rows changed per op id, and batches read."""
+    """What one run did: rows changed per store and op id, stores that failed, batches read."""
 
-    runs: dict[str, int] = field(default_factory=dict)
-    approval_copies: dict[str, int] = field(default_factory=dict)
+    changed: dict[str, dict[str, int]] = field(default_factory=dict)
+    failed: list[str] = field(default_factory=list)
     batches: int = 0
 
 
-def answer_without_credential(answer: Any, op_id: str) -> dict[str, Any] | None:
-    """*answer* with its credential field replaced, or ``None`` when nothing changes.
-
-    Only ``answer["result"][<field>]`` of the two operations in
-    :data:`CREDENTIAL_FIELDS` changes. An empty field, or one that already
-    holds the placeholder, is left as it is.
-    """
-    name = CREDENTIAL_FIELDS.get(op_id)
-    if name is None or not isinstance(answer, dict):
-        return None
-    inner = answer.get("result")
-    if not isinstance(inner, dict) or inner.get(name) in (None, SECRET_VALUE_PLACEHOLDER):
-        return None
-    return {**answer, "result": {**inner, name: SECRET_VALUE_PLACEHOLDER}}
-
-
-_Model = type[OperationRun] | type[ApprovalRequest]
-_Row = tuple[uuid.UUID, str, Any, str | None]
-
-
-def _md5(text: str | None) -> str | None:
-    if text is None:
-        return None
-    return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()
-
-
-def _stored_hash(column: InstrumentedAttribute[Any]) -> ColumnElement[str]:
-    """The database's ``md5`` of the stored text of *column*."""
-    return func.md5(cast(column, Text))
-
-
-async def _read_batch(
-    session: AsyncSession,
-    model: _Model,
-    column: InstrumentedAttribute[Any],
-    after: uuid.UUID | None,
-    batch_size: int,
-) -> list[_Row]:
-    """The next *batch_size* rows of the two operations after id *after*."""
-    connection = await session.connection()
-    if connection.dialect.name == "sqlite":
-        # PostgreSQL has md5(); SQLite (dev and test) gets the same function.
-        driver = (await connection.get_raw_connection()).driver_connection
-        if driver is not None:
-            await driver.create_function("md5", 1, _md5, deterministic=True)
-    pairs = or_(
-        *(
-            and_(model.connector_id == connector_id, model.op_id == op_id)
-            for op_id, connector_id in CREDENTIAL_CONNECTORS.items()
+async def _write_audit_row(count: ClearedCount, duration_ms: float) -> None:
+    try:
+        await write_internal_audit_row(
+            event_class=AuditEventClass.OPERATION_EXECUTION,
+            operator_sub=CLEAR_OPERATOR_SUB,
+            tenant_id=CLEAR_TENANT_ID,
+            method=INTERNAL_METHOD,
+            path=CLEAR_PATH,
+            status_code=500 if count.failed else 200,
+            duration_ms=duration_ms,
+            payload={"op_id": CLEAR_PATH, "changed": count.changed, "failed": count.failed},
         )
-    )
-    stmt = select(model.id, model.op_id, column, _stored_hash(column)).where(pairs)
-    if after is not None:
-        stmt = stmt.where(model.id > after)
-    stmt = stmt.order_by(model.id).limit(batch_size)
-    return [(row[0], row[1], row[2], row[3]) for row in (await session.execute(stmt)).all()]
-
-
-async def _write_batch(
-    session: AsyncSession,
-    model: _Model,
-    column: InstrumentedAttribute[Any],
-    rows: list[_Row],
-    changed: dict[str, int],
-) -> None:
-    """Write the cleared answer of each row of *rows* that still holds what was read."""
-    for row_id, op_id, stored, stored_hash in rows:
-        cleared = answer_without_credential(stored, op_id)
-        if cleared is None:
-            continue
-        result = await session.execute(
-            update(model)
-            .where(model.id == row_id, _stored_hash(column) == stored_hash)
-            .values({column.key: cleared})
-            .execution_options(synchronize_session=False)
-        )
-        if getattr(result, "rowcount", 0) == 1:
-            changed[op_id] = changed.get(op_id, 0) + 1
-
-
-async def _clear_table(
-    model: _Model,
-    column: InstrumentedAttribute[Any],
-    changed: dict[str, int],
-    count: ClearedCount,
-    batch_size: int,
-) -> None:
-    sessionmaker = get_sessionmaker()
-    after: uuid.UUID | None = None
-    while True:
-        async with sessionmaker() as session:
-            rows = await _read_batch(session, model, column, after, batch_size)
-            if not rows:
-                return
-            count.batches += 1
-            await _write_batch(session, model, column, rows, changed)
-            await session.commit()
-        after = rows[-1][0]
-        if len(rows) < batch_size:
-            return
+    except Exception as exc:
+        # A database error text can quote the values of its statement.
+        _log.error("stored_credential_values_audit_failed", error_type=type(exc).__name__)
 
 
 async def clear_stored_credential_values(*, batch_size: int = CLEAR_BATCH_SIZE) -> ClearedCount:
-    """Replace the stored credential of the two operations in run rows and approval copies.
+    """Replace the stored credential of the three operations in every store.
 
-    Safe to run twice. Logs the number of changed rows per op id.
+    Safe to run twice. Logs the number of changed rows per store and op id,
+    and audits it when a row changed or a store failed.
     """
+    started = time.monotonic()
     count = ClearedCount()
-    await _clear_table(OperationRun, OperationRun.result, count.runs, count, batch_size)
-    await _clear_table(
-        ApprovalRequest,
-        ApprovalRequest.resume_result,
-        count.approval_copies,
-        count,
-        batch_size,
-    )
+    for name, clear in STORES.items():
+        changed: dict[str, int] = {}
+        try:
+            count.batches += await clear(changed, batch_size)
+        except Exception as exc:
+            count.failed.append(name)
+            _log.error(
+                "stored_credential_values_store_failed",
+                store=name,
+                error_type=type(exc).__name__,
+            )
+        count.changed[name] = changed
     _log.info(
         "stored_credential_values_cleared",
-        runs_changed=count.runs,
-        approval_copies_changed=count.approval_copies,
+        changed=count.changed,
+        failed=count.failed,
         batches=count.batches,
     )
+    if count.failed or any(count.changed.values()):
+        await _write_audit_row(count, (time.monotonic() - started) * 1000)
     return count

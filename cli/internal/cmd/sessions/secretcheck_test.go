@@ -266,28 +266,9 @@ func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
 	}
 }
 
-func TestCheckIsNotSureAboutMoreSecretNames(t *testing.T) {
-	for _, key := range []string{
-		"cookie", "session_cookie", "DB_PW", "admin-pw", "ADMINPW", "otp", "totp", "pin",
-		"read_community", "rocommunity", "rw-community", "preshared", "psk",
-		"PGPASSWORD", "SQLCMDPASSWORD", "REDISCLI_AUTH",
-		"key_pin", "ssh_key_pin", "secret_key_pin", "shared_key_pin", "auth_key_pin",
-		"signing_key_pin", "hmac_key_pin", "private_key_pin",
-		"private_key_cert_pin", "apikey_tls_pin", "password_ca_pin",
-	} {
-		got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n"))
-		if len(got.Unsure) != 1 || got.Unsure[0] != reasonPossible {
-			t.Errorf("%q: unsure = %v", key, got.Unsure)
-		}
-	}
-	for _, key := range []string{
-		"pinned", "opinion", "cookie_policy", "pw_length", "otp_enabled", "community", "pgpassfile",
-		"tls_ca_pin", "cert_pin", "ca_pin", "spki_pin", "public_key_pin", "pubkey_pin",
-	} {
-		if got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n")); len(got.Unsure) != 0 {
-			t.Errorf("%q: unsure = %v", key, got.Unsure)
-		}
-	}
+// The secret names of a JSON key are in testdata/secret_names.json
+// (secretname_test.go). A short password word is also a label in text.
+func TestCheckIsNotSureAboutAShortPasswordLabel(t *testing.T) {
 	if got := checkFile([]byte("pw: madeup12\n")); len(got.Unsure) != 1 {
 		t.Errorf("pw label: unsure = %v", got.Unsure)
 	}

@@ -65,6 +65,11 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.operations.requester_run_text import (
+    HOSTED_WAIT_ENDED_STEP,
+    REQUESTER_RUNS_ONCE,
+)
+
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
     from meho_backplane.db.models import ApprovalRequest
@@ -222,11 +227,20 @@ def _build_awaiting_approval_timeout_envelope(
     a wait-context string. The audit row is untouched. Reached only when the
     final re-read still found the row ``pending`` or could not read it, so
     the decision may still come later.
+
+    For a call that the one who asked runs once after its approval
+    (``extras["requester_runs_once"]``), ``extras["next_step"]`` becomes
+    :data:`~meho_backplane.operations.requester_run_text.HOSTED_WAIT_ENDED_STEP`:
+    the answer was not collected, and the agent asks again with a new call.
     """
     extras = dict(original_envelope.get("extras") or {})
     extras["error_code"] = AWAITING_APPROVAL_TIMEOUT_ERROR_CODE
     extras["approval_request_id"] = str(approval_request_id)
     extras["wait_timeout_seconds"] = timeout_seconds
+    if extras.get(REQUESTER_RUNS_ONCE):
+        # This tool cannot run the approved request later, so the step of
+        # the first answer (a field this tool does not have) is replaced.
+        extras["next_step"] = HOSTED_WAIT_ENDED_STEP
     annotated = dict(original_envelope)
     annotated["extras"] = extras
     annotated["error"] = (
@@ -263,6 +277,18 @@ def _extract_approval_request_id(awaiting_envelope: dict[str, Any]) -> uuid.UUID
         ) from exc
 
 
+def _final_extras(original_envelope: dict[str, Any]) -> dict[str, Any]:
+    """The extras of a request that ended without a run (rejected, expired, withdrawn).
+
+    For a call that the one who asked runs once after its approval, the
+    step to run it and ``requester_runs_once`` go: no approval can come.
+    """
+    extras = dict(original_envelope.get("extras") or {})
+    if extras.pop(REQUESTER_RUNS_ONCE, None):
+        extras.pop("next_step", None)
+    return extras
+
+
 def _build_rejected_envelope(
     *,
     original_envelope: dict[str, Any],
@@ -283,7 +309,7 @@ def _build_rejected_envelope(
         f"awaiting_approval: operator rejected request {approval_request_id}. "
         "Try a different approach or stop."
     )
-    extras = dict(original_envelope.get("extras") or {})
+    extras = _final_extras(original_envelope)
     extras["error_code"] = "approval_rejected"
     extras["decision"] = "rejected"
     annotated["extras"] = extras
@@ -307,7 +333,7 @@ def _build_expired_envelope(
         f"awaiting_approval: approval request {approval_request_id} expired "
         "and the operation was not run."
     )
-    extras = dict(original_envelope.get("extras") or {})
+    extras = _final_extras(original_envelope)
     extras["error_code"] = "approval_expired"
     extras["decision"] = "expired"
     annotated["extras"] = extras
@@ -330,7 +356,7 @@ def _build_withdrawn_envelope(
         f"awaiting_approval: the sender withdrew approval request {approval_request_id}. "
         "The operation was not run."
     )
-    extras = dict(original_envelope.get("extras") or {})
+    extras = _final_extras(original_envelope)
     extras["error_code"] = "approval_withdrawn"
     extras["decision"] = "withdrawn"
     annotated["extras"] = extras

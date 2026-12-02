@@ -124,8 +124,9 @@ from meho_backplane.operations.approval_rights import (
 )
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
-    is_secret_reveal,
     is_write_reveal,
+    runs_when_called_again,
+    waits_for_requester,
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
 from meho_backplane.policy.routing_floor import InstallFloor, load_install_floor
@@ -439,6 +440,13 @@ async def _run_steps(
             run.sign_in_needed = step.sign_in_needed
 
 
+def _requester_runs(row: ApprovalRequest) -> str:
+    """When a request that waits for the person who asked runs."""
+    if runs_when_called_again(row):
+        return "the person who asked sends the call once more"
+    return "the person who asked gets the value"
+
+
 def _settle_approved_step(step: _Step) -> None:
     """Say what an earlier approval of *step* means for this run."""
     state = approval_result_state(step.row)
@@ -448,13 +456,13 @@ def _settle_approved_step(step: _Step) -> None:
         step.outcome, step.detail = "stopped", f"Approved earlier. {_NOT_ENDED}"
     elif state == ApprovalResultState.UNCERTAIN:
         step.outcome, step.detail = "stopped", f"Approved earlier. {UNCERTAIN_ADVICE}"
-    elif state == ApprovalResultState.NOT_STARTED and is_secret_reveal(step.row):
-        # Not a failed run: it runs only when the person who asked gets the
-        # value, and that has not happened yet.
+    elif state == ApprovalResultState.NOT_STARTED and waits_for_requester(step.row):
+        # Not a failed run: it runs only for the person who asked, and that
+        # has not happened yet.
         step.outcome, step.detail = (
             "stopped",
-            "Approved earlier. It did not run yet: it runs when the person who "
-            "asked gets the value. The steps after it wait until then.",
+            f"Approved earlier. It did not run yet: it runs when {_requester_runs(step.row)}. "
+            "The steps after it wait until then.",
         )
     elif (step.row.resume_result or {}).get("status") == AWAITING_APPROVAL:
         stored = step.row.resume_result or {}
@@ -512,8 +520,8 @@ async def _run_step(
         # value, so the steps after it must not run before it.
         step.outcome, step.detail = (
             "stopped",
-            "Approved. It did not run yet: it runs when the person who asked "
-            "gets the value. The steps after it wait until then.",
+            f"Approved. It did not run yet: it runs when {_requester_runs(approved)}. "
+            "The steps after it wait until then.",
         )
     elif status == WAITING_FOR_REQUESTER:
         step.outcome, step.detail = (

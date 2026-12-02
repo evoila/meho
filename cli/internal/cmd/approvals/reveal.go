@@ -36,13 +36,48 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 		d.ResultState != nil && *d.ResultState == api.ApprovalResultStateNotStarted
 }
 
-// requesterFetchNote says what happens after the approve of such a request.
-func requesterFetchNote(id string) string {
+// cliRevealOp is the one operation whose value `meho secret read` and the
+// console button fetch. Every other reveal is fetched on the REST route.
+const cliRevealOp = "vault.kv.read"
+
+// revealWays names the ways that give the value of the approved reveal id.
+// d is the request. The REST route works for every operation; the command
+// line and the console button give only the value of vault.kv.read, so for
+// another operation they are named with that limit.
+func revealWays(id string, d *api.ApprovalRequestView) string {
 	safe := output.SafeText(id)
+	if d != nil && d.OpId == cliRevealOp {
+		return fmt.Sprintf("`meho secret read --approval %s`, POST /api/v1/approvals/%s/reveal, "+
+			"or the \"Show value\" button in the console", safe, safe)
+	}
+	return fmt.Sprintf("POST /api/v1/approvals/%s/reveal (only for a %s request also "+
+		"`meho secret read --approval %s` or the \"Show value\" button in the console)",
+		safe, cliRevealOp, safe)
+}
+
+// requesterFetchNote says what happens after the approve of such a request.
+// d is the request; a request without reveal_secret is a call whose answer
+// only the caller gets, and the person who asked sends it once more.
+func requesterFetchNote(id string, d *api.ApprovalRequestView) string {
+	safe := output.SafeText(id)
+	if d != nil && (d.RevealSecret == nil || !*d.RevealSecret) {
+		return fmt.Sprintf("Approved. The operation did not run. When a hosted agent run asked and still "+
+			"waits, it runs in that wait. Else the person who asked runs it once, within the time limit "+
+			"(15 minutes by default): `meho operation call <connector> <operation> --approval %s`, or "+
+			"run_approved_request in POST /api/v1/operations/call. Only they get the answer.", safe)
+	}
 	return fmt.Sprintf("Approved. The operation did not run. It runs once, when the person who asked "+
-		"gets the value, within the time limit (15 minutes by default): `meho secret read --approval %s`, "+
-		"POST /api/v1/approvals/%s/reveal, or the \"Show value\" button in the console. After the "+
-		"time limit, they must ask again.", safe, safe)
+		"gets the value, within the time limit (15 minutes by default): %s. After the "+
+		"time limit, they must ask again.", revealWays(id, d))
+}
+
+// approvedStep is the next step after the approve of such a request: the
+// step the server sent with the approve answer, else requesterFetchNote.
+func approvedStep(serverStep *string, id string, d *api.ApprovalRequestView) string {
+	if serverStep != nil && *serverStep != "" {
+		return output.SafeText(*serverStep)
+	}
+	return requesterFetchNote(id, d)
 }
 
 // printRevealNotice writes revealNotice, after indent, when the requester of

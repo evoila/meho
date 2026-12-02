@@ -209,14 +209,62 @@ func parkedNote(extras json.RawMessage) string {
 // dispatch.Render path and the parallel operation/call.go path stay
 // byte-identical.
 func WriteParkedHint(w io.Writer, extras json.RawMessage) {
-	fmt.Fprintf(w, "  %s\n", ParkedHint)
+	WriteParkedHintForCall(w, extras, "", "")
+}
+
+// RequesterRunsHint is the one-liner for a parked call whose approval runs
+// nothing: the person who asked runs it once with --approval.
+const RequesterRunsHint = "waits for a second person's approval — the approval runs nothing; " +
+	"you run it once afterwards"
+
+// requesterRunsOnce reports extras.requester_runs_once: the operation's
+// answer has a field only the caller gets, so the approval runs nothing and
+// the person who asked runs it once with --approval.
+func requesterRunsOnce(extras json.RawMessage) bool {
+	if len(extras) == 0 || string(extras) == "null" {
+		return false
+	}
+	var e struct {
+		RequesterRunsOnce bool `json:"requester_runs_once"`
+	}
+	if err := json.Unmarshal(extras, &e); err != nil {
+		return false
+	}
+	return e.RequesterRunsOnce
+}
+
+// WriteParkedHintForCall is WriteParkedHint for the call of connectorID and
+// opID. When the parked envelope says extras.requester_runs_once, the
+// approval runs nothing: the hint names the `meho operation call ...
+// --approval <id>` step instead of ParkedHint and `meho approvals result`.
+// An empty connectorID or opID is printed as a placeholder.
+func WriteParkedHintForCall(w io.Writer, extras json.RawMessage, connectorID, opID string) {
+	runsOnce := requesterRunsOnce(extras)
+	if runsOnce {
+		fmt.Fprintf(w, "  %s\n", RequesterRunsHint)
+	} else {
+		fmt.Fprintf(w, "  %s\n", ParkedHint)
+	}
 	if note := parkedNote(extras); note != "" {
 		fmt.Fprintf(w, "  %s\n", output.SafeText(note))
 	}
-	if id := output.SafeText(ParkedApprovalID(extras)); id != "" {
-		fmt.Fprintf(w, "  approval id: %s — inspect with: meho approvals show %s\n", id, id)
-		fmt.Fprintf(w, "  after approval, read the output with: meho approvals result %s\n", id)
+	id := output.SafeText(ParkedApprovalID(extras))
+	if id == "" {
+		return
 	}
+	fmt.Fprintf(w, "  approval id: %s — inspect with: meho approvals show %s\n", id, id)
+	if !runsOnce {
+		fmt.Fprintf(w, "  after approval, read the output with: meho approvals result %s\n", id)
+		return
+	}
+	if connectorID == "" {
+		connectorID = "<connector>"
+	}
+	if opID == "" {
+		opID = "<operation>"
+	}
+	fmt.Fprintf(w, "  after approval, run it once with: meho operation call %s %s --approval %s\n",
+		output.SafeText(connectorID), output.SafeText(opID), id)
 }
 
 // UnknownStatusError is the error for an OperationResult.status this
@@ -633,7 +681,7 @@ func (c Connector) Render(
 		}
 		w := cmd.OutOrStdout()
 		fmt.Fprintf(w, "%s %s — status=%s (%.0fms)\n", c.ID, opID, r.Status, r.DurationMs)
-		WriteParkedHint(w, r.Extras)
+		WriteParkedHintForCall(w, r.Extras, c.ID, opID)
 		// A multi-step operation that stops for approval already has
 		// its own audit row; show its id like every other status (#4833).
 		WriteAuditReceipt(w, r.AuditID)

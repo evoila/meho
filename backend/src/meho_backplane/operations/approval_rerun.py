@@ -89,7 +89,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approval_resume_checks import preview_changed_since_request
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
-from meho_backplane.operations.approved_reveal import is_secret_reveal
+from meho_backplane.operations.approved_reveal import waits_for_requester
 from meho_backplane.operations.approved_run_rights import (
     approved_run_refusal,
     bind_approved_run,
@@ -530,11 +530,12 @@ async def _check_rerun(
     flag sent again with the params comes off before the hash check and
     does not change the stored choice, which goes on the params of the run.
 
-    A secret reveal never runs again: its approval works once, for one fetch
-    of the person who asked (:mod:`meho_backplane.operations.approved_reveal`).
-    After a failed fetch, that person sends a new request.
+    A secret reveal, and a call whose answer has a field only the caller
+    gets, never run again: the approval works once, for one run by the
+    person who asked (:mod:`meho_backplane.operations.approved_reveal`).
+    After a failed run, that person sends a new request.
     """
-    state = "secret_reveal" if is_secret_reveal(request) else _not_failed_state(request)
+    state = "secret_reveal" if waits_for_requester(request) else _not_failed_state(request)
     if state is not None:
         raise await _refuse(
             operator,

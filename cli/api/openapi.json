@@ -19754,6 +19754,70 @@
         }
       }
     },
+    "/ui/connectors/{name}/test-connection": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Test Connection",
+        "description": "``POST /ui/connectors/{name}/test-connection``.",
+        "operationId": "ui_connectors_test_connection_ui_connectors__name__test_connection_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a tenant admin who is a person.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "404": {
+            "description": "Target name does not resolve in the caller's tenant.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/conventions": {
       "get": {
         "tags": [
@@ -29817,6 +29881,11 @@
             "type": "string",
             "nullable": true,
             "title": "Dispatch Error"
+          },
+          "dispatch_next_step": {
+            "type": "string",
+            "nullable": true,
+            "title": "Dispatch Next Step"
           }
         },
         "type": "object",
@@ -29829,7 +29898,7 @@
           "dispatch_error"
         ],
         "title": "ApproveResponseBody",
-        "description": "Response for a successful approve + re-dispatch."
+        "description": "Response for a successful approve + re-dispatch.\n\n``dispatch_next_step`` is ``extras.next_step`` of the run answer: what\nhappens next when the approve ran nothing (``dispatch_status`` is\n``waiting_for_requester``). ``None`` when the run answer has none."
       },
       "AskDocsRequest": {
         "properties": {
@@ -32707,6 +32776,22 @@
         "type": "object",
         "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
       },
+      "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "maxLength": 512,
+            "title": "Op Id",
+            "default": ""
+          },
+          "session_ctx": {
+            "$ref": "#/components/schemas/UISessionContext",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "title": "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+      },
       "Body_ui_conventions_create_submit_ui_conventions_create_post": {
         "properties": {
           "slug": {
@@ -33824,6 +33909,12 @@
             "nullable": true,
             "title": "Idempotency Key",
             "description": "Optional retry key for a call that waits for approval (#3486). If you send the same key again with the identical call, MEHO returns the approval request it already made (same approval_request_id, extras.approval_request_reused=true) instead of a second one. The key belongs to you: another principal's key never matches. It is free again once that request is rejected or expires. The same key with a different call is refused with idempotency_key_conflict. Ignored when the call does not wait for approval."
+          },
+          "run_approved_request": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Approved Request",
+            "description": "Runs your own approved request once. Use it only when the answer of your call had `extras.requester_runs_once: true`: after a second person approved, send the same `connector_id` and `op_id` with this set to its `extras.approval_request_id`. MEHO runs the request as it was stored, once, and only you get the answer. A second send is refused."
           },
           "async": {
             "type": "boolean",
@@ -36717,6 +36808,11 @@
             "nullable": true,
             "title": "Dispatch Execution Outcome"
           },
+          "dispatch_next_step": {
+            "type": "string",
+            "nullable": true,
+            "title": "Dispatch Next Step"
+          },
           "self_approved": {
             "type": "boolean",
             "nullable": true,
@@ -36735,7 +36831,7 @@
           "reason"
         ],
         "title": "DecideResponseBody",
-        "description": "Response for a successful operator decision.\n\nThe ``dispatch_*`` fields are populated whenever ``/decide`` attempted\nthe approved op's re-dispatch \u2014 for **every** approved request now, not\nonly direct operator ops (#2293). ``dispatch_status`` is ``\"ok\"`` when\n``/decide`` won the exactly-one-resumer claim and executed (the direct\nop, or the run-bound fallback when the in-process waiter was gone), or\n``\"already_resumed\"`` when the in-process agent waiter won the claim\nfirst (the run-bound waiter-alive case) \u2014 a benign \"executed elsewhere\"\nthat keeps the approver from double-dispatching. They stay ``None``\nonly on a rejection.\n\n``decided_by`` names the effective authenticated user (the reviewer's\nstable ``sub``) whose credential made this decision, so a CLI / console\ncan show *who* decided without a second lookup (#3290). Additive and\noptional \u2014 a client that ignores it is unaffected.\n\n``decided_by_name`` carries the reviewer's human display name alongside\n``decided_by`` (#3300), from the deciding operator's JWT ``name`` claim,\nso a client renders *who* without resolving the GUID itself. ``None``\nwhen the token carried no name \u2014 the client fails open to ``decided_by``.\nDisplay name only: no email or other profile field is added here.\n\n``self_approved`` and ``approval_rule`` (#3329) are the same values the\n``approval.decision`` audit row records: whether the person approved\ntheir own change, and the rule that allowed the approval\n(``sa_operator_self_approval``, ``break_glass_self_approval``,\n``sa_operator_or_admin`` or ``reviewer``). The command line prints a\nself-approval line from them. Both are ``None`` on a rejection.\n\n``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run\nended without MEHO knowing if the change happened (a lost vendor answer\nafter the request was sent, or a failed audit write): do not run it\nagain, check the target first. ``None`` for any other run, so a client\nthat reads it can tell this run from a plain failure without a second\nread. Additive."
+        "description": "Response for a successful operator decision.\n\nThe ``dispatch_*`` fields are populated whenever ``/decide`` attempted\nthe approved op's re-dispatch \u2014 for **every** approved request now, not\nonly direct operator ops (#2293). ``dispatch_status`` is ``\"ok\"`` when\n``/decide`` won the exactly-one-resumer claim and executed (the direct\nop, or the run-bound fallback when the in-process waiter was gone), or\n``\"already_resumed\"`` when the in-process agent waiter won the claim\nfirst (the run-bound waiter-alive case) \u2014 a benign \"executed elsewhere\"\nthat keeps the approver from double-dispatching. They stay ``None``\nonly on a rejection.\n\n``decided_by`` names the effective authenticated user (the reviewer's\nstable ``sub``) whose credential made this decision, so a CLI / console\ncan show *who* decided without a second lookup (#3290). Additive and\noptional \u2014 a client that ignores it is unaffected.\n\n``decided_by_name`` carries the reviewer's human display name alongside\n``decided_by`` (#3300), from the deciding operator's JWT ``name`` claim,\nso a client renders *who* without resolving the GUID itself. ``None``\nwhen the token carried no name \u2014 the client fails open to ``decided_by``.\nDisplay name only: no email or other profile field is added here.\n\n``self_approved`` and ``approval_rule`` (#3329) are the same values the\n``approval.decision`` audit row records: whether the person approved\ntheir own change, and the rule that allowed the approval\n(``sa_operator_self_approval``, ``break_glass_self_approval``,\n``sa_operator_or_admin`` or ``reviewer``). The command line prints a\nself-approval line from them. Both are ``None`` on a rejection.\n\n``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run\nended without MEHO knowing if the change happened (a lost vendor answer\nafter the request was sent, or a failed audit write): do not run it\nagain, check the target first. ``None`` for any other run, so a client\nthat reads it can tell this run from a plain failure without a second\nread. Additive.\n\n``dispatch_next_step`` is ``extras.next_step`` of the run answer: what\nhappens next when the approve ran nothing (``dispatch_status`` is\n``waiting_for_requester``). ``None`` otherwise."
       },
       "DeclareCapabilitiesRequest": {
         "properties": {

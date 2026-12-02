@@ -93,9 +93,14 @@ from meho_backplane.operations.approval_queue import (
     read_approval_result,
     rights_change_note,
 )
-from meho_backplane.operations.approved_reveal import is_secret_reveal
+from meho_backplane.operations.approved_reveal import (
+    is_secret_reveal,
+    runs_when_called_again,
+    waits_for_requester,
+)
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
+from meho_backplane.operations.requester_run_text import mcp_step
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
@@ -309,6 +314,7 @@ async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
                 0.0,
                 audit_id=row.request_audit_id,
                 note=await rights_change_note(row),
+                reveal=bool(row.reveal_secret),
             ).model_dump(mode="json")
         )
     if row.status == ApprovalRequestStatus.APPROVED.value:
@@ -353,7 +359,17 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     envelope = row.resume_result
     if envelope is not None:
         return _stored_result_answer(envelope, extras)
-    if is_secret_reveal(row):
+    if waits_for_requester(row) and row.resumed_at is not None:
+        # The one who asked used the approval, and the run has stored no
+        # result yet. A run that ended with no outcome stores one
+        # (``run_ended_without_outcome``), so this is a run that goes on.
+        next_step = (
+            "Approved. The one who asked used the approval, and the operation "
+            "is running. Only they get the answer."
+        )
+    elif runs_when_called_again(row):
+        next_step = f"Approved. The operation did not run. {mcp_step(row.id)}"
+    elif is_secret_reveal(row):
         next_step = (
             "Approved. The operation did not run. It runs once, when the person "
             "who asked gets the value."

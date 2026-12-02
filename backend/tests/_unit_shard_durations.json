@@ -1224,6 +1224,7 @@
   "tests/test_secret_move_keycloak_side.py": 9.92,
   "tests/test_secret_move_per_call_approval.py": 0.2,
   "tests/test_secret_name_new_fields.py": 19.65,
+  "tests/test_secret_name_shared_table.py": 24.0,
   "tests/test_secret_readers.py": 0.6,
   "tests/test_secret_text_comments_and_xml.py": 4.02,
   "tests/test_secret_text_in_answers.py": 1.76,

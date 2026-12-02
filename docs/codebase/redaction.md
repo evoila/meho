@@ -329,13 +329,19 @@ one list of secret shapes. These places use it:
   `tests/test_secret_shapes_go_list.py` fails when the two lists differ.
   The Go check also keeps the two token patterns of the CLI of v0.48.0, with
   their names, so an open session keeps its bytes after an upgrade. Its
-  `secretName` (a JSON key that names a secret) follows the last words of
-  the shared name rule (also `pw`, `cookie`, `otp`, `pin`, `psk`,
-  `preshared`, `read_community`, `PGPASSWORD`, `REDISCLI_AUTH`). A
-  certificate pin stays clear there too (`certificatePin`: `tls_ca_pin`,
-  `cert_pin`, `ca_pin`, `spki_pin`, `public_key_pin`), unless a secret
-  word or key pair stands before it, as on the server (`secretAnywhere`:
-  `private_key_cert_pin`). Its `unsureSecret` reads the label `pw:` too.
+  name rule for a JSON key (`isSecretKeyName` in `secretname.go`) is a Go
+  copy of the server's rule for an upload (`is_secret_key_name` in
+  `session_store/secret_check.py`: the check's own name list or the shared
+  name rule below), with the same word lists and the same split of a name
+  into words (camel case, `_`, `-`, `.`). One table of names with the
+  answer, `cli/internal/cmd/sessions/testdata/secret_names.json`, is read
+  by `tests/test_secret_name_shared_table.py` and by `secretname_test.go`,
+  so the two rules give the same answer for each name. The Python test also
+  fails when a name of `test_secret_name_new_fields.py`, or a word of the
+  shared rule's lists, has no name in the table, and the Go test fails when
+  a JSON key in the strings of the Go check tests is not in the table. A
+  new name goes into that one table. Its `unsureSecret` reads the label
+  `pw:` too.
   A value there holds the session back as unsure; the bytes that the check replaces stay the same.
 
 `tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
@@ -525,11 +531,13 @@ broadcast scrub and the approval echo use. The full word list:
   `secret_key_pin`, `private_key_pin`). On the approval card
   and in the stored request of a waiting call this holds for a number
   value too;
-- a last word that ends in `password`, `passwords`, `passphrase`, `pw`,
-  `cookie` or `cookies`: the password variables of database clients write
-  the program and the word as one (`PGPASSWORD`, `SQLCMDPASSWORD`), and a
-  name in capitals has no word boundary (`ADMINPW`, `SESSIONCOOKIE`).
-  `PGPASSFILE` (a file path) and `NOPASSWD` (a sudo setting) stay plain;
+- a last word that ends in `password`, `passwords`, `passwd`,
+  `passphrase`, `pw`, `cookie` or `cookies`: the password variables of
+  database clients write the program and the word as one (`PGPASSWORD`,
+  `SQLCMDPASSWORD`), and a name in capitals has no word boundary
+  (`ADMINPW`, `USERPASSWD`, `SESSIONCOOKIE`). `PGPASSFILE` (a file path)
+  and a last word that ends in `nopasswd` (`NOPASSWD`, a sudo setting)
+  stay plain;
 - the whole name `REDISCLI_AUTH` (the password variable of the Redis
   command line client);
 - the pairs `api_key`, `access_key`, `private_key`, `encryption_key`,
@@ -974,6 +982,16 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   policy, is fingerprinted too; when the cleanup fails, the stored copy is
   one fingerprint of the whole envelope. Rows written before this change
   are not rewritten; they age off with the 90-day `raw_payload` retention.
+- **Caller-only fields** (`register_caller_only_fields(op_id, names)` in
+  `operations/_secret_values.py`). A top-level answer field the caller
+  needs but no stored copy may keep. The caller gets it as is. The audit
+  row's `raw_payload` and the stored answer of a background run
+  (`operation_run.result`, written by `operation_run.succeed_run`) and the
+  saved events of a hosted agent run (`session_store/hosted_runs.py`)
+  hold the fixed mark `[NOT_STORED:caller_only]` in its place
+  (`without_caller_only_fields`). The policy replay treats the mark like a
+  fingerprint (`fingerprinted_paths`). Declared for `handoff_token` of
+  `secret.handoff.export` ([connectors-secret-broker.md](connectors-secret-broker.md)).
 - **Credential mints.** An op that makes a new credential
   (`classify_op(op_id) == "credential_mint"`, for example
   `vault.auth.approle.generate_secret_id` or `harbor.robot.create`): a

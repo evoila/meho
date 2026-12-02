@@ -908,6 +908,35 @@ COMMAND_ROWS = (
         hidden=True,
         shell_only=True,
     ),
+    CommandRow(
+        "a quoted -c in a double-quoted sh -c string",
+        'sh -c "snmpwalk \\"-c\\" {v} agent.example.test"',
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "a variable glued to a sudo option",
+        'sudo -u"$run_as" snmpwalk -c {v} agent.example.test',
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "after sudo and a quoted variable with an expansion",
+        'sudo "LANG=$lang" snmpwalk -c {v} agent.example.test',
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "a line continuation in a sudo option in the command string of ssh",
+        "ssh poller.example.test 'sudo -u\\\nops snmpwalk -c {v} agent.example.test'",
+        hidden=True,
+    ),
+    CommandRow(
+        "a line continuation in a quoted -c",
+        'snmpwalk "-c\\\n" {v} agent.example.test',
+        hidden=True,
+        shell_only=True,
+    ),
     CommandRow("after timeout", "timeout 5 snmpwalk -c {v} agent.example.test", hidden=True),
     CommandRow(
         "after nice and nohup", "nice -n 5 nohup snmpwalk -c {v} agent.example.test", hidden=True

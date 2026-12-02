@@ -51,6 +51,7 @@ __all__ = [
     "CommandPrograms",
     "program_name",
     "read_programs",
+    "read_snmp_words",
     "takes_community_after_c",
 ]
 
@@ -218,9 +219,12 @@ def _is_option(word: str) -> bool:
 class _Reader:
     """Reads the words one by one and marks the program of each command."""
 
-    def __init__(self, words: Sequence[str], *, shell: bool, at_start: bool) -> None:
+    def __init__(
+        self, words: Sequence[str], *, shell: bool, at_start: bool, sure_only: bool
+    ) -> None:
         self.words = words
         self.shell = shell
+        self.sure_only = sure_only
         self.command = _Command(no_program=not at_start)
         self.program_of: list[int | None] = []
         self.scripts: set[int] = set()
@@ -275,8 +279,14 @@ class _Reader:
         command.ssh_host_next = name == "ssh"
 
     def _wrapper_word(self, word: str) -> bool:
-        """Read a word of a wrapper as the shell passes it; ``True`` when it is not the program."""
-        command, word = self.command, unquote(word)[0]
+        """Read a word of a wrapper; ``True`` when it is not the program.
+
+        The word is read as the shell passes it (:func:`~.shell_words.unquote`).
+        With *sure_only*, a word that ``unquote`` is not sure of is read as it is
+        written: ``-u"$user"`` is an option with its value.
+        """
+        text, sure = unquote(word)
+        command, word = self.command, text if sure or not self.sure_only else word
         if word == "--":
             return True
         if _is_option(word):
@@ -313,7 +323,9 @@ class _Reader:
             self.command = _Command()
 
 
-def read_programs(words: Sequence[str], *, shell: bool, at_start: bool = True) -> CommandPrograms:
+def read_programs(
+    words: Sequence[str], *, shell: bool, at_start: bool = True, sure_only: bool = True
+) -> CommandPrograms:
     """The program of each command in *words*, by the rules of the module docstring.
 
     With *shell* the words are the tokens of a shell command string
@@ -321,9 +333,9 @@ def read_programs(words: Sequence[str], *, shell: bool, at_start: bool = True) -
     the items of a command list or the words of one argument, where quotes
     and operators are plain text. *at_start* says that the first word is
     in program position: true for a whole command line and for a script,
-    false for one argument of a program.
+    false for one argument of a program. *sure_only*: see ``_Reader._wrapper_word``.
     """
-    reader = _Reader(words, shell=shell, at_start=at_start)
+    reader = _Reader(words, shell=shell, at_start=at_start, sure_only=sure_only)
     for index, word in enumerate(words):
         if not word or (not shell and word.isspace()):
             reader.program_of.append(reader.command.program)
@@ -332,3 +344,21 @@ def read_programs(words: Sequence[str], *, shell: bool, at_start: bool = True) -
             word = word.replace("\\\n", "")
         reader.read(index, word)
     return CommandPrograms(tuple(reader.program_of), frozenset(reader.scripts))
+
+
+def read_snmp_words(
+    words: Sequence[str], *, shell: bool, at_start: bool = True
+) -> tuple[frozenset[int], frozenset[int]]:
+    """The words of a command whose program is a Net-SNMP tool, and the scripts.
+
+    The words are read twice (:func:`read_programs` with and without
+    *sure_only*); a word counts when either reading says so.
+    """
+    snmp: set[int] = set()
+    scripts: set[int] = set()
+    for sure_only in (True, False):
+        found = read_programs(words, shell=shell, at_start=at_start, sure_only=sure_only)
+        programs = {i for i in found.programs if takes_community_after_c(words[i])}
+        snmp.update(i for i, program in enumerate(found.program_of) if program in programs)
+        scripts.update(found.scripts)
+    return frozenset(snmp), frozenset(scripts)

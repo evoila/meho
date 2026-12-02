@@ -42,7 +42,7 @@ from meho_backplane.redaction.command_line import (
     reads_shell_script,
     takes_password_after_p,
 )
-from meho_backplane.redaction.command_program import read_programs, takes_community_after_c
+from meho_backplane.redaction.command_program import read_snmp_words
 
 declare_op_classes(
     credential_read=(
@@ -282,7 +282,7 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     ``user:password`` after ``-u`` or ``--user``, and the SNMP community
     after ``-c`` (also ``-cVALUE``) in a command whose program is a
     Net-SNMP tool. The program of each command is the word
-    :func:`~meho_backplane.redaction.command_program.read_programs` names
+    :func:`~meho_backplane.redaction.command_program.read_snmp_words` reads
     (``snmpwalk`` in ``env LC_ALL=C snmpwalk`` and after the ``--`` of
     ``kubectl exec``). A flag and its value may be
     two list items or two words of one string. An argument YAML reads as a
@@ -313,10 +313,9 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     previous = ""
     p_program = False
     texts = [_argument_text(part) for part in parts]
-    programs = read_programs([text or "" for text in texts], shell=False)
-    snmp = {i for i in programs.programs if takes_community_after_c(texts[i] or "")}
+    snmp, scripts = read_snmp_words([text or "" for text in texts], shell=False)
     for index, (part, text) in enumerate(zip(parts, texts, strict=True)):
-        script = index in programs.scripts
+        script = index in scripts
         if text is None:
             hidden.append(part)
             previous = ""
@@ -326,7 +325,7 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
         ):
             shown = hide_flag_value(pending, text)
             pending = None
-        elif text.startswith("-c") and programs.program_of[index] in snmp:
+        elif text.startswith("-c") and index in snmp:
             shown, pending = (text, "secret") if text == "-c" else (f"-c{HIDDEN}", None)
         elif p_after_programs:
             shown, pending = _hide_apply_item(text, previous, p_program=p_program, script=script)

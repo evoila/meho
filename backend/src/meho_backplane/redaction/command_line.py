@@ -16,7 +16,7 @@ words stay, so the approver still reads what runs. Hidden are:
 * the password in ``user:password`` after ``-u`` or ``--user``;
 * the SNMP community after ``-c`` (also glued: ``-cVALUE``) in a command
   whose program is a Net-SNMP tool (``snmpwalk``, ``snmpget``). The program
-  is the word :func:`~.command_program.read_programs` names;
+  is read by :func:`~.command_program.read_snmp_words`;
 * the password in a URL that carries a user and password;
 * the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that are
   not one of the labels above, wherever they are: vendor access tokens with a
@@ -43,7 +43,7 @@ from typing import Final
 
 from meho_backplane.broadcast.events import is_secret_param_name
 from meho_backplane.redaction.bind_secret import is_bind_key_value
-from meho_backplane.redaction.command_program import read_programs, takes_community_after_c
+from meho_backplane.redaction.command_program import read_snmp_words
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_shapes import listed_patterns
 from meho_backplane.redaction.shell_words import (
@@ -130,6 +130,10 @@ _BIND_KEY_HEAD = re.compile(
 #: The quotes around a BIND value: ``"`` in a config file, ``\\"`` in a
 #: double-quoted shell string.
 _BIND_QUOTES = '\\"'
+
+#: The quotes and backslashes in a word: the simple reading of the ``-c`` word
+#: drops them, beside :func:`~.shell_words.unquote`.
+_QUOTES = re.compile(r"""['"\\]""")
 
 #: A command-line flag: ``-u``, ``--password``.
 _FLAG = re.compile(r"^--?(?P<name>[A-Za-z][A-Za-z0-9_-]*)$")
@@ -310,12 +314,11 @@ def hide_command_text(
 
     *at_start* says that the text starts a command (a script, the string of
     ``sh -c``). A command whose program is a Net-SNMP tool
-    (:func:`~.command_program.read_programs`) has the value after ``-c``
+    (:func:`~.command_program.read_snmp_words`) has the value after ``-c``
     hidden, also glued to it.
     """
     words = (SHELL_TOKEN if shell else _ARGUMENT_TOKEN).findall(text)
-    programs = read_programs(words, shell=shell, at_start=at_start)
-    snmp = {i for i in programs.programs if takes_community_after_c(words[i])}
+    snmp, scripts = read_snmp_words(words, shell=shell, at_start=at_start)
     previous = ""
     p_start = _P_FLAG if p_programs is None else _P_NONE
     p_rule = _P_GLUED if p_programs is not None and p_program_before else p_start
@@ -335,9 +338,13 @@ def hide_command_text(
             # and a new line is the flag ``-u``. A quoted string is read as it is.
             word = word.replace("\\\n", "")
         previous, prior = word, previous
+        # Two readings of a ``-c`` word: as the shell passes it, and simple
+        # (without quotes, backslashes and line continuations). Either makes
+        # it the flag; when they differ, it is not sure.
         flag, sure = unquote(word)
-        if flag.startswith("-c") and programs.program_of[index] in snmp:
-            hidden, pending = _hide_community(flag, sure=sure)
+        simple = _QUOTES.sub("", word.replace("\\\n", ""))
+        if index in snmp and "-c" in (flag[:2], simple[:2]):
+            hidden, pending = _hide_community(flag, sure=sure and flag == simple)
         else:
             hidden, pending = _hide_word(
                 word,
@@ -348,7 +355,7 @@ def hide_command_text(
                 shell=shell,
                 p_rule=p_rule,
                 p_programs=p_programs,
-                script=index in programs.scripts,
+                script=index in scripts,
             )
         if p_programs is not None and p_programs.fullmatch(word.rsplit("/", 1)[-1]):
             p_rule = _P_GLUED
@@ -364,7 +371,8 @@ def _hide_community(word: str, *, sure: bool) -> tuple[str | None, str | None]:
     """``-c`` of a Net-SNMP tool waits for the community; ``-cVALUE`` is hidden.
 
     *word* is the flag as the shell gives it (:func:`~.shell_words.unquote`).
-    When that is not *sure*, the glued rest and the next word are hidden.
+    When that is not *sure*, the glued rest is hidden, and the next word
+    too unless a shell operator ends the word there.
     """
     if not sure:
         return f"-c{HIDDEN}", "secret"

@@ -103,22 +103,51 @@ with `reveal_secret`). So for anyone else in the tenant
 run check answers `unknown_run`. `GET /operations/runs` lists no results
 for anyone.
 
-The two operations that make a credential and store it in Vault
-(`vault.auth.approle.generate_secret_id`, `harbor.robot.create`) answer
-with the place, not the value. A run row or approval copy stored by an
-older release can hold the value in `result.secret_id` or `result.secret`.
-At each start, `main.py` runs `clear_stored_credential_values`
+Three operations that made a credential keep it out of their answer:
+`vault.auth.approle.generate_secret_id` and `harbor.robot.create` store it
+in Vault and answer with the place, and `vault.token.create` refuses every
+call and names `vault.token.create_and_store`. A row stored by an older release can hold the value in
+the answer field `secret_id`, `secret` or `client_token`. At each start,
+`main.py` runs `clear_stored_credential_values`
 (`operations/stored_credential_values.py`) after the approval clean-up. It
-takes only rows of the connector each operation belongs to (`vault-1.x`,
-`harbor-rest-2.x`). It replaces that one field with
-`[REDACTED:secret_value]` in `operation_run.result` and
-`approval_request.resume_result`, and keeps every other field, also
-`extras`. It reads 500 rows per transaction. It writes a row only when the
-database's `md5` of the stored text is still the one it read, so no
-statement carries the value. It logs the number of changed rows per op id
-(`stored_credential_values_cleared`). It is safe to run twice. A failure is
-logged with the error type only (`stored_credential_values_clear_failed`),
-and the start goes on.
+cleans each store on its own (`operations/stored_credential_stores.py`):
+
+- `operation_run.result` and `approval_request.resume_result`: only rows of
+  the connector each operation belongs to (`vault-1.x`, `harbor-rest-2.x`);
+  the field under `result` gets `[REDACTED:secret_value]`.
+- `audit_log.raw_payload` of a `DISPATCH` row of the operations whose
+  payload names the connector of the operation (`connector_impl_id`,
+  `connector_version`) and that holds the field: set to SQL NULL, the one
+  change the append-only trigger allows.
+- `agent_session_event.data` of a `tool_result` event of a hosted agent run:
+  the field in the answer under `content` (an object or JSON text) gets the
+  placeholder. The event keeps its place.
+- `runbook_run_step_states.verify_response` and `.attempts` of a step whose
+  check in its runbook template calls one of the operations: the field in
+  `actual` gets the placeholder.
+- `gateway_command.result` of the operations: the field gets the
+  placeholder.
+
+Every other field stays. The batch engine (`operations/_credential_rows.py`)
+reads 500 rows per transaction in key order. It writes a row only when the
+database's `md5` of each stored column is the one it read, so no
+statement carries the value. The counts of a batch are added after its
+commit. A store that fails is logged with its name and
+the error type only (`stored_credential_values_store_failed`), and the next
+store is cleaned. The step logs the number of changed rows per store and op
+id (`stored_credential_values_cleared`). When a row changed or a store
+failed, it writes one `INTERNAL` audit row with the same counts
+(`operations.stored_credentials.clear`). It is safe to
+run twice. A failure of the whole step is logged with the error type only
+(`stored_credential_values_clear_failed`), and the start goes on.
+
+Once a day, `operations/stored_answer_retention.py` replaces a stored
+answer in `operation_run.result` or `approval_request.resume_result` that
+is older than `OPERATION_RESULT_RETENTION_DAYS` (default 30) with a stub.
+The stub keeps the state fields (`status`, `extras.execution_outcome`,
+`extras.error_code`, and the next request id of a step that waits again)
+and adds `extras.result_removed_note`. So every state rule reads the stub
+like the answer. Details: `docs/architecture/keep-times.md`.
 
 Async approve (`POST /approvals/{id}/approve`, `async: true`): the decision
 is recorded + audited synchronously (unchanged), then

@@ -85,6 +85,7 @@ the reviewing operator sees the actual execution outcome.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 import structlog
@@ -188,7 +189,10 @@ from meho_backplane.operations.approval_script import (
     ApprovalScriptUnreadableError,
     read_script_page,
 )
-from meho_backplane.operations.approved_reveal import is_secret_reveal, is_write_reveal
+from meho_backplane.operations.approved_reveal import (
+    is_write_reveal,
+    waits_for_requester,
+)
 from meho_backplane.operations.grant_approval import is_rights_change
 from meho_backplane.operations.operation_run_service import get_operation_run_service
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
@@ -658,7 +662,12 @@ class WithdrawRequestBody(BaseModel):
 
 
 class ApproveResponseBody(BaseModel):
-    """Response for a successful approve + re-dispatch."""
+    """Response for a successful approve + re-dispatch.
+
+    ``dispatch_next_step`` is ``extras.next_step`` of the run answer: what
+    happens next when the approve ran nothing (``dispatch_status`` is
+    ``waiting_for_requester``). ``None`` when the run answer has none.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -668,6 +677,7 @@ class ApproveResponseBody(BaseModel):
     dispatch_op_id: str
     dispatch_result: dict[str, Any] | list[Any] | None
     dispatch_error: str | None
+    dispatch_next_step: str | None = None
 
 
 class RejectResponseBody(BaseModel):
@@ -748,6 +758,13 @@ def _outcome_check_view(row: ApprovalRequest) -> OutcomeCheckView | None:
         checked_by_name=check.checked_by_name,
         checked_at=check.checked_at,
     )
+
+
+def _next_step_of(dispatch_result: Any) -> str | None:
+    """``extras.next_step`` of a run answer, or ``None``."""
+    extras = getattr(dispatch_result, "extras", None)
+    step = extras.get("next_step") if isinstance(extras, Mapping) else None
+    return step if isinstance(step, str) else None
 
 
 def _execution_outcome(dispatch_result: Any) -> str | None:
@@ -854,7 +871,7 @@ def _view(
         preview_hash=row.preview_hash,
         proposed_effect=_proposed_effect_for(operator, row),
         reveal_secret=bool(row.reveal_secret),
-        waits_for_requester=is_secret_reveal(row),
+        waits_for_requester=waits_for_requester(row),
         reveal_changes_something=is_write_reveal(row),
         status=ApprovalRequestStatus(row.status),
         result_state=approval_result_state(row),
@@ -1502,7 +1519,7 @@ async def approve_approval_request(
     # inside the background task.
     # A secret reveal runs nothing on an approve (``approved_reveal``), so it
     # needs no background run.
-    if body.async_ and not is_secret_reveal(request):
+    if body.async_ and not waits_for_requester(request):
         run_id = await get_operation_run_service().submit_approval_resume(
             operator, request, params=body.params
         )
@@ -1537,6 +1554,7 @@ async def approve_approval_request(
         dispatch_op_id=dispatch_result.op_id,
         dispatch_result=dispatch_result.result,
         dispatch_error=dispatch_result.error,
+        dispatch_next_step=_next_step_of(dispatch_result),
     )
 
 
@@ -1972,6 +1990,10 @@ class DecideResponseBody(BaseModel):
     again, check the target first. ``None`` for any other run, so a client
     that reads it can tell this run from a plain failure without a second
     read. Additive.
+
+    ``dispatch_next_step`` is ``extras.next_step`` of the run answer: what
+    happens next when the approve ran nothing (``dispatch_status`` is
+    ``waiting_for_requester``). ``None`` otherwise.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -1986,6 +2008,7 @@ class DecideResponseBody(BaseModel):
     dispatch_result: dict[str, Any] | list[Any] | None = None
     dispatch_error: str | None = None
     dispatch_execution_outcome: str | None = None
+    dispatch_next_step: str | None = None
     self_approved: bool | None = None
     approval_rule: str | None = None
 
@@ -2081,7 +2104,7 @@ async def decide_approval_request(
     # the claim is free (waiter gone), else it no-ops already_resumed —
     # so the run_id-is-not-None skip guard is gone: it was the source of
     # the silent-non-execution seam when the waiter had died.
-    if decision == "approved" and body.async_ and not is_secret_reveal(request):
+    if decision == "approved" and body.async_ and not waits_for_requester(request):
         return await _decide_in_background(operator, request, body)
     if decision == "approved":
         dispatch_result = await _resume_dispatch_after_approval(
@@ -2106,6 +2129,7 @@ async def decide_approval_request(
             dispatch_result=dispatch_result.result,
             dispatch_error=dispatch_result.error,
             dispatch_execution_outcome=_execution_outcome(dispatch_result),
+            dispatch_next_step=_next_step_of(dispatch_result),
             self_approved=is_self_approval(operator.sub, request),
             approval_rule=str(request._approval_rule),  # type: ignore[attr-defined]
         )

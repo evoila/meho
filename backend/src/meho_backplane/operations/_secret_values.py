@@ -31,6 +31,15 @@ redaction:
   (HMAC-SHA256 under the server key, the same key as the audit params
   hash). Equal values give equal fingerprints inside one install, so an
   auditor can still tell that two rows held the same value.
+* :func:`without_caller_only_fields` builds the copy of an answer that MEHO
+  stores (the audit row's raw copy, the stored answer of a background
+  run). A field the operation declared as caller-only
+  (:func:`register_caller_only_fields`) is replaced by one fixed mark,
+  :data:`CALLER_ONLY_VALUE_MARK`. The caller gets the field; no stored
+  copy holds it.
+* :func:`without_caller_only_inputs` does the same for the inputs of a call
+  that the operation declared caller-only (:func:`register_caller_only_inputs`).
+  The operation gets the input; the saved copy of the call holds the mark.
 """
 
 from __future__ import annotations
@@ -45,6 +54,7 @@ from meho_backplane.operations._validate import compute_audit_digest_hash
 from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 
 __all__ = [
+    "CALLER_ONLY_VALUE_MARK",
     "FINGERPRINT_PREFIX",
     "REVEAL_NOT_IN_BACKGROUND",
     "REVEAL_SECRET_PARAM",
@@ -53,14 +63,19 @@ __all__ = [
     "fingerprint_hidden_values",
     "fingerprint_value",
     "fingerprinted_paths",
+    "has_caller_only_fields",
     "hide_secret_values",
     "hides_secret_values",
     "plain_fields_of",
+    "register_caller_only_fields",
+    "register_caller_only_inputs",
     "register_plain_fields",
     "reveal_hidden_values",
     "reveal_requested",
     "split_reveal_secret",
     "with_reveal_secret",
+    "without_caller_only_fields",
+    "without_caller_only_inputs",
 ]
 
 #: What a hidden value of a secret read is replaced with.
@@ -68,6 +83,9 @@ SECRET_VALUE_PLACEHOLDER: Final[str] = "[REDACTED:secret_value]"
 
 #: Start of a fingerprint in ``audit_log.raw_payload``.
 FINGERPRINT_PREFIX: Final[str] = "[FINGERPRINT:hmac-sha256:"
+
+#: What a caller-only field is replaced with in every copy MEHO stores.
+CALLER_ONLY_VALUE_MARK: Final[str] = "[NOT_STORED:caller_only]"
 
 #: The dispatch control a person or a service principal sets to get the
 #: hidden values of an answer back.
@@ -162,6 +180,14 @@ def hides_secret_values(op_id: str) -> bool:
 _PLAIN_FIELDS: Final[dict[str, frozenset[str]]] = {}
 
 
+#: Per operation, the top-level answer fields that only the caller gets.
+#: Filled at import time by the connector modules.
+_CALLER_ONLY_FIELDS: Final[dict[str, frozenset[str]]] = {}
+
+#: Per operation, the top-level inputs that no saved copy of a call keeps.
+_CALLER_ONLY_INPUTS: Final[dict[str, frozenset[str]]] = {}
+
+
 def split_reveal_secret(params: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Return *params* without ``reveal_secret``, and whether it was set.
 
@@ -218,6 +244,62 @@ def register_plain_fields(op_id: str, field_names: Iterable[str]) -> None:
 def plain_fields_of(op_id: str) -> frozenset[str]:
     """The declared plain fields of *op_id*; empty when none were declared."""
     return _PLAIN_FIELDS.get(op_id, frozenset())
+
+
+def register_caller_only_fields(op_id: str, field_names: Iterable[str]) -> None:
+    """Declare the top-level answer fields of *op_id* that no stored copy keeps.
+
+    The caller gets these fields in the answer. The audit row's raw copy and
+    the stored answer of a background run hold :data:`CALLER_ONLY_VALUE_MARK`
+    in their place (:func:`without_caller_only_fields`). An example is the
+    one-time handoff of ``secret.handoff.export``: it is not the value, but
+    it can fetch the value once. Registering again replaces the earlier set.
+    """
+    _CALLER_ONLY_FIELDS[op_id] = frozenset(str(name) for name in field_names)
+
+
+def has_caller_only_fields(op_id: str) -> bool:
+    """True when the answer of *op_id* has a field that only the caller gets."""
+    return bool(_CALLER_ONLY_FIELDS.get(op_id))
+
+
+def register_caller_only_inputs(op_id: str, input_names: Iterable[str]) -> None:
+    """Declare the top-level inputs of *op_id* that no saved copy of a call keeps.
+
+    The operation gets these inputs. A saved copy of the call holds
+    :data:`CALLER_ONLY_VALUE_MARK` in their place
+    (:func:`without_caller_only_inputs`). An example is the one-time handoff
+    that ``secret.handoff.import`` uses. Registering again replaces the
+    earlier set.
+    """
+    _CALLER_ONLY_INPUTS[op_id] = frozenset(str(name) for name in input_names)
+
+
+def without_caller_only_inputs(op_id: str, params: Any) -> Any:
+    """Return *params* with each caller-only input of *op_id* set to the mark.
+
+    Same rules as :func:`without_caller_only_fields`, for the inputs.
+    """
+    return _with_mark(_CALLER_ONLY_INPUTS.get(op_id), params)
+
+
+def without_caller_only_fields(op_id: str, answer: Any) -> Any:
+    """Return *answer* with each caller-only field of *op_id* set to the mark.
+
+    Only top-level fields of a mapping answer are replaced; a field the
+    answer does not have is not added. Without declared fields, or for an
+    answer that is not a mapping, *answer* is returned as is.
+    """
+    return _with_mark(_CALLER_ONLY_FIELDS.get(op_id), answer)
+
+
+def _with_mark(names: frozenset[str] | None, mapping: Any) -> Any:
+    """*mapping* with each top-level key in *names* set to the mark."""
+    if not names or not isinstance(mapping, Mapping):
+        return mapping
+    return {
+        key: CALLER_ONLY_VALUE_MARK if key in names else value for key, value in mapping.items()
+    }
 
 
 def hide_secret_values(op_id: str, answer: Any, *, raw: Any = None) -> Any:
@@ -296,14 +378,15 @@ def fingerprint_hidden_values(raw: Any, shown: Any) -> Any:
 
 
 def fingerprinted_paths(node: Any, path: str = "") -> frozenset[str]:
-    """Dotted paths of the fingerprints in a stored raw payload.
+    """Dotted paths of the fingerprints and caller-only marks in a stored raw payload.
 
     Same path spelling as the redaction manifest (``data.password``,
     ``items.0.token``), so the policy replay can leave out manifest entries
     whose raw value is no longer stored.
     """
     if isinstance(node, str):
-        return frozenset({path}) if node.startswith(FINGERPRINT_PREFIX) else frozenset()
+        stored_without_value = node.startswith(FINGERPRINT_PREFIX) or node == CALLER_ONLY_VALUE_MARK
+        return frozenset({path}) if stored_without_value else frozenset()
     if isinstance(node, Mapping):
         children: Any = ((str(key), value) for key, value in node.items())
     elif isinstance(node, list):

@@ -1217,6 +1217,15 @@ class Settings(BaseModel):
         keeps the loop running but every tick is a no-op (heartbeat proving
         the age-off surface is alive); ``enabled=False`` skips starting the
         loop entirely. Read once at lifespan startup.
+    operation_result_retention_days:
+        How many days MEHO keeps the stored answer of a run
+        (``operation_run.result``) and the copy of the answer on an approved
+        request (``approval_request.resume_result``). After that, a daily
+        clean-up (:mod:`meho_backplane.operations.stored_answer_retention`)
+        replaces the answer with a small stub that keeps only the state
+        (status and outcome) and says the answer was removed. The audit log
+        is not touched. Default 30. ``0`` keeps stored answers for ever.
+        Set via ``OPERATION_RESULT_RETENTION_DAYS``. Read once per run.
     anthropic_api_key:
         Anthropic API key the G11.1 agent runtime's bounded tool-use loop
         authenticates with. Empty (the default) is fail-closed: the seam's
@@ -1662,6 +1671,16 @@ class Settings(BaseModel):
         the tool has no text about this and refuses the input. The
         measurement that must come before it goes on is tracked in
         evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
+    mcp_run_approved_request:
+        Off by default. When on, ``call_operation`` on MCP takes
+        ``run_approved_request``: the one who asked for an operation whose
+        answer has a field only the caller gets runs the approved request
+        once, and only they get the answer
+        (:mod:`meho_backplane.mcp.tools._call_operation_run_approved`). When
+        off, the tool has no text about this and refuses the input; the
+        answer of such a call names the command line and REST ways. The
+        issue "measure the MCP input that runs an approved call, then decide
+        its default" tracks the measurement. Env ``MCP_RUN_APPROVED_REQUEST``.
     mcp_approval_exit_code:
         Off by default. When on, the ``resume_outcome`` of an approval on the
         MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
@@ -2418,6 +2437,8 @@ class Settings(BaseModel):
     raw_payload_retention_days: int = Field(default=90, ge=0, le=3650)
     raw_payload_prune_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     raw_payload_prune_enabled: bool = True
+    # Keep time of stored run answers and approval copies (days, 0 = for ever).
+    operation_result_retention_days: int = Field(default=30, ge=0, le=3650)
     # G11.1-T1 #808 — agent runtime LLM access. The bounded tool-use loop
     # (``meho_backplane.agent``) runs against Anthropic for the G11
     # initiative; multi-provider routing is G11.5. ``anthropic_api_key``
@@ -2743,6 +2764,7 @@ class Settings(BaseModel):
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
     mcp_reveal_fetch: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -3901,6 +3923,9 @@ def get_settings() -> Settings:
         raw_payload_prune_enabled=parse_bool_env(
             os.environ.get("RAW_PAYLOAD_PRUNE_ENABLED", "true"),
         ),
+        operation_result_retention_days=int(
+            os.environ.get("OPERATION_RESULT_RETENTION_DAYS", "30"),
+        ),
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
         agent_default_model=os.environ.get(
             "AGENT_DEFAULT_MODEL",
@@ -4049,6 +4074,9 @@ def get_settings() -> Settings:
         ),
         mcp_own_request_status=parse_bool_env(
             os.environ.get("MCP_OWN_REQUEST_STATUS"),
+        ),
+        mcp_run_approved_request=parse_bool_env(
+            os.environ.get("MCP_RUN_APPROVED_REQUEST"),
         ),
         mcp_approval_exit_code=parse_bool_env(
             os.environ.get("MCP_APPROVAL_EXIT_CODE"),

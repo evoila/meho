@@ -55,7 +55,7 @@ One row per `(product, version, impl_id, op_id)` — covers every operation the 
 - Two **partial unique indexes** on `(product, version, impl_id, op_id)` — one `WHERE tenant_id IS NULL`, one `WHERE tenant_id IS NOT NULL` including `tenant_id` in the key. SQL's `NULL != NULL` semantics make a single composite UNIQUE useless against duplicate built-in rows; the partial split is enforced by the same migration.
 - `endpoint_descriptor_lookup_idx` — b-tree on `(product, version, impl_id, group_id, is_enabled)` — drives the dispatcher's lookup and `list_operation_groups` / `search_operations` paged queries.
 - `endpoint_descriptor_bm25_idx` (PG only) — GIN over `to_tsvector('english', coalesce(summary, '') || ' ' || coalesce(description, ''))` — feeds the BM25 half of `search_operations`.
-- `endpoint_descriptor_embedding_idx` (PG only) — IVFFlat over `embedding` with `vector_cosine_ops`, `lists=100` — feeds the cosine half. (IVFFlat empty-table caveat: `REINDEX` after the first registrar pass.)
+- `endpoint_descriptor_embedding_idx` (PG only) — IVFFlat over `embedding` with `vector_cosine_ops`, `lists=100`. The operation search does not use it (see below).
 
 ### `operation_group`
 
@@ -70,6 +70,8 @@ Same partial-unique-index pattern as `endpoint_descriptor`.
 ### Index strategy + retrieval algorithm reuse from G0.4
 
 `search_operations` runs the same BM25 + cosine + Reciprocal Rank Fusion (RRF) algorithm [`retrieval/retriever.py`](../../backend/src/meho_backplane/retrieval/retriever.py) ships for the `documents` table. Both implementations are intentionally parallel — same RRF fusion math, same per-signal candidate-pull limit (`SEARCH_LIMIT_MAX = 50`), same `EmbeddingService` singleton — but the table schema is different so the SQL diverges. SQLite test fallback re-runs the candidate `SELECT` without the FTS / vector operators (ordered by `op_id` for determinism).
+
+The meaning half is an exact search (#7642). Its candidates are the 50 operations of the searched connector (and group, when one is given) that are nearest to the question, or all of them when there are fewer. A row whose cosine score is not a number (an all-zero vector) is not a candidate. The query orders by `1 - distance DESC`, an expression, so PostgreSQL does not use the approximate IVFFlat index. That index reads 1 of its 100 lists by default, and the migration built it on an empty table. Through it, the search lost most of the nearest operations: on a test catalogue of 800 operations it found only a few of the 50 nearest. The exact search reads every row of one connector. It took about 1.5 ms for 1,600 rows and about 5 ms for 5,000 rows on PostgreSQL 16 with pgvector 0.6.2. `tests/integration/test_search_exact_meaning_pg.py` checks that the candidates equal an exact search.
 
 ### Tenant scoping rules
 

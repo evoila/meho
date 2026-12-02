@@ -41,6 +41,7 @@ import requests.exceptions
 from meho_backplane.connectors import OperationResult
 
 __all__ = [
+    "ENDED_WITHOUT_OUTCOME",
     "LOGIN_ENDED_ADVICE",
     "UNCERTAIN_ADVICE",
     "UNCERTAIN_OUTCOME",
@@ -48,6 +49,7 @@ __all__ = [
     "connection_lost_after_send",
     "envelope_is_uncertain",
     "request_may_have_reached_vendor",
+    "result_ended_without_outcome",
     "result_interrupted_by_restart",
     "with_uncertain_outcome",
 ]
@@ -235,4 +237,33 @@ def result_interrupted_by_restart(op_id: str) -> OperationResult:
             "retry": False,
             "remediation": UNCERTAIN_ADVICE,
         },
+    )
+
+
+#: The error code of a run of the one who asked that ended with no outcome.
+ENDED_WITHOUT_OUTCOME: Final[str] = "run_ended_without_outcome"
+
+
+def result_ended_without_outcome(op_id: str, *, changes_something: bool) -> OperationResult:
+    """The result stored when the one-time run of the one who asked ended with no outcome.
+
+    The approval is used: the run took its one-run claim, and then its task
+    was cancelled or the run raised before MEHO stored a result. The answer
+    names no step to run it again. For an operation that changes something
+    it is ``uncertain``, with the advice to check the target first.
+    """
+    text = (
+        "The approval was used, and the run ended before MEHO recorded an "
+        "outcome. It does not run again."
+    )
+    extras: dict[str, Any] = {"error_code": ENDED_WITHOUT_OUTCOME, "retry": False}
+    if changes_something:
+        extras["execution_outcome"] = UNCERTAIN_OUTCOME
+        extras["remediation"] = UNCERTAIN_ADVICE
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        duration_ms=0.0,
+        error=f"{ENDED_WITHOUT_OUTCOME}: {text}",
+        extras=extras,
     )

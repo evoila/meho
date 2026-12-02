@@ -50,7 +50,11 @@ from meho_backplane.operations.approval_queue import (
     approval_result_state,
     get_request,
 )
-from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER, is_secret_reveal
+from meho_backplane.operations.approved_reveal import (
+    WAITING_FOR_REQUESTER,
+    runs_when_called_again,
+    waits_for_requester,
+)
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
 from meho_backplane.operations.operation_run_service import get_operation_run_service
@@ -99,6 +103,14 @@ def _state(result_state: str, run: OperationRun | None, *, polling: bool) -> dic
     }
 
 
+def _waiting_for_requester(row: ApprovalRequest) -> dict[str, Any]:
+    """The approve ran nothing; ``calls_again``: the one who asked sends the call once more."""
+    return {
+        **_state(WAITING_FOR_REQUESTER, None, polling=False),
+        "calls_again": (runs_when_called_again(row)),
+    }
+
+
 def live_run(row: ApprovalRequest, run: OperationRun | None) -> dict[str, Any] | None:
     """Say where the run of an approved request is now.
 
@@ -121,8 +133,8 @@ def live_run(row: ApprovalRequest, run: OperationRun | None) -> dict[str, Any] |
     state = approval_result_state(row)
     if state is None:
         return None
-    if state == ApprovalResultState.NOT_STARTED and is_secret_reveal(row):
-        return _state(WAITING_FOR_REQUESTER, None, polling=False)
+    if state == ApprovalResultState.NOT_STARTED and waits_for_requester(row):
+        return _waiting_for_requester(row)
     if state in _FINAL_ROW_STATES:
         outcome = project_outcome(resume_outcome(row))
         live = _state(console_result_state(state.value, outcome) or state.value, run, polling=False)
@@ -247,10 +259,11 @@ async def start_approved_run(operator: Operator, approval: ApprovalRequest) -> d
     console answers within :data:`ANSWER_WAIT_SECONDS` however long the
     operation takes. Closing the dialog does not stop the run.
     """
-    # A secret reveal runs only when the person who asked fetches the value
-    # (``approved_reveal``), so the approve starts no run.
-    if is_secret_reveal(approval):
-        return _state(WAITING_FOR_REQUESTER, None, polling=False)
+    # A secret reveal, or a call whose answer has a field only the caller
+    # gets, runs only for the person who asked (``approved_reveal``), so the
+    # approve starts no run.
+    if waits_for_requester(approval):
+        return _waiting_for_requester(approval)
     service = get_operation_run_service()
     run_id = await service.submit_approval_resume(operator, approval, params=None)
     run_row = await service.poll(operator, run_id)

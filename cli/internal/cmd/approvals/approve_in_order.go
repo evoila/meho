@@ -241,9 +241,9 @@ func (r *inOrderRunner) runStep(ctx context.Context, item *api.ApprovalRequestVi
 			item.ResultState != nil && *item.ResultState == api.ApprovalResultStateNotStarted {
 			return &stepStop{detail: fmt.Sprintf(
 				"approved earlier and not run yet. If it asked to show secret values, it runs "+
-					"only when the person who asked gets the value (meho secret read --approval %s), "+
+					"only when the person who asked gets the value (%s), "+
 					"and this run cannot go past it before that. To go on now, approve the later "+
-					"steps by id", step.ID)}
+					"steps by id", revealWays(step.ID, item))}
 		}
 		if waitsForStepApproval(item) {
 			return &stepStop{detail: "approved earlier. " + stepWaitsStop}
@@ -315,11 +315,12 @@ func checkDispatch(resp *api.DecideApprovalRequestApiV1ApprovalsRequestIdDecideP
 		// changes something (for example it creates a token) has not
 		// changed it yet, so the steps after it must wait.
 		if item != nil && item.RevealChangesSomething != nil && *item.RevealChangesSomething {
-			return &stepStop{detail: requesterFetchNote(step.ID) + " The steps after it wait until it has run"}, false
+			return &stepStop{detail: approvedStep(resp.JSON200.DispatchNextStep, step.ID, item) +
+				" The steps after it wait until it has run"}, false
 		}
 		// A read changes nothing, so the steps after it may go on.
 		step.Outcome = stepApproved
-		step.Detail = requesterFetchNote(step.ID)
+		step.Detail = approvedStep(resp.JSON200.DispatchNextStep, step.ID, item)
 		return nil, false
 	}
 	if status == runAwaitingApproval {

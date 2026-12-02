@@ -85,6 +85,7 @@ from typing import Annotated, Any, Final, Literal, get_args
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, WithJsonSchema
+from pydantic.json_schema import SkipJsonSchema
 from sqlalchemy import func, select
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -617,6 +618,19 @@ class CallOperationBody(BaseModel):
             "request is rejected or expires. The same key with a different "
             "call is refused with idempotency_key_conflict. Ignored when the "
             "call does not wait for approval."
+        ),
+    )
+    # ``SkipJsonSchema[None]``: the field is optional but not nullable in
+    # the schema, so a generated client leaves it out when it is not set.
+    run_approved_request: uuid.UUID | SkipJsonSchema[None] = Field(
+        default=None,
+        description=(
+            "Runs your own approved request once. Use it only when the "
+            "answer of your call had `extras.requester_runs_once: true`: "
+            "after a second person approved, send the same `connector_id` "
+            "and `op_id` with this set to its `extras.approval_request_id`. "
+            "MEHO runs the request as it was stored, once, and only you get "
+            "the answer. A second send is refused."
         ),
     )
     async_: bool = Field(

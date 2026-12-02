@@ -268,6 +268,10 @@ from meho_backplane.operations.shutdown_drain import (
     reset_drain_state,
     wait_for_running_operations,
 )
+from meho_backplane.operations.stored_answer_retention import (
+    start_stored_answer_retention,
+    stop_stored_answer_retention,
+)
 from meho_backplane.operations.stored_credential_values import clear_stored_credential_values
 from meho_backplane.operations.unpriced_model import warn_if_model_unpriced
 from meho_backplane.request_body_limit import RequestBodyLimitMiddleware
@@ -688,8 +692,8 @@ async def _run_lifespan_startup() -> None:
     # A request that ended without a run, or an approved request of another
     # release, keeps no secret value and no encrypted handoff row.
     await _hide_values_of_requests_that_cannot_run()
-    # A run row or approval copy of an older release can hold the new
-    # credential of an operation that now stores it in Vault.
+    # A stored answer of an older release can hold the new credential of
+    # an operation that now keeps it out of its answer.
     await _clear_stored_credential_values()
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
@@ -720,6 +724,7 @@ class _BackgroundTasks:
     request_usage_retention: asyncio.Task[None] | None
     session_store_cleanup: asyncio.Task[None] | None
     audit_raw_payload_retention: asyncio.Task[None] | None
+    stored_answer_retention: asyncio.Task[None]
     grant_expiry: asyncio.Task[None] | None
     approval_expiry: asyncio.Task[None] | None
     approval_presence_cleanup: asyncio.Task[None]
@@ -803,8 +808,8 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     if settings.request_usage_retention_days is not None:
         request_usage_retention = start(start_request_usage_retention_sweeper)
     # #4901 -- agent session store cleanup. Gated on
-    # SESSION_STORE_CLEANUP_ENABLED; a run does nothing while the store is
-    # not configured.
+    # SESSION_STORE_CLEANUP_ENABLED; while the object storage is not
+    # configured, a run removes only old sessions without uploaded files.
     session_store_cleanup: asyncio.Task[None] | None = None
     if load_session_store_config().cleanup_enabled:
         session_store_cleanup = start(start_session_store_cleanup)
@@ -816,6 +821,9 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     audit_raw_payload_retention: asyncio.Task[None] | None = None
     if settings.raw_payload_prune_enabled:
         audit_raw_payload_retention = start(start_audit_raw_payload_reaper)
+    # Always on: once a day, old stored run answers and approval copies are
+    # replaced with a stub (OPERATION_RESULT_RETENTION_DAYS, 0 = keep).
+    stored_answer_retention = start(start_stored_answer_retention)
     # G11.2-T6 #819 — gated on GRANT_EXPIRY_ENABLED so operators using
     # an external cleanup mechanism don't double-sweep.
     grant_expiry: asyncio.Task[None] | None = None
@@ -907,6 +915,7 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
         request_usage_retention=request_usage_retention,
         session_store_cleanup=session_store_cleanup,
         audit_raw_payload_retention=audit_raw_payload_retention,
+        stored_answer_retention=stored_answer_retention,
         grant_expiry=grant_expiry,
         approval_expiry=approval_expiry,
         approval_presence_cleanup=approval_presence_cleanup,
@@ -971,6 +980,7 @@ async def _stop_background_tasks(tasks: _BackgroundTasks) -> None:
         await stop_approval_expiry_sweeper(tasks.approval_expiry)
     if tasks.grant_expiry is not None:
         await stop_grant_expiry_sweeper(tasks.grant_expiry)
+    await stop_stored_answer_retention(tasks.stored_answer_retention)
     if tasks.audit_raw_payload_retention is not None:
         await stop_audit_raw_payload_reaper(tasks.audit_raw_payload_retention)
     if tasks.session_store_cleanup is not None:

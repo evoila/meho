@@ -503,6 +503,8 @@ def test_lifespan_calls_eager_import_connectors() -> None:
                 # #6214 passkey touch clean-up: on by default, keep it out too.
                 start_presence_challenge_cleanup=MagicMock(),
                 stop_presence_challenge_cleanup=AsyncMock(),
+                start_stored_answer_retention=MagicMock(),
+                stop_stored_answer_retention=AsyncMock(),
                 load_catalog=MagicMock(),
                 validate_catalog_registry_coverage=MagicMock(),
                 stamp_catalog_profiled_connectors=AsyncMock(),
@@ -700,6 +702,8 @@ def test_lifespan_runs_broadcast_dispose_even_when_engine_dispose_fails() -> Non
                 # #6214 passkey touch clean-up: on by default, keep it out too.
                 start_presence_challenge_cleanup=MagicMock(),
                 stop_presence_challenge_cleanup=AsyncMock(),
+                start_stored_answer_retention=MagicMock(),
+                stop_stored_answer_retention=AsyncMock(),
                 load_catalog=MagicMock(),
                 validate_catalog_registry_coverage=MagicMock(),
                 stamp_catalog_profiled_connectors=AsyncMock(),

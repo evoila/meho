@@ -586,6 +586,9 @@ def test_get_pattern_unknown_raises() -> None:
             "Author: jdoe; the auth flow failed",
             False,
         ),
+        # authorization_header: the header name in any case, other schemes
+        ("authorization_header", "AUTHORIZATION: Basic " + "dXNlcjpwYXNz", True),
+        ("authorization_header", "authorization: Digest " + "username=x", True),
         # bearer_token: bare ``Bearer <token>`` outside an Authorization line
         (
             "bearer_token",
@@ -1017,6 +1020,25 @@ def test_punctuated_secret_value_fully_redacted(
     assert redacted.endswith(" during login")
     assert len(result.manifest) == 1
     assert result.manifest[0].pattern == "api_key"
+
+
+# A value of 200 characters, much longer than the samples above. Assembled
+# from fragments so secret scanners do not flag the test source.
+_LONG_VALUE = "made-up-value-" * 14 + "tail"
+
+
+@pytest.mark.parametrize(
+    ("sample", "placeholder"),
+    [
+        pytest.param("password" + "=" + _LONG_VALUE, "[REDACTED:api_key]", id="password"),
+        pytest.param("Bearer " + _LONG_VALUE, "[REDACTED:bearer_token]", id="bearer"),
+    ],
+)
+def test_long_secret_value_fully_redacted(sample: str, placeholder: str) -> None:
+    """A value of 200 characters is replaced whole; no part of it is left."""
+    policy = load_policy_yaml(DEFAULT_POLICY_PACKAGE, DEFAULT_POLICY_RESOURCE)
+    result = redact("dispatch failed for " + sample + " during login", policy)
+    assert result.redacted == "dispatch failed for " + placeholder + " during login"
 
 
 @pytest.mark.parametrize(

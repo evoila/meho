@@ -17,8 +17,9 @@ step that fails:
 3. **A first read.** The connector's ``test_operation``, run on the target
    through :func:`~meho_backplane.operations.meta_tools.call_operation`, like
    the Operations page runs an operation. It runs only when it is on for the
-   tenant, its risk level for the tenant is ``safe`` and it needs no
-   approval. Otherwise, and for a connector with no test read (or one that
+   tenant, its risk level for the tenant is ``safe``, it needs no approval
+   and it changes nothing (a write that its connector marks ``safe`` is left
+   out). Otherwise, and for a connector with no test read (or one that
    MEHO left out at start), the page lists up to 25 such reads that need no
    input; the person picks one.
 
@@ -47,6 +48,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    secret_field_map_of,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -65,6 +67,7 @@ from meho_backplane.operations._lookup import (
 from meho_backplane.operations.connector_declaration_check import _empty_call_problems
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
+from meho_backplane.operations.role_floors import asks_for_change
 from meho_backplane.targets.schemas import TargetUpdate
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from meho_backplane.ui.routes.connectors.credential_plan import (
@@ -236,14 +239,19 @@ def _login_refused(cause: BaseException | None, class_name: str) -> bool:
     return any(word in lowered for word in ("auth", "login", "unauthorized", "forbidden"))
 
 
-def _missing_map_fields(detail: Any) -> str | None:
-    """The field names of MEHO's own "field map points to a missing field" error."""
+def _missing_map_fields(detail: Any, target: TargetORM) -> list[str] | None:
+    """The missing field names of a "field map points to a missing field" error.
+
+    Any connector can raise this kind with its own list, so only names that
+    are source fields of the target's own stored field map are kept.
+    """
     if not isinstance(detail, dict) or detail.get("kind") != "secret_field_map_source_missing":
         return None
     fields = detail.get("missing_source_fields")
-    if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
-        return None
-    return ", ".join(fields)
+    if not isinstance(fields, list):
+        return []
+    sources = set(secret_field_map_of(target).values())
+    return [f for f in fields if isinstance(f, str) and f in sources]
 
 
 def _probe_http_failure(exc: HTTPException, target: TargetORM) -> str:
@@ -276,11 +284,17 @@ def _probe_http_failure(exc: HTTPException, target: TargetORM) -> str:
             f"More than one connector matches the product {target.product!r}. Pick one on "
             "the target's edit page, then test again."
         )
-    missing = _missing_map_fields(detail) if exc.status_code == 422 else None
+    missing = _missing_map_fields(detail, target) if exc.status_code == 422 else None
+    if missing:
+        return (
+            f"The stored credential has no field named {', '.join(missing)}, but the "
+            "target's field map points to it. Fix the field map or the credential, then "
+            "test again."
+        )
     if missing is not None:
         return (
-            f"The stored credential has no field named {missing}, but the target's field "
-            "map points to it. Fix the field map or the credential, then test again."
+            "The stored credential lacks a field that the target's field map points to. "
+            "Fix the field map or the credential, then test again."
         )
     return f"The probe failed (HTTP status {exc.status_code})."
 
@@ -379,8 +393,10 @@ def _catalog_batch(
 async def safe_reads_without_input(operator: Operator, connector_id: str) -> list[ReadChoice]:
     """Reads of the connector that the tenant may run now and that need no input.
 
-    The tenant's own risk level and approval count, not the stored ones. The
-    catalog is read in batches until the list is full or the catalog ends.
+    The tenant's own risk level and approval count, not the stored ones. A
+    row that changes something (:func:`asks_for_change`, for example a write
+    that its connector marks ``safe``) is left out. The catalog is read in
+    batches until the list is full or the catalog ends.
     """
     product, version, impl_id = parse_connector_id(connector_id)
     choices: list[ReadChoice] = []
@@ -396,6 +412,8 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
             )
             for row in rows:
                 if not _runs_without_approval(policies[OpKey.of(row)]):
+                    continue
+                if asks_for_change(row, {}):
                     continue
                 if _empty_call_problems(row.op_id, row.parameter_schema, row.source_kind):
                     continue
@@ -444,7 +462,8 @@ async def _declared_read(operator: Operator, cls: type[Connector], connector_id:
 
     A test read that MEHO left out at start counts as none, as in the
     target-form API. The read must be on for the tenant, and its risk level
-    for the tenant must be ``safe`` with no approval.
+    for the tenant must be ``safe`` with no approval. A test read that
+    changes something (:func:`asks_for_change`) counts as none too.
     """
     op_id = cls.test_operation
     if not op_id:
@@ -463,6 +482,8 @@ async def _declared_read(operator: Operator, cls: type[Connector], connector_id:
     if row is None or row.safety_level != "safe" or row.requires_approval:
         return None
     if getattr(row, "policy_always_wait", False):
+        return None
+    if asks_for_change(row, {}):
         return None
     return op_id
 

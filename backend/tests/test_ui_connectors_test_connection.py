@@ -14,6 +14,7 @@ credential card tests.
 from __future__ import annotations
 
 import asyncio
+import html
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -25,6 +26,7 @@ from fastapi import HTTPException
 from sqlalchemy import select, update
 from structlog.testing import capture_logs
 
+from meho_backplane import op_classes
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
@@ -162,7 +164,11 @@ def _op_key(op_id: str) -> dict[str, Any]:
 
 
 def _seed_target(
-    name: str = "tc-1", *, secret_ref: str | None = None, product: str = "tcprod"
+    name: str = "tc-1",
+    *,
+    secret_ref: str | None = None,
+    product: str = "tcprod",
+    secret_field_map: dict[str, str] | None = None,
 ) -> None:
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -180,6 +186,7 @@ def _seed_target(
                     auth_model="shared_service_account",
                     vpn_required=False,
                     extras={},
+                    secret_field_map=secret_field_map,
                 )
             )
 
@@ -412,6 +419,44 @@ def test_step_two_failures_say_why_and_stop(error: BaseException, expected: str)
     assert logs
     assert not [e for e in logs if _PASSWORD in repr(e)]
     assert _PING not in _audit_op_ids()
+
+
+#: A made-up text that looks like a secret, in the list of a field-map error.
+_SECRET_LIKE = "password=" + _PASSWORD
+
+
+@pytest.mark.parametrize(
+    ("missing", "expected"),
+    [
+        (
+            ["host_login", _SECRET_LIKE],
+            "The stored credential has no field named host_login, but",
+        ),
+        (
+            [_SECRET_LIKE],
+            "The stored credential lacks a field that the target's field map points to. "
+            "Fix the field map or the credential, then test again.",
+        ),
+    ],
+)
+def test_a_field_map_error_shows_only_the_targets_own_field_names(
+    monkeypatch: pytest.MonkeyPatch, missing: list[str], expected: str
+) -> None:
+    # Any connector can raise this kind of error with a list of its own.
+    error = HTTPException(
+        422,
+        detail={"kind": "secret_field_map_source_missing", "missing_source_fields": missing},
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("_MapError", (_WithTestRead,), {"fingerprint_error": error}))
+    _seed_target(secret_field_map={"username": "host_login"})
+    # The secret holds every field of the map; the connector's probe raises.
+    monkeypatch.setattr("meho_backplane.api.v1.targets.check_secret_field_map_sources", AsyncMock())
+    response = _post()
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    page = html.unescape(response.text)
+    assert expected in page
+    assert _PASSWORD not in page
 
 
 @pytest.mark.parametrize(
@@ -744,3 +789,54 @@ def test_a_long_op_id_that_the_picker_lists_can_be_run() -> None:
     picked = _post(data={"op_id": long_id})
     assert picked.status_code == 200, picked.text
     assert _states(picked.text) == ["ok", "ok", "ok"]
+
+
+#: A made-up write that its connector marks ``safe``: no approval, no input.
+_ROTATE = "GET:/rotate"
+
+
+class _WriteAsTestRead(_Base):
+    test_operation = _ROTATE
+
+
+def _mark_safe_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(op_classes, "_SAFE_WRITES", op_classes._SAFE_WRITES | {_ROTATE})
+
+
+def test_the_picker_never_lists_or_runs_a_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mark_safe_write(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    _seed_op(_LIST)
+    _seed_op(_ROTATE)
+    post_row = _op_row("POST:/reset")
+    post_row.method = "POST"
+    _add(post_row)
+    _seed_target()
+    listed = _post()
+    assert f'value="{_LIST}"' in listed.text
+    assert f'value="{_ROTATE}"' not in listed.text
+    assert 'value="POST:/reset"' not in listed.text
+    refused = _post(data={"op_id": _ROTATE})
+    assert _states(refused.text) == ["ok", "ok", "not_run"]
+    assert _ROTATE not in _audit_op_ids()
+
+
+def test_a_declared_test_read_that_is_a_write_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mark_safe_write(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WriteAsTestRead)
+    _seed_op(_ROTATE)
+    _seed_target()
+    alone = _post()
+    assert _states(alone.text) == ["ok", "ok", "not_run"]
+    assert "no read to test with" in alone.text
+    assert _ROTATE not in _audit_op_ids()
+    # With a plain read in the catalog, the page offers that read instead.
+    _seed_op(_LIST)
+    offered = _post()
+    assert f'value="{_LIST}"' in offered.text
+    assert f'value="{_ROTATE}"' not in offered.text
+    assert _ROTATE not in _audit_op_ids()

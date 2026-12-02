@@ -69,6 +69,7 @@ The owner's words:
 - An Admin may also change the rights of his own login, for example his own passkey or group.
 - MEHO will refuse Keycloak writes that would lock MEHO's own sign-in user out. This guard is planned, and it stays after this change.
 - A change to the platform admin group still needs a Platform Admin.
+- **Changed on 2 December 2026:** in MEHO's own login realm, in `master` and in the target's admin realm, one Platform Admin is enough. The Platform Admin who asked, also with a token, the command line, MCP or their own agent, may approve with a click in the web console. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet.
 
 Today every change of rights waits, also in the web console, and another admin must approve it. MEHO will change this after this record is built.
 

@@ -191,7 +191,8 @@ Role rules say who may decide: only an Admin for a change of rights inside MEHO,
       - An Admin of a tenant who is not a platform admin still needs a platform admin to approve.
       - A request that another person, or another person's agent, made is approved by a platform admin, as before.
       - MEHO still refuses a write that would take MEHO's own access away. No approval lets such a write run.
-    - **What this reverses, for platform admins only:** the decision of 8 November 2026 that a change of rights is excluded from self-approval, and the decision of 20 November 2026 that a request made outside the web console waits for another platform admin.
+    - **How this fits the rest of this record:** decision 4 already says that "yes" covers your own request and the request of any agent. This change says that the platform admin rule for Keycloak realms follows that one approve rule too.
+    - **What it changes in older text and in today's code:** the rule of [the configurable policy record](2026-11-09-configurable-policy.md) that nobody approves their own change of rights (its decision 5 and floor 6) no longer holds for a platform admin in these realms. Today's code is stricter than this record: it lets the platform admin who asked approve only when they asked in the web console (`_check_login_realm_approver`, called from `check_grant_approval`, in `backend/src/meho_backplane/operations/grant_approval.py`).
     - **Not decided by this change:** two cases where MEHO today never lets the person who asked approve, also not a platform admin: a write that can change the sign-in MEHO asks for before an approval, and a `secret.move` that sets the password of the approver's own login.
     - **Not built yet.** Today MEHO refuses the platform admin who asked with a token, the command line, MCP or an agent, and a second platform admin must approve. The code change is a separate Task.
 - Rules that name who must approve may come in release 0.51.

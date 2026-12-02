@@ -84,12 +84,14 @@ _LOADER: Final[Any] = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 #: A text without one of these parts holds no secret name, so the YAML step
 #: is not run on it. Each name the shared name rule marks has one of them
-#: (``password``, ``pwd``, ``secret``, ``token``, ``credential``, ``psk``,
-#: ``kubeconfig``, ``community``, ``connection_string`` and every ``*key``
-#: pair). A backslash may start an escape that spells a name, and so may
-#: ``&#`` (an XML character reference) for the XML step.
+#: (``password``, ``pw``, ``secret``, ``token``, ``credential``, ``psk``,
+#: ``kubeconfig``, ``community``, ``connection_string``, ``cookie``, ``otp``,
+#: ``pin``, ``preshared``, ``REDISCLI_AUTH`` and every ``*key`` pair). A
+#: backslash may start an escape that spells a name, and so may ``&#`` (an
+#: XML character reference) for the XML step.
 _MAY_HOLD_SECRET_NAME: Final[re.Pattern[str]] = re.compile(
-    r"pass|pwd|secret|token|key|cred|psk|communit|connection|kubeconfig|\\",
+    r"pass|pw|secret|token|key|cred|psk|communit|connection|kubeconfig"
+    r"|cookie|otp|pin|shared|rediscli|\\",
     re.IGNORECASE,
 )
 

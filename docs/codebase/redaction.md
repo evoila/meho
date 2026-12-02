@@ -153,7 +153,7 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `pw` (`pw: ...`, `DB_PW=...`), `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
@@ -272,7 +272,15 @@ one list of secret shapes. These places use it:
   list, so the Go file keeps a copy of `VENDOR_TOKEN_SHAPES`.
   `tests/test_secret_shapes_go_list.py` fails when the two lists differ.
   The Go check also keeps the two token patterns of the CLI of v0.48.0, with
-  their names, so an open session keeps its bytes after an upgrade.
+  their names, so an open session keeps its bytes after an upgrade. Its
+  `secretName` (a JSON key that names a secret) follows the last words of
+  the shared name rule (also `pw`, `cookie`, `otp`, `pin`, `psk`,
+  `preshared`, `read_community`, `PGPASSWORD`, `REDISCLI_AUTH`). A
+  certificate pin stays clear there too (`certificatePin`: `tls_ca_pin`,
+  `cert_pin`, `ca_pin`, `spki_pin`, `public_key_pin`), unless a secret
+  word or key pair stands before it, as on the server (`secretAnywhere`:
+  `private_key_cert_pin`). Its `unsureSecret` reads the label `pw:` too.
+  A value there holds the session back as unsure; the bytes that the check replaces stay the same.
 
 `tests/test_secret_shapes_sweep.py` (and `secretcheck_sweep_test.go` for the
 Go check) keeps the vendor token patterns of v0.48.0 as fixed text. It runs
@@ -448,7 +456,26 @@ broadcast scrub and the approval echo use. The full word list:
   `passphrase`, `passphrases` (also written `pass_phrase`), `apikey`,
   `kubeconfig`;
 - at the end of the name: `secret`, `secrets`, `token`, `credential`,
-  `credentials`, `psk` (the pre-shared key of a VPN session);
+  `credentials`, `psk` (the pre-shared key of a VPN session), `preshared`,
+  `pw` (`DB_PW`, `adminPw`), `cookie`, `cookies`, `otp`, `totp`, `hotp`
+  (a one-time code) and `pin`. Followed by more words they name a setting
+  and stay plain (`cookie_policy`, `pw_length`, `otp_enabled`,
+  `pin_count`). A word that only holds these letters is another word
+  (`pinned`, `opinion`, `spinner`). A `pin` after a certificate word
+  (`ca`, `cert`, `certificate`, `tls`, `spki`, `pubkey`, or `key` after
+  `public` or `pub`) is the fingerprint of a certificate that a connection
+  checks (`tls_ca_pin`, `public_key_pin`), so it stays plain. Every other
+  name that ends in `key_pin` is hidden (`key_pin`, `ssh_key_pin`,
+  `secret_key_pin`, `private_key_pin`). On the approval card
+  and in the stored request of a waiting call this holds for a number
+  value too;
+- a last word that ends in `password`, `passwords`, `passphrase`, `pw`,
+  `cookie` or `cookies`: the password variables of database clients write
+  the program and the word as one (`PGPASSWORD`, `SQLCMDPASSWORD`), and a
+  name in capitals has no word boundary (`ADMINPW`, `SESSIONCOOKIE`).
+  `PGPASSFILE` (a file path) and `NOPASSWD` (a sudo setting) stay plain;
+- the whole name `REDISCLI_AUTH` (the password variable of the Redis
+  command line client);
 - the pairs `api_key`, `access_key`, `private_key`, `encryption_key`,
   `license_key`, `licence_key`, `license_keys`, `licence_keys`,
   `product_key`, `secret_id`, `secret_value`, `secret_data`, `pass_phrase`
@@ -457,12 +484,16 @@ broadcast scrub and the approval echo use. The full word list:
   `connection_string`, `connection_strings` only at the end of the name
   (`secret_key_ref` is the name of a Kubernetes Secret and stays plain).
   `pre_shared_key` ends in `shared_key`, and `license_key` counts
-  anywhere;
+  anywhere. `pre_shared`, `otp_code` and `pin_code` count at the end of
+  the name too;
 - the device and protocol key pairs `authentication_key` and
   `privacy_key` (the SNMP keys), `auth_key`, `priv_key`,
   `community_string`, `community_strings`, `tacacs_key`, `radius_key`,
   `hmac_key`, `signing_key`, `store_key`, `application_key`,
-  `snmp_community` at the end of the name, or right before a last word
+  `snmp_community`, and an SNMP community named by its access
+  (`read_community`, `write_community`, `ro_community`, `rw_community`,
+  `read_only_community`, `trap_community`, also with `communities`) at
+  the end of the name, or right before a last word
   `ref` (`auth_key_ref` is hidden; `auth_key_id` and
   `authentication_key_id` stay plain). The list is
   `_SECRET_KEY_FINAL_TOKEN_PAIRS`;

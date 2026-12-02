@@ -429,6 +429,21 @@ SHAPES = (
         others=_OTHERS,
         pattern="api_key",
     ),
+    # The short password word: as a label, and as the last word of a name.
+    Shape(
+        "pw: value",
+        lambda: "pw: " + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        others=_PAGE_AND_SESSION,
+        pattern="api_key",
+    ),
+    Shape(
+        "NAME_PW=value",
+        lambda: "DB_PW=" + _word(12, string.ascii_letters),
+        **_HIDDEN_ONLY,
+        others=_OTHERS,
+        pattern="api_key",
+    ),
     Shape(
         "placeholder after a label",
         lambda: "pass" + "word: <from-openbao>",

@@ -139,6 +139,16 @@ def test_strict_booleans() -> None:
         ("pass_phrase", True),
         ("community_string", True),
         ("password_ref", True),
+        # the cookie, one-time code, PIN, short password and SNMP names
+        ("cookie", True),
+        ("pin", True),
+        ("otp", True),
+        ("db_pw", True),
+        ("ro_community", True),
+        ("ssh_key_pin", True),
+        ("tls_ca_pin", False),
+        ("public_key_pin", False),
+        ("cookie_policy", False),
         ("token_url", False),
         ("secret_path", False),
         ("basic_username", False),
@@ -165,6 +175,19 @@ def test_secret_stops_all_later_checks() -> None:
     assert parsed.model is None
     assert len(parsed.mistakes) == 1
     assert "extras.password" in parsed.mistakes[0]
+
+
+@pytest.mark.parametrize("key", ["cookie", "pin", "otp", "db_pw", "ro_community"])
+def test_settings_file_with_a_new_secret_name_under_extras_is_refused(key: str) -> None:
+    parsed = parse_settings_file(
+        b"apiVersion: meho.evoila.com/v1\nkind: Settings\nspec:\n  tenants:\n"
+        b"    - targets:\n        - {name: a, product: ssh, host: h, extras: {"
+        + key.encode()
+        + b": x}}\n"
+    )
+    assert parsed.model is None
+    assert len(parsed.mistakes) == 1
+    assert f"extras.{key}` is named like a credential" in parsed.mistakes[0]
 
 
 def test_repeated_secret_shaped_key_is_redacted() -> None:

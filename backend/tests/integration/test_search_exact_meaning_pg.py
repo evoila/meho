@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
@@ -97,6 +97,11 @@ async def _seed(catalogue: dict[str, list[float]]) -> None:
                     is_enabled=True,
                 )
             )
+        await session.commit()
+        # Fresh statistics, as autovacuum keeps them on a live install. Without
+        # them PostgreSQL guesses a tiny table and sorts the rows itself, so the
+        # old query would not use the vector index and the test could not fail.
+        await session.execute(text("ANALYZE endpoint_descriptor"))
         await session.commit()
 
 

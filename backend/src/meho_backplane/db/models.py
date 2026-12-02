@@ -2042,11 +2042,9 @@ class EndpointDescriptor(Base):
       SQLite to attempt creation and fail.
     * ``endpoint_descriptor_embedding_idx`` (PG only) — IVFFlat over
       ``embedding`` with ``vector_cosine_ops`` and ``lists = 100``.
-      Powers the cosine half of ``search_operations``'s hybrid
-      retrieval. Same migration-only handling as the FTS index.
-      The IVFFlat empty-table caveat applies (see migration
-      docstring): ``REINDEX INDEX endpoint_descriptor_embedding_idx``
-      after the first batch of operations is registered.
+      Same migration-only handling as the FTS index. The meaning
+      half of ``search_operations`` does not use it: that query is an
+      exact search over the rows of one connector (#7642).
 
     The model deliberately ships with no helper methods — write
     paths are T4 (``register_typed_operation()``) and G0.7

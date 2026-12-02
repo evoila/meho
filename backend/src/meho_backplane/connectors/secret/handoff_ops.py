@@ -176,9 +176,9 @@ _EXPORT_LLM_INSTRUCTIONS: dict[str, Any] = {
         "handoff in this instance's Vault. You never see the value."
     ),
     "preconditions": (
-        "A second person must approve. The approval runs nothing: after it, "
-        "send the same call once more with approval_request_id. It runs once "
-        "and only you get the handoff. The source ref must be inside your "
+        "A second person must approve. The approval runs nothing: the one "
+        "who asked runs it once, and only they get the handoff. The answer of "
+        "the call says how. The source ref must be inside your "
         "tenant. Run secret.handoff.import on the other instance before the "
         "handoff expires."
     ),

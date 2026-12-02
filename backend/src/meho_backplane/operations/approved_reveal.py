@@ -35,15 +35,24 @@ person who asked:
 
 An operation whose answer has a field that only the caller gets
 (:func:`~meho_backplane.operations._secret_values.register_caller_only_fields`,
-for example the handoff of ``secret.handoff.export``) uses the same core
-(:func:`run_once_for_requester`) with one other entry
-(:func:`runs_when_called_again`): approving runs nothing, and the one who
-asked sends the same call once more with ``approval_request_id``
-(``POST /api/v1/operations/call``, ``call_operation`` on MCP,
-``meho operation call --approval <id>``). It runs once, under their login,
-and the whole answer goes only to them. Each try writes one
+for example the handoff of ``secret.handoff.export``), asked without
+``reveal_secret``, uses the same core (:func:`run_once_for_requester`) with
+one other entry (:func:`run_approved_call_for_requester`): approving runs
+nothing, and the one who asked sends the same call once more with
+``run_approved_request`` (``POST /api/v1/operations/call``,
+``meho operation call --approval <id>``, or MCP ``call_operation`` with
+``MCP_RUN_APPROVED_REQUEST`` on). A hosted agent run that still waits runs
+it in its wait. It runs once, under the login of the one who asked, and the
+whole answer goes only to them. Each try writes one
 ``approval.requester_run`` audit row that names the request. Every stored
 copy of the answer holds the fixed mark in place of the caller-only field.
+The stored request decides the way: a request stored with
+``reveal_secret`` goes the reveal way above, also for such an operation.
+
+The audit row of a try that passes the checks is written from the result
+of the one-run claim, on both ways: the try that wins the claim writes the
+outcome ``run``, a try that loses it writes ``already_used``. So two tries
+at the same time write one ``run`` row and one refusal.
 """
 
 from __future__ import annotations
@@ -56,6 +65,7 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations._secret_values import has_caller_only_fields
 from meho_backplane.operations.op_class_of import request_op_class, request_write_note_op_class
+from meho_backplane.operations.requester_run_text import approved_step
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
@@ -65,10 +75,9 @@ if TYPE_CHECKING:
 __all__ = [
     "WAITING_FOR_REQUESTER",
     "RevealFetchRefusedError",
-    "call_again_text",
     "fetch_approved_reveal",
     "is_secret_reveal",
-    "is_write_waiting_for_requester",
+    "is_write_reveal",
     "refuse_reveal_outside_limit",
     "refused_approved_call",
     "result_waiting_for_requester",
@@ -87,7 +96,7 @@ RequesterRun = Literal["reveal", "call"]
 #: who asked can now fetch the value.
 WAITING_FOR_REQUESTER: Final[str] = "waiting_for_requester"
 
-#: The op classes of an operation that only reads (:func:`is_write_waiting_for_requester`).
+#: The op classes of an operation that only reads (:func:`is_write_reveal`).
 #: Every other class counts as a change.
 _READ_CLASSES: Final[frozenset[str]] = frozenset({"read", "credential_read"})
 
@@ -171,8 +180,9 @@ def runs_when_called_again(request: ApprovalRequest) -> bool:
     """True when the answer of *request*'s operation has a field only the caller gets.
 
     Approving such a request runs nothing. The one who asked sends the same
-    call once more with the approval (:func:`run_approved_call_for_requester`).
-    A request with ``reveal_secret`` keeps the reveal way.
+    call once more with ``run_approved_request``
+    (:func:`run_approved_call_for_requester`). A request stored with
+    ``reveal_secret`` goes the reveal way.
     """
     return not is_secret_reveal(request) and has_caller_only_fields(request.op_id)
 
@@ -182,7 +192,7 @@ def waits_for_requester(request: ApprovalRequest) -> bool:
     return is_secret_reveal(request) or runs_when_called_again(request)
 
 
-def is_write_waiting_for_requester(request: ApprovalRequest) -> bool:
+def is_write_reveal(request: ApprovalRequest) -> bool:
     """True for a request that waits for the one who asked and changes something.
 
     For example a secret reveal that creates a token, or the export of a handoff.
@@ -212,22 +222,11 @@ def reveal_fetch_window() -> timedelta:
     return timedelta(seconds=get_settings().approval_reveal_fetch_window_seconds)
 
 
-def call_again_text(request_id: uuid.UUID) -> str:
-    """What the one who asked does after the approval of a call that runs again."""
-    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
-    return (
-        f"Approved. The operation did not run. The one who asked sends the same "
-        f"call once more with `approval_request_id: {request_id}` (on the command "
-        f"line: `--approval {request_id}`), within {minutes} minutes. It runs "
-        f"once, and only the one who asked gets the answer."
-    )
-
-
 def result_waiting_for_requester(request: ApprovalRequest) -> OperationResult:
     """The answer to an approve of a request that waits: approved, nothing ran, no value."""
     minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
     if runs_when_called_again(request):
-        next_step = call_again_text(request.id)
+        next_step = approved_step(request.id)
     else:
         next_step = _reveal_next_step(request, minutes)
     return OperationResult(
@@ -371,13 +370,16 @@ async def run_approved_call_for_requester(
     op_id: str,
     now: datetime | None = None,
 ) -> OperationResult:
-    """Run the approved call *request_id* once, when the one who asked sends it again.
+    """Run the approved call *request_id* once for the one who asked (``run_approved_request``).
 
     The way ``call`` of :func:`run_once_for_requester`. *connector_id* and
     *op_id* are those of the call sent again; they must be the request's.
-    With a hosted agent's connector list bound, a request outside it is
-    refused first (``connector_not_allowed``). What runs is the stored
-    request, never new params.
+    The stored request decides the way: a request stored with
+    ``reveal_secret`` is refused here (``is_a_reveal``) with the reveal
+    ways in its text, and nothing is used up. With a hosted agent's
+    connector list bound, a request outside it is refused first
+    (``connector_not_allowed``). What runs is the stored request, never
+    new params.
     """
     from meho_backplane.operations._target_connector_limit import allowed_connectors_var
     from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
@@ -436,33 +438,90 @@ async def run_once_for_requester(
 
     Every try by the one who asked writes one audit row (class
     ``approval_decision``: it uses up the approval, path per *way*) that
-    names the request and the outcome. The run itself writes its own
-    audit row, with no secret value.
+    names the request and the outcome. A refused check writes its row
+    before anything runs. A try that passes the checks writes its row from
+    the result of the one-run claim: ``run`` for the try that won it,
+    ``already_used`` for a try that lost it, ``run_failed`` when the run
+    raised. On the way ``call``, a try by
+    another login of the same tenant writes a row with the outcome
+    ``not_request_owner``. The run itself writes its own audit row, with
+    no secret value.
     """
     from meho_backplane.db.engine import get_sessionmaker
-    from meho_backplane.db.models import AuditEventClass
     from meho_backplane.operations.approval_queue import (
         ResultAccessForbiddenError,
-        _write_audit_row,
         get_request,
         resume_dispatch_after_approval,
     )
 
     async with get_sessionmaker()() as session:
         request = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
-        if operator.sub != request.principal_sub:
-            raise ResultAccessForbiddenError(request_id=request_id, principal_sub=operator.sub)
-        refusal: RevealFetchRefusedError | None = None
-        try:
-            if call is not None and call != (request.connector_id, request.op_id):
-                raise RevealFetchRefusedError(
-                    "wrong_operation",
-                    f"The request is for `{request.op_id}` on `{request.connector_id}`. "
-                    "Send those.",
-                )
-            _check_fetch(request, now=now or datetime.now(UTC), way=way)
-        except RevealFetchRefusedError as exc:
-            refusal = exc
+    if operator.sub != request.principal_sub:
+        if way == "call":
+            await _write_try_row(operator, request, way, "not_request_owner")
+        raise ResultAccessForbiddenError(request_id=request_id, principal_sub=operator.sub)
+    try:
+        if call is not None and call != (request.connector_id, request.op_id):
+            raise RevealFetchRefusedError(
+                "wrong_operation",
+                f"The request is for `{request.op_id}` on `{request.connector_id}`. Send those.",
+            )
+        if way == "call" and is_secret_reveal(request):
+            raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
+        _check_fetch(request, now=now or datetime.now(UTC), way=way)
+    except RevealFetchRefusedError as refusal:
+        await _write_try_row(operator, request, way, refusal.code)
+        raise
+
+    try:
+        result = await resume_dispatch_after_approval(
+            operator=operator, request=request, params=None, requester_fetch=True
+        )
+    except Exception:
+        await _write_try_row(operator, request, way, "run_failed")
+        raise
+    if not isinstance(result, OperationResult):
+        raise TypeError(f"unexpected resume result {type(result).__name__}")
+    if result.status == "already_resumed":
+        lost = _refusal(way, "already_used")
+        await _write_try_row(operator, request, way, lost.code)
+        raise lost
+    await _write_try_row(operator, request, way, _claim_outcome(result))
+    if result.status == "ok":
+        # The answer holds the value, or a field only the caller gets. The
+        # dispatcher marks a revealed read; the rest is marked here.
+        mark_answer_holds_secret()
+    return result
+
+
+def _claim_outcome(result: OperationResult) -> str:
+    """The outcome of a try that passed the checks: ``run``, or why nothing was used up."""
+    from meho_backplane.operations.shutdown_drain import SHUTTING_DOWN_ERROR_CODE
+
+    if dict(result.extras).get("error_code") == SHUTTING_DOWN_ERROR_CODE:
+        return SHUTTING_DOWN_ERROR_CODE
+    return "run"
+
+
+def _is_a_reveal_text(request: ApprovalRequest) -> str:
+    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``."""
+    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
+    return (
+        "This approval is for a secret value; it is not run with "
+        "`run_approved_request`. Nothing ran and the approval is still usable. "
+        + _reveal_next_step(request, minutes).removeprefix("Approved. The operation did not run. ")
+    )
+
+
+async def _write_try_row(
+    operator: Operator, request: ApprovalRequest, way: RequesterRun, outcome: str
+) -> None:
+    """Write and commit the one audit row of a try by the one who asked."""
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import AuditEventClass
+    from meho_backplane.operations.approval_queue import _write_audit_row
+
+    async with get_sessionmaker()() as session:
         await _write_audit_row(
             session,
             audit_id=uuid.uuid4(),
@@ -470,23 +529,8 @@ async def run_once_for_requester(
             operator=operator,
             request=request,
             path=_AUDIT_PATHS[way],
-            status_code=_FETCHED_STATUS_CODE if refusal is None else _REFUSED_STATUS_CODE,
+            status_code=_FETCHED_STATUS_CODE if outcome == "run" else _REFUSED_STATUS_CODE,
             duration_ms=0.0,
-            extra_payload={"outcome": "run" if refusal is None else refusal.code},
+            extra_payload={"outcome": outcome},
         )
         await session.commit()
-    if refusal is not None:
-        raise refusal
-
-    result = await resume_dispatch_after_approval(
-        operator=operator, request=request, params=None, requester_fetch=True
-    )
-    if not isinstance(result, OperationResult):
-        raise TypeError(f"unexpected resume result {type(result).__name__}")
-    if result.status == "already_resumed":
-        raise _refusal(way, "already_used")
-    if result.status == "ok":
-        # The answer holds the value, or a field only the caller gets. The
-        # dispatcher marks a revealed read; the rest is marked here.
-        mark_answer_holds_secret()
-    return result

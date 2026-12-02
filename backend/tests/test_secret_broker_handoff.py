@@ -20,15 +20,17 @@ runs.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import secrets
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import hvac.exceptions
@@ -36,9 +38,11 @@ import pytest
 import requests.exceptions
 import structlog
 from cryptography.fernet import Fernet
-from fastapi import Response
+from fastapi import Request, Response
 from sqlalchemy import select
 
+from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
+from meho_backplane.api.v1.approvals import DecideRequestBody, decide_approval_request
 from meho_backplane.api.v1.operations import post_call
 from meho_backplane.auth import vault as vault_module
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -66,11 +70,11 @@ from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, OperationRun
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools.operations import _call_operation_handler
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import PreviewContext
 from meho_backplane.operations._secret_values import (
-    AFTER_APPROVAL_CALL_AGAIN,
     CALLER_ONLY_VALUE_MARK,
     without_caller_only_fields,
 )
@@ -88,6 +92,7 @@ from meho_backplane.operations.approved_reveal import (
 )
 from meho_backplane.operations.meta_tools import CallOperationBody
 from meho_backplane.operations.operation_run_service import OperationRunService
+from meho_backplane.operations.requester_run_text import HOSTED_WAIT_ENDED_STEP
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.ssrf_guard import TARGET_SSRF_ALLOWLIST_ENV
 
@@ -922,90 +927,153 @@ async def _row_blob(model: Any, key: UUID) -> str:
     return json.dumps(columns, default=str)
 
 
-async def _approve_export_request() -> tuple[UUID, Operator]:
-    """Ask for the export, approve it the inline and the background way; return the request."""
-    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
-    assert parked.status == "awaiting_approval", parked.error
-    assert parked.extras["next_step"] == AFTER_APPROVAL_CALL_AGAIN
-    request_id = UUID(parked.extras["approval_request_id"])
-    approver = _operator(_TENANT_A).model_copy(
-        update={"sub": "approver-a", "tenant_role": TenantRole.TENANT_ADMIN}
+_CALL = {"connector_id": "secret-broker-1.x", "op_id": "secret.handoff.export"}
+_APPROVER_SUB = "approver-a"
+
+
+def _switches(monkeypatch: pytest.MonkeyPatch, **on: bool) -> None:
+    """Set the MCP switches by name (``status``, ``reveal``, ``run``)."""
+    names = {
+        "status": "MCP_OWN_REQUEST_STATUS",
+        "reveal": "MCP_REVEAL_FETCH",
+        "run": "MCP_RUN_APPROVED_REQUEST",
+    }
+    for key, env in names.items():
+        monkeypatch.setenv(env, "true" if on.get(key) else "false")
+    get_settings.cache_clear()
+
+
+def _approver() -> Operator:
+    return _operator(_TENANT_A).model_copy(
+        update={"sub": _APPROVER_SUB, "tenant_role": TenantRole.TENANT_ADMIN}
     )
+
+
+async def _approve_export_request(*, reveal: bool = False) -> UUID:
+    """Ask for the export, approve it the inline and the background way; return the request."""
+    params: dict[str, Any] = {"from": _FROM, **({"reveal_secret": True} if reveal else {})}
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", params, approved=False)
+    assert parked.status == "awaiting_approval", parked.error
+    request_id = UUID(parked.extras["approval_request_id"])
+    if not reveal:
+        assert parked.extras["requester_runs_once"] is True
+        assert f"run_approved_request: {request_id}" in parked.extras["next_step"]
+        assert f"--approval {request_id}" in parked.extras["next_step"]
     async with get_sessionmaker()() as session:
-        request = await approve_request(session, request_id, operator=approver)
+        request = await approve_request(session, request_id, operator=_approver())
         await session.commit()
     assert waits_for_requester(request)
-    inline = await resume_dispatch_after_approval(operator=approver, request=request)
+    inline = await resume_dispatch_after_approval(operator=_approver(), request=request)
     service = OperationRunService()
-    run_id = await service.submit_approval_resume(approver, request, params=None)
+    run_id = await service.submit_approval_resume(_approver(), request, params=None)
     await service._store[run_id].task
-    background = (await _row_blob(OperationRun, run_id), await service.poll(approver, run_id))
-    # Approving ran nothing, and the approver's answers say what comes next.
+    background = await service.poll(_approver(), run_id)
+    # Approving ran nothing.
     assert inline.status == WAITING_FOR_REQUESTER
-    assert "sends the same call once more" in inline.extras["next_step"]
-    assert background[1].result["status"] == WAITING_FOR_REQUESTER
-    return request_id, approver
+    assert background.result["status"] == WAITING_FOR_REQUESTER
+    return request_id
 
 
-async def test_approved_export_runs_once_for_the_one_who_asked(
+async def _still_usable(request_id: UUID) -> bool:
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        return row.resumed_at is None
+
+
+async def _rest_run(operator: Operator, request_id: UUID, response: Response | None = None) -> Any:
+    body = CallOperationBody(**_CALL, run_approved_request=request_id)
+    return await post_call(body, None, response or Response(), operator=operator)  # type: ignore[arg-type]
+
+
+async def _outcomes(path: str) -> list[str]:
+    return sorted(str(row.payload["outcome"]) for row in await _audit_rows(path))
+
+
+@pytest.mark.parametrize("status_on", [False, True])
+@pytest.mark.parametrize("reveal_on", [False, True])
+async def test_a_status_call_on_an_approved_export_runs_nothing(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    status_on: bool,
+    reveal_on: bool,
+) -> None:
+    _switches(monkeypatch, status=status_on, reveal=reveal_on)
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+
+    # approval_request_id keeps the meanings of its switches. It never runs the call.
+    try:
+        answer = await _call_operation_handler(
+            asker, {**_CALL, "approval_request_id": str(request_id)}
+        )
+    except McpInvalidParamsError:
+        assert not status_on and not reveal_on
+    else:
+        assert answer["status"] in {"pending", "denied"}, answer
+        if status_on:
+            assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
+            assert "run_approved_request" in answer["extras"]["next_step"]
+    assert instances.store_a.handoffs == {}
+    assert await _still_usable(request_id)
+
+    # The one who asked runs it with run_approved_request: once, on REST.
+    response = Response()
+    ran = await _rest_run(asker, request_id, response)
+    assert ran["status"] == "ok", ran
+    assert ran["result"]["handoff_token"] in instances.store_a.handoffs
+    assert response.headers["Cache-Control"] == "no-store"
+    again = await _rest_run(asker, request_id)
+    assert again["status"] == "denied"
+    assert again["extras"]["error_code"] == "already_used"
+    assert len(instances.store_a.handoffs) == 1
+
+
+async def test_the_one_who_asked_runs_the_export_once_and_the_rest_is_refused(
     instances: _Instances, store_target: None, _registered_ops: None
 ) -> None:
     instances.on_a()
-    request_id, _ = await _approve_export_request()
-    assert instances.store_a.handoffs == {}
+    request_id = await _approve_export_request()
     asker = _operator(_TENANT_A)
-    call = {"connector_id": "secret-broker-1.x", "op_id": "secret.handoff.export"}
 
-    # Another login, another tenant, a send after the time: refused, nothing ran.
+    # Another login of the tenant is refused and recorded; another tenant is
+    # refused with no row; a send after the time is refused. Nothing ran.
     other = asker.model_copy(update={"sub": "someone-else"})
     other_tenant = _operator(_TENANT_B).model_copy(update={"sub": asker.sub})
     for caller, code in (
         (other, "not_request_owner"),
         (other_tenant, "approval_request_not_found"),
     ):
-        refused = await _call_operation_handler(
-            caller, {**call, "approval_request_id": str(request_id)}
-        )
+        refused = await _rest_run(caller, request_id)
         assert refused["status"] == "denied"
         assert refused["extras"]["error_code"] == code
+    rows = await _audit_rows("approval.requester_run")
+    assert [(row.operator_sub, row.payload["outcome"]) for row in rows] == [
+        ("someone-else", "not_request_owner")
+    ]
+    assert rows[0].payload["approval_request_id"] == str(request_id)
     late = datetime.now(UTC) + timedelta(days=1)
     with pytest.raises(RevealFetchRefusedError) as excinfo:
         await run_once_for_requester(asker, request_id, way="call", now=late)
     assert excinfo.value.code == "window_passed"
     assert instances.store_a.handoffs == {}
 
-    # The one who asked sends the same call once more on REST: it runs once.
-    response = Response()
-    body = CallOperationBody(**call, approval_request_id=request_id)
-    answer = await post_call(body, None, response, operator=asker)  # type: ignore[arg-type]
-    assert answer["status"] == "ok", answer
-    token = answer["result"]["handoff_token"]
-    assert token in instances.store_a.handoffs
-    assert response.headers["Cache-Control"] == "no-store"
-
-    # A second send, on REST or on MCP, is refused with a clear text.
-    again = await post_call(body, None, Response(), operator=asker)  # type: ignore[arg-type]
-    over_mcp = await _call_operation_handler(
-        asker, {**call, "approval_request_id": str(request_id)}
-    )
-    for refused in (again, over_mcp):
-        assert refused["status"] == "denied"
-        assert refused["extras"]["error_code"] == "already_used"
-        assert "already used" in refused["error"]
-    assert len(instances.store_a.handoffs) == 1
+    ran = await _rest_run(asker, request_id)
+    token = ran["result"]["handoff_token"]
 
     # The token completes an import on the other instance.
     instances.on_b()
     imported = await _dispatch(_TENANT_B, "secret.handoff.import", _import_params(token))
     assert imported.status == "ok", imported.error
 
-    # No stored place holds the token: the audit rows (also the rows of the
-    # sends with the approval), the approval request, the run rows.
+    # No stored place holds the token.
     rows = [
         *await _audit_rows("secret.handoff.export"),
         *await _audit_rows("approval.requester_run"),
     ]
-    assert any(row.path == "approval.requester_run" for row in rows)
     async with get_sessionmaker()() as session:
         runs = list((await session.scalars(select(OperationRun))).all())
     for blob in (
@@ -1017,23 +1085,126 @@ async def test_approved_export_runs_once_for_the_one_who_asked(
         assert _VALUE not in blob
 
 
-async def test_approved_export_runs_on_mcp_for_the_one_who_asked(
+async def test_two_sends_at_once_write_one_run_and_one_refusal(
     instances: _Instances, store_target: None, _registered_ops: None
 ) -> None:
     instances.on_a()
-    request_id, approver = await _approve_export_request()
-    call = {"connector_id": "secret-broker-1.x", "op_id": "secret.handoff.export"}
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
 
-    # The approver cannot send it; the one who asked gets the token once.
+    answers = await asyncio.gather(_rest_run(asker, request_id), _rest_run(asker, request_id))
+
+    assert sorted(answer["status"] for answer in answers) == ["denied", "ok"]
+    assert len(instances.store_a.handoffs) == 1
+    assert await _outcomes("approval.requester_run") == ["already_used", "run"]
+
+
+async def test_on_mcp_the_run_needs_its_switch_and_the_wait_says_so(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instances.on_a()
+    asker = _operator(_TENANT_A)
+    params = {"from": _FROM}
+
+    # Switch off: the waiting answer says this tool cannot collect it, and
+    # the input is refused.
+    _switches(monkeypatch)
+    waiting = await _call_operation_handler(asker, {**_CALL, "params": params})
+    request_id = waiting["extras"]["approval_request_id"]
+    step = waiting["extras"]["next_step"]
+    assert "this tool cannot collect its answer" in step
+    assert f"--approval {request_id}" in step
+    with pytest.raises(McpInvalidParamsError):
+        await _call_operation_handler(asker, {**_CALL, "run_approved_request": request_id})
+
+    # Switch on: the waiting answer names the input, and it runs once.
+    _switches(monkeypatch, run=True)
+    waiting = await _call_operation_handler(asker, {**_CALL, "params": params})
+    step = waiting["extras"]["next_step"]
+    assert f"run_approved_request: {waiting['extras']['approval_request_id']}" in step
+    assert "cannot collect" not in step
+    request_id = str(await _approve_export_request())
     refused = await _call_operation_handler(
-        approver, {**call, "approval_request_id": str(request_id)}
+        _approver(), {**_CALL, "run_approved_request": request_id}
     )
     assert refused["extras"]["error_code"] == "not_request_owner"
-    answer = await _call_operation_handler(
-        _operator(_TENANT_A), {**call, "approval_request_id": str(request_id)}
-    )
+    answer = await _call_operation_handler(asker, {**_CALL, "run_approved_request": request_id})
     assert answer["status"] == "ok", answer
     assert answer["result"]["handoff_token"] in instances.store_a.handoffs
+
+
+async def test_an_export_asked_with_reveal_goes_the_reveal_way(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _switches(monkeypatch, reveal=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=True)
+    asker = _operator(_TENANT_A)
+
+    # run_approved_request names the reveal ways and uses nothing up.
+    refused = await _rest_run(asker, request_id)
+    assert refused["extras"]["error_code"] == "is_a_reveal"
+    assert "meho secret read --approval" in refused["error"]
+    assert await _still_usable(request_id)
+
+    # The value fetch on MCP gets it.
+    answer = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert answer["status"] == "ok", answer
+    assert answer["result"]["handoff_token"] in instances.store_a.handoffs
+
+
+async def test_the_approver_reads_the_next_step_on_rest(
+    instances: _Instances, store_target: None, _registered_ops: None
+) -> None:
+    instances.on_a()
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
+    request_id = UUID(parked.extras["approval_request_id"])
+
+    # A person who just signed in for the approve.
+    signed_in = _approver().model_copy(
+        update={
+            "auth_time": int(time.time()),
+            "sid": str(uuid4()),
+            "azp": "meho-cli-approve",
+            "acr": "1",
+        }
+    )
+    decided = await decide_approval_request(
+        request_id,
+        DecideRequestBody(decision="approved"),
+        Request({"type": "http", "headers": []}),
+        operator=signed_in,
+    )
+
+    assert decided.dispatch_status == WAITING_FOR_REQUESTER
+    assert decided.dispatch_next_step is not None
+    assert f"run_approved_request: {request_id}" in decided.dispatch_next_step
+    assert f"--approval {request_id}" in decided.dispatch_next_step
+    assert instances.store_a.handoffs == {}
+
+
+async def test_a_hosted_wait_that_ended_says_to_ask_again(
+    instances: _Instances, _registered_ops: None
+) -> None:
+    instances.on_a()
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
+
+    answer = await resume_or_surface_awaiting_approval(
+        operator=_operator(_TENANT_A),
+        call_arguments={**_CALL, "params": {"from": _FROM}},
+        awaiting_envelope=parked.model_dump(mode="json"),
+        timeout_seconds=0.05,
+    )
+
+    assert answer["extras"]["error_code"] == "awaiting_approval_timeout"
+    assert answer["extras"]["next_step"] == HOSTED_WAIT_ENDED_STEP
+    assert "run_approved_request" not in json.dumps(answer)
 
 
 def test_only_declared_top_level_fields_get_the_mark() -> None:

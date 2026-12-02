@@ -93,13 +93,10 @@ from meho_backplane.operations.approval_queue import (
     read_approval_result,
     rights_change_note,
 )
-from meho_backplane.operations.approved_reveal import (
-    call_again_text,
-    is_secret_reveal,
-    runs_when_called_again,
-)
+from meho_backplane.operations.approved_reveal import is_secret_reveal, runs_when_called_again
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
+from meho_backplane.operations.requester_run_text import mcp_step
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
@@ -313,6 +310,7 @@ async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
                 0.0,
                 audit_id=row.request_audit_id,
                 note=await rights_change_note(row),
+                reveal=bool(row.reveal_secret),
             ).model_dump(mode="json")
         )
     if row.status == ApprovalRequestStatus.APPROVED.value:
@@ -358,7 +356,7 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     if envelope is not None:
         return _stored_result_answer(envelope, extras)
     if runs_when_called_again(row):
-        next_step = call_again_text(row.id)
+        next_step = f"Approved. The operation did not run. {mcp_step(row.id)}"
     elif is_secret_reveal(row):
         next_step = (
             "Approved. The operation did not run. It runs once, when the person "

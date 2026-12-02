@@ -2225,6 +2225,47 @@ The issue "measure the switch REDIRECT_ON_CHANGE_RESULT and decide its
 default" tracks the measurement. See the `HttpConnector` row in
 [backend.md](backend.md).
 
+A ninth switch adds an input while it is on: `MCP_RUN_APPROVED_REQUEST`
+(off by default). With it on, `call_operation` has the input
+`run_approved_request` and a paragraph about it, added after the short
+text. With it off, the tool is the registered one and a call that sends
+the input is refused with `-32602`. See "Running your own approved
+request on MCP" below. The measurement before it goes on is tracked in
+evoila/meho issue 7636.
+
+## Running your own approved request on MCP (`MCP_RUN_APPROVED_REQUEST`, off by default)
+
+An operation whose answer has a field that only the caller gets (for
+example the handoff of `secret.handoff.export`) waits for a second
+person's approval, and the approval runs nothing. The person who asked
+then runs it once
+([approvals.md](approvals.md)). On MCP, with the switch on, the caller sends:
+
+```
+call_operation(connector_id, op_id, run_approved_request)
+```
+
+- The code is in `mcp/tools/_call_operation_run_approved.py`. The
+  `call_operation` handler hands the call over when it has
+  `run_approved_request`; it writes no call record.
+- Only `connector_id`, `op_id` and `run_approved_request` may be sent
+  (`-32602`, `run_approved_request_extra_inputs`). What runs is the stored
+  request, never new params.
+- The rest is `run_approved_call_for_requester`: the same login and
+  tenant, the same operation, once, within the time after the approval.
+  Each try writes one `approval.requester_run` audit row.
+- The answer of the first call has `extras.requester_runs_once: true`.
+  Its `extras.next_step` names `run_approved_request` while the switch is
+  on. With the switch off, it says that this tool cannot collect the
+  answer, and that the person who asked can send the call again on the
+  command line or over REST. The status read of `MCP_OWN_REQUEST_STATUS`
+  follows the same rule.
+- `approval_request_id` never runs such a call: it is the status read or
+  the value fetch, by their own switches.
+- A hosted agent run has no such input. It gets the answer inside its
+  wait for the approval.
+- Tests: `tests/test_secret_broker_handoff.py`.
+
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
 A call with `reveal_secret: true` on a secret read waits for a second

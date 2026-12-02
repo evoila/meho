@@ -37,7 +37,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
-from meho_backplane.mcp.tools._call_operation_again import APPROVED_CALL_PROPERTY_TEXT
 from meho_backplane.operations import _validate, reset_dispatcher_caches
 from meho_backplane.operations.approved_reveal import fetch_approved_reveal
 from meho_backplane.settings import get_settings
@@ -156,10 +155,7 @@ async def test_switch_off_lists_nothing_and_refuses_the_input(
 ) -> None:
     _switch(monkeypatch, on=False)
     listed = _listed_call_operation(client)
-    # Listed only for a call sent again after its approval, not for a fetch.
-    text = listed["inputSchema"]["properties"]["approval_request_id"]["description"]
-    assert text == APPROVED_CALL_PROPERTY_TEXT
-    assert "reveal_secret" not in listed["description"]
+    assert "approval_request_id" not in str(listed)
 
     request_id = await approved_reveal(_REQUESTER)
     response = _fetch(client, request_id)

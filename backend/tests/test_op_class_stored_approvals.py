@@ -45,7 +45,7 @@ from meho_backplane.operations import dispatcher, reset_dispatcher_caches
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.approval_queue import _dispatch_resume_with_bound_context
-from meho_backplane.operations.approved_reveal import is_write_waiting_for_requester
+from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.ingest.safety_floors import _FLOORS
 from meho_backplane.operations.reducer import SECRET_REVEAL_CONTEXT_KEY
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
@@ -378,4 +378,4 @@ def test_reveal_is_a_read_only_when_the_op_id_and_the_stored_class_say_so(
         proposed_effect={"op_class": stored} if stored else {},
     )
 
-    assert is_write_waiting_for_requester(request) is changes  # type: ignore[arg-type]
+    assert is_write_reveal(request) is changes  # type: ignore[arg-type]

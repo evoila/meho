@@ -118,12 +118,7 @@ def reveal_fetch_for_settings(definition: ToolDefinition) -> ToolDefinition:
     if not get_settings().mcp_reveal_fetch:
         return definition
     schema = definition.inputSchema
-    properties = dict(schema.get("properties", {}))
-    existing = properties.get(APPROVAL_REQUEST_ID)
-    text = _PROPERTY["description"]
-    if existing is not None:
-        text = f"{existing['description']} {text}"
-    properties[APPROVAL_REQUEST_ID] = {**_PROPERTY, "description": text}
+    properties = {**schema.get("properties", {}), APPROVAL_REQUEST_ID: _PROPERTY}
     return definition.model_copy(
         update={
             "description": definition.description + _fetch_text(),

@@ -372,11 +372,12 @@ the value once, so it is handled as a credential:
   the approval row.
 - The import's approval preview (`handoff_preview.py`) shows the store
   target, the sink and `expect_fingerprint`, never the token.
-- The export needs approval, and approving it runs nothing. After the
-  approval, the person who asked sends the same call once more with
-  `approval_request_id` (REST, MCP, or `meho operation call ...
-  --approval <id>`). It runs once, under their login, and only they get
-  the token ([approvals.md](approvals.md)). The approver never gets it.
+- The export needs approval, and approving it runs nothing. A hosted agent
+  run that still waits runs it in its wait. Else the person who asked runs
+  it once with `run_approved_request` (REST, `meho operation call ...
+  --approval <id>`, or MCP with `MCP_RUN_APPROVED_REQUEST` on). It runs
+  under their login, and only they get the token
+  ([approvals.md](approvals.md)). The approver never gets it.
 - The export result returns the token to the caller. No copy that MEHO
   stores keeps it: `handoff_ops.py` declares `handoff_token` caller-only
   (`register_caller_only_fields` in `operations/_secret_values.py`). A's
@@ -386,8 +387,8 @@ the value once, so it is handled as a credential:
   keep `status`, `value_fingerprint`, `length` and `handoff_ttl_seconds`,
   and the fixed mark `[NOT_STORED:caller_only]` in place of the token. The
   agent itself reads the whole answer in its run. The stored copy on the approval request keeps no
-  answer at all, like every operation that makes a new credential. So the
-  export and import audit rows still match by `value_fingerprint`.
+  answer at all, like every operation that makes a new credential. The
+  export and import audit rows match by `value_fingerprint`.
 - The import gets the token as an input. `handoff_ops.py` declares that
   input caller-only too (`register_caller_only_inputs`). The import runs
   with the token. The saved copy of the import call in a hosted agent run

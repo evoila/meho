@@ -124,7 +124,7 @@ from meho_backplane.operations.approval_rights import (
 )
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
-    is_write_waiting_for_requester,
+    is_write_reveal,
     runs_when_called_again,
     waits_for_requester,
 )
@@ -515,7 +515,7 @@ async def _run_step(
     step.row = approved
     if status == "ok":
         step.outcome, step.detail = "approved", "Ran OK."
-    elif status == WAITING_FOR_REQUESTER and is_write_waiting_for_requester(approved):
+    elif status == WAITING_FOR_REQUESTER and is_write_reveal(approved):
         # The change happens only when the person who asked gets the
         # value, so the steps after it must not run before it.
         step.outcome, step.detail = (

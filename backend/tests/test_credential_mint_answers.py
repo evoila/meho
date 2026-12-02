@@ -45,6 +45,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, OperationRun
 from meho_backplane.operations import _preview, _validate, dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import approve_request
+from meho_backplane.operations.approved_reveal import (
+    WAITING_FOR_REQUESTER,
+    run_approved_call_for_requester,
+    waits_for_requester,
+)
 from meho_backplane.operations.operation_run_service import OperationRunService
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
@@ -241,10 +246,20 @@ async def test_an_approved_background_run_keeps_no_new_secret(
     service = OperationRunService()
     run_id = await service.submit_approval_resume(_operator("approver"), request, params=None)
     await service._store[run_id].task
-
-    assert calls == ["call"]
     run_blob = await _row_blob(OperationRun, run_id)
-    assert '"status": "ok"' in run_blob
+
+    if waits_for_requester(request):
+        # An operation whose answer has a field only the caller gets: the
+        # approval runs nothing, and the one who asked runs it once.
+        assert calls == []
+        assert f'"status": "{WAITING_FOR_REQUESTER}"' in run_blob
+        ran = await run_approved_call_for_requester(
+            _operator("requester"), request_id, connector_id=_CONNECTOR_ID, op_id=op_id
+        )
+        assert ran.status == "ok", ran
+    else:
+        assert '"status": "ok"' in run_blob
+    assert calls == ["call"]
     _assert_no_part(secret, run_blob, "the stored run result")
     _assert_no_part(secret, await _row_blob(ApprovalRequest, request_id), "the approval request")
     _assert_no_part(secret, await _audit_blob(), "the audit rows")

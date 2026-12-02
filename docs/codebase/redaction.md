@@ -982,7 +982,7 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   saved events of a hosted agent run (`session_store/hosted_runs.py`)
   hold the fixed mark `[NOT_STORED:caller_only]` in its place
   (`without_caller_only_fields`). The policy replay treats the mark like a
-  fingerprint (`fingerprinted_paths`). Declared today: `handoff_token` of
+  fingerprint (`fingerprinted_paths`). Declared for `handoff_token` of
   `secret.handoff.export` ([connectors-secret-broker.md](connectors-secret-broker.md)).
 - **Credential mints.** An op that makes a new credential
   (`classify_op(op_id) == "credential_mint"`, for example

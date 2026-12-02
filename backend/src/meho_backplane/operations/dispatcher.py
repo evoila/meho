@@ -4392,6 +4392,7 @@ async def _handle_needs_approval(
         audit_id=getattr(request, "_reuse_audit_id", None) or request.request_audit_id,
         note=await rights_change_note(request),
         already_approved=reused and request.status == ApprovalRequestStatus.APPROVED,
+        reveal=bool(request.reveal_secret),
     )
 
 

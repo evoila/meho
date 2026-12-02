@@ -433,9 +433,9 @@ async def post_call(
     # dispatch arguments (``call_operation`` reads connector_id / op_id /
     # target / params / work_ref; ``async`` is a MEHO submit control, not
     # an op param).
-    if body.approval_request_id is not None:
+    if body.run_approved_request is not None:
         return await _run_approved_call(body, response, operator)
-    arguments = body.model_dump(exclude={"async_", "approval_request_id"})
+    arguments = body.model_dump(exclude={"async_", "run_approved_request"})
     if body.async_ and asks_reveal(body.params):
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -470,20 +470,20 @@ async def post_call(
 async def _run_approved_call(
     body: CallOperationBody, response: Response, operator: Operator
 ) -> dict[str, Any]:
-    """Run the caller's approved call once (``approval_request_id``).
+    """Run the caller's approved request once (``run_approved_request``).
 
     :func:`~meho_backplane.operations.approved_reveal.run_approved_call_for_requester`.
     A refusal answers ``status="denied"`` with ``extras.error_code``;
     nothing ran. The answer says ``Cache-Control: no-store``.
     """
-    request_id = body.approval_request_id
+    request_id = body.run_approved_request
     assert request_id is not None
     if body.async_:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
-                "message": "send `approval_request_id` without `async`",
-                "error_code": "approval_request_with_async",
+                "message": "send `run_approved_request` without `async`",
+                "error_code": "run_approved_request_with_async",
             },
         )
     try:

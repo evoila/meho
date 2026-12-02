@@ -36,7 +36,7 @@ from meho_backplane.db.models import ApprovalRequest, ServicePrincipalGrant
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatcher, reset_dispatcher_caches
 from meho_backplane.operations._catalog_guard import CatalogSelection
-from meho_backplane.operations.approved_reveal import is_write_waiting_for_requester
+from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.composite_steps import (
     STEP_DONE,
     STEP_DONE_NO_RESULT,
@@ -181,7 +181,7 @@ async def test_reveal_of_a_stored_credential_read_that_writes_is_a_change(
     request.reveal_secret = True
 
     assert request.proposed_effect["op_class"] == "credential_read"
-    assert is_write_waiting_for_requester(request) is changes
+    assert is_write_reveal(request) is changes
 
 
 def test_request_write_note_class_keeps_the_write_of_the_method() -> None:

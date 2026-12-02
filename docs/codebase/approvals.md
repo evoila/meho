@@ -2852,7 +2852,7 @@ for the person who asked, not a run. The code is in
   prints how the person who asked gets the value.
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
-  request may change something when it runs (`is_write_waiting_for_requester`). Only
+  request may change something when it runs (`is_write_reveal`). Only
   an op of class `read` or `credential_read` counts as a read, and both
   the class of its op id and the class stored on the request must say
   so. Every other class counts as a change: a credential write, a token
@@ -2911,26 +2911,52 @@ for the person who asked, not a run. The code is in
   operation can declare answer fields that only the caller gets
   (`register_caller_only_fields`, for example the handoff of
   `secret.handoff.export`). Its request waits for the person who asked
-  too (`runs_when_called_again`, part of `waits_for_requester`): approving
-  runs nothing, on every approve surface, inline or `async`. The approver's
-  answer, the console card and the CLI say that the person who asked sends
-  the same call once more. The first call's wait answer says the same
-  (`extras.next_step`). The person who asked, a person or an agent, sends
-  the same call once more with `approval_request_id`: `POST
-  /api/v1/operations/call`, MCP `call_operation` (no switch needed;
-  `mcp/tools/_call_operation_again.py`), or `meho operation call ...
-  --approval <id>`. All three call `run_approved_call_for_requester`,
-  which uses the same checks and the same one-resumer claim as the
-  reveal (`run_once_for_requester`): same login, same tenant, same
-  operation, approved, not used, within the time window, stored params
-  unchanged. What runs is the stored call. It runs once under the login of
-  the person who asked, and only they get the whole answer. A second send
-  is refused with `already_used`; another login gets `not_request_owner`;
-  another tenant gets `approval_request_not_found`. Each try writes one
-  `approval.requester_run` audit row that names the request, and the run
-  writes its own audit row. Every stored copy of the answer holds the
-  fixed mark in place of the caller-only field. Tests:
-  `tests/test_secret_broker_handoff.py`.
+  too, when it was asked without `reveal_secret` (`runs_when_called_again`,
+  part of `waits_for_requester`): approving runs nothing, on every approve
+  surface, inline or `async`. The stored request decides the way: a request
+  stored with `reveal_secret` goes the reveal way above.
+  - **Who runs it.** A hosted agent run that still waits for the approval
+    runs it in that wait and gets the answer there. Else the person who
+    asked runs it once with its own input, `run_approved_request` (the
+    approval request id): in the body of `POST /api/v1/operations/call`,
+    with `meho operation call <connector> <op> --approval <id>`, or with
+    MCP `call_operation` while `MCP_RUN_APPROVED_REQUEST` is on (off by
+    default, `mcp/tools/_call_operation_run_approved.py`; see
+    [mcp.md](mcp.md)). `approval_request_id` keeps its own meanings (the
+    status read and the value fetch on MCP) and never runs a call.
+  - **The checks.** All entries call `run_approved_call_for_requester`,
+    which uses the same checks and the same one-resumer claim as the
+    reveal (`run_once_for_requester`): same login, same tenant, same
+    operation, approved, not used, within the time window, stored params
+    unchanged. What runs is the stored call. It runs once under the login
+    of the person who asked, and only they get the whole answer. A second
+    send is refused with `already_used`; another login gets
+    `not_request_owner`; another tenant and an unknown id get
+    `approval_request_not_found`. A request stored with `reveal_secret` is
+    refused with `is_a_reveal`, which names the reveal ways; nothing is
+    used up.
+  - **The next step each caller reads** (`operations/requester_run_text.py`).
+    The answer of the first call has `extras.requester_runs_once: true`
+    and an `extras.next_step` that names the REST field and the command
+    line flag. On MCP the step names `run_approved_request` only while its
+    switch is on; with it off, it says that this tool cannot collect the
+    answer and names the command line and REST. When a hosted agent's
+    wait ends before the approval, the timeout answer says that the
+    answer was not collected and that the agent asks again with a new
+    call. The command line prints `meho operation call ... --approval
+    <id>` as the step. The approve and decide answers on REST carry the
+    step in `dispatch_next_step`.
+  - **Audit.** Each try writes one `approval.requester_run` audit row that
+    names the request and the outcome; the run writes its own audit row.
+    A try by another login of the same tenant writes a row with the
+    outcome `not_request_owner`; an unknown id and a request of another
+    tenant write no row. The row of a try that passes the checks is
+    written from the result of the one-run claim (`run`, or
+    `already_used` for the try that lost it), so two sends at the same
+    time write one `run` row and one refusal. The reveal way shares this
+    core, so its `approval.reveal` rows follow the same rule.
+  - Every stored copy of the answer holds the fixed mark in place of the
+    caller-only field. Tests: `tests/test_secret_broker_handoff.py`.
 - **Tied to the request.** Only the person who sent the request, in the
   same tenant, may fetch (403 / 404). The stored params must still match
   the stored hash (`reveal_params_changed`), and the usual checks of an
@@ -2952,7 +2978,9 @@ for the person who asked, not a run. The code is in
   fingerprint and the length, never the value; `vault.token.create`
   refuses every call. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
-  code).
+  code). A fetch that passes the checks writes its row from the result
+  of the one-run claim: `run` for the fetch that won it, `already_used`
+  for a fetch that lost it, `run_failed` when the run raised.
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
   Codes: `not_a_reveal`, `not_approved`, `already_used`,
   `window_passed`, `params_changed`.
@@ -3953,7 +3981,7 @@ Three invariants make the hook safe to wire on the park path:
    the request is the class of the run, so a new request of a
    hand-written operation says `read` or `write`, not `other`. It is a
    label only: no rule reads it alone (the in-order check reads the op id
-   class too, `is_write_waiting_for_requester`). A **bespoke
+   class too, `is_write_reveal`). A **bespoke
    builder is the deliberate exception (#1857)**: like the
    permission-preflight hook, it is trusted to own its own field
    discipline and runs even for a credential-class op (e.g. the keycloak

@@ -252,9 +252,6 @@ meho approvals approve 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70 --wait
 meho approvals result 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70
 #   Run: harbor.robot.create — status=ok (412ms)
 #   audit receipt: 9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37
-
-# Find the id of the new robot:
-meho harbor robot list --target prod-harbor
 ```
 
 The answer of the operation `harbor.robot.create` has the robot `id` and
@@ -266,9 +263,12 @@ Neither command above prints these fields. `meho approvals approve`
 prints the state of the approval request and how the run ended.
 `meho approvals result` prints the status of the run and its audit id:
 the approval request keeps no copy of the answer of a run that makes a
-credential. To get the robot `id`, use `meho harbor robot list`. The
-secret is at the Vault place in `--vault-target`. The machine that uses
-the robot (for example a CI/CD job) reads it from there.
+credential. Do not look for the robot in `meho harbor robot list`: it
+lists system-level robots only, and this robot is a project robot. To
+find the robot later, use Harbor's own web interface: the Robot Accounts
+page of the project. The secret is at the Vault place in
+`--vault-target`. The machine that uses the robot (for example a CI/CD
+job) reads it from there.
 
 The secret also does **not** appear in:
 - The SSE broadcast stream (`credential_mint` aggregate-only collapse).
@@ -278,7 +278,9 @@ The secret also does **not** appear in:
 ### Delete a robot
 
 ```bash
-# Use the numeric ID that 'meho harbor robot list' shows.
+# --id = the numeric id of the project robot. It is a field of the
+# answer of harbor.robot.create. 'meho harbor robot list' lists
+# system-level robots only, so it does not show this id.
 meho harbor robot delete \
   --project myproject \
   --id 42 \
@@ -373,8 +375,10 @@ The op is on the `caution` risk level and needs approval. The result is
 it. MEHO writes the new secret to the Vault place in `--vault-target`.
 The answer of the operation has the robot `id` and `name` and the stored
 place (`stored_to`), never the secret. `meho approvals approve` and
-`meho approvals result` print how the run ended, not these fields. To get
-the robot `id`, use `meho harbor robot list`. The machine that uses the
+`meho approvals result` print how the run ended, not these fields.
+`meho harbor robot list` lists system-level robots only, so it does not
+show this robot. To find the robot later, use the Robot Accounts page of
+the project in Harbor's own web interface. The machine that uses the
 robot reads the secret from that Vault place.
 
 ### `meho harbor robot delete`

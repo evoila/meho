@@ -348,6 +348,15 @@ data:
   RAW_PAYLOAD_RETENTION_DAYS: {{ .Values.auditRawPayload.retentionDays | quote }}
   RAW_PAYLOAD_PRUNE_INTERVAL_SECONDS: {{ .Values.auditRawPayload.pruneIntervalSeconds | quote }}
   RAW_PAYLOAD_PRUNE_ENABLED: {{ .Values.auditRawPayload.pruneEnabled | quote }}
+  # Keep time of stored operation answers (run answers and approval copies).
+  # `0` keeps them for ever.
+  {{- /*
+    An upgrade with --reuse-values from a release older than this value has
+    no storedAnswers block. Use 30 then. hasKey (not default) keeps an
+    explicit 0.
+  */}}
+  {{- $storedAnswers := .Values.storedAnswers | default dict }}
+  OPERATION_RESULT_RETENTION_DAYS: {{ hasKey $storedAnswers "retentionDays" | ternary $storedAnswers.retentionDays 30 | quote }}
   # Broadcast v2 T2 (#2547) — durable-announcement retention knobs. The
   # env-var names are the backplane's contract
   # (`backend/src/meho_backplane/settings.py`). `retentionDays: 0` is the

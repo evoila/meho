@@ -21,6 +21,7 @@ import pytest
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
@@ -48,6 +49,11 @@ from meho_backplane.operations.stored_answer_retention import (
     answer_stub,
     remove_stored_answers_older_than,
     run_one_cleanup,
+)
+from meho_backplane.operations.uncertain_outcome import (
+    LOGIN_ENDED_ADVICE,
+    UNCERTAIN_ADVICE,
+    with_uncertain_outcome,
 )
 from meho_backplane.runbooks.check_approval import read_linked_approval
 from meho_backplane.settings import get_settings
@@ -391,6 +397,69 @@ def test_the_stub_keeps_only_the_state_fields() -> None:
             REMOVED_NOTE_KEY: REMOVED_NOTE,
         },
     }
+
+
+def test_the_stub_of_an_uncertain_answer_keeps_the_fixed_advice() -> None:
+    answer = _answer(
+        "error",
+        execution_outcome="uncertain",
+        error_code="made_up",
+        retry=True,
+        remediation="made-up text of the answer",
+    )
+    stub = answer_stub(answer, _now())
+    assert stub["extras"]["retry"] is False
+    assert stub["extras"]["remediation"] == UNCERTAIN_ADVICE
+    assert "made-up" not in str(stub)
+
+
+def test_the_stub_of_an_uncertain_login_end_keeps_the_login_advice() -> None:
+    answer = _answer(
+        "error",
+        execution_outcome="uncertain",
+        error_code="connector_auth_failed",
+        retry=False,
+        remediation=f"made-up text of the answer. {LOGIN_ENDED_ADVICE}",
+    )
+    stub = answer_stub(answer, _now())
+    assert stub["extras"]["retry"] is False
+    assert stub["extras"]["remediation"] == LOGIN_ENDED_ADVICE
+    assert "made-up" not in str(stub)
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"), [("error", "failed"), ("error", None), ("ok", "uncertain")]
+)
+def test_the_stub_of_a_certain_answer_drops_retry_and_advice(
+    status: str, outcome: str | None
+) -> None:
+    extras: dict[str, Any] = {"retry": False, "remediation": "made-up advice"}
+    if outcome is not None:
+        extras["execution_outcome"] = outcome
+    stub = answer_stub(_answer(status, **extras), _now())
+    assert "retry" not in stub["extras"]
+    assert "remediation" not in stub["extras"]
+
+
+async def test_an_old_uncertain_request_still_says_do_not_run_it_again_over_mcp() -> None:
+    from meho_backplane.mcp.tools._call_operation_status import _approved_answer
+
+    tenant_id = await _tenant()
+    stored = with_uncertain_outcome(
+        OperationResult(status="error", op_id=_OP, error="read timeout", duration_ms=5.0)
+    ).model_dump(mode="json")
+    request_id = await _approval(tenant_id, stored, age=_OLD)
+
+    await remove_stored_answers_older_than(_cutoff())
+
+    row = await _approval_row(request_id)
+    assert _is_stub(row.resume_result)
+    answer = _approved_answer(row)
+    assert answer["status"] == "error"
+    assert answer["extras"]["result_state"] == ApprovalResultState.UNCERTAIN.value
+    assert answer["extras"]["retry"] is False
+    assert answer["extras"]["remediation"] == UNCERTAIN_ADVICE
+    assert answer["extras"][REMOVED_NOTE_KEY] == REMOVED_NOTE
 
 
 def test_the_stub_keeps_the_next_request_only_while_it_waits() -> None:

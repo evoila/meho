@@ -1002,6 +1002,19 @@ auditRawPayload:
   # heartbeat; `false` skips starting the loop entirely.
   pruneEnabled: true
 
+# Keep time of stored operation answers: the answer of a background run
+# (`operation_run.result`) and the copy of the answer on an approved
+# request (`approval_request.resume_result`). After `retentionDays` a
+# daily clean-up replaces the answer with a short stub that keeps the
+# result state. The audit log is not changed. The list of all keep times
+# is in docs/architecture/keep-times.md.
+storedAnswers:
+  # -- Days MEHO keeps a stored answer. Default 30. Set `0` to keep the
+  # answers for ever. Range [0, 3650]. Sets
+  # `OPERATION_RESULT_RETENTION_DAYS`. Set it before an update when the
+  # answers must stay longer: the clean-up cannot be undone.
+  retentionDays: 30
+
 # Durable-announcement retention (Broadcast v2 #2547). Agent-authored
 # announcements published via `meho_broadcast_announce` are persisted to
 # an append-only `agent_announcement` DB table (the durable archive that

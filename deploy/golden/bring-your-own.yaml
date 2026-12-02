@@ -422,7 +422,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: f6cff18c1066e3eca95f76f537ed1188d52568eeec65099c1cc081301989ad18
+        checksum/config: a3894d4a65029c738b0531e832d2c6256558ddcafa82f765ea6ccae4f6c503e8
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -923,6 +923,9 @@ data:
   RAW_PAYLOAD_RETENTION_DAYS: "90"
   RAW_PAYLOAD_PRUNE_INTERVAL_SECONDS: "604800"
   RAW_PAYLOAD_PRUNE_ENABLED: "true"
+  # Keep time of stored operation answers (run answers and approval copies).
+  # `0` keeps them for ever.
+  OPERATION_RESULT_RETENTION_DAYS: "30"
   # Broadcast v2 T2 (#2547) — durable-announcement retention knobs. The
   # env-var names are the backplane's contract
   # (`backend/src/meho_backplane/settings.py`). `retentionDays: 0` is the

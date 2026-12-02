@@ -540,22 +540,27 @@ async def test_two_targets_with_alike_names_never_share_a_password(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("setting", "value"),
+    "settings",
     [
-        ("VAULT_KV_TENANT_SCOPE_PREFIX", "secret/teams/{tenant_id}/"),
-        ("CREDENTIAL_BACKEND", "gsm"),
+        {"VAULT_KV_TENANT_SCOPE_PREFIX": "secret/teams/{tenant_id}/"},
+        {"CREDENTIAL_BACKEND": "gsm"},
+        # The first part of the path, "tenants", is an allowed GSM project here,
+        # so the tenant check alone lets the path pass; secret_env would read it
+        # from GSM, not Vault.
+        {"CREDENTIAL_BACKEND": "gsm", "GSM_PARAM_ALLOWED_PROJECTS": "tenants"},
     ],
+    ids=["other-tenant-prefix", "gsm-default", "gsm-default-tenants-allowed"],
 )
 async def test_a_reference_secret_env_would_refuse_stops_the_call_before_any_change(
     _stub_embedding: AsyncMock,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    setting: str,
-    value: str,
+    settings: dict[str, str],
 ) -> None:
     await register()
     vault = install_fake_client(monkeypatch)
-    monkeypatch.setenv(setting, value)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
     get_settings.cache_clear()
     result, calls, _ = await _dispatch(
         Target(), {"host": HOST}, {"host_add": _added()}, approved=True

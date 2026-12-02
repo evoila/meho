@@ -13,9 +13,10 @@ in the form that ``secret_env`` of ``linux.script.run`` takes
 (``<path>#otp``). The password never reaches the result, the audit row, a log
 line or an error.
 
-* Before ``host_add``, the path gets the same check that ``secret_env`` runs
-  when it reads it (``check_param_secret_ref``). When this install's Vault
-  settings would refuse the reference, the call stops with no change.
+* Before ``host_add``, the path must be one that ``secret_env`` reads from
+  Vault on this install: the default store is Vault, and the path passes the
+  tenant check (``check_param_secret_ref``). Otherwise the call stops with no
+  change.
 * When ``host_add`` fails (for example, the host exists already), the call
   fails with FreeIPA's error, and nothing is written to Vault.
 * When the Vault write fails after the host was added, the answer says so:
@@ -41,10 +42,15 @@ import structlog
 
 from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.vault import vault_client_for_operator
-from meho_backplane.connectors._shared.vault_creds import check_param_secret_ref
+from meho_backplane.connectors._shared.credential_backend import split_credential_ref
+from meho_backplane.connectors._shared.vault_creds import (
+    SecretRefScopeError,
+    check_param_secret_ref,
+)
 from meho_backplane.connectors.freeipa._write_common import description_option, result_dict
 from meho_backplane.connectors.freeipa.rpc import HOST_ADD_COMMAND, FreeipaCommandError
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
+from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     import httpx
@@ -101,6 +107,24 @@ def otp_vault_path(operator: Operator, target: FreeipaTargetLike, host: str) -> 
     return f"tenants/{operator.tenant_id}/freeipa/{target.id}/join/{host.lower()}"
 
 
+def _check_reference(operator: Operator, path: str) -> None:
+    """Refuse *path* when ``secret_env`` would not read it from Vault on this install.
+
+    A path without a store name is read from the install's default store, so
+    that store must be Vault. Then the path gets the tenant check that
+    ``secret_env`` runs. A refusal raises :class:`SecretRefScopeError`, which
+    the dispatcher answers with ``vault_credentials_read_error``.
+    """
+    kind, _ = split_credential_ref(path, default_backend=get_settings().credential_backend)
+    if kind != "vault":
+        raise SecretRefScopeError(
+            param="otp_ref",
+            secret_ref=path,
+            reason=f"this install reads a path without a store name from {kind!r}, not Vault",
+        )
+    check_param_secret_ref(operator, path, param="otp_ref", mount=OTP_MOUNT)
+
+
 def _take_password(result: Any) -> str | None:
     """Remove the password fields from a ``host_add`` answer; return the one-time password.
 
@@ -148,7 +172,7 @@ async def host_create_impl(
     """``freeipa.host.create``: ``host_add`` with ``random``; the password goes to Vault."""
     host = str(params["host"]).lower()
     path = otp_vault_path(operator, target, host)
-    check_param_secret_ref(operator, path, param="otp_ref", mount=OTP_MOUNT)
+    _check_reference(operator, path)
     options = {
         "random": True,
         "force": bool(params.get("force", False)),

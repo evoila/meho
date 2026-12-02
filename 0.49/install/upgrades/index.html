@@ -4447,6 +4447,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A built-in operation that makes a new credential stores it and answers with the place, never the value: <code>harbor.robot.create</code> needs <code>vault_target</code>, <code>vault.auth.approle.generate_secret_id</code> needs <code>store.vault_kv</code>, and <code>vault.token.create</code> refuses every call and names <code>vault.token.create_and_store</code>; secret fields in the answer of such an operation are hidden, like in every other answer.</td>
+<td>A script or agent prompt that calls <code>harbor.robot.create</code> sets <code>vault_target</code>, one that calls <code>vault.auth.approle.generate_secret_id</code> sets <code>store.vault_kv</code>, and one that calls <code>vault.token.create</code> calls <code>vault.token.create_and_store</code>; the machine that needs the credential reads it from that Vault place.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>In MEHO's own login realm, in <code>master</code> and in the target's admin realm, only a platform admin approves a change of rights. The note on a waiting change of rights counts the platform admins on their own. The note shows when MEHO finds no platform admin in the tenant other than the person who asked, also when the tenant has other admins. Its last sentence is "MEHO found no other platform admin in this tenant." For a change that can change the approval sign-in, and for a change that sets the password of the asker's own login, the note leaves out the sentence "You can approve it yourself only if you are a platform admin and asked for it in the web console." Who may approve does not change.</td>
 <td>When the note shows on a waiting change of rights, add a platform admin other than the person who asks in Keycloak (in <code>MEHO-Platform-Admins</code>). A script that reads the text of the note reads the new text. No schema action.</td>
 </tr>

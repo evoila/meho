@@ -39,7 +39,7 @@ _ANSWERS: dict[str, bool] = dict.fromkeys(_SECRET, True) | dict.fromkeys(_PLAIN,
 def test_the_table_lists_each_name_once() -> None:
     names = _SECRET + _PLAIN
     assert len(names) == len(set(names))
-    assert all(name and name.strip() == name for name in names)
+    assert all(names)
     assert len(names) >= 200
 
 

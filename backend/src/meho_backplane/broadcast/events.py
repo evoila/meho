@@ -1476,16 +1476,19 @@ def name_ends_in_secret_word(name: str) -> bool:
 
 #: Last words that name another copy of the secret before them, not a
 #: setting of it: ``password_confirm``, ``password_repeat``,
-#: ``secret_old``. A word of digits only (``password_1``) counts too.
+#: ``secret_old``. A word with no letter from ``a`` to ``z`` (``password_1``)
+#: counts too: no word of the lists above is such a word.
 _COPY_WORDS: Final[frozenset[str]] = frozenset(
     {"confirm", "confirmation", "repeat", "again", "verify", "new", "old", "current"}
 )
+
+_ASCII_LETTER: Final[re.Pattern[str]] = re.compile("[a-z]")
 
 
 def _last_words_are_secret(normalised: str) -> bool:
     """Apply the word rules to the last word, and to the last two words as a pair."""
     tokens = [token for token in normalised.split("_") if token]
-    while len(tokens) > 1 and (tokens[-1] in _COPY_WORDS or tokens[-1].isdigit()):
+    while len(tokens) > 1 and (tokens[-1] in _COPY_WORDS or not _ASCII_LETTER.search(tokens[-1])):
         tokens.pop()
     if not tokens:
         return False

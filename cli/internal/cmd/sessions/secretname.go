@@ -57,10 +57,14 @@ func snmpCommunityPairs() [][2]string {
 }
 
 var (
-	// sessionSecretName is _SECRET_NAME of the server's upload check.
+	// sessionSecretName is _SECRET_NAME of the server's upload check. Its
+	// end also matches before a last line break, as in Python.
 	sessionSecretName = regexp.MustCompile(
 		`(?i)(?:^|[_-])(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key` +
-			`|access[_-]?key|secret[_-]?key|private[_-]?key|token)$`)
+			`|access[_-]?key|secret[_-]?key|private[_-]?key|token)\n?$`)
+	// The server's pattern matches without case, so a dotless i and a
+	// dotted capital I count as an i there.
+	sessionSecretNameFold = strings.NewReplacer("\u0131", "i", "\u0130", "i")
 
 	// Secret words in any place of the name.
 	nameWordsAnywhere = wordSet("password", "passwords", "passwd", "pwd", "passphrase",
@@ -118,11 +122,12 @@ var (
 
 // isSecretKeyName says whether a JSON key names a secret.
 func isSecretKeyName(name string) bool {
-	return sessionSecretName.MatchString(name) || isSecretParamName(name)
+	return sessionSecretName.MatchString(sessionSecretNameFold.Replace(name)) || isSecretParamName(name)
 }
 
 // nameForms returns the name with "-" and "." as "_", once split at
-// camel case and lowered, and once only lowered.
+// camel case and lowered, and once only lowered. It lowers as Python does:
+// a dotted capital I becomes an i and a combining dot.
 func nameForms(name string) (split, flat string) {
 	flat = strings.NewReplacer("-", "_", ".", "_").Replace(name)
 	var b strings.Builder
@@ -136,7 +141,11 @@ func nameForms(name string) (split, flat string) {
 		}
 		b.WriteByte(c)
 	}
-	return strings.ToLower(b.String()), strings.ToLower(flat)
+	return lower(b.String()), lower(flat)
+}
+
+func lower(s string) string {
+	return strings.ToLower(strings.ReplaceAll(s, "\u0130", "i\u0307"))
 }
 
 func isSecretParamName(name string) bool {
@@ -238,18 +247,19 @@ func nameEndsInSecretWord(name string) bool {
 	return lastWordsAreSecret(split) || lastWordsAreSecret(flat)
 }
 
-func isDigits(word string) bool {
+// hasNoLetter says whether a word has no letter from a to z (token_1).
+func hasNoLetter(word string) bool {
 	for i := 0; i < len(word); i++ {
-		if word[i] < '0' || word[i] > '9' {
+		if word[i] >= 'a' && word[i] <= 'z' {
 			return false
 		}
 	}
-	return word != ""
+	return true
 }
 
 func lastWordsAreSecret(normalised string) bool {
 	tokens := nameTokens(normalised)
-	for len(tokens) > 1 && (copyWords[tokens[len(tokens)-1]] || isDigits(tokens[len(tokens)-1])) {
+	for len(tokens) > 1 && (copyWords[tokens[len(tokens)-1]] || hasNoLetter(tokens[len(tokens)-1])) {
 		tokens = tokens[:len(tokens)-1]
 	}
 	if len(tokens) == 0 {

@@ -47,7 +47,7 @@
 4. **Your own click for destructive changes.** The requester's own click stays enough for admins and SA-Operators, also for destructive changes. Routing may narrow who may click.
    - This keeps today's rule from [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md).
 5. **Custom roles that approve.** A custom role may approve other people's dangerous and destructive changes when its approve rule and the routing say so. Floors stay: agents never approve, nobody approves their own rights change, fresh sign-in for destructive.
-   - **Changed on 2 December 2026:** a platform admin may approve their own change of rights in MEHO's own login realm, with a click in the web console. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet.
+   - **Changed on 2 December 2026:** a platform admin may approve their own change of rights in MEHO's own login realm. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet.
 6. **Categories.** One category list per install; tenants may add their own categories.
 7. **Who may import a policy file.** A tenant admin for their tenant, a platform admin install-wide. Every import waits for a second admin.
 8. **A site with only one admin.** A site with one admin may use the break-glass switch for rights changes. Every such approval writes an audit row and shows a warning banner. The install guide says: add a second admin.
@@ -68,7 +68,7 @@ These rules live in the code, not in the policy file. The import refuses a file 
 4. **A `destructive` operation always waits for a click.** No grant clears this wait. For admins and SA-Operators the click may be their own (decision 4).
 5. **Minimum levels stay.** An operation that reads a secret, or that connects to an address the caller gives, is at least `caution` and always waits.
 6. **Rights changes need a second admin.** Nobody approves their own rights change. The only way around it is the break-glass switch on a site with one admin (decision 8).
-   - **Changed on 2 December 2026:** a platform admin may approve their own change of rights in MEHO's own login realm, with a click in the web console. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet.
+   - **Changed on 2 December 2026:** a platform admin may approve their own change of rights in MEHO's own login realm. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet.
 7. **Every decision writes an audit row that names the rule** that matched.
 
 ## What this record replaces

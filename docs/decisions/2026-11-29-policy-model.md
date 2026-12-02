@@ -4,7 +4,7 @@
 **Date:** 2026-11-29
 **Initiatives:** [#7283](https://github.com/evoila/meho/issues/7283) (operations declare their attributes), [#7321](https://github.com/evoila/meho/issues/7321) (one decision for every call), [#7322](https://github.com/evoila/meho/issues/7322) (prove that the build equals the plan).
 **Replaces:** [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md) and [sandbox-mode.md](sandbox-mode.md). **Changes:** [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md), [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md) and more records. See "This record replaces" below.
-**Changed on 2 December 2026:** one platform admin is enough for a change of rights in MEHO's own login realm: the platform admin who asked may approve it, with a click in the web console. See decision 4, "Keycloak writes". Not built yet.
+**Changed on 2 December 2026:** one platform admin is enough for a change of rights in MEHO's own login realm: the platform admin who asked may approve it. See decision 4, "Keycloak writes". Not built yet.
 
 Most of this record is not built yet. Where it says "MEHO will", the code does not do it today.
 
@@ -186,14 +186,14 @@ Role rules say who may decide: only an Admin for a change of rights inside MEHO,
   - **Changed on 2 December 2026.** The product owner decided, in his own words: "Only Platform Admin handles the rights changes to mehos own systems, this makes sense. But one Platform Admin is enough, he can request (via agent) and approve."
     - **The rule now:** a change of rights in MEHO's own login realm, in `master` or in the target's admin realm is handled only by a platform admin. One platform admin is enough. The platform admin who asked for the change may also approve it. This holds also when they asked with a token, the command line, MCP or through their own agent.
     - **What stays:**
-      - The approval is a click in the web console, after a fresh sign-in (the same sign-in level as for approving any request). It is never an approval on the command line.
       - An agent or an AI tool never approves.
-      - An Admin of a tenant who is not a platform admin still needs a platform admin to approve.
+      - In these realms only a platform admin approves: an Admin of a tenant who is not a platform admin still needs a platform admin.
       - A request that another person, or another person's agent, made is approved by a platform admin, as before.
+      - How a person approves follows [decision 7](#7-sign-in-and-signature) of this record, as for every other request.
       - MEHO still refuses a write that would take MEHO's own access away. No approval lets such a write run.
     - **How this fits the rest of this record:** decision 4 already says that "yes" covers your own request and the request of any agent. This change says that the platform admin rule for Keycloak realms follows that one approve rule too.
     - **What it changes in older text and in today's code:** the rule of [the configurable policy record](2026-11-09-configurable-policy.md) that nobody approves their own change of rights (its decision 5 and floor 6) no longer holds for a platform admin in these realms. Today's code is stricter than this record: it lets the platform admin who asked approve only when they asked in the web console (`_check_login_realm_approver`, called from `check_grant_approval`, in `backend/src/meho_backplane/operations/grant_approval.py`).
-    - **Not decided by this change:** two cases where MEHO today never lets the person who asked approve, also not a platform admin: a write that can change the sign-in MEHO asks for before an approval, and a `secret.move` that sets the password of the approver's own login.
+    - **Not decided by this change:** two cases where MEHO today never lets the person who asked approve, also not a platform admin: a write that can change the sign-in MEHO asks for before an approval, and a `secret.move` that sets the password of the approver's own login. Also open: whether such a change of rights is approved only in the web console or also on the command line, as "Not decided here" of this record already says.
     - **Not built yet.** Today MEHO refuses the platform admin who asked with a token, the command line, MCP or an agent, and a second platform admin must approve. The code change is a separate Task.
 - Rules that name who must approve may come in release 0.51.
 - **What a grant covers:** a standing grant and a run approval cover a waiting call up to `dangerous`. This also holds for an operation that reads or uses a credential. They never cover `destructive`.

@@ -105,17 +105,22 @@ meho targets add vcenter-01 --product vmware --host 192.0.2.10 \
   Pin the root, not the vCenter's own certificate. Then a new vCenter
   certificate does not break the target.
 
-The new target waits until a person approves it. The command prints an
-approval id. Approve it:
+What the command prints depends on your MEHO version:
 
-```bash
-meho approvals approve <approval id>
-```
+- It prints the new target. Then the target exists, and you go on with
+  `meho targets describe` below. MEHO before v0.47.0 adds the target at
+  once.
+- It prints an approval id. Then the new target waits until a person
+  approves it. Approve it:
 
-The command opens your browser for a fresh sign-in. As the only admin,
-you may approve your own request. See
-[Approve on the command line](approvals-and-break-glass.md#approve-on-the-command-line).
-`meho approvals list` shows the requests that still wait.
+    ```bash
+    meho approvals approve <approval id>
+    ```
+
+    The command opens your browser for a fresh sign-in. A tenant admin
+    may approve their own request. See
+    [Approve on the command line](approvals-and-break-glass.md#approve-on-the-command-line).
+    `meho approvals list` shows the requests that still wait.
 
 Then read the place where MEHO looks for the target's login:
 

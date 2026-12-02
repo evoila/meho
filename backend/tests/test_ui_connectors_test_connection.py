@@ -30,6 +30,7 @@ from structlog.testing import capture_logs
 
 from meho_backplane import op_classes
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors._shared import dial_guard
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
@@ -72,6 +73,8 @@ _VAULT_ID = "meho_backplane.ui.routes.connectors.connection_check._vault_connect
 _FORGET = "meho_backplane.api.v1.targets.forget_target_in_connectors"
 _HANDLE_READ = "meho_backplane.ui.routes.connectors.credential_plan.run_result_query"
 _ROUTER_RESOLVE = "meho_backplane.ui.routes.connectors.connection_router.resolve_target"
+#: The connect-time refusal of a name that does not resolve; the suite turns it off.
+_REAL_UNRESOLVED = dial_guard._unresolved
 
 
 def _fingerprint(version: str = "3.1", *, reachable: bool = True) -> FingerprintResult:
@@ -630,6 +633,63 @@ def test_a_probe_that_failed_for_another_reason_keeps_its_own_text(
     assert _states(page) == ["ok", "failed", "not_run"]
     assert "MEHO could not reach the system at this address." in page
     assert "MEHO did not call the address" not in page
+
+
+class _SendsRequestPassesOn(_WithTestRead):
+    """A probe that sends a request on the shared HTTP client and lets its error out."""
+
+    async def fingerprint(  # type: ignore[override]
+        self, target: Any, operator: Any = None
+    ) -> FingerprintResult:
+        client = await self._http_client(target)
+        await client.get("/")
+        return _fingerprint()
+
+
+class _SendsRequestReportsDown(_WithTestRead):
+    """A probe that sends a request on the shared HTTP client and reports "not reachable"."""
+
+    async def fingerprint(  # type: ignore[override]
+        self, target: Any, operator: Any = None
+    ) -> FingerprintResult:
+        try:
+            client = await self._http_client(target)
+            await client.get("/")
+        except httpx.HTTPError as exc:
+            down = _fingerprint(reachable=False)
+            return down.model_copy(update={"extras": {"error": f"{type(exc).__name__}: {exc}"}})
+        return _fingerprint()
+
+
+@pytest.mark.parametrize("cls", [_SendsRequestPassesOn, _SendsRequestReportsDown])
+def test_a_host_name_that_does_not_resolve_says_so(
+    monkeypatch: pytest.MonkeyPatch, cls: type[_Base]
+) -> None:
+    monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
+    # The name has no address. The connect-time check refuses it, as in a
+    # real install; the suite turns that refusal off, so it is turned back on.
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: [])
+    monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
+    host = "typo.example.test"
+    with pytest.raises(dial_guard.DialHostUnresolvedError) as refusal:
+        dial_guard.screen_dial_addresses(host, 443)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(cls)
+    _seed_op(_PING)
+    _seed_target(host=host)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    # The probe's request goes to the real transport, whose connect-time check refuses it.
+    mock.route(host=host).pass_through()
+    with mock:
+        response = client.post("/ui/connectors/tc-1/test-connection", headers=_csrf_headers(csrf))
+    page = html.unescape(response.text)
+    assert _states(page) == ["ok", "failed", "not_run"]
+    assert f"MEHO did not call the address. {refusal.value} Nothing was probed." in page
+    assert "does not resolve" in page
+    assert "fix the DNS record or use an IP address" in page
+    assert _PING not in _audit_op_ids()
 
 
 def test_no_connector_for_the_product_stops_at_step_two(monkeypatch: pytest.MonkeyPatch) -> None:

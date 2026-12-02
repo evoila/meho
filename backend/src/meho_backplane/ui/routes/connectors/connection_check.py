@@ -76,10 +76,7 @@ from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
 from meho_backplane.operations.role_floors import asks_for_change
 from meho_backplane.targets.schemas import TargetUpdate
-from meho_backplane.targets.ssrf_guard import (
-    TargetDestinationBlockedError,
-    assert_public_destination_async,
-)
+from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from meho_backplane.ui.routes.connectors.credential_plan import (
     StoredStatus,
     plan_credential_card,
@@ -363,7 +360,8 @@ async def _refusal_text(target: TargetORM) -> str:
     cls, _label, _message = resolve_connector_or_label(target, for_probe=True)
     try:
         if cls is not None and issubclass(cls, HttpConnector):
-            await assert_public_destination_async(str(target.host), cls()._dial_port(target))
+            # The connect-time check of the client: it also refuses a name that does not resolve.
+            await screen_dial_addresses_async(str(target.host), cls()._dial_port(target))
         elif cls is not None and issubclass(cls, _OWN_CLIENT):
             # Only the linux SSH connector has no default port; its client dials 22.
             port = target.port or cls.default_port or SSH_DEFAULT_PORT

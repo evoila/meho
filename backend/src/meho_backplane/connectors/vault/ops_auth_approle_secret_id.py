@@ -39,7 +39,6 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block_run import cleanup_without_block_check, note_not_removed
 from meho_backplane.auth.send_check import to_thread_checked
-from meho_backplane.connectors.secret.endpoints import SecretMaterial
 from meho_backplane.connectors.vault import ops as _kv_ops
 from meho_backplane.connectors.vault.ops_auth import _reclassify_not_found
 from meho_backplane.connectors.vault.path_params import MOUNT, NAME, check_path_params, path_param
@@ -190,6 +189,10 @@ async def vault_auth_approle_generate_secret_id(
             payload = await to_thread_checked(client.auth.approle.generate_secret_id, **kwargs)
         except hvac.exceptions.InvalidPath as exc:
             await _reclassify_not_found(client, exc, mount=mount, backend="approle")
+
+    # Imported here: the secret package registers the Keycloak and Linux
+    # connectors, so a module-level import would load them with Vault.
+    from meho_backplane.connectors.secret.endpoints import SecretMaterial
 
     data = dict(payload["data"])
     accessor = str(data.get("secret_id_accessor") or "")

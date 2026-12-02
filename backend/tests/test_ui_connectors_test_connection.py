@@ -840,3 +840,56 @@ def test_a_declared_test_read_that_is_a_write_does_not_run(
     assert f'value="{_LIST}"' in offered.text
     assert f'value="{_ROTATE}"' not in offered.text
     assert _ROTATE not in _audit_op_ids()
+
+
+def _approval_off(*op_ids: str) -> None:
+    _add(
+        *[
+            OperationPolicyOverride(
+                tenant_id=_TENANT_A, requires_approval=False, set_by_sub="admin", **_op_key(op_id)
+            )
+            for op_id in op_ids
+        ]
+    )
+
+
+def test_a_read_whose_approval_the_tenant_turned_off_is_listed_and_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mark_safe_write(monkeypatch)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    # Each row is stored with approval on, and the tenant's policy turns it off.
+    _seed_op(_PING, requires_approval=True)
+    _seed_op(_ROTATE, requires_approval=True)
+    post_row = _op_row("POST:/reset", requires_approval=True)
+    post_row.method = "POST"
+    _add(post_row)
+    _approval_off(_PING, _ROTATE, "POST:/reset")
+    _seed_target()
+    listed = _post()
+    assert f'value="{_PING}"' in listed.text
+    assert f'value="{_ROTATE}"' not in listed.text
+    assert 'value="POST:/reset"' not in listed.text
+    picked = _post(data={"op_id": _PING})
+    assert _states(picked.text) == ["ok", "ok", "ok"]
+    assert _PING in _audit_op_ids()
+
+
+def test_a_change_whose_approval_the_tenant_turned_off_still_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Turning approval off never lowers the risk level, so a change stays out.
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WriteAsTestRead)
+    _seed_op(_ROTATE, safety_level="caution", requires_approval=True)
+    _approval_off(_ROTATE)
+    _seed_target()
+    ran = AsyncMock()
+    monkeypatch.setattr(_READ, ran)
+    alone = _post()
+    assert _states(alone.text) == ["ok", "ok", "not_run"]
+    assert "no read to test with" in alone.text
+    picked = _post(data={"op_id": _ROTATE})
+    assert _states(picked.text) == ["ok", "ok", "not_run"]
+    ran.assert_not_awaited()

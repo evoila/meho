@@ -395,7 +395,9 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
 
     The tenant's own risk level and approval count, not the stored ones. A
     row that changes something (:func:`asks_for_change`, for example a write
-    that its connector marks ``safe``) is left out. The catalog is read in
+    that its connector marks ``safe``) is left out. This check reads the
+    tenant's own risk level and approval too, never a stored approval flag
+    that the tenant's policy turned off. The catalog is read in
     batches until the list is full or the catalog ends.
     """
     product, version, impl_id = parse_connector_id(connector_id)
@@ -411,8 +413,14 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
                 db_session, tenant_id=operator.tenant_id, rows=rows
             )
             for row in rows:
-                if not _runs_without_approval(policies[OpKey.of(row)]):
+                policy = policies[OpKey.of(row)]
+                if not _runs_without_approval(policy):
                     continue
+                # The write check reads the tenant's own row, as the declared read does.
+                db_session.expunge(row)
+                row.safety_level = policy.safety_level
+                row.requires_approval = policy.requires_approval
+                row.policy_always_wait = policy.always_wait
                 if asks_for_change(row, {}):
                     continue
                 if _empty_call_problems(row.op_id, row.parameter_schema, row.source_kind):

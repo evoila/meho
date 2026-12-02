@@ -42,6 +42,7 @@ from meho_backplane.redaction.command_line import (
     reads_shell_script,
     takes_password_after_p,
 )
+from meho_backplane.redaction.command_program import read_snmp_words
 
 declare_op_classes(
     credential_read=(
@@ -245,14 +246,18 @@ def _argument_text(part: Any) -> str | None:
     return str(part)
 
 
-def _hide_apply_item(text: str, previous: str, *, p_program: bool) -> tuple[str, str | None]:
+def _hide_apply_item(
+    text: str, previous: str, *, p_program: bool, script: bool
+) -> tuple[str, str | None]:
     """One item of a ``k8s.apply`` command line with the values the storage rule counts hidden.
 
     ``-p`` takes a password only in a command of a program that takes one
     there (:func:`~meho_backplane.redaction.command_line.takes_password_after_p`,
     *p_program* for the items before this one). There a value glued to it
     (``-pVALUE``) is hidden too. ``-uuser:password`` hides the password.
-    Returned with the text is the secret flag that waits for the next item.
+    *script* says that the item is a command line of its own (the shell
+    string of ``sh -c``). Returned with the text is the secret flag that
+    waits for the next item.
     """
     shell = reads_shell_script(previous)
     if p_program and not shell and text.startswith("-p"):
@@ -263,6 +268,7 @@ def _hide_apply_item(text: str, previous: str, *, p_program: bool) -> tuple[str,
         shell=shell,
         p_programs=PASSWORD_P_PROGRAMS,
         p_program_before=p_program and not shell,
+        at_start=script,
     )
 
 
@@ -273,7 +279,12 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     follows a ``NAME=`` (or ``--name=``) with a secret-shaped name, the
     password in a URL, tokens with a known vendor prefix, the argument after
     a secret-shaped flag (``--password x``, ``-p x``) and the password in
-    ``user:password`` after ``-u`` or ``--user``. A flag and its value may be
+    ``user:password`` after ``-u`` or ``--user``, and the SNMP community
+    after ``-c`` (also ``-cVALUE``) in a command whose program is a
+    Net-SNMP tool. The program of each command is the word
+    :func:`~meho_backplane.redaction.command_program.read_snmp_words` reads
+    (``snmpwalk`` in ``env LC_ALL=C snmpwalk`` and after the ``--`` of
+    ``kubectl exec``). A flag and its value may be
     two list items or two words of one string. An argument YAML reads as a
     number, a yes/no value or a date is read as its text, so
     ``--password 123456`` is hidden too; an argument with nothing hidden
@@ -301,8 +312,10 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     pending: str | None = None
     previous = ""
     p_program = False
-    for part in parts:
-        text = _argument_text(part)
+    texts = [_argument_text(part) for part in parts]
+    snmp, scripts = read_snmp_words([text or "" for text in texts], shell=False)
+    for index, (part, text) in enumerate(zip(parts, texts, strict=True)):
+        script = index in scripts
         if text is None:
             hidden.append(part)
             previous = ""
@@ -312,11 +325,13 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
         ):
             shown = hide_flag_value(pending, text)
             pending = None
+        elif text.startswith("-c") and index in snmp:
+            shown, pending = (text, "secret") if text == "-c" else (f"-c{HIDDEN}", None)
         elif p_after_programs:
-            shown, pending = _hide_apply_item(text, previous, p_program=p_program)
+            shown, pending = _hide_apply_item(text, previous, p_program=p_program, script=script)
         else:
             shown, pending = hide_command_text(
-                hide_in_text(text), pending, shell=reads_shell_script(previous)
+                hide_in_text(text), pending, shell=reads_shell_script(previous), at_start=script
             )
         if not reads_shell_script(previous) and takes_password_after_p(text):
             p_program = True

@@ -25,6 +25,7 @@ __all__ = [
     "SHELL_TOKEN",
     "SHELL_WORD",
     "takes_password_after_p",
+    "unquote",
 ]
 
 #: The characters that end a shell word when they are not quoted or escaped:
@@ -71,3 +72,30 @@ def takes_password_after_p(word: str) -> bool:
     The programs of :data:`PASSWORD_P_PROGRAMS`: ``mysql``, ``/usr/bin/sshpass``.
     """
     return PASSWORD_P_PROGRAMS.fullmatch(word.rsplit("/", 1)[-1]) is not None
+
+
+def unquote(word: str) -> tuple[str, bool]:
+    """The word as the shell passes it to the program, and whether that is sure.
+
+    Quotes and the backslash of an escape go; an escaped character stays.
+    The caller removes line continuations first. Not sure (the text up to
+    there is returned): an expansion (``$``, a backquote, ``*?[{`` outside
+    quotes), an end in a quote or an escape.
+    """
+    text, quote, chars = [], "", iter(word)
+    for char in chars:
+        if quote == "'" and char != "'":
+            text.append(char)
+        elif char == "\\":
+            escaped = next(chars, None)
+            if escaped is None:
+                return "".join(text), False
+            drops_backslash = not quote or escaped in '$`"\\'
+            text.append(("" if drops_backslash else char) + escaped)
+        elif char == quote or (not quote and char in "'\""):
+            quote = "" if quote else char
+        elif char in "$`" or (not quote and char in "*?[{"):
+            return "".join(text), False
+        else:
+            text.append(char)
+    return "".join(text), not quote

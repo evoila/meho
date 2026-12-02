@@ -767,6 +767,13 @@ and each register path says so and names the probe:
 - Code: `connectors/targets/probe.py` (schemas, handler, registration).
   Tests: `tests/test_targets_probe_op.py`.
 
+The web console's "Test connection" button calls the same
+`probe_and_store_fingerprint` as its second step. Before it, the button
+sends the target's own `secret_ref` through `update_target` (so connectors
+drop their kept logins), and after it, it runs the connector's
+`test_operation`. See "Test connection on the target page" in
+[ui.md](ui.md).
+
 ## Changing a target from an agent (`targets.update`)
 
 An agent or a person changes fields of one target with

@@ -106,6 +106,12 @@
 
   function ask() {
     const box = document.getElementById("meho-run-notices");
+    // The request's source, not its target. htmx reports the source as
+    // ``detail.elt`` on an error, and that is what the shared message bar
+    // reads to decide whether anyone asked for this request. Asking from
+    // the box would make every failed poll look like a click on the
+    // notices inside it; asking from the hidden span keeps the two apart.
+    const source = document.getElementById("meho-run-notices-poll") || box;
     const ids = read(WATCH_KEY);
     if (!box || ids.length === 0 || inFlight) {
       return;
@@ -113,7 +119,11 @@
     inFlight = true;
     const query = ids.map((id) => "run_id=" + encodeURIComponent(id)).join("&");
     htmx
-      .ajax("GET", "/ui/runs/notices?" + query, { source: box, target: box, swap: "beforeend" })
+      .ajax("GET", "/ui/runs/notices?" + query, {
+        source: source,
+        target: box,
+        swap: "beforeend",
+      })
       .then(() => readAnswer(box))
       .catch(() => {
         // Try again on the next tick.

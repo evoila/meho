@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
+import socket
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -45,7 +47,10 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import _left_out
 from meho_backplane.operations.result_query import ResultHandleNotFoundError
-from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
+from meho_backplane.targets.ssrf_guard import (
+    TargetDestinationBlockedError,
+    assert_public_destination,
+)
 from tests.test_ui_operations import (  # noqa: F401  (_bff_env is an autouse fixture)
     _OP_ADMIN,
     _OP_OPERATOR,
@@ -169,6 +174,7 @@ def _seed_target(
     secret_ref: str | None = None,
     product: str = "tcprod",
     secret_field_map: dict[str, str] | None = None,
+    host: str = "host.example.test",
 ) -> None:
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -180,7 +186,7 @@ def _seed_target(
                     aliases=[],
                     product=product,
                     version="3",
-                    host="host.example.test",
+                    host=host,
                     port=443,
                     secret_ref=secret_ref,
                     auth_model="shared_service_account",
@@ -481,6 +487,61 @@ def test_a_system_that_is_not_reachable_stops_at_step_two(
     assert _states(response.text) == ["ok", "failed", "not_run"]
     assert expected in response.text
     assert not_expected not in response.text
+
+
+class _GuardPassesOn(_WithTestRead):
+    """A probe on the shared HTTP client that lets the guard's refusal out."""
+
+    async def fingerprint(  # type: ignore[override]
+        self, target: Any, operator: Any = None
+    ) -> FingerprintResult:
+        await self._http_client(target)
+        return _fingerprint()
+
+
+class _GuardReportsDown(_WithTestRead):
+    """A probe on the shared HTTP client that reports "not reachable" on an HTTP error."""
+
+    async def fingerprint(  # type: ignore[override]
+        self, target: Any, operator: Any = None
+    ) -> FingerprintResult:
+        try:
+            await self._http_client(target)
+        except httpx.HTTPError as exc:
+            down = _fingerprint(reachable=False)
+            return down.model_copy(update={"extras": {"error": f"{type(exc).__name__}: {exc}"}})
+        return _fingerprint()
+
+
+@pytest.mark.parametrize("cls", [_GuardPassesOn, _GuardReportsDown])
+def test_a_refused_address_shows_the_guards_text(
+    monkeypatch: pytest.MonkeyPatch, cls: type[_Base]
+) -> None:
+    monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
+    # Only the guard's name lookup is faked. The name points to the
+    # loopback address, which the guard refuses.
+    loopback = ipaddress.IPv4Address(socket.INADDR_LOOPBACK)
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: [loopback])
+    host = "inside.example.test"
+    with pytest.raises(TargetDestinationBlockedError) as refusal:
+        assert_public_destination(host, 443)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(cls)
+    _seed_op(_PING)
+    _seed_target(host=host)
+    response = _post()
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    page = html.unescape(response.text)
+    assert f"MEHO did not call the address. {refusal.value} Nothing was probed." in page
+    assert "could not reach the system" not in page
+    assert _PING not in _audit_op_ids()
+    stored = _load_target().fingerprint
+    if cls is _GuardPassesOn:
+        assert stored is None
+    else:
+        # The probe stores its "not reachable" result, as the probe route does.
+        assert stored is not None
+        assert stored["reachable"] is False
 
 
 def test_no_connector_for_the_product_stops_at_step_two(monkeypatch: pytest.MonkeyPatch) -> None:

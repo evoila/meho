@@ -50,6 +50,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretNotFoundError,
     secret_field_map_of,
 )
+from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.db.engine import get_sessionmaker
@@ -69,7 +70,10 @@ from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
 from meho_backplane.operations.role_floors import asks_for_change
 from meho_backplane.targets.schemas import TargetUpdate
-from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
+from meho_backplane.targets.ssrf_guard import (
+    TargetDestinationBlockedError,
+    assert_public_destination_async,
+)
 from meho_backplane.ui.routes.connectors.credential_plan import (
     StoredStatus,
     plan_credential_card,
@@ -323,14 +327,38 @@ def _unreachable_step(extras: Mapping[str, Any]) -> Step:
     return Step(_TITLE_PRODUCT, "failed", text, todo)
 
 
+async def _guard_refusal(target: TargetORM) -> str | None:
+    """The address guard's own text when it refuses the target's host and port.
+
+    Asked again after a failed probe, because a connector's HTTP client turns
+    the refusal into a connect error, or the connector reports "not
+    reachable". Only for a connector on the shared HTTP client, with the port
+    that client dials. No stored error text is read.
+    """
+    cls, _label, _message = resolve_connector_or_label(target, for_probe=True)
+    if cls is None or not issubclass(cls, HttpConnector):
+        return None
+    try:
+        await assert_public_destination_async(str(target.host), cls()._dial_port(target))
+    except TargetDestinationBlockedError as exc:
+        return f"MEHO did not call the address. {exc} Nothing was probed."
+    return None
+
+
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
     try:
         fp = await probe_and_store_fingerprint(session, target, operator=operator)
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
-        return Step(_TITLE_PRODUCT, "failed", _probe_http_failure(exc, target))
+        refused = None
+        if isinstance(exc.__cause__, httpx.TransportError | OSError):
+            refused = await _guard_refusal(target)
+        return Step(_TITLE_PRODUCT, "failed", refused or _probe_http_failure(exc, target))
     if not fp.reachable:
+        refused = await _guard_refusal(target)
+        if refused is not None:
+            return Step(_TITLE_PRODUCT, "failed", refused)
         return _unreachable_step(fp.extras or {})
     version = f" {fp.version}" if fp.version else ""
     return Step(

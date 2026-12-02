@@ -261,17 +261,52 @@ func TestPrintRobotListEmpty(t *testing.T) {
 
 func TestPrintRobotCreate(t *testing.T) {
 	r := &CallResult{
-		Status:     "ok",
-		Result:     json.RawMessage(`{"id":42,"name":"robot$myproject+ci-push","secret":"s3cr3t"}`),
+		Status: "ok",
+		Result: json.RawMessage(`{"id":42,"name":"robot$myproject+ci-push","status":"stored",` +
+			`"stored_to":{"kind":"vault_kv","mount":"secret","path":"tenants/t1/ci/harbor","field":"secret","version":1},` +
+			`"value_fingerprint":"ab12","length":32}`),
 		DurationMs: 15.0,
 	}
 	var buf bytes.Buffer
 	printRobotCreate(&buf, r)
 	out := buf.String()
-	for _, want := range []string{"42", "robot$myproject+ci-push", "s3cr3t", "store the secret now"} {
+	for _, want := range []string{"42", "robot$myproject+ci-push", "secret/tenants/t1/ci/harbor#secret"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("printRobotCreate missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+// TestRobotCreateSendsTheVaultTarget — the command sends --vault-target, which the op needs.
+func TestRobotCreateSendsTheVaultTarget(t *testing.T) {
+	var sent map[string]any
+	srv := mockBackplane(t, map[string]mockHandler{
+		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
+			var body callRequestBody
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode body: %v", err)
+				w.WriteHeader(400)
+				return
+			}
+			sent = body.Params
+			writeJSON(t, w, 200, CallResult{Status: "ok", OpID: "harbor.robot.create"})
+		},
+	})
+	defer srv.Close()
+	primeToken(t, srv.URL)
+
+	cmd := newRobotCreateCmd()
+	cmd.SetArgs([]string{
+		"--name", "ci-push", "--project", "myproject", "--target", "prod-harbor",
+		"--vault-target", "vault:tenants/t1/ci/harbor#secret", "--backplane", srv.URL,
+	})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if got, _ := sent["vault_target"].(string); got != "vault:tenants/t1/ci/harbor#secret" {
+		t.Errorf("vault_target: got %q", got)
 	}
 }
 

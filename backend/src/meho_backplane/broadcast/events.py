@@ -131,12 +131,12 @@ _CREDENTIAL_READ_OPS: Final[frozenset[str]] = frozenset(
 #: (for example ``harbor.robot.create`` in ``connectors/harbor/op_classes.py``).
 _CREDENTIAL_MINT_OPS: Final[frozenset[str]] = frozenset(
     {
-        # G11.7-T1 #1401 — Vault auth ops whose *response* carries a
-        # freshly-minted secret. ``vault.token.create`` returns a client
-        # token; ``vault.auth.approle.generate_secret_id`` returns a
-        # SecretID. Both must collapse to aggregate-only so the minted
-        # credential never reaches the SSE stream or a Slack mirror. The
-        # ``OperationResult`` returned to the caller still carries it.
+        # G11.7-T1 #1401 — Vault auth ops that make a new credential.
+        # ``vault.token.create`` refuses every call and names
+        # ``vault.token.create_and_store``;
+        # ``vault.auth.approle.generate_secret_id`` stores the new SecretID
+        # in Vault and answers with the place. Both collapse to
+        # aggregate-only on the broadcast.
         "vault.token.create",
         "vault.auth.approle.generate_secret_id",
         # ``vault.token.create_and_store`` makes a Vault token and writes it

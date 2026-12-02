@@ -55,6 +55,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog
 from meho_backplane.main import app
 from meho_backplane.operations import (
+    _validate,
     dispatch,
     register_typed_operation,
     reset_dispatcher_caches,
@@ -1077,10 +1078,12 @@ async def test_approving_a_credential_create_with_a_reveal_runs_it_only_for_the_
     """An operation that creates a credential and asked for ``reveal_secret``.
 
     The approve runs nothing, and the approver's answer and the request row
-    hold no value. The person who asked runs it once and gets the value; a
-    second fetch is refused.
+    hold no value. The person who asked runs it once, and gets the answer
+    without the value; a second fetch is refused.
     """
     monkeypatch.setattr(approvals_api, "get_operation_run_service", _NoBackgroundRun)
+    # The stand-in takes no store place: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, _MINT_OP)
     await _register_mint(stub_embedding_service)
     request_id = await _parked_reveal(_MINT_OP, _MINTED_SECRET_ID)
 
@@ -1096,7 +1099,9 @@ async def test_approving_a_credential_create_with_a_reveal_runs_it_only_for_the_
         await fetch_approved_reveal(_REVIEWER, request_id)
     result = await fetch_approved_reveal(_make_operator(), request_id)
     assert result.status == "ok", result.error
-    assert result.result["secret_id"] == _MINTED_SECRET_ID
+    # The answer of an operation that makes a credential is never revealed.
+    assert _MINTED_SECRET_ID not in str(result.model_dump())
+    assert result.result["secret_id_accessor"] == "accessor-1"
     assert _mint_runs == [1]
 
     with pytest.raises(RevealFetchRefusedError) as refused:

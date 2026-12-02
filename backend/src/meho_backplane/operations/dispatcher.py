@@ -1074,7 +1074,7 @@ async def _execute_and_audit(
     params: dict[str, Any],
     params_hash: str,
     started: float,
-    secret_view: SecretView | None = None,
+    secret_view: SecretView = "hidden",
 ) -> OperationResult:
     """Run the source_kind branch, redact, reduce, audit, broadcast, return.
 
@@ -1170,7 +1170,7 @@ async def _execute_and_audit_inner(
     params_hash: str,
     audit_id: uuid.UUID,
     started: float,
-    secret_view: SecretView | None = None,
+    secret_view: SecretView = "hidden",
 ) -> OperationResult:
     """The redact -> reduce -> audit success/error body of :func:`_execute_and_audit`.
 
@@ -1266,7 +1266,7 @@ async def _execute_and_audit_inner(
 #: operation: the secret-named fields without their values, and for a secret
 #: read every value. ``"revealed"`` is a ``reveal_secret: true`` by a person
 #: or a service principal: the secret fields as the connector returned them.
-#: ``None`` is an operation that makes a new credential; the caller gets it.
+#: An operation that makes a new credential always gets ``"hidden"``.
 SecretView = Literal["hidden", "revealed"]
 
 
@@ -1274,7 +1274,7 @@ async def _protect_secret_values(
     redaction: RedactionMiddlewareResult,
     *,
     op_id: str,
-    secret_view: SecretView | None,
+    secret_view: SecretView,
     error_cleanup: bool = False,
 ) -> RedactionMiddlewareResult:
     """Build what the caller sees and what the audit row stores.
@@ -1285,8 +1285,9 @@ async def _protect_secret_values(
     principal asked for the values; then the fields the default view hides
     are put back as the connector returned them (:func:`reveal_hidden_values`),
     and the redaction of the other fields stays. An operation that makes a
-    new credential (*secret_view* is ``None``) returns the redacted answer,
-    so the caller gets the credential it asked for. A revealed answer is
+    new credential gets the same view: it stores the credential in Vault and
+    answers with the place, and a secret field in its answer is hidden like
+    in any other answer. A revealed answer is
     marked (:func:`~meho_backplane.no_store.mark_answer_holds_secret`), so
     the HTTP answer that carries it says ``Cache-Control: no-store``.
 
@@ -1310,24 +1311,15 @@ async def _protect_secret_values(
     shown = await asyncio.to_thread(hide_secret_values, op_id, redacted, raw=redaction.raw)
     if error_cleanup:
         redacted, shown = redact_error_payload(redacted), redact_error_payload(shown)
-    if secret_view == "hidden":
-        caller = shown
-    elif secret_view == "revealed":
+    if secret_view == "revealed":
         caller = reveal_hidden_values(redaction.raw, redacted, shown)
         # The answer carries the values: no browser or proxy may keep it.
         mark_answer_holds_secret()
     else:
-        caller = redacted
+        caller = shown
     return redaction.model_copy(
         update={"raw": fingerprint_hidden_values(redaction.raw, shown), "redacted": caller}
     )
-
-
-def _secret_view(*, makes_new_secret: bool, reveal_secret: bool) -> SecretView | None:
-    """The view of a dispatch: ``None`` for an operation that makes a new credential."""
-    if makes_new_secret:
-        return None
-    return "revealed" if reveal_secret else "hidden"
 
 
 async def _agent_step_refusal(
@@ -1616,7 +1608,7 @@ async def _reduce_and_audit_composite_error(
     redaction: RedactionMiddlewareResult,
     started: float,
     error_code: str,
-    secret_view: SecretView | None = None,
+    secret_view: SecretView = "hidden",
 ) -> OperationResult:
     """Reduce a composite terminal-error envelope, audit it as ``error``, return it.
 
@@ -3183,8 +3175,8 @@ def _apply_redaction_middleware(
     For a ``credential_mint`` op (an op whose answer holds a new
     credential, such as a Vault SecretID or a Harbor robot secret) the
     ``raw`` copy that goes to the audit row gets the secret-named values
-    replaced (:func:`scrub_secret_named_values`). The caller-bound
-    ``redacted`` copy is unchanged.
+    replaced (:func:`scrub_secret_named_values`). What the caller sees is
+    built later, by the default view (:func:`_protect_secret_values`).
     """
     tenant = str(operator.tenant_id) if operator.tenant_id is not None else None
     try:
@@ -3198,8 +3190,8 @@ def _apply_redaction_middleware(
         return result_connector_error(op_id, exc, 0.0)
     if op_class != "credential_mint":
         return redaction
-    # An op that makes a new credential returns it to the caller, but the
-    # audit row's raw copy keeps only the other fields.
+    # The audit row's raw copy of an op that makes a new credential keeps
+    # only the other fields.
     audit_raw, _ = scrub_secret_named_values(redaction.raw)
     return redaction.model_copy(update={"raw": audit_raw})
 
@@ -4735,7 +4727,6 @@ async def _dispatch_now(
     # journal entry: it decides whether the entry may keep the result.
     note_child_op_class(op_id, op_class)
     secret_read = op_class == "credential_read" or hides_secret_values(op_id)
-    makes_new_secret = op_class == "credential_mint"
     params_error = _params_error(descriptor, op_id, params, started, stored=_approved)
     if params_error is not None and _approved:
         # A run that a person approved has an audit row, also when its
@@ -5311,11 +5302,12 @@ async def _dispatch_now(
             started=started,
             # Every answer hides its secret-named fields, and a secret read
             # every value, unless a person or a service principal asked for
-            # the values. An operation that makes a new credential returns
-            # it. The audit row stores fingerprints in place of the hidden
-            # values either way.
-            secret_view=_secret_view(
-                makes_new_secret=makes_new_secret, reveal_secret=reveal_secret
+            # the values. An operation that makes a new credential stores it
+            # and answers with the place: its answer is never revealed. The
+            # audit row stores fingerprints in place of the hidden values
+            # either way.
+            secret_view=(
+                "revealed" if reveal_secret and op_class != "credential_mint" else "hidden"
             ),
         )
     finally:

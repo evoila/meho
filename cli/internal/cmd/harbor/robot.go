@@ -113,6 +113,7 @@ func newRobotCreateCmd() *cobra.Command {
 		robotName         string
 		projectName       string
 		duration          int
+		vaultTarget       string
 		targetName        string
 		jsonOut           bool
 		backplaneOverride string
@@ -121,41 +122,42 @@ func newRobotCreateCmd() *cobra.Command {
 		Use:   "create",
 		Short: "Create a project-scoped robot account in Harbor",
 		Long: "create dispatches harbor.robot.create against connector_id=\"harbor-rest-2.x\".\n" +
-			"The minted secret is returned ONLY on creation — Harbor does not expose\n" +
-			"it again after this call. Store it immediately.\n\n" +
-			"The broadcast feed never carries the secret (credential_mint classification\n" +
-			"collapses the event to aggregate-only).\n\n" +
-			"--json emits the full OperationResult envelope including the minted secret.",
-		Example: "  meho harbor robot create --name ci-push --project myproject --duration 90 --target prod-harbor\n" +
-			"  meho harbor robot create --name ci-pull --project library --duration -1 --target prod-harbor --json",
+			"MEHO writes the new robot secret to the Vault place in --vault-target\n" +
+			"(vault:<path>#<field>) and shows the place, never the secret.\n\n" +
+			"--json emits the full OperationResult envelope.",
+		Example: "  meho harbor robot create --name ci-push --project myproject --duration 90 \\\n" +
+			"    --vault-target 'vault:tenants/<tenant_id>/ci/harbor#secret' --target prod-harbor",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runRobotCreate(cmd, robotName, projectName, duration, targetName, jsonOut, backplaneOverride)
+			return runRobotCreate(cmd, robotName, projectName, duration, vaultTarget, targetName, jsonOut, backplaneOverride)
 		},
 	}
 	cmd.Flags().StringVar(&robotName, "name", "", "robot account name (alphanumeric, hyphens, underscores)")
 	cmd.Flags().StringVar(&projectName, "project", "", "Harbor project to scope the robot to")
 	cmd.Flags().IntVar(&duration, "duration", -1, "validity in days (-1 = never expires)")
+	cmd.Flags().StringVar(&vaultTarget, "vault-target", "", "Vault place for the new secret, as vault:<path>#<field>")
 	cmd.Flags().StringVar(&targetName, "target", "", "Harbor target slug")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the full OperationResult envelope as JSON")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL (defaults to the URL recorded by the most recent `meho login`)")
 	_ = cmd.MarkFlagRequired("name")
 	_ = cmd.MarkFlagRequired("project")
+	_ = cmd.MarkFlagRequired("vault-target")
 	return cmd
 }
 
-func runRobotCreate(cmd *cobra.Command, robotName, projectName string, duration int, targetName string, jsonOut bool, backplaneOverride string) error {
+func runRobotCreate(cmd *cobra.Command, robotName, projectName string, duration int, vaultTarget, targetName string, jsonOut bool, backplaneOverride string) error {
 	backplaneURL, err := backplane.Resolve(backplaneOverride)
 	if err != nil {
 		return output.RenderError(cmd.ErrOrStderr(), backplane.ClassifyError(err), jsonOut)
 	}
 	params := map[string]any{
-		"name":     robotName,
-		"project":  projectName,
-		"duration": duration,
+		"name":         robotName,
+		"project":      projectName,
+		"duration":     duration,
+		"vault_target": vaultTarget,
 	}
 	r, err := conn.Call(cmd.Context(), backplaneURL, "harbor.robot.create", targetName, params)
 	if err != nil {
@@ -174,20 +176,21 @@ func printRobotCreate(w io.Writer, r *CallResult) {
 		return
 	}
 	var robot struct {
-		ID     int    `json:"id"`
-		Name   string `json:"name"`
-		Secret string `json:"secret"`
+		ID       int    `json:"id"`
+		Name     string `json:"name"`
+		StoredTo struct {
+			Mount string `json:"mount"`
+			Path  string `json:"path"`
+			Field string `json:"field"`
+		} `json:"stored_to"`
 	}
 	if err := jsonUnmarshalStrict(r.Result, &robot); err != nil || robot.Name == "" {
 		fallbackResultRender(w, r)
 		return
 	}
-	fmt.Fprintf(w, "  id:     %d\n", robot.ID)
-	fmt.Fprintf(w, "  name:   %s\n", robot.Name)
-	if robot.Secret != "" {
-		fmt.Fprintf(w, "  secret: %s\n", robot.Secret)
-		fmt.Fprintf(w, "\nIMPORTANT: store the secret now — Harbor does not return it again.\n")
-	}
+	fmt.Fprintf(w, "  id:        %d\n", robot.ID)
+	fmt.Fprintf(w, "  name:      %s\n", robot.Name)
+	fmt.Fprintf(w, "  stored to: %s/%s#%s\n", robot.StoredTo.Mount, robot.StoredTo.Path, robot.StoredTo.Field)
 }
 
 func newRobotDeleteCmd() *cobra.Command {

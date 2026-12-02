@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import hvac.exceptions
@@ -19,8 +20,9 @@ import pytest
 import respx
 from structlog.testing import capture_logs
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.harbor import HarborConnector
+from meho_backplane.connectors.harbor.ops import register_harbor_robot_operations
 from meho_backplane.connectors.harbor.ops_robot_vault import (
     ROBOT_SECRET_NOT_STORED,
     RobotVaultTargetError,
@@ -31,6 +33,8 @@ from meho_backplane.connectors.harbor.ops_robot_vault import (
 )
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import AuthModel, OperationResult
+from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
 from meho_backplane.operations._preview import PreviewContext
 from meho_backplane.settings import get_settings
 
@@ -268,17 +272,22 @@ async def test_harbor_answer_without_an_id_says_the_robot_was_not_deleted(
     await connector.aclose()
 
 
+_NO_TARGET = {k: v for k, v in _PARAMS.items() if k != "vault_target"}
+
+
 @pytest.mark.asyncio
-async def test_without_vault_target_the_secret_is_returned_as_before(
+async def test_a_call_without_vault_target_is_refused_and_harbor_gets_no_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _install_vault(monkeypatch)
     connector = HarborConnector()
-    params = {k: v for k, v in _PARAMS.items() if k != "vault_target"}
-    with respx.mock(assert_all_called=True) as mock:
-        mock.post(_ROBOTS_URL).mock(return_value=respx.MockResponse(201, json=_HARBOR_ANSWER))
-        result = await connector.robot_create(_operator(), _TARGET, params)
-    assert result == {"id": 42, "name": "robot$myproject+ci-push", "secret": _NEW_SECRET}
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(_ROBOTS_URL).mock(
+            return_value=respx.MockResponse(201, json=_HARBOR_ANSWER)
+        )
+        with pytest.raises(RobotVaultTargetError, match="vault_target"):
+            await connector.robot_create(_operator(), _TARGET, dict(_NO_TARGET))
+    assert not route.called
     assert fake.secrets.kv.v2.patch_calls == []
     assert fake.secrets.kv.v2.put_calls == []
     await connector.aclose()
@@ -347,19 +356,26 @@ def test_params_check_refuses_a_bad_form_before_the_call_can_park(target: str) -
     assert problem["validator"] == "params_check"
 
 
-def test_params_check_accepts_a_good_form_and_a_missing_target() -> None:
+def test_params_check_accepts_a_good_form() -> None:
     assert check_robot_vault_target(dict(_PARAMS)) is None
-    assert check_robot_vault_target({"name": "x", "project": "p", "duration": 1}) is None
 
 
-def test_secret_destination_without_a_target_says_the_answer_has_it() -> None:
-    dest = secret_destination({"name": "x", "project": "p", "duration": 1})
-    assert dest["kind"] == "answer"
-    assert "returned in the answer" in dest["note"]
+def test_params_check_refuses_a_missing_target() -> None:
+    problem = check_robot_vault_target(dict(_NO_TARGET))
+    assert problem is not None
+    assert problem["path"] == "vault_target"
+    assert problem["validator"] == "params_check"
 
 
-def test_parse_returns_none_without_a_target() -> None:
-    assert parse_vault_target(_operator(), {"name": "x"}) is None
+def test_secret_destination_without_a_target_says_it_is_missing() -> None:
+    dest = secret_destination(dict(_NO_TARGET))
+    assert dest["kind"] == "missing"
+    assert "vault_target" in dest["note"]
+
+
+def test_parse_raises_without_a_target() -> None:
+    with pytest.raises(RobotVaultTargetError, match="vault_target"):
+        parse_vault_target(_operator(), {"name": "x"})
 
 
 # ---------------------------------------------------------------------------
@@ -467,3 +483,102 @@ def test_both_hooks_are_registered_for_the_op() -> None:
 
     assert _PERMISSION_PREFLIGHTS["harbor.robot.create"] is robot_vault_preflight
     assert params_check_errors("harbor.robot.create", {"vault_target": "nope"})
+
+
+# ---------------------------------------------------------------------------
+# Through dispatch: a person and an agent login get the same answer
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def _harbor_ops() -> Any:
+    """Register the robot ops with a stub embedding and a fresh connector."""
+    reset_dispatcher_caches()
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.5] * 384
+    embedding.encode.return_value = [[0.5] * 384]
+    embedding.dimension = 384
+    await register_harbor_robot_operations(embedding_service=embedding)
+    connector = HarborConnector()
+    _CONNECTOR_INSTANCE_CACHE[HarborConnector] = connector
+    yield
+    await connector.aclose()
+    reset_dispatcher_caches()
+
+
+class _DispatchTarget:
+    product = "harbor"
+    fingerprint = {"version": "2.11.0"}  # noqa: RUF012 -- read-only test stub
+    preferred_impl_id = None
+    tenant_id = _TENANT
+    id = UUID("00000000-0000-0000-0000-00000000a0a5")
+    name = _TARGET.name
+    host = _TARGET.host
+    port = 443
+    secret_ref = _TARGET.secret_ref
+    auth_model = AuthModel.SHARED_SERVICE_ACCOUNT.value
+
+
+def _agent() -> Operator:
+    return Operator(
+        sub="agent-robot-vault",
+        name="Agent",
+        email=None,
+        raw_jwt="op.robot.vault.jwt",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+        client_id="robot-vault-agent",
+    )
+
+
+async def _dispatch(
+    operator: Operator, params: dict[str, Any], *, approved: bool = True
+) -> OperationResult:
+    return await dispatch(
+        operator=operator,
+        connector_id="harbor-rest-2.x",
+        op_id="harbor.robot.create",
+        target=_DispatchTarget(),
+        params=params,
+        _approved=approved,
+    )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_without_vault_target_answers_invalid_params(
+    monkeypatch: pytest.MonkeyPatch, _harbor_ops: None
+) -> None:
+    fake = _install_vault(monkeypatch)
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(_ROBOTS_URL).mock(
+            return_value=respx.MockResponse(201, json=_HARBOR_ANSWER)
+        )
+        result = await _dispatch(_operator(), dict(_NO_TARGET), approved=False)
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    assert "vault_target" in repr(result.extras["validation_errors"])
+    assert not route.called
+    assert fake.secrets.kv.v2.patch_calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["person", "agent"])
+async def test_person_and_agent_get_the_same_answer_without_the_secret(
+    monkeypatch: pytest.MonkeyPatch, _harbor_ops: None, who: str
+) -> None:
+    fake = _install_vault(monkeypatch)
+    operator = _agent() if who == "agent" else _operator()
+    with respx.mock(assert_all_called=False) as mock:
+        mock.post(_ROBOTS_URL).mock(return_value=respx.MockResponse(201, json=_HARBOR_ANSWER))
+        result = await _dispatch(operator, dict(_PARAMS))
+    assert result.status == "ok", result.error
+    answer = result.result
+    assert isinstance(answer, dict)
+    assert answer["status"] == "stored"
+    assert answer["stored_to"]["path"] == _DEST_PATH
+    assert answer["length"] == len(_NEW_SECRET)
+    assert len(answer["value_fingerprint"]) == 64
+    assert "secret" not in answer
+    assert _NEW_SECRET not in result.model_dump_json()
+    assert len(fake.secrets.kv.v2.patch_calls) == 1

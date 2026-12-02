@@ -13,10 +13,9 @@ preview. It shows the person who approves:
 * ``access``: the repository actions the robot gets. This is the value the
   handler sends to Harbor, so a call without ``access`` shows the default,
   push and pull.
-* ``secret_goes_to``: where the new secret goes. With ``vault_target`` it
-  names the Vault mount, path and field, and says that an existing value in
-  that field is replaced. Without it, it says the secret is returned in the
-  answer.
+* ``secret_goes_to``: where the new secret goes: the Vault mount, path and
+  field of ``vault_target``, and that an existing value in that field is
+  replaced.
 
 The preview uses only the call's parameters. It makes no Harbor call and
 holds no secret: the secret exists only in Harbor's answer after the approval.

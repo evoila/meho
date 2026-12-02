@@ -57,6 +57,10 @@ from meho_backplane.connectors._shared.cache_key import (
     target_secret_cache_key,
 )
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.log_host import (
+    followed_redirect_status_text,
+    redirect_status_text,
+)
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -117,6 +121,20 @@ def _is_acceptable_auth_model(value: Any) -> bool:
     if value is AuthModel.SHARED_SERVICE_ACCOUNT:
         return True
     return bool(value == AuthModel.SHARED_SERVICE_ACCOUNT.value)
+
+
+def _error_text(exc: BaseException) -> str:
+    """Return the text of *exc*; an answer after a redirect names host names only."""
+    return redirect_status_text(exc) or followed_redirect_status_text(exc) or str(exc)
+
+
+#: The errors of the identity read that mean "not reachable".
+_IDENTITY_ERRORS: tuple[type[BaseException], ...] = (
+    httpx.HTTPError,
+    OSError,
+    VaultClientError,
+    CredentialsReadError,
+)
 
 
 class ProxmoxConnector(HttpConnector):
@@ -351,19 +369,10 @@ class ProxmoxConnector(HttpConnector):
         catches the backend-neutral ``CredentialsReadError``, so a ``gsm:``
         read failure degrades the same way a Vault one does.
         """
-        effective_operator = operator or synthesise_system_operator()
         probed_at = datetime.now(UTC)
         try:
-            version_payload = await self._get_json(
-                target, _VERSION_PATH, operator=effective_operator
-            )
-            nodes_payload = await self._get_json(target, _NODES_PATH, operator=effective_operator)
-        except (
-            httpx.HTTPError,
-            OSError,
-            VaultClientError,
-            CredentialsReadError,
-        ) as exc:
+            return await self._read_identity(target, operator, probed_at)
+        except _IDENTITY_ERRORS as exc:
             return unreachable_fingerprint(
                 exc,
                 vendor="proxmox",
@@ -372,6 +381,16 @@ class ProxmoxConnector(HttpConnector):
                 probed_at=probed_at,
             )
 
+    async def _read_identity(
+        self,
+        target: ProxmoxTargetLike,
+        operator: Operator | None,
+        probed_at: datetime,
+    ) -> FingerprintResult:
+        """The reachable fingerprint from ``GET /version`` + ``GET /nodes``; raises on failure."""
+        effective_operator = operator or synthesise_system_operator()
+        version_payload = await self._get_json(target, _VERSION_PATH, operator=effective_operator)
+        nodes_payload = await self._get_json(target, _NODES_PATH, operator=effective_operator)
         version_data = version_payload.get("data") if isinstance(version_payload, dict) else None
         version_data = version_data if isinstance(version_data, dict) else {}
         return FingerprintResult(
@@ -419,9 +438,12 @@ class ProxmoxConnector(HttpConnector):
     ) -> dict[str, Any]:
         """``proxmox.about`` — version/repoid/per-node identity snapshot."""
         del params  # schema declares the param object empty
-        fp = await self.fingerprint(target, operator)
-        if not fp.reachable:
-            raise httpx.HTTPError(str(fp.extras.get("error") or "proxmox target unreachable"))
+        try:
+            fp = await self._read_identity(target, operator, datetime.now(UTC))
+        except _IDENTITY_ERRORS as exc:
+            # The operation's error keeps its own text (host names only after a
+            # redirect); the stored probe result holds only the class and reason.
+            raise httpx.HTTPError(f"{type(exc).__name__}: {_error_text(exc)}") from None
         return {
             "vendor": fp.vendor,
             "product": fp.product,

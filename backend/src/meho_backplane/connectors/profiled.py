@@ -676,8 +676,8 @@ class ProfiledRestConnector(HttpConnector):
         :func:`~meho_backplane.connectors.profile.split_version` splitter
         (harbor's ``-`` split, vRLI's 5-part dot split). On transport or
         status failure, returns a non-reachable result whose
-        ``extras["error"]`` carries the exception class + message — the same
-        shape the hand-coded harbor / SDDC / NSX connectors established.
+        ``extras["error"]`` carries the error's class name and the
+        ``reason`` (never the text of the system).
 
         ``operator`` is threaded through to the auth-bearing GET when the
         recipe is ``authenticated``; an unauthenticated fingerprint endpoint

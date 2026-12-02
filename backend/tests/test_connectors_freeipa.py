@@ -490,7 +490,8 @@ async def test_fingerprint_and_probe_report_an_unreachable_target() -> None:
         fp = await connector.fingerprint(Target(), make_operator())
         probe = await connector.probe(Target())
     assert fp.reachable is False
-    assert "invalid-password" in str(fp.extras["error"])
+    assert fp.reason == "auth_failed"
+    assert fp.extras["error"] == "ConnectorAuthError: auth_failed"
     assert probe.ok is False
     await connector.aclose()
 

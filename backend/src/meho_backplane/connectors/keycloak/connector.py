@@ -601,7 +601,7 @@ class KeycloakConnector(HttpConnector):
         ``extras["error"]`` rather than an unhandled exception.
 
         Transport / auth failure → ``reachable=False`` with
-        ``extras["error"]`` carrying ``"<ExcType>: <message>"``, with the
+        ``extras["error"]`` carrying ``"<ExcType>: <reason>"``, with the
         configured ``admin_realm`` and ``managed_realm`` next to it.
         """
         from meho_backplane.connectors._shared.system_operator import (

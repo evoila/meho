@@ -539,7 +539,8 @@ async def test_fingerprint_of_a_realm_that_does_not_exist_names_both_realms() ->
         fp = await connector.fingerprint(target, operator=_make_operator())
 
     assert fp.reachable is False
-    assert "404" in fp.extras["error"]
+    assert fp.extras["error"] == "HTTPStatusError: other"
+    assert fp.reason == "other"
     assert fp.extras["admin_realm"] == "ops"
     assert fp.extras["managed_realm"] == "not-yet-made"
 

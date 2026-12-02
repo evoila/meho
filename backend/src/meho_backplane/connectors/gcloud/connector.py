@@ -653,7 +653,8 @@ class GcloudConnector(
 
         On any transport, auth, or status failure (including the SA-JSON-key
         refusal), returns a non-reachable :class:`FingerprintResult` whose
-        ``extras["error"]`` carries the exception class + message.
+        ``extras["error"]`` carries the error's class name and the
+        ``reason`` (never the text of the system).
 
         ``operator`` exists for ABC parity with the G0.16-T4 (#1306)
         widening; the route operator is forwarded into the SA-token

@@ -111,7 +111,7 @@ from meho_backplane.connectors.schemas import (
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 
-__all__ = ["HetznerRobotConnector", "robot_form_fields"]
+__all__ = ["HetznerRobotConnector", "RobotLoginRefusedError", "robot_form_fields"]
 
 _log = structlog.get_logger(__name__)
 
@@ -176,6 +176,10 @@ def robot_form_fields(body: Any) -> dict[str, str | list[str]]:
         else:
             fields[name] = _form_value(name, value)
     return fields
+
+
+class RobotLoginRefusedError(RuntimeError):
+    """The Robot Webservice answered 401: it refused the login."""
 
 
 class HetznerRobotConnector(HttpConnector):
@@ -342,7 +346,7 @@ class HetznerRobotConnector(HttpConnector):
         headers = await self.auth_headers(target, eff_operator)
         resp = await client.request("GET", path, headers=headers)
         if resp.status_code == 401:
-            raise RuntimeError(
+            raise RobotLoginRefusedError(
                 f"auth_failed: Hetzner Robot returned 401 for target "
                 f"{target.name!r} (host={target.host!r}). {_AUTH_FAILED_HINT}"
             )
@@ -375,7 +379,7 @@ class HetznerRobotConnector(HttpConnector):
         headers = await self.auth_headers(target, synthesise_system_operator())
         resp = await self._send_traced(client, "POST", path, data=data, headers=headers)
         if resp.status_code == 401:
-            raise RuntimeError(
+            raise RobotLoginRefusedError(
                 f"auth_failed: Hetzner Robot returned 401 for target "
                 f"{target.name!r} (host={target.host!r}). {_AUTH_FAILED_HINT}"
             )
@@ -440,8 +444,9 @@ class HetznerRobotConnector(HttpConnector):
         the Webservice user).
 
         On transport, status, or auth failure, returns a non-reachable
-        :class:`FingerprintResult` whose ``extras["error"]`` carries the
-        exception class + message.
+        :class:`FingerprintResult` whose ``extras["error"]`` carries
+        the error's class name and the ``reason`` (never the text of the
+        system). A 401 gives ``auth_failed``.
 
         ``operator`` exists for ABC signature parity (G0.16-T4 #1306
         widened the ABC for the affected K8s/vmware/sddc/NSX surface).
@@ -463,6 +468,7 @@ class HetznerRobotConnector(HttpConnector):
                 product="robot-webservice",
                 probe_method="GET /server",
                 probed_at=probed_at,
+                reason="auth_failed" if isinstance(exc, RobotLoginRefusedError) else None,
             )
         # The Robot API wraps list responses as {"servers": [...]} or
         # returns the list directly depending on the endpoint version.

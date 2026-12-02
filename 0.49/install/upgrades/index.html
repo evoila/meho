@@ -4525,6 +4525,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>MEHO hides two more kinds of secret fields. Results, approval previews, audit rows and the call trace show <code>[REDACTED:param_name]</code> in place of the value of a field whose last word ends in <code>passwd</code> (<code>USERPASSWD</code>, <code>htpasswd</code>), and of a secret name with one more last word that has no letter from a to z (<code>token_#</code>). A last word that ends in <code>nopasswd</code>, the sudo option, stays readable (<code>NOPASSWD</code>, <code>sudo_nopasswd</code>).</td>
+<td>Check scripts that read one of these fields from a result: they get the marker. A settings file that has such a name under a target's <code>extras</code> is refused by the settings check: store the value in OpenBao and use <code>secret_ref</code>, or use another key name when the value is not a secret (for example a file path).</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>When the secret store (Vault or OpenBao) refuses or fails a login, a read or a write, the answer holds a fixed MEHO sentence, for example "The secret store refused the request.", and not the store's own text or address. The error codes and the fields stay the same. The server log events <code>vault_login_failed</code> and <code>vault_request_failed</code> hold the store's text, with the address and secret values replaced by a mark.</td>
 <td>None for most installs. A script or an agent prompt that reads the store's text from <code>error</code> or <code>exception_message</code> reads <code>error_code</code> instead. An admin finds the store's text in the server log.</td>
 </tr>

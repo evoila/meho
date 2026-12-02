@@ -224,17 +224,23 @@ in `op_classes.py`.
   example after the soft delete of an earlier join. The write runs through
   `to_thread_checked`, so a login that was blocked while the call ran cannot
   send it.
-- **Before `host_add`**, the path gets the check that `secret_env` runs when
-  it reads it (`check_param_secret_ref`). When this install's Vault settings
-  would refuse it (another `VAULT_KV_TENANT_SCOPE_PREFIX`, or
-  `CREDENTIAL_BACKEND=gsm`), the call stops with
+- **Before `host_add`** (`_check_reference`), the path must be one that
+  `secret_env` reads from Vault on this install. A path without a store name
+  is read from the install's default store, so that store must be Vault
+  (`split_credential_ref`); then the path gets the tenant check that
+  `secret_env` runs (`check_param_secret_ref`). When either fails (another
+  `VAULT_KV_TENANT_SCOPE_PREFIX`, or `CREDENTIAL_BACKEND=gsm`, also when
+  `GSM_PARAM_ALLOWED_PROJECTS` lists `tenants`), the call stops with
   `vault_credentials_read_error`, and nothing changes in FreeIPA or Vault.
 - **The answer.** `otp_ref` is `<path>#otp`: the form `secret_env` of
   `linux.script.run` takes. It is never the password. It goes to whoever
   runs the approved call. The stored result of the approval request keeps no
-  answer of a `credential_mint` call, so a requester whose call another
-  person ran takes the path from the approval card (`vault_path`) and checks
-  it with `vault.kv.versions`.
+  answer of a `credential_mint` call. A requester whose call another person
+  ran asks that person for `otp_ref` and `vault_version`, or takes the path
+  from the approval card (`vault_path`) and checks it with
+  `vault.kv.versions`: the current version must be made after the approval
+  and have no `deletion_time`, or the write failed (an older version can
+  still be there from an earlier join).
 - **When `host_add` fails** (for example `DuplicateEntry`: the host exists
   already, or `DNSNotARecordError`: the name is not in DNS and `force` is
   false), the call fails with FreeIPA's error, and MEHO does not log in to

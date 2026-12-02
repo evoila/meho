@@ -314,14 +314,19 @@ names the IPA target by its id, so two targets never share a path.
 
 The answer goes to whoever runs the approved call. When another person
 approved and ran it, your own stored result has no answer: MEHO keeps no
-copy of the answer of a call that makes a credential. Then:
+copy of the answer of a call that makes a credential. The simple way: ask
+that person for `otp_ref` and `vault_version` (they are not secret). Or
+find them yourself:
 
 1. Take the Vault path from the approval card (`vault_path`). `otp_ref` is
    that path followed by `#otp`.
-2. Check that the password was stored: `vault.kv.versions` with that
-   `path`. `current_version` is the `vault_version` you need in step 4.
-   When Vault has no secret there, the write failed: delete the host and
-   start again.
+2. Run `vault.kv.versions` with that `path`. Look at the version named in
+   `current_version`. This call stored it when its `created_time` is after
+   the approval and it has no `deletion_time`. Then `current_version` is
+   the `vault_version` you need in step 4.
+3. Otherwise this call's write failed. An older version can still be there,
+   for example from an earlier join with the same host name. Delete the
+   host and start again.
 
 ### Step 2: make the new machine a Linux target
 
@@ -400,14 +405,26 @@ its process list and in its log.
 | `ACIError` on a write | the user's roles do not allow this change | add the privilege from "Rights for the writes" |
 | `NotDone` on a write | FreeIPA did not make all of the change | the message names each member or condition and FreeIPA's reason, for example `no such entry` |
 | `EmptyModlist` on `freeipa.pwpolicy.set` | the policy has these values already | nothing to do |
-| `DuplicateEntry` on `freeipa.host.create` | the host exists already | check it with `freeipa.host.show` first. When `has_keytab` is true, a machine is joined with it: do not delete it. Otherwise delete it with `freeipa.host.delete` and run step 1 again |
+| `DuplicateEntry` on `freeipa.host.create` | the host exists already | see "Before you delete a host" below |
 | `DNSNotARecordError` on `freeipa.host.create` | the name is not in DNS | add it to DNS, or set `force` when the IPA domain has no DNS service of its own |
 | `vault_credentials_read_error` on `freeipa.host.create`, and no host was added | this install's Vault settings (another `VAULT_KV_TENANT_SCOPE_PREFIX`, or `CREDENTIAL_BACKEND=gsm`) would make `secret_env` refuse the path, so MEHO stops before any change | the join flow needs the default tenant layout in Vault |
 | `otp_ref: null` and `vault_error` in the answer of `freeipa.host.create` | the host was added, but Vault refused to store its password | delete the host with `freeipa.host.delete`, give the Vault login that runs the approved call `create` and `update` on the path, and try again |
 | the join script ends with 2 | one of the four `env` values or the password is missing or empty | give all of them, as in step 3 |
 | the join script ends with 3 | the machine is joined already | nothing to do, or leave the domain first (`ipa-client-install --uninstall`) |
-| the join script ends with 1 | the installer failed; its output says why, for example that a one-time password was used already | read the output. Check the host with `freeipa.host.show`: when `has_keytab` is true, a machine is joined with it, so do not delete it. Otherwise run `freeipa.host.delete` and step 1 again |
+| the join script ends with 1 | the installer failed; its output says why, for example that a one-time password was used already | read the output, then see "Before you delete a host" below |
 | `MutuallyExclusiveError` when you add members to a rule | the rule is for every user, host, service or command (category `all`), like `allow_all` | use another rule |
+
+### Before you delete a host
+
+A host delete also deletes the host's services and revokes its
+certificates. So read the host with `freeipa.host.show` first, and look at
+two fields:
+
+| `has_keytab` | `has_password` | What it means | What to do |
+| --- | --- | --- | --- |
+| true | any | a machine is joined with this host | do not delete it |
+| false | true | a one-time password waits for a join, maybe from another request | delete it only when you know it is your own unused entry and you want to replace it |
+| false | false | nobody uses the entry | delete it with `freeipa.host.delete`, then run step 1 again |
 
 ## References
 

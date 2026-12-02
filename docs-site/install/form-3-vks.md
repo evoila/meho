@@ -33,7 +33,7 @@ Collect your own values before you start, and use them in their place.
 |---|---|---|
 | `meho.example.com` | The DNS name of MEHO | You choose it, in your own domain. Your DNS team makes the record in [Step 1.6](#16-the-dns-name). |
 | `meho` | The namespace | Keep `meho`, or choose another name and use it in every command. |
-| `meho` | The name of the Helm release | Keep `meho`. `values-vks.yaml` (Step 3.1) and the names in Steps 5 to 8 expect it. |
+| `meho` | The name of the Helm release | Keep `meho`. The names in Steps 5 to 8 expect it. For another name, see [Another release name](#another-release-name). |
 | `registry.example.com/meho` | Your own image registry, only with no internet | Your registry admin. |
 | `192.0.2.20` | The address of Traefik | A free address from the Supervisor's load balancer range. Ask your vSphere admin. Or leave it out, and the Supervisor picks one ([Step 1.4](#14-traefik-the-way-in)). |
 | `vsan-default-storage-policy` | A storage class of the cluster | The list from `kubectl get storageclass` ([Step 1.5](#15-a-default-storage-class)). |
@@ -45,8 +45,15 @@ Collect your own values before you start, and use them in their place.
 - `kubectl`, at most one minor version away from the cluster.
 - [Helm](https://helm.sh/) 3.8 or newer.
 - `curl` and `jq`.
-- The `meho` command line. See
+- The `meho` command line, of the same version as the chart (here
+  `v0.45.0`). See
   [Tools for your laptop](laptop-tools.md#step-2-install-the-meho-command-line).
+  An older command line can print wrong answers without an error. For
+  example, `meho targets add` for a target that waits for approval can
+  print a target with empty fields and the id `00000000-…`. That looks
+  like a success, but nothing was made yet. `meho version` prints the
+  version of the command line and of MEHO. `meho approvals list` shows
+  the real state.
 
 ## Step 1: What the cluster admin does first
 
@@ -495,6 +502,10 @@ This file:
 It expects Traefik in the namespace `traefik`. If yours is in another
 namespace, change `traefik` in the file.
 
+It does not say which networks MEHO may manage. Your own file sets that
+in Step 3.2 (`config.targetSsrfAllowlist`). Without it, MEHO refuses
+every target on a private address.
+
 You do not run anything with this file now. Step 4 installs MEHO once,
 with this file and your own file of Step 3.2 together. Where both set
 the same value, your own file wins.
@@ -551,7 +562,43 @@ config:
 ```
 
 The network rule above decides what the pod may reach. This list decides
-which addresses MEHO accepts as a target. A target needs both.
+which addresses MEHO accepts as a target. A target needs both. Without
+this list, `meho targets add` for a vCenter on a private address fails
+with 422 and *"target destination is not a public address; refusing it
+as a server-side request forgery risk"*. You can add the list later with
+`helm upgrade` and the same command as Step 4.
+
+### Another release name
+
+The steps use the release name `meho`. You need another name, for
+example, when a second MEHO runs in the same cluster. Then:
+
+- Give each release its own namespace. The cluster admin makes it and
+  its installer account, as in Step 1. Use the new namespace in place
+  of the namespace `meho` in every command: after `-n`, in
+  `kubectl create namespace` and `kubectl label namespace` (Step 1.1),
+  in `--serviceaccount=<namespace>:meho-installer` (Step 1.2) and in
+  `--namespace=<namespace>` (Step 1.3). Otherwise the role in the new
+  namespace goes to the installer account of the first release.
+  Two releases must never share a namespace: the Secrets
+  of the setup Job carry the same label in every release, so the
+  cleanup of Step 8 would also delete the passwords and the OpenBao
+  unseal key of the other release.
+- Use your release name in place of `meho` in `helm install` and in the
+  names of Steps 5 to 8. For example, for the release `meho-two`, the
+  Secret `meho-core-first-login` is `meho-two-core-first-login`.
+- In your own file of Step 3.2, set the Secret of the web console to
+  `<release>-core-ui-auth`. The install makes this Secret.
+  `values-vks.yaml` names `meho-core-ui-auth`, and your file wins. For
+  the release `meho-two`:
+
+  ```yaml
+  uiConsole:
+    secretName: meho-two-core-ui-auth
+  ```
+
+  Without it, `helm install` fails with *"uiConsole.secretName must be
+  empty or "meho-two-core-ui-auth""*.
 
 ## Step 4: Install
 
@@ -722,11 +769,24 @@ Logged in as <your email> (sub: ...)
   Connector packages: none
 ```
 
-Keep the new password in your key store, and delete the file:
+`Connector packages: none` is right for the public image. With a
+connector package, for example evoila's enterprise pack with the
+VMware connectors, the last line lists each package with its version
+and digest instead:
+
+```text
+  Connector packages:
+    <package name> <version> (sha256:...)
+```
+
+Keep the new password in your key store, and delete the file. On
+Linux:
 
 ```bash
 shred -u first-login.txt
 ```
+
+macOS has no `shred`. There, use `rm -P first-login.txt`.
 
 ## Step 7: The OpenBao unseal key
 
@@ -742,12 +802,15 @@ kubectl -n meho get secret meho-core-vault-unseal \
 ```
 
 Copy the key from `unseal-key.txt` into your key store, then delete the
-file with `shred -u unseal-key.txt`. Keep the Secret in the cluster. To
+file with `shred -u unseal-key.txt` (on macOS: `rm -P unseal-key.txt`).
+Keep the Secret in the cluster. To
 copy the key without a file, and to choose who unseals OpenBao, see
 [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
 
 **MEHO now runs.** Go on with
-[the setup page and the settings file](setup-page.md).
+[the setup page and the settings file](setup-page.md). To manage a
+vCenter, follow
+[From a fresh install to the first VMware call](../guides/first-vmware-call.md).
 
 ## Step 8: Remove the install fully
 
@@ -755,6 +818,10 @@ copy the key without a file, and to choose who unseals OpenBao, see
 the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
+
+The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release
+(see [Another release name](#another-release-name)).
 
 ```bash
 helm uninstall meho -n meho --wait
@@ -788,3 +855,6 @@ install is left.
 | The worker nodes are rebuilt every few minutes | A firewall rule, for example in NSX, blocks the traffic from the workers to the control plane. Remove that rule. |
 | `the server has asked for the client to provide credentials` | The installer's token has ended after 8 hours. Ask the cluster admin for a new login file, as at the end of Step 1.3. |
 | Your login to another MEHO is gone | You ran `meho login` without its own folder. Log in to that MEHO again. |
+| `helm install` fails with *"uiConsole.secretName must be empty or …"* | Your release name is not `meho`, and your own values file does not set `uiConsole.secretName`. See [Another release name](#another-release-name). |
+| `meho targets add` answers 422 *"target destination is not a public address"* | `config.targetSsrfAllowlist` does not list the network of the target. See the end of Step 3.2. |
+| `meho targets add` prints a target with empty fields and the id `00000000-…` | Your `meho` command line is older than MEHO. The request waits for approval: check with `meho approvals list`. Install the command line of the chart's version. |

@@ -34,12 +34,22 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_values_vks_renders_the_built_in_core_behind_traefik() -> None:
+@pytest.mark.parametrize("release", ["meho", "meho-two"])
+def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> None:
+    """The file works for any release name, also a second MEHO in one cluster (#7613).
+
+    Another release sets the web console's Secret in its own values file, as
+    form-3-vks.md says: values-vks.yaml names `meho-core-ui-auth`, because
+    chart 0.45.0 refuses an empty name.
+    """
+    own_values = (
+        [] if release == "meho" else ["--set", f"uiConsole.secretName={release}-core-ui-auth"]
+    )
     result = subprocess.run(
         [
             "helm",
             "template",
-            "meho",
+            release,
             str(_CHART_DIR),
             "-f",
             str(_VALUES_VKS),
@@ -51,6 +61,7 @@ def test_values_vks_renders_the_built_in_core_behind_traefik() -> None:
             "coreKeycloak.hostname=meho.test",
             "--set",
             "coreKeycloak.firstTenantId=00000000-0000-0000-0000-000000000001",
+            *own_values,
         ],
         capture_output=True,
         text=True,
@@ -62,17 +73,23 @@ def test_values_vks_renders_the_built_in_core_behind_traefik() -> None:
         for doc in yaml.safe_load_all(result.stdout)
         if doc
     }
-    core = {"StatefulSet/meho-postgres", "StatefulSet/meho-keycloak", "StatefulSet/meho-vault"}
+    core = {
+        f"StatefulSet/{release}-postgres",
+        f"StatefulSet/{release}-keycloak",
+        f"StatefulSet/{release}-vault",
+    }
     assert core <= set(docs)
-    assert docs["Ingress/meho"]["spec"]["ingressClassName"] == "traefik"
-    assert _FROM_TRAEFIK in docs["NetworkPolicy/meho"]["spec"]["ingress"][0]["from"]
-    assert _FROM_TRAEFIK in docs["NetworkPolicy/meho-keycloak"]["spec"]["ingress"][0]["from"]
-    assert _FROM_TRAEFIK not in docs["NetworkPolicy/meho-vault"]["spec"]["ingress"][0]["from"]
-    annotations = docs["Ingress/meho"]["metadata"]["annotations"]
+    assert docs[f"Ingress/{release}"]["spec"]["ingressClassName"] == "traefik"
+    assert _FROM_TRAEFIK in docs[f"NetworkPolicy/{release}"]["spec"]["ingress"][0]["from"]
+    keycloak_policy = docs[f"NetworkPolicy/{release}-keycloak"]
+    assert _FROM_TRAEFIK in keycloak_policy["spec"]["ingress"][0]["from"]
+    vault_policy = docs[f"NetworkPolicy/{release}-vault"]
+    assert _FROM_TRAEFIK not in vault_policy["spec"]["ingress"][0]["from"]
+    annotations = docs[f"Ingress/{release}"]["metadata"]["annotations"]
     assert annotations["traefik.ingress.kubernetes.io/router.entrypoints"] == "websecure"
     env = {
         e["name"]: e
-        for e in docs["Deployment/meho"]["spec"]["template"]["spec"]["containers"][0]["env"]
+        for e in docs[f"Deployment/{release}"]["spec"]["template"]["spec"]["containers"][0]["env"]
     }
     for name in ("UI_KEYCLOAK_CLIENT_SECRET", "UI_SESSION_ENCRYPTION_KEY"):
-        assert env[name]["valueFrom"]["secretKeyRef"]["name"] == "meho-core-ui-auth"
+        assert env[name]["valueFrom"]["secretKeyRef"]["name"] == f"{release}-core-ui-auth"

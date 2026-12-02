@@ -7,6 +7,14 @@
 loads it when it opens. ``POST /ui/connectors/{name}/credential`` stores the
 credential the person typed.
 
+While a submitted write waits for approval, the card asks again every few
+seconds with ``?approval=<id>&seen=<state>`` (see
+:mod:`~meho_backplane.ui.routes.connectors.credential_follow`). While the
+state is still the one the card shows, the answer is 204 and the page keeps
+the card as it is. When the state changed, the answer is the whole card: the
+new stored version after the write ran, or one sentence when it failed or the
+request ended without a run.
+
 The card shows the path the credential is stored at (the target's own
 ``secret_ref``), whether a credential is stored there with its version and
 time (never a value), and a form built from the ``credential_ways`` the
@@ -31,7 +39,7 @@ from typing import Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -43,6 +51,7 @@ from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import parked_request_chain, set_csrf_cookie
+from meho_backplane.ui.routes.connectors.credential_follow import CardFollow, follow_approval
 from meho_backplane.ui.routes.connectors.credential_plan import (
     CredentialPlan,
     StoredStatus,
@@ -67,6 +76,8 @@ _log = structlog.get_logger(__name__)
 
 _OP_PUT: Final[str] = "vault.kv.put"
 _MAX_NAME_LENGTH: Final[int] = 200
+#: How often a waiting card asks again.
+_POLL_SECONDS: Final[int] = 5
 _GUIDE_URL: Final[str] = (
     "https://evoila.github.io/meho/guides/targets-and-secrets/#store-the-credential-through-meho"
 )
@@ -96,10 +107,15 @@ async def _render_card(
     result: dict[str, Any] | None = None,
     errors: dict[str, str] | None = None,
     chosen_way: str | None = None,
+    follow: CardFollow | None = None,
+    plan: CredentialPlan | None = None,
     status_code: int = status.HTTP_200_OK,
 ) -> HTMLResponse:
     """Render the card. It never gets a submitted value: the form comes back blank."""
-    plan: CredentialPlan = await plan_credential_card(operator, target)
+    if plan is None:
+        plan = await plan_credential_card(operator, target)
+    card_url = f"{target_page_path(target.name)}/credential"
+    result, follow = _result_and_follow(result, follow)
     stored = StoredStatus(state="none")
     if plan.store == "vault":
         connector_id = await _vault_connector_id(operator)
@@ -107,7 +123,7 @@ async def _render_card(
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, Any] = {
         "target_name": target.name,
-        "card_url": f"{target_page_path(target.name)}/credential",
+        "card_url": card_url,
         "plan": plan,
         "stored": stored,
         "is_tenant_admin": operator.tenant_role == TenantRole.TENANT_ADMIN,
@@ -118,12 +134,42 @@ async def _render_card(
         "gsm_guide_url": _GSM_GUIDE_URL,
         "csrf_token": csrf_token,
         "chain": await parked_request_chain(operator.tenant_id, result),
+        "follow": follow,
+        "check_url": f"{card_url}?approval={follow.approval_id}" if follow else card_url,
+        "poll_url": (
+            f"{card_url}?approval={follow.approval_id}&seen={follow.state}" if follow else None
+        ),
+        "poll_seconds": _POLL_SECONDS,
     }
     response = get_templates().TemplateResponse(
         request, "connectors/_credential_card.html", context, status_code=status_code
     )
     set_csrf_cookie(response, csrf_token)
     return response
+
+
+def _result_and_follow(
+    result: dict[str, Any] | None, follow: CardFollow | None
+) -> tuple[dict[str, Any] | None, CardFollow | None]:
+    """Line up the submit answer and the followed approval request.
+
+    A submit that waits for approval starts the following. A followed request
+    that still waits shows the same "Waiting for approval" part as the submit
+    answer; one whose write ran shows "Credential stored".
+    """
+    if follow is None and result is not None and result.get("status") == "awaiting_approval":
+        approval_id = (result.get("extras") or {}).get("approval_request_id")
+        if approval_id:
+            follow = CardFollow(approval_id=str(approval_id), state="waiting")
+    if result is None and follow is not None:
+        if follow.state == "waiting":
+            result = {
+                "status": "awaiting_approval",
+                "extras": {"approval_request_id": follow.approval_id},
+            }
+        elif follow.state == "stored":
+            result = {"status": "ok"}
+    return result, follow
 
 
 def _stored_data(
@@ -224,13 +270,27 @@ def build_credential_router() -> APIRouter:
     async def _card_handler(
         request: Request,
         name: str,
+        approval: str | None = None,
+        seen: str | None = None,
         session_ctx: UISessionContext = _require_operator_dep,
         db_session: AsyncSession = _get_raw_session_dep,
-    ) -> HTMLResponse:
-        """``GET /ui/connectors/{name}/credential``."""
+    ) -> Response:
+        """``GET /ui/connectors/{name}/credential``.
+
+        With ``approval``, the card follows that approval request. With
+        ``seen`` too, an unchanged state that still waits answers 204.
+        """
         operator = await lift_operator_from_session(session_ctx)
         target = await _load_target(db_session, session_ctx.tenant_id, name)
-        return await _render_card(request, session_ctx, target, operator)
+        plan = await plan_credential_card(operator, target)
+        follow = (
+            await follow_approval(operator, approval, mount=plan.mount, path=plan.path)
+            if approval
+            else None
+        )
+        if follow is not None and follow.polling and seen == follow.state:
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        return await _render_card(request, session_ctx, target, operator, follow=follow, plan=plan)
 
     async def _store_handler(
         request: Request,

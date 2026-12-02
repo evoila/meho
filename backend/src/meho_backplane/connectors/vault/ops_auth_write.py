@@ -15,8 +15,11 @@ lifecycle the consumer's ``/vault-admin`` wrapper exercises:
 * ``vault.auth.approle.write`` -- ``create_or_update_approle`` (dangerous).
 * ``vault.auth.approle.delete`` -- ``delete_role`` (dangerous).
 * ``vault.auth.approle.generate_secret_id`` -- ``generate_secret_id``
-  (dangerous; SecretID in the **response** -> ``credential_mint``;
-  non-idempotent -- mints a fresh SecretID each call).
+  (dangerous; ``credential_mint``; non-idempotent -- mints a fresh
+  SecretID each call). Its handler is in
+  :mod:`~meho_backplane.connectors.vault.ops_auth_approle_secret_id`: it
+  writes the SecretID to the Vault KV place the caller names and answers
+  with that place, never the SecretID.
 
 Every op registers ``requires_approval=True``: each is a privilege
 assignment, an irreversible identity removal, or a secret mint. The
@@ -33,12 +36,9 @@ password ops to ``credential_write`` (request-secret, aggregate-only
 broadcast) and ``generate_secret_id`` to ``credential_mint``
 (response-secret, aggregate-only broadcast). The handlers add a second
 layer of defence by returning **value-free** confirmations for the
-write ops (username/role + assigned policies, never the password); the
-``generate_secret_id`` handler is the one exception -- it returns the
-minted SecretID to the caller's ``OperationResult`` (the whole point of
-minting). For a ``credential_mint`` op the dispatcher replaces the
-secret-named values in the audit row's raw copy, so the SecretID stays
-out of audit and broadcast.
+write ops (username/role + assigned policies, never the password). The
+``generate_secret_id`` handler stores the new SecretID in Vault and
+returns only the place, a fingerprint and the length.
 
 Handler shape mirrors
 :mod:`meho_backplane.connectors.vault.ops_auth` verbatim: each is a
@@ -55,15 +55,18 @@ operator-actionable error class as the read ops.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.vault.ops_auth import (
     VaultAuthBackendNotMountedError,
     _reclassify_not_found,
+)
+from meho_backplane.connectors.vault.ops_auth_approle_secret_id import (
+    vault_auth_approle_generate_secret_id,
 )
 from meho_backplane.connectors.vault.ops_auth_write_schemas import (
     VAULT_AUTH_APPROLE_DELETE_LLM_INSTRUCTIONS,
@@ -202,7 +205,7 @@ async def vault_auth_userpass_update_password(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(
+            await to_thread_checked(
                 client.auth.userpass.update_password_on_user,
                 username=username,
                 password=password,
@@ -231,7 +234,7 @@ async def vault_auth_userpass_delete(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(
+            await to_thread_checked(
                 client.auth.userpass.delete_user,
                 username=username,
                 mount_point=mount,
@@ -281,7 +284,7 @@ async def vault_auth_approle_write(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(client.auth.approle.create_or_update_approle, **kwargs)
+            await to_thread_checked(client.auth.approle.create_or_update_approle, **kwargs)
         except hvac.exceptions.InvalidPath as exc:
             raise VaultAuthBackendNotMountedError(
                 f"approle auth backend not mounted at {mount!r}"
@@ -305,7 +308,7 @@ async def vault_auth_approle_delete(
 
     async with vault_client_for_target(operator, target) as client:
         try:
-            await asyncio.to_thread(
+            await to_thread_checked(
                 client.auth.approle.delete_role,
                 role_name=role_name,
                 mount_point=mount,
@@ -318,54 +321,6 @@ async def vault_auth_approle_delete(
     return {"role_name": role_name, "mount": mount, "deleted": True}
 
 
-async def vault_auth_approle_generate_secret_id(
-    operator: Operator, target: Any, params: dict[str, Any]
-) -> dict[str, Any]:
-    """Mint a fresh SecretID for an AppRole (NON-IDEMPOTENT).
-
-    Op-id: ``vault.auth.approle.generate_secret_id``. Delegates to hvac's
-    ``client.auth.approle.generate_secret_id(role_name=..., metadata=...,
-    cidr_list=..., token_bound_cidrs=..., mount_point=...)``.
-
-    Each call mints a brand-new SecretID -- the op is non-idempotent.
-    The SecretID lands in the *response*, so the op classifies
-    ``credential_mint``: the broadcast collapses to aggregate-only and
-    the dispatcher replaces the SecretID in the audit row's raw copy, so
-    it never reaches the feed or the audit store. The caller's
-    ``OperationResult`` still carries it (the whole point of minting) --
-    it must be stored immediately.
-
-    A missing role under a *mounted* backend surfaces as the underlying
-    :class:`hvac.exceptions.InvalidPath`; only the backend-absent case is
-    reclassified to :class:`VaultAuthBackendNotMountedError`.
-    """
-    role_name: str = path_param(params, "role_name", NAME)
-    mount: str = path_param(params, "mount", MOUNT, default="approle")
-
-    kwargs: dict[str, Any] = {"role_name": role_name, "mount_point": mount}
-    for field in ("metadata", "cidr_list", "token_bound_cidrs"):
-        if field in params and params[field] is not None:
-            kwargs[field] = params[field]
-
-    async with vault_client_for_target(operator, target) as client:
-        try:
-            payload = await asyncio.to_thread(client.auth.approle.generate_secret_id, **kwargs)
-        except hvac.exceptions.InvalidPath as exc:
-            await _reclassify_not_found(client, exc, mount=mount, backend="approle")
-
-    data = dict(payload["data"])
-    result: dict[str, Any] = {
-        "secret_id": data["secret_id"],
-        "role_name": role_name,
-        "mount": mount,
-    }
-    if "secret_id_accessor" in data:
-        result["secret_id_accessor"] = data["secret_id_accessor"]
-    if "secret_id_ttl" in data:
-        result["secret_id_ttl"] = data["secret_id_ttl"]
-    return result
-
-
 # --- registration ----------------------------------------------------------
 
 #: Per-op registration spec for the auth-write surface. Each row carries
@@ -375,6 +330,12 @@ async def vault_auth_approle_generate_secret_id(
 _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.write",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_write,
         "summary": "Create or update a userpass user (password + token policies).",
         "description": (
@@ -402,6 +363,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.update_password",
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_update_password,
         "summary": "Rotate an existing userpass user's password.",
         "description": (
@@ -425,6 +392,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_userpass_delete,
         "summary": "Delete a userpass user.",
         "description": (
@@ -445,6 +418,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.write",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": True,
+        "interrupts_service": False,
         "handler": vault_auth_approle_write,
         "summary": "Create or update an AppRole's token/SecretID config.",
         "description": (
@@ -466,6 +445,12 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.delete",
+        "effect": "change",
+        "deletes": True,
+        "cannot_be_undone": True,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_delete,
         "summary": "Delete an AppRole.",
         "description": (
@@ -486,18 +471,23 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.approle.generate_secret_id",
+        "effect": "change",
+        "deletes": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
         "handler": vault_auth_approle_generate_secret_id,
-        "summary": "Mint a fresh SecretID for an AppRole (non-idempotent).",
+        "summary": "Make a SecretID for an AppRole and store it in Vault KV.",
         "description": (
             "Mints a brand-new SecretID for an AppRole so a machine "
             "identity can log in (POST "
             "/v1/auth/<mount>/role/<role>/secret-id). NON-IDEMPOTENT: each "
-            "call yields a distinct SecretID. The SecretID lands in the "
-            "response, so the op is classified credential_mint: the "
-            "broadcast collapses to aggregate-only and the audit row holds "
-            "only a params_hash, so the minted SecretID never reaches the "
-            "feed or audit store. The caller's OperationResult still "
-            "carries it -- store it immediately. safety_level=dangerous, "
+            "call yields a distinct SecretID. MEHO writes the SecretID to "
+            "the Vault KV place in store.vault_kv and answers with the "
+            "place, a fingerprint and the length, never the SecretID. A "
+            "call without store.vault_kv is refused before Vault is asked. "
+            "Classified credential_mint. safety_level=dangerous, "
             "requires_approval=True. approle not enabled raises "
             "VaultAuthBackendNotMountedError; a missing role under a "
             "mounted backend surfaces as InvalidPath."
@@ -553,6 +543,12 @@ async def register_vault_auth_write_operations(
             version="1.x",
             impl_id="vault",
             op_id=spec["op_id"],
+            effect=spec["effect"],
+            deletes=spec["deletes"],
+            cannot_be_undone=spec["cannot_be_undone"],
+            runs_caller_code=spec["runs_caller_code"],
+            turns_off_safeguard=spec["turns_off_safeguard"],
+            interrupts_service=spec["interrupts_service"],
             handler=spec["handler"],
             summary=spec["summary"],
             description=spec["description"],

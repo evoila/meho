@@ -223,12 +223,15 @@ credential gives out new access, so a human `tenant_admin` dispatch waits at
 marks it with `declare_per_call_approval`: a person approves each call, and
 no standing grant or run approval covers it.
 
-**`vault_target` (an agent must set it).** Harbor shows the robot secret
-only once, and MEHO hides secret fields from an agent. So `robot_create`
-takes an optional `vault_target` (`vault:<path>#<field>`, the form
-`secret.move` uses; the path is below the default KV v2 mount). The code is
-in `ops_robot_vault.py`:
+**`vault_target` (required).** Harbor shows the robot secret only once,
+and the answer of an operation that makes a credential never holds the
+secret. So `robot_create` needs `vault_target` (`vault:<path>#<field>`, the
+form `secret.move` uses; the path is below the default KV v2 mount). The code
+is in `ops_robot_vault.py`:
 
+- A call without `vault_target` is refused by the params check before Harbor
+  is asked and before it can wait for approval. The refusal says in one
+  sentence how to set it.
 - Before the Harbor call, the handler checks the form and the tenant scope of
   the path. A bad target stops the call before a robot exists.
 - The handler merges the secret into that Vault item (`vault.kv.patch`; when
@@ -239,18 +242,17 @@ in `ops_robot_vault.py`:
   deletes the new robot, because its secret would be lost. It returns an
   error result with `error_code="robot_secret_not_stored"`, `robot_id` and
   `robot_deleted` (true or false). The caller's answer and the audit row both
-  hold these fields. The error names the exception class only, never the
+  hold these fields. When the caller is blocked while the call runs, the
+  answer is the block refusal. It names the robot id when the robot was not
+  deleted. The error names the exception class only, never the
   secret.
 - The approval request shows `secret_goes_to`: the Vault mount, path and
-  field, and a note that an existing value in that field is replaced. Without
-  `vault_target` it says the secret is returned in the answer.
+  field, and a note that an existing value in that field is replaced.
 - Park time: a params check refuses a wrong form as `invalid_params`, and a
   permission preflight asks Vault (`sys/capabilities-self`) whether the write
   will be denied. A check that fails (for example, Vault refuses the login)
   counts as denied too. Then the call is refused with
   `write_capability_denied` and no approval card is made.
-- Without `vault_target` the answer holds the secret, as before (for a person
-  at the CLI).
 
 `robot_delete` (op `harbor.robot.delete`) registers
 `safety_level="destructive"` + `requires_approval=True`, tagged
@@ -484,7 +486,7 @@ already set. These verbs are for operators only; they are not MCP tools.
 | `meho harbor repository list <project_name>` / `info <project_name> <repository_name>` | `harbor.repository.list` / `harbor.repository.info` |
 | `meho harbor artifact list <project_name> <repository_name>` / `info <project_name> <repository_name> <reference>` | `harbor.artifact.list` / `harbor.artifact.info` |
 | `meho harbor robot list` | `harbor.robot.list` |
-| `meho harbor robot create --name --project [--duration]` | `harbor.robot.create` |
+| `meho harbor robot create --name --project --vault-target [--duration]` | `harbor.robot.create` |
 | `meho harbor robot delete --project --id` | `harbor.robot.delete` |
 | `meho harbor operation search <query>` / `call <op_id>` | any op of the connector |
 

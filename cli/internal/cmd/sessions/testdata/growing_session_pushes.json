@@ -1,0 +1,20 @@
+{
+  "about": [
+    "One open session that grows over five pushes. The Go tests of push_test.go push it with",
+    "meho sessions push (TestPushGrowingSession...), and the server tests in",
+    "backend/tests/test_session_secret_check_key_spans.py run the same uploads through the",
+    "server's upload check (test_growing_session_...).",
+    "Each push adds the lines of its part to the file, each line with a line break. In a line,",
+    "{END RSA} is the END line of an RSA private key. The text has no BEGIN line, so the laptop",
+    "hides nothing: upload n is the file after part n, as it is. The server hides the text before",
+    "each END line before it stores it."
+  ],
+  "parts": [
+    ["{\"cwd\":\"/work/ops-runbooks\",\"message\":{\"content\":\"step one\",\"role\":\"user\"},\"timestamp\":\"2026-11-01T10:00:00Z\",\"type\":\"user\",\"version\":\"2.0.1\"}",
+     "line one"],
+    ["{END RSA}", "line two"],
+    ["line three"],
+    ["line four"],
+    ["madeup-keyline-five", "{END RSA}", "line seven"]
+  ]
+}

@@ -31,7 +31,13 @@ reads the value only inside the same scope:
   may hold a secret of its own; both values are reported.
 * Inside a quoted string nothing is a keyword, so a key name such as
   ``"transfer-secret"`` or ``"my secret"`` is left alone, and a ``#``
-  or ``//`` inside a string does not start a comment.
+  or ``//`` inside a string does not start a comment. One form is read
+  inside a string: a shell script that writes a key file with ``echo``
+  in double quotes escapes the quotes of the value
+  (``secret \\"<value>\\";``). After ``cookie-secret`` the value is any
+  base64 or hex text. After ``secret`` it must be a BIND key
+  (:func:`is_bind_key_value`), so ``kubectl delete secret \\"name\\"``
+  in an ``echo`` keeps its name.
 
 Only the value is reported, so the keyword and the comments stay
 readable in the output. The engine replaces the reported spans.
@@ -44,13 +50,19 @@ as BIND would stop with an error there. So a payload full of ``/*`` or
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Final
 
-__all__ = ["BIND_KEY_SECRET", "BindKeySecretFinder"]
+__all__ = ["BIND_KEY_SECRET", "BindKeySecretFinder", "is_bind_key_value"]
 
 #: Longest secret value the finder reports (same bound as the regex rules).
 _VALUE_MAX: Final[int] = 4096
+
+#: The key sizes in bytes of the HMAC algorithms of BIND (``tsig-keygen -a``):
+#: md5, sha1, sha224, sha256, sha384 and sha512.
+_BIND_KEY_BYTES: Final[frozenset[int]] = frozenset({16, 20, 28, 32, 48, 64})
 
 _CODE: Final[int] = 0
 _COMMENT: Final[int] = 1
@@ -65,6 +77,14 @@ _STRING_END = re.compile(r'(?:[^"\\]|\\[\s\S])*"')
 # are not the keyword.
 _KEYWORD = re.compile(
     r'(?<![^\s{};!/"#])(?:cookie-)?secret(?![^\s{};!/"#])',
+    re.IGNORECASE,
+)
+
+#: Inside a quoted string: the keyword, white space and a value between
+#: escaped quotes (``secret \\"<value>\\"``).
+_ESCAPED_VALUE = re.compile(
+    r'(?<![^\s{};!/"#])(?P<keyword>(?:cookie-)?secret)\s+'
+    r'(?P<value>\\"(?P<inner>[A-Za-z0-9+/=]{1,' + str(_VALUE_MAX) + r'})\\")',
     re.IGNORECASE,
 )
 
@@ -90,6 +110,7 @@ class BindKeySecretFinder:
         found: list[tuple[int, int]] = []
         for index, (kind, start, end) in enumerate(scopes):
             if kind == _STRING:
+                found.extend(_escaped_values(text, start, end))
                 continue
             for keyword in _KEYWORD.finditer(text, start, end):
                 if kind == _COMMENT:
@@ -108,6 +129,33 @@ class BindKeySecretFinder:
                 spans.append(span)
                 last_end = span[1]
         return spans
+
+
+def is_bind_key_value(value: str) -> bool:
+    """Whether *value* is a BIND key: base64 of a key size of BIND, written the one way.
+
+    The value decodes and encodes back to itself. It also holds a capital,
+    ``+``, ``/`` or ``=``, which no Kubernetes object name holds.
+    """
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return (
+        len(decoded) in _BIND_KEY_BYTES
+        and base64.b64encode(decoded).decode() == value
+        and any(c.isupper() or c in "+/=" for c in value)
+    )
+
+
+def _escaped_values(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The values between escaped quotes in the quoted string ``text[start:end]``."""
+    spans: list[tuple[int, int]] = []
+    for found in _ESCAPED_VALUE.finditer(text, start + 1, end - 1):
+        if found["keyword"].lower() == "secret" and not is_bind_key_value(found["inner"]):
+            continue
+        spans.append(found.span("value"))
+    return spans
 
 
 def _split(text: str) -> list[tuple[int, int, int]]:

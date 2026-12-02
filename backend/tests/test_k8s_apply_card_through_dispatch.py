@@ -417,7 +417,7 @@ _NEW_NAMESPACE = (
     "spec: {replicas: 2, template: {spec: {containers: [{name: app, image: api:1}]}}}\n"
     "---\n"
     "apiVersion: v1\nkind: Service\nmetadata: {name: api, namespace: web}\n"
-    "spec: {ports: [{port: 80, targetPort: 8181}]}\n"
+    "spec: {ports: [{port: 80, targetPort: made-up-port}]}\n"
 )
 
 
@@ -430,7 +430,7 @@ def _assert_failed_card(row: ApprovalRequest, stop: str) -> None:
     views = _views(row)
     person = views.pop("rest-person")
     assert [doc["kind"] for doc in person["manifest"]] == ["Namespace", "Deployment", "Service"]
-    assert person["manifest"][2]["spec"]["ports"][0]["targetPort"] == 8181
+    assert person["manifest"][2]["spec"]["ports"][0]["targetPort"] == "made-up-port"
     assert person["subject"] == effect["subject"]
     assert person["dry_run_stop"] == stop
     # A caller that is not a person reads the marker and the error, without
@@ -441,11 +441,11 @@ def _assert_failed_card(row: ApprovalRequest, stop: str) -> None:
         assert "object_summary" not in json.dumps(view), name
     for name, view in views.items():
         assert not {"manifest", "subject", "dry_run_stop", "run_commands"} & set(view), name
-        assert "8181" not in json.dumps(view), name
+        assert "made-up-port" not in json.dumps(view), name
     card = _console_card(row)
     assert "What the apply sends" in card
     assert stop in card
-    assert "8181" in card
+    assert "made-up-port" in card
     assert _SUMMARY_FAILED in card
 
 

@@ -29,6 +29,12 @@ approval and waits; a person decides in MEHO (CLI or REST today; a page in
 the web console can link to the same request later); the add-on reads the
 status. MEHO records the decision; there is no second-person step.
 
+**Planned: a plan with exact values.** A second kind of run approval, where
+the person approves every step with its exact values once in the web
+console and there is no end time, is designed in
+[One approval for a whole automation run](../decisions/2026-11-30-one-approval-for-a-whole-run.md).
+It is not built yet.
+
 ## Key types
 
 - `RunApproval` (`db/models.py`, table `run_approval`, migration `0143`):

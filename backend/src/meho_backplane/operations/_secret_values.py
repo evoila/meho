@@ -16,7 +16,7 @@ redaction:
   (:func:`~meho_backplane.redaction.secret_text.hide_secret_text`). The
   caller of every operation gets this view unless a person or a service
   principal passes ``reveal_secret: true``. An operation that makes a new
-  credential is the exception: the dispatcher returns it to the caller.
+  credential gets this view too.
 * :func:`reveal_hidden_values` builds the answer of a reveal: the redacted
   answer, with every value the default view hides put back as the
   connector returned it. The redaction of the other fields stays.

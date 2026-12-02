@@ -4,10 +4,10 @@
 """Store the new Harbor robot secret in Vault (``vault_target`` of ``harbor.robot.create``).
 
 Harbor shows a robot's secret only once, in the answer to the create call.
-MEHO hides secret fields from an agent, so an agent could never use it.
-With the ``vault_target`` parameter, MEHO writes the secret to Vault itself
-and returns only a keyed fingerprint and the length of the secret. Nobody
-sees the secret: not the agent, not the approver, not the audit row.
+``vault_target`` is required: MEHO writes the secret to Vault itself and
+returns only the place, a keyed fingerprint and the length of the secret.
+Nobody sees the secret: not the caller, not the approver, not the audit row.
+A call without ``vault_target`` is refused before Harbor is asked.
 
 ``vault_target`` is ``vault:<path>#<field>``, the same form ``secret.move``
 takes. The path is below the default KV v2 mount. The write merges the
@@ -16,10 +16,11 @@ field into the item, so the other fields of the item stay.
 Order of work
 =============
 
-1. Before the Harbor call: check the form of ``vault_target`` and the
-   tenant scope of the path. A bad target stops the call before a robot
-   exists.
-2. Before the call waits for approval: a params check refuses a bad form,
+1. Before the Harbor call: check that ``vault_target`` is set, its form
+   and the tenant scope of the path. A missing or bad target stops the
+   call before a robot exists.
+2. Before the call waits for approval: a params check refuses a missing
+   ``vault_target`` or a bad form,
    and a permission preflight asks Vault whether the write will be denied
    (:func:`robot_vault_preflight`). A write that would be denied is refused
    before an approval card exists.
@@ -44,6 +45,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import hvac.exceptions
 import structlog
 
+from meho_backplane.auth.principal_block_run import cleanup_without_block_check, note_not_removed
 from meho_backplane.connectors._shared.vault_creds import DEFAULT_KV_MOUNT
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.connectors.secret.endpoints import SecretMaterial
@@ -76,6 +78,12 @@ _log = structlog.get_logger(__name__)
 
 _CREATE_OP_ID = "harbor.robot.create"
 _FORM = "vault:<path>#<field>"
+
+#: The one sentence a call without ``vault_target`` gets.
+_NEEDS_TARGET = (
+    f"Set vault_target to {_FORM}: MEHO writes the new robot secret to that Vault "
+    "place and answers with the place, never the secret."
+)
 
 #: Error code when the new robot secret did not reach Vault.
 ROBOT_SECRET_NOT_STORED = "robot_secret_not_stored"
@@ -118,15 +126,16 @@ def _parse_form(raw: Any) -> RobotVaultTarget:
     return RobotVaultTarget(mount, path, field)
 
 
-def parse_vault_target(operator: Operator, params: dict[str, Any]) -> RobotVaultTarget | None:
-    """The checked Vault place of *params*, or ``None`` when ``vault_target`` is not set.
+def parse_vault_target(operator: Operator, params: dict[str, Any]) -> RobotVaultTarget:
+    """The checked Vault place of *params*.
 
-    Checks the form and the tenant scope of the path. Raises
-    :class:`RobotVaultTargetError` on a problem. Runs before any Harbor call.
+    Checks that ``vault_target`` is set, its form and the tenant scope of the
+    path. Raises :class:`RobotVaultTargetError` on a problem. Runs before any
+    Harbor call.
     """
     raw = params.get("vault_target")
     if raw is None:
-        return None
+        raise RobotVaultTargetError(_NEEDS_TARGET)
     dest = _parse_form(raw)
     try:
         enforce_tenant_scope(operator, mount=dest.mount, path=dest.path, read_only=False)
@@ -136,10 +145,10 @@ def parse_vault_target(operator: Operator, params: dict[str, Any]) -> RobotVault
 
 
 def check_robot_vault_target(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Params check: refuse a ``vault_target`` of a wrong form before the call can park."""
+    """Params check: refuse a missing or malformed ``vault_target`` before the call can park."""
     raw = params.get("vault_target")
     if raw is None:
-        return None
+        return params_problem("vault_target", _FORM, _NEEDS_TARGET)
     try:
         _parse_form(raw)
     except RobotVaultTargetError as exc:
@@ -150,10 +159,7 @@ def check_robot_vault_target(params: dict[str, Any]) -> dict[str, Any] | None:
 def secret_destination(params: dict[str, Any]) -> dict[str, Any]:
     """Where the new robot secret goes, for the approval request. Holds no secret."""
     if params.get("vault_target") is None:
-        return {
-            "kind": "answer",
-            "note": "The new secret is returned in the answer to the caller.",
-        }
+        return {"kind": "missing", "note": _NEEDS_TARGET}
     dest = _parse_form(params["vault_target"])
     return {
         "kind": "vault",
@@ -195,8 +201,6 @@ async def robot_vault_preflight(ctx: PreviewContext) -> dict[str, Any] | None:
             "reason": str(exc),
             "principal_sub": ctx.operator.sub,
         }
-    if dest is None:
-        return None
     return await _kv_ops.vault_capability_preflight(
         ctx.operator,
         _CREATE_OP_ID,
@@ -238,11 +242,20 @@ async def _undo(
     project: str,
     robot_id: int,
 ) -> bool:
-    """Delete the new robot. Return whether that worked."""
+    """Delete the new robot. Return whether that worked.
+
+    A clean-up: the read of the robot and the delete run with no block
+    check, so the robot is deleted also when the caller was blocked while
+    the call ran. *robot_id* comes from Harbor's answer to the create. When
+    the delete fails, the answer names the robot id, also when the answer
+    is the block refusal.
+    """
     try:
-        await connector.robot_delete(operator, target, {"project": project, "id": robot_id})
+        with cleanup_without_block_check():
+            await connector.robot_delete(operator, target, {"project": project, "id": robot_id})
     except Exception as exc:
         _log.warning("harbor_robot_undo_failed", robot_id=robot_id, error=type(exc).__name__)
+        note_not_removed(f"the new Harbor robot with id {robot_id} was not deleted")
         return False
     _log.info("harbor_robot_undo_deleted", robot_id=robot_id)
     return True

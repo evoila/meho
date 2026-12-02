@@ -68,24 +68,26 @@ The broadcast event shows only that a robot was made: the secret never
 appears in the SSE stream or in `audit_log.payload`. A person approves each
 create call. No standing grant or run approval covers it.
 
-Harbor shows a robot secret only once. There are two ways to keep it:
+Harbor shows a robot secret only once. So MEHO stores it in Vault and
+never shows it to anyone:
 
-- **With `vault_target`** (`vault:<path>#<field>`, for example
-  `vault:tenants/<tenant_id>/ci/harbor#secret`). The path must be inside
-  the tenant's Vault path. An agent must use this way, because MEHO hides
-  secret fields from an agent. MEHO writes the secret to that Vault item
-  itself. An existing value in the field is replaced; the other fields of
-  the item stay. The answer has the robot `id` and `name`, `stored_to`, a
-  fingerprint and the length, but no secret. The approval request shows the
-  Vault mount, path and field. Before the call waits for approval, MEHO asks
-  Vault whether the write is allowed; if not, the call is refused. If the
-  write fails after the approval, MEHO deletes the new robot and the error
-  (`robot_secret_not_stored`) says with `robot_deleted` whether that worked.
-  When `robot_deleted` is false, delete the robot with `harbor.robot.delete`
-  before you try again.
-- **Without `vault_target`.** The secret is returned to the caller in the
-  answer. Store it as soon as `meho approvals result <id>` shows it. Harbor
-  does not show it again.
+- Every create call needs `vault_target` (`vault:<path>#<field>`, for
+  example `vault:tenants/<tenant_id>/ci/harbor#secret`). A call without it
+  is refused before Harbor is asked. The path must be inside the tenant's
+  Vault path.
+- MEHO writes the secret to that Vault item itself. An existing value in
+  the field is replaced; the other fields of the item stay.
+- The answer has the robot `id` and `name`, `status: stored`, `stored_to`
+  (the Vault mount, path, field and version), a keyed fingerprint of the
+  secret (`value_fingerprint`) and its length. It never has the secret.
+- The approval request shows the Vault mount, path and field. Before the
+  call waits for approval, MEHO asks Vault whether the write is allowed;
+  if not, the call is refused.
+- If the write fails after the approval, MEHO deletes the new robot and the
+  error (`robot_secret_not_stored`) says with `robot_deleted` whether that
+  worked. When `robot_deleted` is false, delete the robot with
+  `harbor.robot.delete` before you try again.
+- The machine that uses the robot reads the secret from that Vault place.
 
 `harbor.robot.list` (list) never returns `secret` in any entry —
 this is a Harbor API guarantee, not a MEHO filter.
@@ -223,37 +225,62 @@ meho harbor operation search "robot accounts"
 ```bash
 # Create a robot for CI/CD pushes to the "myproject" project.
 # --duration 90 = 90-day validity; -1 = never expires.
+# --vault-target = the Vault place where MEHO stores the new secret.
 meho harbor robot create \
   --name ci-push \
   --project myproject \
   --duration 90 \
+  --vault-target 'vault:tenants/<tenant_id>/ci/harbor#secret' \
   --target prod-harbor
 
 # The request waits until a second person approves it.
 # The command prints the approval id.
 
-# After the approval, MEHO runs the create. Read the result
-# (only the person who sent the request can read it):
-meho approvals result <approval-id>
-#   id:     42
-#   name:   robot$myproject+ci-push
-#   secret: <minted-secret>
-#
-# IMPORTANT: store the secret now — Harbor does not return it again.
+# A second person approves. MEHO runs the create in the background and
+# writes the secret to the Vault place. --wait waits until the run ends:
+meho approvals approve 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70 --wait
+#   Approved. The operation is running. Waiting until it ends ...
+#   approval_request 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70 → approved
+#   reviewed by: Jane Doe (5e0b9c3d-8a7f-4d21-b6e4-1c9a0f3e7d52)
+#   decided at:  2026-12-02T10:15:04Z
+#   Run:          ok
+#   Run started:  2026-12-02T10:15:04Z
+#   Run result:   ok
+#   Run audit:    9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37 (meho audit show 9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37)
+
+# The person who sent the request reads how the run ended:
+meho approvals result 7c1e4a2b-0d5f-4e8a-9b3c-2f6d8e1a4b70
+#   Run: harbor.robot.create — status=ok (412ms)
+#   audit receipt: 9d4f2a61-3b7e-4c08-a5d9-6e1b0c8f2a37
 ```
 
-The secret appears in the result returned to the person who sent the
-request. It does **not** appear in:
+The answer of the operation `harbor.robot.create` has the robot `id` and
+`name`, `status: stored`, `stored_to` (the Vault mount, path, field and
+version), a keyed fingerprint of the secret (`value_fingerprint`) and its
+length. It never has the secret.
+
+Neither command above prints these fields. `meho approvals approve`
+prints the state of the approval request and how the run ended.
+`meho approvals result` prints the status of the run and its audit id:
+the approval request keeps no copy of the answer of a run that makes a
+credential. Do not look for the robot in `meho harbor robot list`: it
+lists system-level robots only, and this robot is a project robot. To
+find the robot later, use Harbor's own web interface: the Robot Accounts
+page of the project. The secret is at the Vault place in
+`--vault-target`. The machine that uses the robot (for example a CI/CD
+job) reads it from there.
+
+The secret also does **not** appear in:
 - The SSE broadcast stream (`credential_mint` aggregate-only collapse).
 - The `audit_log.payload` (the payload carries a `params_hash`, not the
   secret value).
 
-Store it immediately — for example in Vault or as a CI/CD secret.
-
 ### Delete a robot
 
 ```bash
-# Use the numeric ID from the create response (or from 'robot list').
+# --id = the numeric id of the project robot. It is a field of the
+# answer of harbor.robot.create. 'meho harbor robot list' lists
+# system-level robots only, so it does not show this id.
 meho harbor robot delete \
   --project myproject \
   --id 42 \
@@ -340,13 +367,19 @@ robot secret** — Harbor's list endpoint does not include it.
 ### `meho harbor robot create`
 
 Dispatches `harbor.robot.create` (typed op). Required flags:
-`--name`, `--project`. Optional: `--duration` (days, default `-1`).
+`--name`, `--project`, `--vault-target` (`vault:<path>#<field>`).
+Optional: `--duration` (days, default `-1`).
 
 The op is on the `caution` risk level and needs approval. The result is
 `status=awaiting_approval`; the create runs when a second person approves
-it. Then the person who sent the request reads the minted secret once
-with `meho approvals result <id>` (with `--json`, it is in the result's
-`secret` field).
+it. MEHO writes the new secret to the Vault place in `--vault-target`.
+The answer of the operation has the robot `id` and `name` and the stored
+place (`stored_to`), never the secret. `meho approvals approve` and
+`meho approvals result` print how the run ended, not these fields.
+`meho harbor robot list` lists system-level robots only, so it does not
+show this robot. To find the robot later, use the Robot Accounts page of
+the project in Harbor's own web interface. The machine that uses the
+robot reads the secret from that Vault place.
 
 ### `meho harbor robot delete`
 

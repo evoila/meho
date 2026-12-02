@@ -1286,7 +1286,6 @@ vault:
   vault.auth.approle.generate_secret_id:
     - summary
     - llm_instructions
-    - examples
   vault.auth.approle.list:
     - summary
     - llm_instructions

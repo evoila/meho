@@ -1461,35 +1461,40 @@ async def test_auth_approle_delete_against_dev_vault(
 
 
 @pytest.mark.asyncio
-async def test_auth_approle_generate_secret_id_redacts_against_dev_vault(
+async def test_auth_approle_generate_secret_id_stores_it_against_dev_vault(
     vault_e2e: tuple[_VaultTarget, str],
 ) -> None:
-    """``vault.auth.approle.generate_secret_id`` mints a SecretID; absent from the audit row.
+    """``vault.auth.approle.generate_secret_id`` stores the SecretID in KV; no answer holds it.
 
-    The minted SecretID lands in the *response*, so the op classifies
-    ``credential_mint``. The caller's OperationResult carries the SecretID
-    (the point of minting), but the test checks that exact value is absent
-    from the stored audit row, its ``payload`` and its raw copy
-    (``raw_payload``). Non-idempotent: a second call mints a distinct
-    SecretID.
+    The SecretID is written to the KV place in ``store.vault_kv``. The test
+    reads it from there, then checks that it is in neither the answer nor
+    the stored audit row (``payload`` and ``raw_payload``). Non-idempotent:
+    a second call makes a distinct SecretID.
     """
     target, addr = vault_e2e
     _root_client(addr).auth.approle.create_or_update_approle(
         role_name="sid-role", token_policies=["default"], mount_point="approle"
     )
+    store = {"vault_kv": {"path": "ci/sid-role", "field": "secret_id"}}
     operator = _make_operator(sub="op-ar-sid")
     result = await dispatch(
         operator=operator,
         connector_id="vault-1.x",
         op_id="vault.auth.approle.generate_secret_id",
         target=target,
-        params={"role_name": "sid-role"},
+        params={"role_name": "sid-role", "store": store},
         _approved=True,
     )
     assert result.status == "ok", result.error
-    minted_secret_id = result.result["secret_id"]
-    assert minted_secret_id, "the minted SecretID must reach the caller's OperationResult"
+    assert result.result["status"] == "stored"
     assert result.result["role_name"] == "sid-role"
+    stored = _root_client(addr).secrets.kv.v2.read_secret_version(
+        path="ci/sid-role", mount_point="secret", raise_on_deleted_version=True
+    )
+    minted_secret_id = stored["data"]["data"]["secret_id"]
+    assert minted_secret_id
+    assert result.result["length"] == len(minted_secret_id)
+    assert minted_secret_id not in json.dumps(result.model_dump(mode="json"), default=str)
     row = await _assert_audited(
         "vault.auth.approle.generate_secret_id",
         operator_sub="op-ar-sid",
@@ -1506,11 +1511,11 @@ async def test_auth_approle_generate_secret_id_redacts_against_dev_vault(
         connector_id="vault-1.x",
         op_id="vault.auth.approle.generate_secret_id",
         target=target,
-        params={"role_name": "sid-role"},
+        params={"role_name": "sid-role", "store": store},
         _approved=True,
     )
     assert second.status == "ok", second.error
-    assert second.result["secret_id"] != minted_secret_id
+    assert second.result["value_fingerprint"] != result.result["value_fingerprint"]
 
 
 # ---------------------------------------------------------------------------
@@ -1519,8 +1524,7 @@ async def test_auth_approle_generate_secret_id_redacts_against_dev_vault(
 # The writes (identity entity/alias/group + token create/revoke_accessor)
 # register requires_approval=True, so these tests pass ``_approved=True``
 # (the approvals-API resume flag) to drive the authorized execution path.
-# token.create returns only the accessor of the new token; the test checks
-# that no token is in the result or the stored audit row.
+# token.create refuses every call and makes no token.
 # The identity/token core backends are always mounted on a dev Vault.
 # ---------------------------------------------------------------------------
 
@@ -1671,16 +1675,12 @@ async def test_identity_entity_alias_write_against_dev_vault(
 
 
 @pytest.mark.asyncio
-async def test_token_create_returns_no_token_against_dev_vault(
+async def test_token_create_is_refused_and_makes_no_token_against_dev_vault(
     vault_e2e: tuple[_VaultTarget, str],
 ) -> None:
-    """token.create returns the accessor of a real token, never the token.
-
-    The token is in neither copy of the audit row (``payload`` and
-    ``raw_payload``). Vault knows the token by its accessor. Non-idempotent:
-    a second call makes a token with another accessor.
-    """
+    """token.create is refused, also when approved, and Vault gets no new token."""
     target, addr = vault_e2e
+    before = _root_client(addr).auth.token.list_accessors()["data"]["keys"]
     result = await dispatch(
         operator=_make_operator(sub="op-token-create"),
         connector_id="vault-1.x",
@@ -1689,30 +1689,11 @@ async def test_token_create_returns_no_token_against_dev_vault(
         params={"policies": ["default"], "ttl": "30m", "num_uses": 1},
         _approved=True,
     )
-    assert result.status == "ok", result.error
-    assert "client_token" not in result.result
-    accessor = result.result["accessor"]
-    assert accessor
-    looked_up = _root_client(addr).auth.token.lookup_accessor(accessor)["data"]
-    assert looked_up["accessor"] == accessor
-    row = await _assert_audited(
-        "vault.token.create",
-        operator_sub="op-token-create",
-        expected_op_class="credential_mint",
-    )
-    assert row.raw_payload is not None
-    assert "client_token" not in json.dumps([row.payload, row.raw_payload], default=str)
-    # Non-idempotent: a second create makes another token.
-    second = await dispatch(
-        operator=_make_operator(sub="op-token-create-2"),
-        connector_id="vault-1.x",
-        op_id="vault.token.create",
-        target=target,
-        params={"policies": ["default"], "ttl": "30m"},
-        _approved=True,
-    )
-    assert second.status == "ok", second.error
-    assert second.result["accessor"] != accessor
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    assert "vault.token.create_and_store" in json.dumps(result.extras["validation_errors"])
+    after = _root_client(addr).auth.token.list_accessors()["data"]["keys"]
+    assert sorted(after) == sorted(before)
 
 
 @pytest.mark.asyncio
@@ -1722,16 +1703,10 @@ async def test_token_list_and_revoke_accessor_against_dev_vault(
     """list_accessors enumerates accessors; lookup_accessor reads one token's
     metadata; revoke_accessor surgically revokes one."""
     target, addr = vault_e2e
-    minted = await dispatch(
-        operator=_make_operator(sub="op-token-for-revoke"),
-        connector_id="vault-1.x",
-        op_id="vault.token.create",
-        target=target,
-        params={"policies": ["default"], "ttl": "30m"},
-        _approved=True,
-    )
-    assert minted.status == "ok", minted.error
-    accessor = minted.result["accessor"]
+    # The token to revoke is made with the root client: vault.token.create
+    # makes no token.
+    minted = _root_client(addr).auth.token.create(policies=["default"], ttl="30m")
+    accessor = minted["auth"]["accessor"]
 
     listing = await dispatch(
         operator=_make_operator(sub="op-token-list"),
@@ -2213,6 +2188,107 @@ async def test_userpass_generated_password_is_only_in_kv_and_works_once(
     again = root.secrets.kv.v2.read_secret_version(path="labs/gen-user", mount_point="secret")
     assert again["data"]["metadata"]["version"] == 1
     assert again["data"]["data"]["password"] == stored
+
+
+def _token_policies(addr: str, username: str) -> list[str]:
+    data = _root_client(addr).auth.userpass.read_user(username=username, mount_point="userpass")
+    return sorted(data["data"]["token_policies"])
+
+
+@pytest.mark.asyncio
+async def test_userpass_rotated_password_keeps_the_login_policies(
+    vault_e2e: tuple[_VaultTarget, str],
+) -> None:
+    """A rotation sets only the new password: Vault keeps the login's policies."""
+    target, addr = vault_e2e
+    root = _root_client(addr)
+    root.auth.userpass.create_or_update_user(
+        username="rot-keep",
+        password="made-up-start",
+        token_policies=["default", "e2e-rot-a", "e2e-rot-b"],
+        mount_point="userpass",
+    )
+    before = _token_policies(addr, "rot-keep")
+    assert before == ["default", "e2e-rot-a", "e2e-rot-b"]
+
+    result = await _dispatch_approved(
+        target,
+        "vault.auth.userpass.write",
+        {"username": "rot-keep", "generate_password": {"path": "labs/rot-keep"}, "rotate": True},
+        "op-rot-keep",
+    )
+
+    assert result.status == "ok", result.error
+    assert result.result["credential_generated"] is True
+    assert _token_policies(addr, "rot-keep") == before
+    stored = root.secrets.kv.v2.read_secret_version(
+        path="labs/rot-keep", mount_point=_KV_MOUNT, raise_on_deleted_version=True
+    )["data"]["data"]["password"]
+    login = _root_client(addr).auth.userpass.login(
+        username="rot-keep", password=stored, mount_point="userpass"
+    )
+    assert sorted(login["auth"]["token_policies"]) == before
+
+
+@pytest.mark.asyncio
+async def test_userpass_rotation_needs_only_the_login_path_and_the_kv_path(
+    vault_e2e: tuple[_VaultTarget, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A role with create, update and read on the login path and the KV path can rotate."""
+    target, addr = vault_e2e
+    root = _root_client(addr)
+    root.auth.userpass.create_or_update_user(
+        username="rot-narrow",
+        password="made-up-start",
+        token_policies=["default"],
+        mount_point="userpass",
+    )
+    root.sys.create_or_update_policy(
+        name="e2e-rotate-narrow",
+        policy=(
+            'path "auth/userpass/users/rot-narrow" '
+            '{ capabilities = ["create", "update", "read"] }\n'
+            f'path "{_KV_MOUNT}/data/labs/rot-narrow" '
+            '{ capabilities = ["create", "update", "read"] }\n'
+        ),
+    )
+
+    @asynccontextmanager
+    async def _narrow_login(
+        _operator: Any, *, role: str | None = None, mount_path: str | None = None
+    ) -> AsyncIterator[hvac.Client]:
+        login = _root_client(addr).auth.token.create(
+            policies=["e2e-rotate-narrow"], no_default_policy=True, ttl="10m"
+        )
+        token = login["auth"]["client_token"]
+        try:
+            yield hvac.Client(url=addr, token=token)
+        finally:
+            _root_client(addr).auth.token.revoke(token)
+
+    monkeypatch.setattr(_auth_vault, "vault_client_for_operator", _narrow_login)
+
+    result = await _dispatch_approved(
+        target,
+        "vault.auth.userpass.write",
+        {
+            "username": "rot-narrow",
+            "generate_password": {"path": "labs/rot-narrow"},
+            "rotate": True,
+        },
+        "op-rot-narrow",
+    )
+
+    assert result.status == "ok", result.error
+    stored = root.secrets.kv.v2.read_secret_version(
+        path="labs/rot-narrow", mount_point=_KV_MOUNT, raise_on_deleted_version=True
+    )["data"]["data"]["password"]
+    login = _root_client(addr).auth.userpass.login(
+        username="rot-narrow", password=stored, mount_point="userpass"
+    )
+    assert login["auth"]["client_token"]
+    assert _token_policies(addr, "rot-narrow") == ["default"]
 
 
 @pytest.mark.asyncio

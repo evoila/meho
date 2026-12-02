@@ -12,9 +12,10 @@
   must stay renderable when the thing that broke is the console
   itself.
 
-  It therefore depends on nothing but the brand: the theme attribute
-  and ``_head_assets.html``, exactly as ``tenant/refused.html`` and
-  ``auth/session_ended.html`` do.
+  It therefore depends on nothing but the brand -- the theme attribute
+  and ``_head_assets.html`` -- and on ``_yolo_banner.html``, which reads
+  only the test mode flag set once at start, exactly as
+  ``tenant/refused.html`` and ``auth/session_ended.html`` do.
 
   ``status``, ``heading`` and ``message`` come from
   ``meho_backplane.ui.error_pages``; the page never derives them from
@@ -31,6 +32,7 @@
     {% include "_head_assets.html" %}
   </head>
   <body class="min-h-full bg-base-200 text-base-content antialiased">
+    {% include "_yolo_banner.html" %}
     <main class="mx-auto max-w-xl space-y-4 px-4 py-12" data-error-page="{{ status }}">
       <p class="font-mono text-sm text-subtle" data-field="error-status">{{ status }}</p>
       <h1 class="text-xl font-semibold" data-field="error-heading">{{ heading }}</h1>

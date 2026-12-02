@@ -297,6 +297,8 @@ class _FakeAppRoleAuth:
     write_calls: list[dict[str, Any]] = field(default_factory=list)
     delete_calls: list[dict[str, Any]] = field(default_factory=list)
     generate_secret_id_calls: list[dict[str, Any]] = field(default_factory=list)
+    destroy_exc: Exception | None = None
+    destroy_calls: list[dict[str, Any]] = field(default_factory=list)
 
     def list_roles(self, mount_point: str = "approle") -> dict[str, Any]:
         self.list_calls.append({"mount_point": mount_point})
@@ -341,6 +343,20 @@ class _FakeAppRoleAuth:
                 "secret_id_ttl": self.secret_id_ttl,
             }
         }
+
+    def destroy_secret_id_accessor(
+        self, role_name: str, secret_id_accessor: str, mount_point: str = "approle"
+    ) -> Any:
+        self.destroy_calls.append(
+            {
+                "role_name": role_name,
+                "secret_id_accessor": secret_id_accessor,
+                "mount_point": mount_point,
+            }
+        )
+        if self.destroy_exc is not None:
+            raise self.destroy_exc
+        return _DeleteResponse(status_code=204)
 
 
 @dataclass

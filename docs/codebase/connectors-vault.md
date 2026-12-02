@@ -385,13 +385,20 @@ target registration) is documented in
   Passwords (userpass write / update_password) are **request-side**
   secret material → `credential_write` (aggregate-only broadcast); the
   handlers also return a value-free confirmation (username/mount/policies,
-  never the password). `generate_secret_id` mints a SecretID in its
-  **response** → `credential_mint`; it is **non-idempotent** (a fresh
-  SecretID per call), flagged as such in its `llm_instructions`. The
-  caller's `OperationResult` carries the SecretID; the audit row's raw
-  copy has it replaced (`[REDACTED:param_name]`, the `credential_mint`
-  rule in `dispatcher._apply_redaction_middleware`), and the broadcast is
-  aggregate-only. `delete` / `approle.write` carry no secret and
+  never the password). `generate_secret_id` makes a SecretID →
+  `credential_mint`; it is **non-idempotent** (a fresh SecretID per
+  call), flagged as such in its `llm_instructions`. Its handler is in
+  `ops_auth_approle_secret_id.py`. The call needs `store.vault_kv`
+  (`path`, optional `field`, default `secret_id`, and `mount`, default
+  `secret`): without it a params check refuses the call before Vault is
+  asked and before it can wait for approval. MEHO writes the SecretID to
+  that KV place on the same Vault target (`vault.kv.patch`, or
+  `vault.kv.put` with `cas=0` for a new item) and answers with
+  `status: "stored"`, `stored_to`, a keyed fingerprint, the length, the
+  SecretID accessor and its TTL, never the SecretID. When the write
+  fails, MEHO destroys the new SecretID by its accessor
+  (`destroy_secret_id_accessor`), and the error says whether that worked.
+  The broadcast is aggregate-only. `delete` / `approle.write` carry no secret and
   classify plain `write` off their suffix. Registered from its own
   module via the `register_vault_auth_write_operations()` call at the end
   of `register_vault_typed_operations()`. `_reclassify_not_found` /
@@ -414,7 +421,21 @@ target registration) is documented in
     It is safe to run twice: when the login exists and the path holds a
     password, nothing changes (`written: false`), except a changed
     `token_policies`. `rotate: true` makes a new password. If a run stops
-    after the KV write, run it again with `rotate: true`.
+    after the KV write, run it again with `rotate: true`. For a login that
+    exists, MEHO sets the new password in its own request on the path
+    `auth/<mount>/users/<name>`, with the password as the only field, and
+    changes the policies in a second request. Vault keeps the login's
+    policies on that password request, and it needs no other Vault
+    capability than `create`, `update` and `read` on that path and the
+    rights on the KV path. MEHO reads the login right before that password
+    request. When an admin removed the login during the KV write, MEHO sets
+    nothing and does not make the login again. The answer is then an error
+    (`PasswordStoredNotSetError`): its `error` text and
+    `extras.exception_message` say that the new password was stored and not
+    set, and name the KV mount, path and field. `extras` also holds
+    `password_stored: true`, `password_set: false`, `stored_mount`,
+    `stored_path` and `stored_field`. The audit row holds the same fields.
+    Neither holds the password.
 
   The result never holds the password. It says `credential_source`
   (`request`, `kv_path` or `generated`), `credential_generated` and
@@ -571,15 +592,11 @@ target registration) is documented in
   | `vault.token.role.list` | `auth.token.list_roles` | safe | False | `read` |
   | `vault.token.create_and_store` | `auth.token.create(role_name=...)` / `auth.token.create_orphan`, then the `vault.kv.patch` / `vault.kv.put` or `k8s.secret.update` handler | dangerous | True | `credential_mint` |
 
-  `token.create` makes a client token but **never returns it**: the
-  handler keeps only the `accessor` and the `policies` from Vault's
-  answer, so the token is in no result, audit row, approval result or run
-  record. MEHO makes the token under its own Vault login for the call, and
-  Vault revokes a child token when that login is revoked at the end of the
-  call. To get a token you can use, call `vault.token.create_and_store`
-  (an orphan token, written to a Vault KV path or a Kubernetes Secret).
-  The op classifies `credential_mint` (aggregate-only broadcast). It is
-  **non-idempotent** (a new token per call). `revoke_accessor` is
+  `token.create` **makes no token**: a params check refuses every call
+  before Vault is asked and before it can wait for approval, and the
+  handler refuses too. The refusal names `vault.token.create_and_store`
+  (an orphan token, written to a Vault KV path or a Kubernetes Secret,
+  answered with the place). The op classifies `credential_mint`. `revoke_accessor` is
   **surgical** — it revokes exactly one token by accessor; there is
   intentionally **no bulk-revoke op** (the vault skill's loudest
   Don't-rule). Token accessors are non-secret reference handles, so they
@@ -998,9 +1015,12 @@ Response-side secret-mint ops (`vault.token.create`,
 `credential_mint`
 alongside `harbor.robot.create`: the broadcast collapses to aggregate-only,
 and the audit row's raw copy has every secret-named value replaced.
-`vault.auth.approle.generate_secret_id` and `harbor.robot.create` still
-return the secret in the caller's `OperationResult`; `vault.token.create`
-and `vault.token.create_and_store` return no token at all. See `docs/codebase/broadcast.md` for the full sensitivity
+`vault.auth.approle.generate_secret_id` and `harbor.robot.create` store the
+new secret in Vault and answer with the place; `vault.token.create` refuses
+every call; `vault.token.create_and_store` returns no token. The answer of
+every `credential_mint` op goes through the same default view as any other
+answer, so a secret-named field in it is hidden, also on a
+`reveal_secret: true`. See `docs/codebase/broadcast.md` for the full sensitivity
 taxonomy.
 
 `vault.sys.policy.write` (G3.15-T2 #1410) classifies `write` via the

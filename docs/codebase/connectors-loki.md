@@ -82,6 +82,14 @@ handler `(operator, target, params)`. Each read handler:
 Ops: `loki.query`, `loki.query_range`, `loki.labels`, `loki.label_values`,
 `loki.series`, and the gated `loki.get` passthrough.
 
+The package declares that the time of each `[time, line]` pair of
+`loki.query`, `loki.query_range` and `loki.get` is at position 0
+(`declare_entry_time` in `meho_backplane.redaction.entry_time`). So the
+redaction engine reads the lines of each stream oldest first when it looks
+for a private key printed one line per entry, also when Loki returns the
+newest entry first (`direction=backward`, the default). The answer keeps
+Loki's order. See `redaction.md`.
+
 ### Auth (optional)
 
 `auth_headers` returns `{}` when `target.secret_ref is None` — the common

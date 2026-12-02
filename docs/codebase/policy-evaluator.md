@@ -866,6 +866,13 @@ count (and a difference row) in one small transaction.
   difference with its fields and the counts, an agreement, a failed
   compare, a failed write, the switch off, no parameter value in a row,
   an approval difference, and the read path with its rights.
+- The shared test setup (`backend/tests/conftest.py`) drops the write of a
+  "may approve?" compare result that would start in the background. A test
+  client used without `with client:` closes its event loop right after the
+  request, and a write cut off there can keep the test waiting until its
+  time limit. A write that waits for a session's close still runs. A test
+  that checks the stored results asks for the fixture `real_compare_write`
+  (`test_policy_shadow_results.py` does, for every test).
 - `backend/tests/test_operations_dispatcher.py`,
   `backend/tests/test_approval_queue.py`, `backend/tests/test_ui_approvals.py`
   and `backend/tests/migrations/test_migration_0168_add_policy_rule_columns.py`:

@@ -141,10 +141,13 @@
 
 {% block page_title %}MEHO Operator Console{% endblock %}
 
-{#- Follow the computer's light or dark setting. ``evoila-system`` is
-   meho-ui's theme that is light by default and dark when the computer
-   asks for dark -- CSS only, so a page never flashes the wrong theme.
-   The frame's own default stays ``evoila`` (always light). -#}
+{#- The theme the page is rendered with: follow the computer's light or
+   dark setting. ``evoila-system`` is meho-ui's theme that is light by
+   default and dark when the computer asks for dark -- CSS only. A person
+   who picked Light or Dark in the top bar's user menu gets that instead:
+   ``meho-theme.js`` (first in ``_head_assets.html``) swaps the attribute
+   before the page draws. The frame's own default stays ``evoila``
+   (always light). -#}
 {% block theme %}evoila-system{% endblock %}
 
 {#- The frame renders ``head_scripts`` BEFORE ``head_assets``, which is
@@ -234,6 +237,11 @@
            page. Its badge keeps the live wiring above: ``load``, the
            five-second ``meho:approval-badge-poll`` and
            ``meho:approval-bump``.
+       ``theme_switch`` adds Light, Dark and Same as my computer to the
+       user menu. ``meho-theme.js``, loaded in every head by
+       ``_head_assets.html``, saves the choice in the browser and applies
+       it; the same choice holds in Automation and Knowledge on this
+       address once they load the script too.
        No app list is passed, so the bar shows no app switcher: the
        switcher waits until the team decides how people move between
        the apps. The menus are native popovers; in browsers without
@@ -259,6 +267,7 @@
       notifications=approvals_bell("topbar"),
       start=topbar_menu_button,
       class="meho-console-topbar",
+      theme_switch=True,
     ) }}
 
     <div
@@ -289,6 +298,9 @@
 
       {# ---------- Main pane ---------- #}
       <div class="drawer-content flex min-h-[calc(100dvh-var(--meho-topbar-height))] flex-col">
+        {# ---------- Test mode banner (YOLO_MODE) ---------- #}
+        {% include "_yolo_banner.html" %}
+
         {# ---------- Sandbox mode banner (#4622) ---------- #}
         {% if sandbox_mode_active() %}
         <div class="alert alert-warning rounded-none" role="status" data-sandbox-banner>

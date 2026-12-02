@@ -131,6 +131,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_gateway_mint_callers_name_the_approval.py",
     # Every guide and codebase docs page.
     "tests/cross/test_people_behind_docs.py",
+    # Clean-ups that skip the block check, read from every module in the package.
+    "tests/cross/test_principal_block_cleanup_guard.py",
     # Sets of credential class names, read from every module in the package.
     "tests/cross/test_op_classes.py",
     # Every login that the package's own code builds, also in connector folders.
@@ -145,6 +147,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_k8s_kubeconfig_loader_one_place.py",
     # Log calls that hold a web address, read from every module in the package.
     "tests/cross/test_log_lines_hold_scheme_and_host.py",
+    # Test mode words in the approval paths, read from every module in the package.
+    "tests/cross/test_yolo_mode.py",
     # The import lines of every module in tests/ and scripts/ (the light test list).
     "tests/cross/test_light_tests.py",
 )

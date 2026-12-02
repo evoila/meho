@@ -416,6 +416,37 @@ class UpdateTargetNetworksTests(InstallTestCase):
         self.assertEqual(place_values(), self.machine.host_path(PLACE_VALUES).read_text())
         self.assertEqual("", self.options()["target_networks"])
 
+    def test_the_update_result_names_the_list_after_what_it_kept(self) -> None:
+        result = self.machine.run("--confirm-backup")
+
+        self.assert_succeeds(result)
+        lines = result.stdout.splitlines()
+        kept = lines.index(
+            "  Kept as they were:     the firewall, the data, the passwords and the keys"
+        )
+        self.assertEqual(f"  Target networks:       {LIST}", lines[kept + 1])
+
+    def test_the_update_result_of_a_record_without_the_key_names_the_command(self) -> None:
+        record = self.machine.host_path(INSTALL_RECORD)
+        record.write_text(record.read_text().replace(f'    "target_networks": "{LIST}",\n', ""))
+
+        result = self.machine.run("--confirm-backup")
+
+        self.assert_succeeds(result)
+        self.assertIn(NO_LIST_LINE + "\n", result.stdout)
+        self.assertNotIn(LIST, result.stdout)
+
+    def test_the_update_result_of_an_empty_list_names_the_command(self) -> None:
+        record = self.machine.host_path(INSTALL_RECORD)
+        record.write_text(
+            record.read_text().replace(f'"target_networks": "{LIST}"', '"target_networks": ""')
+        )
+
+        result = self.machine.run("--confirm-backup")
+
+        self.assert_succeeds(result)
+        self.assertIn(NO_LIST_LINE + "\n", result.stdout)
+
     def test_the_update_refuses_the_option_and_names_the_command(self) -> None:
         line = self.assert_fails_once(
             self.machine.run("--confirm-backup", "--target-networks", "10.50.0.0/16"),

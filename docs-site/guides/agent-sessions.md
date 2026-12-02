@@ -202,6 +202,10 @@ An admin sees the uploaded session in `meho sessions list`.
   the last receipt, `push` sends the session again with the same id.
   MEHO stores only the new part, and the session stays `open` until the
   hook marks it as ended.
+- After an update of `meho`, an open session that the earlier `meho`
+  already sent with a private key block in it can get a conflict on its
+  next push (409 `session_conflict`). Start a new session then. A session
+  started with the new `meho` grows as usual.
 
 ### Settings
 

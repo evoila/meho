@@ -17,15 +17,15 @@ a shared optional ``mount`` property, and a when-to-use + parameter-hint
 + output-shape ``llm_instructions`` block per op.
 
 Secret-material discipline (G3.15-T3, #1411): the userpass password
-properties and the ``generate_secret_id`` response carry secret
-material. The redaction is enforced at the classification layer
-(:func:`meho_backplane.broadcast.events.classify_op` maps
-``vault.auth.userpass.write`` / ``.update_password`` to
-``credential_write`` and ``vault.auth.approle.generate_secret_id`` to
-``credential_mint``), not in these schemas -- the schemas only describe
-the wire shape. The ``llm_instructions`` flag the redaction behaviour
-and, for ``generate_secret_id``, its non-idempotent secret-minting
-nature so an agent does not re-issue it expecting a stable value.
+properties carry secret material. The redaction is enforced at the
+classification layer (:func:`meho_backplane.broadcast.events.classify_op`
+maps ``vault.auth.userpass.write`` / ``.update_password`` to
+``credential_write``), not in these schemas -- the schemas only describe
+the wire shape. ``generate_secret_id`` writes the new SecretID to the
+Vault KV place in ``store.vault_kv``; its answer holds the place, a
+fingerprint and the length, never the SecretID. Its ``llm_instructions``
+say that each call makes a new SecretID, so an agent does not re-issue it
+expecting a stable value.
 """
 
 from __future__ import annotations
@@ -333,6 +333,39 @@ VAULT_AUTH_APPROLE_DELETE_LLM_INSTRUCTIONS: dict[str, Any] = {
 
 # --- approle.generate_secret_id --------------------------------------------
 
+_SECRET_ID_KV_STORE: dict[str, Any] = {
+    "type": "object",
+    "description": (
+        "A KV v2 path on this same Vault target. Other fields at the path "
+        "stay; the path is created when it does not exist."
+    ),
+    "properties": {
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": (
+                "KV v2 path relative to the mount, inside your tenant's path, for "
+                "example 'tenants/<tenant_id>/ci/approle'. No leading slash."
+            ),
+        },
+        "field": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "Field the SecretID is written under. Default 'secret_id'.",
+        },
+        "mount": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?=.*\\S)[^/]+$",
+            "description": "KV v2 mount (one path segment). Default 'secret'.",
+        },
+    },
+    "required": ["path"],
+    "additionalProperties": False,
+}
+
 VAULT_AUTH_APPROLE_GENERATE_SECRET_ID_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -356,23 +389,46 @@ VAULT_AUTH_APPROLE_GENERATE_SECRET_ID_PARAMETER_SCHEMA: dict[str, Any] = {
             "description": "Optional CIDR blocks tokens issued via this SecretID are bound to.",
         },
         "mount": _mount_property("approle"),
+        "store": {
+            "type": "object",
+            "description": (
+                "Required. Where MEHO writes the new SecretID. A call without "
+                "store.vault_kv is refused before Vault is asked."
+            ),
+            "properties": {"vault_kv": _SECRET_ID_KV_STORE},
+            "required": ["vault_kv"],
+            "additionalProperties": False,
+        },
     },
     "required": ["role_name"],
     "additionalProperties": False,
+    "examples": [
+        {
+            "role_name": "ci",
+            "store": {"vault_kv": {"path": "tenants/<tenant_id>/ci/approle"}},
+        }
+    ],
 }
 
 VAULT_AUTH_APPROLE_GENERATE_SECRET_ID_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "secret_id": {
+        "status": {
             "type": "string",
+            "const": "stored",
+            "description": "The SecretID was written to Vault.",
+        },
+        "stored_to": {
+            "type": "object",
             "description": (
-                "The freshly-minted SecretID. SECRET, one-time value -- "
-                "store it immediately. Redacted from the audit row and the "
-                "broadcast feed (credential_mint); only the caller's "
-                "OperationResult carries it."
+                "The Vault KV item that holds the SecretID: kind, mount, path, field, version."
             ),
         },
+        "value_fingerprint": {
+            "type": "string",
+            "description": "Keyed fingerprint of the SecretID (HMAC-SHA256), never the SecretID.",
+        },
+        "length": {"type": "integer", "description": "Length of the SecretID in bytes."},
         "secret_id_accessor": {
             "type": "string",
             "description": (
@@ -386,26 +442,24 @@ VAULT_AUTH_APPROLE_GENERATE_SECRET_ID_RESPONSE_SCHEMA: dict[str, Any] = {
         "role_name": {"type": "string", "description": "The role the SecretID was minted for."},
         "mount": {"type": "string", "description": "The mount the role lives on."},
     },
-    "required": ["secret_id", "role_name"],
+    "required": ["status", "stored_to", "value_fingerprint", "length", "role_name"],
     "description": (
-        "The minted SecretID plus its accessor and TTL. The secret_id is "
-        "secret material: present in the caller's OperationResult, absent "
-        "from the audit row and broadcast feed."
+        "Where the new SecretID is stored, its fingerprint and length, its "
+        "accessor and TTL. Never the SecretID."
     ),
 }
 
 VAULT_AUTH_APPROLE_GENERATE_SECRET_ID_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
-        "Mint a new SecretID for an AppRole so a machine identity can log "
-        "in. DANGEROUS, requires approval. NON-IDEMPOTENT: each call mints "
-        "a brand-new SecretID -- calling twice yields two distinct "
-        "credentials, so never retry it expecting a stable value, and "
-        "never call it to 'read' an existing SecretID (there is no such "
-        "read; SecretIDs are write-only after minting). The response "
-        "carries the SecretID, a one-time secret -- store it immediately. "
-        "The SecretID is redacted from the audit row and the broadcast "
-        "feed (credential_mint classification); only your OperationResult "
-        "sees it."
+        "Make a new SecretID for an AppRole so a machine identity can log "
+        "in, and store it in Vault KV. DANGEROUS, requires approval. "
+        "NON-IDEMPOTENT: each call makes a brand-new SecretID -- calling "
+        "twice yields two distinct credentials, so never retry it expecting "
+        "a stable value, and never call it to 'read' an existing SecretID "
+        "(there is no such read). store.vault_kv is required: MEHO writes "
+        "the SecretID there and answers with the place, a fingerprint and "
+        "the length. Nobody sees the SecretID: not you, not the approver, "
+        "not the audit row. The machine reads it from that Vault place."
     ),
     "parameter_hints": {
         "role_name": "Required. The AppRole to mint a SecretID for, no mount prefix.",
@@ -413,14 +467,20 @@ VAULT_AUTH_APPROLE_GENERATE_SECRET_ID_LLM_INSTRUCTIONS: dict[str, Any] = {
         "cidr_list": "Optional. CIDR blocks the SecretID may log in from.",
         "token_bound_cidrs": "Optional. CIDR blocks issued tokens are bound to.",
         "mount": _mount_hint("approle"),
+        "store": (
+            "Required. {'vault_kv': {'path': ..., 'field': ..., 'mount': ...}}. The "
+            "path must be inside your tenant's Vault path. The field (default "
+            "'secret_id') is replaced; the other fields of the item stay."
+        ),
     },
     "output_shape": (
-        "On success: {'secret_id': '<minted-secret>', "
-        "'secret_id_accessor': ..., 'secret_id_ttl': <int>, 'role_name': "
-        "..., 'mount': ...}. The secret_id is one-time -- save it now. On "
-        "failure: a connector_error OperationResult; extras.exception_class "
-        "is 'VaultAuthBackendNotMountedError' when approle is not enabled, "
-        "'InvalidPath' when the role does not exist under a mounted "
-        "backend."
+        "On success: {'status': 'stored', 'stored_to': {'kind': 'vault_kv', "
+        "'mount', 'path', 'field', 'version'}, 'value_fingerprint', 'length', "
+        "'secret_id_accessor', 'secret_id_ttl', 'role_name', 'mount'}. Never "
+        "the SecretID. When the Vault write fails, MEHO destroys the new "
+        "SecretID and the error says whether that worked. On failure: a "
+        "connector_error OperationResult; extras.exception_class is "
+        "'VaultAuthBackendNotMountedError' when approle is not enabled, "
+        "'InvalidPath' when the role does not exist under a mounted backend."
     ),
 }

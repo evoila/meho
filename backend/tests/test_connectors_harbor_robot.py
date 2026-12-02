@@ -58,6 +58,10 @@ from ._vault_fakes import install_fake_client
 _CANARY_USERNAME = "svc-harbor-robot-canary"
 _CANARY_PASSWORD = "p4ss-canary-must-not-leak-robot-harbor"
 
+#: The Vault place ``harbor.robot.create`` writes the new robot secret to.
+_VAULT_PATH = "tenants/00000000-0000-0000-0000-00000000a0a3/ci/harbor"
+_VAULT_TARGET = f"vault:{_VAULT_PATH}#secret"
+
 # ---------------------------------------------------------------------------
 # Registry isolation
 # ---------------------------------------------------------------------------
@@ -186,12 +190,12 @@ def _make_connector() -> HarborConnector:
 
 
 @pytest.mark.asyncio
-async def test_robot_create_posts_to_harbor_and_returns_id_name_secret(
+async def test_robot_create_posts_to_harbor_and_answers_where_the_secret_is_stored(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """robot_create() calls POST /api/v2.0/robots and returns
-    {id, name, secret} from the Harbor response."""
-    install_fake_client(
+    """robot_create() calls POST /api/v2.0/robots, writes the secret to Vault
+    and answers with the id, the name and the Vault place, never the secret."""
+    fake = install_fake_client(
         monkeypatch,
         secret={"username": _CANARY_USERNAME, "password": _CANARY_PASSWORD},
     )
@@ -210,10 +214,21 @@ async def test_robot_create_posts_to_harbor_and_returns_id_name_secret(
         result = await connector.robot_create(
             _make_operator(),
             _TARGET,
-            {"name": "ci-push", "project": "myproject", "duration": -1},
+            {
+                "name": "ci-push",
+                "project": "myproject",
+                "duration": -1,
+                "vault_target": _VAULT_TARGET,
+            },
         )
 
-    assert result == {"id": 42, "name": "robot$myproject+ci-push", "secret": "minted-secret-value"}
+    assert result["id"] == 42
+    assert result["name"] == "robot$myproject+ci-push"
+    assert result["status"] == "stored"
+    assert result["stored_to"]["path"] == _VAULT_PATH
+    assert result["length"] == len("minted-secret-value")
+    assert "secret" not in result
+    assert fake.secrets.kv.v2.patch_calls[-1]["secret"] == {"secret": "minted-secret-value"}
     await connector.aclose()
 
 
@@ -238,7 +253,7 @@ async def test_robot_create_reads_credential_under_operator_identity(
         await connector.robot_create(
             operator,
             _TARGET,
-            {"name": "bot", "project": "proj", "duration": 90},
+            {"name": "bot", "project": "proj", "duration": 90, "vault_target": _VAULT_TARGET},
         )
 
     # The default loader read Vault under the operator's identity — not the
@@ -272,7 +287,7 @@ async def test_robot_create_sends_basic_auth_header(
         await connector.robot_create(
             _make_operator(),
             _TARGET,
-            {"name": "bot", "project": "proj", "duration": 90},
+            {"name": "bot", "project": "proj", "duration": 90, "vault_target": _VAULT_TARGET},
         )
 
     assert "authorization" in captured_headers
@@ -306,7 +321,7 @@ async def test_robot_create_sends_correct_permission_body(
         await connector.robot_create(
             _make_operator(),
             _TARGET,
-            {"name": "deployer", "project": "alpha", "duration": 90},
+            {"name": "deployer", "project": "alpha", "duration": 90, "vault_target": _VAULT_TARGET},
         )
 
     assert captured_body["name"] == "deployer"
@@ -348,7 +363,7 @@ async def test_robot_create_sends_chosen_access(
         captured_body.update(_json.loads(request.content))
         return respx.MockResponse(201, json={"id": 10, "name": "robot$alpha+x", "secret": "x"})
 
-    params: dict = {"name": "x", "project": "alpha", "duration": 90}
+    params: dict = {"name": "x", "project": "alpha", "duration": 90, "vault_target": _VAULT_TARGET}
     if access is not None:
         params["access"] = access
     with respx.mock() as mock:
@@ -399,7 +414,13 @@ async def test_pull_only_robot_lists_with_only_pull(monkeypatch: pytest.MonkeyPa
         await connector.robot_create(
             _make_operator(),
             _TARGET,
-            {"name": "puller", "project": "alpha", "duration": -1, "access": ["pull"]},
+            {
+                "name": "puller",
+                "project": "alpha",
+                "duration": -1,
+                "access": ["pull"],
+                "vault_target": _VAULT_TARGET,
+            },
         )
         listed = await connector.robot_list(_make_operator(), _TARGET, {})
 
@@ -440,7 +461,7 @@ def test_robot_create_schema_limits_access_to_pull_and_push() -> None:
 
     from meho_backplane.connectors.harbor.ops import _HARBOR_ROBOT_CREATE_PARAMETER_SCHEMA as S
 
-    base = {"name": "x", "project": "p", "duration": -1}
+    base = {"name": "x", "project": "p", "duration": -1, "vault_target": _VAULT_TARGET}
     jsonschema.validate({**base, "access": ["pull"]}, S)
     jsonschema.validate(base, S)
     for bad in ([], ["delete"], ["pull", "pull"], "pull"):
@@ -466,7 +487,12 @@ async def test_robot_create_raises_on_http_error(
             await connector.robot_create(
                 _make_operator(),
                 _TARGET,
-                {"name": "ci-push", "project": "myproject", "duration": -1},
+                {
+                    "name": "ci-push",
+                    "project": "myproject",
+                    "duration": -1,
+                    "vault_target": _VAULT_TARGET,
+                },
             )
     await connector.aclose()
 
@@ -509,7 +535,12 @@ async def test_robot_create_system_operator_fails_closed(
             await connector.robot_create(
                 empty_jwt_operator,
                 _TARGET,
-                {"name": "ci-push", "project": "myproject", "duration": -1},
+                {
+                    "name": "ci-push",
+                    "project": "myproject",
+                    "duration": -1,
+                    "vault_target": _VAULT_TARGET,
+                },
             )
     # Fail-closed: the guard raises BEFORE Vault is touched and before the
     # Harbor request is issued. A leaked successful read would have logged
@@ -807,10 +838,12 @@ async def test_dispatch_typed_threads_operator_into_robot_create(
             handler=connector.robot_create,
             operator=operator,
             target=_TARGET,
-            params={"name": "n", "project": "p", "duration": -1},
+            params={"name": "n", "project": "p", "duration": -1, "vault_target": _VAULT_TARGET},
         )
 
-    assert result == {"id": 5, "name": "robot$p+n", "secret": "s"}
+    assert result["id"] == 5
+    assert result["status"] == "stored"
+    assert "secret" not in result
     # Proof the *dispatched* operator (not the empty-JWT system operator)
     # reached the credential read.
     assert fake.auth.jwt.login_calls[-1]["jwt"] == operator.raw_jwt
@@ -882,7 +915,9 @@ async def test_robot_ops_never_leak_credential_or_jwt_in_logs(
             return_value=respx.MockResponse(200)
         )
         create_result = await connector.robot_create(
-            operator, _TARGET, {"name": "n", "project": "p", "duration": -1}
+            operator,
+            _TARGET,
+            {"name": "n", "project": "p", "duration": -1, "vault_target": _VAULT_TARGET},
         )
         delete_result = await connector.robot_delete(operator, _TARGET, {"project": "p", "id": 1})
 
@@ -890,9 +925,9 @@ async def test_robot_ops_never_leak_credential_or_jwt_in_logs(
     assert _CANARY_USERNAME not in log_blob
     assert _CANARY_PASSWORD not in log_blob
     assert operator.raw_jwt not in log_blob
-    # The minted secret rides the handler's return value (the caller needs
-    # it) but must never enter a log event.
-    assert create_result["secret"] == "minted-secret-value"
+    # The minted secret goes to Vault only: not to the answer, not to a log.
+    assert create_result["status"] == "stored"
+    assert "minted-secret-value" not in repr(create_result)
     assert "minted-secret-value" not in log_blob
     assert delete_result == {"id": 1, "deleted": True}
     await connector.aclose()

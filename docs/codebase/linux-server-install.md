@@ -448,7 +448,7 @@ the install (`check_dns <name> <public address> 1`).
 | 3. install the OS packages of the appliance | only with `--os-packages` (below) |
 | 4. update RKE2 | RKE2's settings and the pod security file again from the stored answers, the MEHO image archive, the storage manifest and the Traefik setting again, RKE2's installer again (it replaces RKE2's own image archive), the CIS host steps again, then `systemctl restart --no-block rke2-server.service` and the wait |
 | 5. update the MEHO core | `values-place.yaml` again from the stored answers, then the same `helm upgrade --install` as the install |
-| 6. the commands, the record and the list | the new `meho` and `meho-host`, the console CA again, `install.json` with the new versions and the date of the update, then the line that names where to read the first-start list |
+| 6. the commands, the record and the list | the new `meho` and `meho-host`, the console CA again, `install.json` with the new versions and the date of the update, then the result: what the update kept, the target networks line of the install (`print_target_networks_line`, with the list of the record; #6859), and the line that names where to read the first-start list |
 
 Without `--os-packages` the steps after step 2 move up by one, so the
 headers always count from 1 without a gap.
@@ -685,7 +685,8 @@ Where the list goes:
   `config.targetSsrfProtectedRanges`, the pod range and the service range
   of the install (#6869). The chart writes both to the ConfigMap
   `meho-config`, which the `meho` pod reads with `envFrom`.
-- The result line `Target networks:` of the install.
+- The result line `Target networks:` of the install and of the update
+  (#6859).
 
 `meho-host target-networks` writes the same two files, then patches the
 key in `meho-config` and restarts the `meho` Deployment, because a pod
@@ -1259,7 +1260,9 @@ empty key without it; the pod range and the service range of the install
 in the values file, with and without a list (#6869); a wrong entry that
 stops before any change; `--from-disk`; the update that keeps the list and
 writes the ranges of the record, a record of an older `install.sh`, the
-refused option and a list changed by hand; and `helm template` with the
+refused option and a list changed by hand; the result line of the update
+with a list, with an empty list and without the key (#6859); and
+`helm template` with the
 two values files, which puts the list into `MEHO_TARGET_SSRF_ALLOWLIST`
 and the two ranges into `MEHO_TARGET_SSRF_PROTECTED_RANGES` of
 `meho-config`.

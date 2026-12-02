@@ -158,12 +158,15 @@ def shell_css_dir() -> Path:
 
 
 def shell_js_dir() -> Path:
-    """Return the directory of shared scripts inside ``meho-ui``.
+    """Return the directory of page-chrome scripts inside ``meho-ui``.
 
-    Holds ``meho-error-bar.js``, the message bar that says an htmx update
-    did not happen. Served at ``/ui/static/shell/js`` straight out of the
-    package, for the same reason as :func:`shell_css_dir`: one copy of
-    the file, bumped with the package.
+    Holds ``meho-theme.js``, the theme switch's script -- it applies a
+    person's saved theme before the page draws and saves a new choice made
+    in the top bar's user menu -- and ``meho-error-bar.js``, the message
+    bar that says an htmx update did not happen. Served at
+    ``/ui/static/shell/js`` straight out of the package, for the same
+    reason as :func:`shell_css_dir`: one copy of each file, bumped with
+    the package.
     """
     from meho_ui.shell import shell_js_dir as shared_shell_js_dir
 
@@ -184,10 +187,11 @@ def static_mounts() -> tuple[tuple[str, Path], ...]:
     fall through to a later, more specific mount, so the two brand
     prefixes have to be registered before the broad ``/ui/static`` one
     or every brand URL 404s. The same holds for the ``/ui/static/shell``
-    prefix (the top bar's stylesheet), and ``/ui/static/shell/js``
-    comes before it in turn: the scripts are a sibling directory of
-    the stylesheets inside the package, so a script URL that reached
-    the stylesheet mount would be looked up inside ``css/``. ``test_ui_static_assets`` asserts the
+    prefix (the top bar's stylesheet), and ``/ui/static/shell/js`` (the
+    shared scripts) has to come before that one in turn: the scripts are a
+    sibling directory of the stylesheets inside the package, so the
+    shorter ``/ui/static/shell`` mount would otherwise take their requests,
+    look them up inside ``css/`` and 404 them. ``test_ui_static_assets`` asserts the
     running app's mount table matches this one, which is what keeps the
     two from drifting apart.
     """

@@ -16,7 +16,7 @@ it is ``caution`` and waits for a person's approval. The bodies are in
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.azure._model import AzureTypedOp
@@ -224,6 +224,12 @@ def _write(
     response: dict[str, Any],
     guidance: dict[str, Any],
     *tags: str,
+    effect: Literal["read", "change"],
+    deletes: bool,
+    cannot_be_undone: bool,
+    runs_caller_code: bool,
+    turns_off_safeguard: bool,
+    interrupts_service: bool,
 ) -> AzureTypedOp:
     """One ``caution`` write of the ``migrate`` group. It waits for approval."""
     return AzureTypedOp(
@@ -237,6 +243,12 @@ def _write(
         tags=(*_WRITE_TAGS, *tags),
         safety_level="caution",
         requires_approval=True,
+        effect=effect,
+        deletes=deletes,
+        cannot_be_undone=cannot_be_undone,
+        runs_caller_code=runs_caller_code,
+        turns_off_safeguard=turns_off_safeguard,
+        interrupts_service=interrupts_service,
         llm_instructions=guidance,
     )
 
@@ -255,6 +267,12 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         _IMPORT_GUIDANCE,
         "import",
         "csv",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     AzureTypedOp(
         op_id="azure.migrate.job.list",
@@ -271,6 +289,12 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         tags=(*_READ_TAGS, "job", "import"),
         safety_level="safe",
         requires_approval=False,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         llm_instructions=_JOB_LIST_GUIDANCE,
     ),
     _write(
@@ -283,6 +307,12 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         GROUP_RESPONSE,
         _GROUP_CREATE_GUIDANCE,
         "group",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _write(
         "azure.migrate.group.update",
@@ -294,6 +324,12 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         GROUP_RESPONSE,
         _GROUP_UPDATE_GUIDANCE,
         "group",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     _write(
         "azure.migrate.assessment.create",
@@ -307,6 +343,12 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         _ASSESSMENT_GUIDANCE,
         "assessment",
         "cost",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )
 

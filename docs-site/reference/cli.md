@@ -2418,6 +2418,7 @@ meho harbor robot create [flags]
 - `--name` — robot account name (alphanumeric, hyphens, underscores)
 - `--project` — Harbor project to scope the robot to
 - `--target` — Harbor target slug
+- `--vault-target` — Vault place for the new secret, as vault:<path>#<field>
 
 #### `meho harbor robot delete`
 

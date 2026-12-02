@@ -385,6 +385,12 @@ async def register_targets_registry_operations(
         version="1.x",
         impl_id="targets-registry",
         op_id=TARGETS_REGISTER_OP_ID,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=targets_register,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -403,6 +409,12 @@ async def register_targets_registry_operations(
         version="1.x",
         impl_id="targets-registry",
         op_id=TARGETS_REMOVE_OP_ID,
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=targets_remove,
         group_key=_GROUP_KEY,
         when_to_use=_GROUP_WHEN_TO_USE,
@@ -503,11 +515,15 @@ _REMOVE_LLM_INSTRUCTIONS: dict[str, Any] = {
 
 
 def _parse_target_id(params: dict[str, Any]) -> uuid.UUID:
-    raw = params.get("target_id")
+    """The ``target_id`` param as a UUID.
+
+    The refusal names the field and the kind of error, never the sent
+    value: the text is stored with the audit row.
+    """
     try:
-        return uuid.UUID(str(raw))
-    except ValueError as exc:
-        raise ValueError(f"target_id must be a UUID, got {raw!r}") from exc
+        return uuid.UUID(str(params.get("target_id")))
+    except ValueError:
+        raise ValueError("target_id: the value is not a UUID (uuid_parsing)") from None
 
 
 def _sandbox_service_call(operator: Operator) -> bool:

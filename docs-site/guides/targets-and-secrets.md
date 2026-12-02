@@ -110,6 +110,9 @@ Mapping rules the importer applies:
   probe verb is its only writer.
 - `verify_tls: false` and `tls_ca_pin` are mutually exclusive (422):
   pin the CA *or* disable verification, never both.
+- `verify_tls`, `tls_ca_pin` and `tls_server_name` hold only for the
+  target's own host and port; an `https` request to another host is sent
+  with the normal certificate check of MEHO's trust store.
 - Set **`tls_server_name`** whenever you reach an appliance by IP (or
   by an alias) while its certificate only carries the FQDN — without
   it, dispatch fails with `connector_tls_verify_failed`, carrying

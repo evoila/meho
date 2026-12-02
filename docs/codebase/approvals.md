@@ -2370,19 +2370,14 @@ after a decision (`project_request_to_view(row, delegation)`).
 `work_ref` is unchanged: it stays the requester-side change ref. The
 `Refs:` values may match it, but they do not have to.
 
-### Delegated decisions are allowed only on lab-class deployments (#3693)
+### Delegated decisions are allowed only while test mode is on (#3693)
 
-On production, an approve or reject must be the approver's own call.
-A decision made on someone else's instruction is allowed only on a
-lab-class deployment. MEHO has no environment object, so the deployment
-says which class it is with one boot switch, like the self-approval
-switch:
+On every install, an approve or reject must be the approver's own call.
+A decision made on someone else's instruction is allowed only while test
+mode (`YOLO_MODE`, see [test-mode.md](test-mode.md)) is on. The old
+switch `APPROVAL_ALLOW_DELEGATED_DECISION` is gone.
 
-| Setting | Env var | Helm value | Default |
-|---|---|---|---|
-| `Settings.approval_allow_delegated_decision` | `APPROVAL_ALLOW_DELEGATED_DECISION` | `config.approvalAllowDelegatedDecision` | `false` (production) |
-
-The switch is read from the environment at boot. No request field,
+Test mode is read from the environment at boot. No request field,
 header, or parameter can change it.
 
 How the check runs (`_check_delegated_allowed` in
@@ -2392,15 +2387,15 @@ How the check runs (`_check_delegated_allowed` in
   `parse_delegation`, before any state change. So it covers REST, CLI,
   and console at once. There is no MCP decision path.
 - An ordinary decision (no `Instructed-by:` line) always passes, on
-  every deployment.
+  every install.
 - An incomplete delegation block is still a 422 (`delegated_reason_invalid`),
   checked first.
-- A valid delegation block with the switch off raises
+- A valid delegation block with test mode off raises
   `DelegatedDecisionForbiddenError`. The row stays `pending` and no
   decision audit row is written. MEHO logs the WARNING event
   `approval_delegated_decision_refused` (`approval_request_id`, `op_id`,
   `decision`, `operator_sub`, `instructed_by`, `tenant_id`).
-- With the switch on, the decision goes through and is recorded as
+- With test mode on, the decision goes through and is recorded as
   described above.
 
 How a refusal reads:
@@ -2411,10 +2406,10 @@ How a refusal reads:
 | Console approve / deny | the modal re-renders with a 403 banner |
 | CLI `meho approvals approve` / `reject --reason` | posts to `/decide`; prints the 403 body |
 
-`GET /ready` shows the stance in
-`features.approval_queue.delegated_decision_posture`:
-`"production_own_hand_only"` (switch off) or
-`"lab_class_delegation_allowed"` (switch on).
+`GET /api/v1/health` shows the stance in
+`approvals.delegated_decision_posture`: `"production_own_hand_only"`
+(test mode off) or `"lab_class_delegation_allowed"` (test mode on).
+`GET /ready` shows test mode itself in `features.approval_queue.yolo_mode`.
 
 ## The sender withdraws its own request (#4987)
 
@@ -2887,9 +2882,9 @@ for the person who asked, not a run. The code is in
   (`no_store.py`). The dispatcher marks the answer when it puts the
   values in (`_protect_secret_values` calls
   `no_store.mark_answer_holds_secret`). `fetch_approved_reveal` also
-  marks every approved reveal that ran with `status: ok`, so the answer
-  with a new credential (for example a new AppRole secret ID) is marked
-  too. Each route opens
+  marks every approved reveal that ran with `status: ok`. This covers an
+  operation that makes a new credential too, although its answer has only
+  the place where the credential is stored, not the value. Each route opens
   `no_store.answer_scope` around the run and sets the headers only when
   the answer was marked: `POST /api/v1/approvals/{id}/reveal`, `POST
   /api/v1/operations/call`, MCP, and the console's operation page, Vault
@@ -2925,9 +2920,13 @@ for the person who asked, not a run. The code is in
   The audit row of the run keeps
   fingerprints only, as for every reveal. The same holds for every
   approved run of a `credential_mint` operation (its class stored on the
-  row or given by its op id), also without `reveal_secret`: the person
-  who approved gets the new credential in the answer of the run, and
-  `resume_result` has no answer (`persist_resume_result`). Each fetch attempt writes one
+  row or given by its op id), also without `reveal_secret`:
+  `resume_result` has no answer (`persist_resume_result`). The answer of
+  such a run hides its secret fields, also with `reveal_secret: true`.
+  `harbor.robot.create` and `vault.auth.approle.generate_secret_id`
+  store the new credential in Vault and answer with the place, a keyed
+  fingerprint and the length, never the value; `vault.token.create`
+  refuses every call. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code).
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
@@ -5102,7 +5101,8 @@ CLI) the token must prove it:
     with `max_age=300`;
   - the sign-in must not have approved anything else, and must not have
     removed the person's own block (`principal.unblock` audit row with the
-    same sign-in key; `auth/sign_in_use.py` reads both kinds of row); else
+    same sign-in key; `auth/sign_in_use.py` reads both kinds of row; a
+    reject row is no use); else
     `ApprovalSignInReusedError`, mapped to 401
     `fresh_sign_in_already_used:` with `max_age=300`;
   - after it, that sign-in approves nothing more: its audit row carries
@@ -5285,14 +5285,35 @@ an HTML page), the command stops with an error and sends no decision. The
 same holds when the answer does not carry the asked id or a known status
 (for example `{}`).
 
-The same rule holds on the two other approve paths (`askScript` in
-`approve_script_check.go`). With several ids, and at each step of
-`--in-order`, a request that runs a script is shown with its SHA-256 and
-the question "Type yes, or the script's SHA-256, to approve request N of
-M" (or "step N"). `yes` counts only from a terminal; the matching SHA-256
-counts from a terminal or a pipe. A refused answer skips that request
-(several ids) or stops the run (`--in-order`), with the reason. A request
-without a script still takes a plain `yes`, also from a pipe.
+**A script request is approved on its own.** One function,
+`scriptRequest` in `approve_script_check.go`, decides on every approve
+path (one id, several ids, `--in-order`) whether a request runs a script:
+its operation is `linux.script.run`, or its preview holds a script. With
+`--in-order` the list row or the read of the step can say so. Only the
+one-id path asks about a script request. With several ids and with
+`--in-order`, the CLI never asks about it and never sends a decision for
+it. It prints "request <id> runs a script. Approve this request on its
+own, with `meho approvals approve <id>`" (`onItsOwn`). `--in-order`
+stops at that step, as at a refusal. With several ids from a terminal the
+CLI goes on with the other ids, and also after a request that is not
+pending. When the input is not a terminal (a pipe or a file), a run with
+several ids stops at the first request it cannot ask: a script request
+(pending or not), a request that is not pending, or a read that fails
+(`manyPipeStop`). The CLI prints every result so far (also with `--json`)
+and sends no decision for that request or the ids after it. Answers on a
+pipe come in a fixed order, so going on would give the line meant for the
+skipped request to the next request.
+A request that is not a script still takes a plain `yes`, also from a
+pipe.
+
+On these two paths a read of a request counts only when it gives the
+asked id and a known status. A read that fails, or that gives no request,
+another id or an unknown status (for example `{}`), sends no decision for
+that id. With several ids the CLI stops there: it prints every result so
+far (also with `--json`), says that no decision was sent for that id and
+the ids after it, and exits with the error of the read (a connection
+failure exits as `unreachable`). With `--in-order` the run stops at that
+step and prints the steps it already approved, also with `--json`.
 
 The Keycloak side — the public client `meho-cli-approve` with standard
 flow, PKCE and `http://127.0.0.1:*` only, no device flow, no

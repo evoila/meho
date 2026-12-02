@@ -146,6 +146,7 @@ from meho_backplane.request_usage.collector import (
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_BAND
 from meho_backplane.version import deployed_version_label
+from meho_backplane.yolo_mode import TEST_MODE_BANNER, yolo_mode_active
 
 if TYPE_CHECKING:
     from meho_backplane.conventions.preamble import PreambleAssembly
@@ -535,6 +536,8 @@ async def _session_instructions(operator: Operator) -> str | None:
     :func:`_session_preamble`.
 
     #4715: the call flow guide comes first; see :func:`_session_call_flow_guide`.
+
+    With ``YOLO_MODE`` on, the ``<<TEST_MODE>>`` block comes first (:func:`_test_mode_band`).
     """
     # Imported inside the function to break the import cycle (mcp.server
     # → conventions.preamble → db → ... → mcp.server). The cost of one
@@ -561,7 +564,8 @@ async def _session_instructions(operator: Operator) -> str | None:
         )
     memory = await memory_band(operator)
     guide = _session_call_flow_guide(operator)
-    bands = (guide, preamble.text, memory, VENDOR_TEXT_BAND, FEATURE_MATURITY_BAND)
+    test_mode = _test_mode_band()
+    bands = (test_mode, guide, preamble.text, memory, VENDOR_TEXT_BAND, FEATURE_MATURITY_BAND)
     joined = "\n\n".join(band for band in bands if band)
     _log.info(
         "mcp_preamble_receipt",
@@ -578,6 +582,20 @@ async def _session_instructions(operator: Operator) -> str | None:
     # the ``or None`` stays as a defensive belt for the theoretical
     # empty case (the wire serializer then drops the field cleanly).
     return joined or None
+
+
+#: Opening delimiter of the test mode warning. Same shape as the other bands.
+TEST_MODE_BLOCK_START: Final[str] = "<<TEST_MODE>>"
+
+#: Closing delimiter. Pairs with :data:`TEST_MODE_BLOCK_START`.
+TEST_MODE_BLOCK_END: Final[str] = "<<END_TEST_MODE>>"
+
+
+def _test_mode_band() -> str:
+    """The test mode warning block while ``YOLO_MODE`` is on; empty when it is off."""
+    if not yolo_mode_active():
+        return ""
+    return f"{TEST_MODE_BLOCK_START}\n{TEST_MODE_BANNER}\n{TEST_MODE_BLOCK_END}"
 
 
 def _no_tenant_instructions(operator: Operator) -> str:

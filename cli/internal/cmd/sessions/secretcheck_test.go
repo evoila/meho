@@ -247,3 +247,83 @@ func TestCheckReplacesEverySecretPartOfAURL(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckReplacesAWholeBINDKeyThatEndsInPadding(t *testing.T) {
+	// The same made-up rows as the BIND key rows of
+	// backend/tests/test_secret_shapes_table.py: valid base64 keys that hold
+	// a secret word ("key", "pWD") and end in "=" or "==".
+	values := []string{"keyQDwKWoxbmpQATtEAJLTNHxkU=", "pWDqDwKWoxbmpQATtEAJLg=="}
+	algorithms := []string{"hmac-md5", "hmac-sha1", "hmac-sha224", "hmac-sha256", "hmac-sha384", "hmac-sha512"}
+	for _, algorithm := range algorithms {
+		for _, value := range values {
+			head := `key "rndc-key" { algorithm ` + algorithm + `; secret `
+			got := checkFile([]byte(head + `"` + value + `"; };` + "\n"))
+			want := head + "[REDACTED:bind_key_secret]; };\n"
+			if string(got.Content) != want || len(got.Unsure) != 0 {
+				t.Errorf("%s %q: got %q, unsure %v", algorithm, value, got.Content, got.Unsure)
+			}
+		}
+	}
+}
+
+func TestCheckIsNotSureAboutMoreSecretNames(t *testing.T) {
+	for _, key := range []string{
+		"cookie", "session_cookie", "DB_PW", "admin-pw", "ADMINPW", "otp", "totp", "pin",
+		"read_community", "rocommunity", "rw-community", "preshared", "psk",
+		"PGPASSWORD", "SQLCMDPASSWORD", "REDISCLI_AUTH",
+		"key_pin", "ssh_key_pin", "secret_key_pin", "shared_key_pin", "auth_key_pin",
+		"signing_key_pin", "hmac_key_pin", "private_key_pin",
+		"private_key_cert_pin", "apikey_tls_pin", "password_ca_pin",
+	} {
+		got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n"))
+		if len(got.Unsure) != 1 || got.Unsure[0] != reasonPossible {
+			t.Errorf("%q: unsure = %v", key, got.Unsure)
+		}
+	}
+	for _, key := range []string{
+		"pinned", "opinion", "cookie_policy", "pw_length", "otp_enabled", "community", "pgpassfile",
+		"tls_ca_pin", "cert_pin", "ca_pin", "spki_pin", "public_key_pin", "pubkey_pin",
+	} {
+		if got := checkFile([]byte(`{"` + key + `":"madeup1"}` + "\n")); len(got.Unsure) != 0 {
+			t.Errorf("%q: unsure = %v", key, got.Unsure)
+		}
+	}
+	if got := checkFile([]byte("pw: madeup12\n")); len(got.Unsure) != 1 {
+		t.Errorf("pw label: unsure = %v", got.Unsure)
+	}
+}
+
+// bindEchoKeys are the made-up keys of the echo rows of
+// backend/tests/test_secret_shapes_table.py: a 32-byte key that holds
+// "Pwd", a 16-byte key that holds "key", and a 32-byte key with no such word.
+var bindEchoKeys = []string{
+	"xQzmPwdTqrLkavNbusYzbaHcgeFgjJoauWiwpDqRtcA=",
+	"aBcmkeyTqrLkVvNbusYzTg==",
+	"aBcmRxtLzQkavNbusYzbaHcgeFgjJoauWiwpDqRtXyk=",
+}
+
+func TestCheckReplacesABINDKeyInAnEchoWithEscapedQuotes(t *testing.T) {
+	for _, value := range bindEchoKeys {
+		head := `echo "key \"k\" { algorithm hmac-sha256; secret `
+		tail := `; };" > rndc.key` + "\n"
+		got := checkFile([]byte(head + `\"` + value + `\"` + tail))
+		want := head + "[REDACTED:bind_key_secret]" + tail
+		if string(got.Content) != want || len(got.Unsure) != 0 {
+			t.Errorf("%q: got %q, unsure %v", value, got.Content, got.Unsure)
+		}
+	}
+	// A cookie secret between escaped quotes is hidden too.
+	text := `echo "options { cookie-secret \"0123456789abcdef0123456789abcdef\"; };"` + "\n"
+	if got := checkFile([]byte(text)); strings.Contains(string(got.Content), "0123456789abcdef") {
+		t.Errorf("cookie secret: got %q", got.Content)
+	}
+	// A name after "secret" that is no BIND key stays.
+	for _, text := range []string{
+		`echo "kubectl delete secret \"name\";"` + "\n",
+		`echo "kubectl delete secret \"aBcmkeyTqrLkVvNbusYzTg\";"` + "\n",
+	} {
+		if got := checkFile([]byte(text)); string(got.Content) != text || len(got.Unsure) != 0 {
+			t.Errorf("%q changed: %q, unsure %v", text, got.Content, got.Unsure)
+		}
+	}
+}

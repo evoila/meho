@@ -268,6 +268,7 @@ from meho_backplane.operations.shutdown_drain import (
     reset_drain_state,
     wait_for_running_operations,
 )
+from meho_backplane.operations.stored_credential_values import clear_stored_credential_values
 from meho_backplane.operations.unpriced_model import warn_if_model_unpriced
 from meho_backplane.request_body_limit import RequestBodyLimitMiddleware
 from meho_backplane.request_usage.retention import (
@@ -315,6 +316,7 @@ from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.security_headers import UIFramingHeadersMiddleware
 from meho_backplane.ui.static_files import RevalidateStaticFiles
 from meho_backplane.version import router as version_router
+from meho_backplane.yolo_mode import start_yolo_mode
 
 _APP_NAME: Final[str] = "meho-backplane"
 
@@ -466,6 +468,21 @@ async def _hide_values_of_requests_that_cannot_run() -> None:
         structlog.get_logger().exception("approval_stored_values_clean_up_failed")
 
 
+async def _clear_stored_credential_values() -> None:
+    """Replace a new credential kept in an old stored answer with the placeholder.
+
+    Fail-open: a failure here is logged and the start goes on. The next
+    start runs the clean-up again. The log line names only the error type:
+    a database error text can quote the values of its statement.
+    """
+    try:
+        await clear_stored_credential_values()
+    except Exception as exc:
+        structlog.get_logger().error(
+            "stored_credential_values_clear_failed", error_type=type(exc).__name__
+        )
+
+
 async def _recover_interrupted_approvals() -> None:
     """Mark approved runs that a restart cut short as uncertain (#5025).
 
@@ -558,6 +575,9 @@ async def _run_lifespan_startup() -> None:
     # message. The first database step of the boot, so a mismatch is
     # found before any other work writes to the database.
     await assert_sandbox_mode_consistent(get_settings())
+    # Test mode (YOLO_MODE): refuse an empty robot login, and with test mode
+    # on write one audit row and one warning line. Nothing is stored.
+    await start_yolo_mode(get_settings())
     # Eager broadcast client construction (G6.1-T1 #307); URL parse
     # failures surface here, not on first /ready.
     get_broadcast_client()
@@ -668,6 +688,9 @@ async def _run_lifespan_startup() -> None:
     # A request that ended without a run, or an approved request of another
     # release, keeps no secret value and no encrypted handoff row.
     await _hide_values_of_requests_that_cannot_run()
+    # A run row or approval copy of an older release can hold the new
+    # credential of an operation that now stores it in Vault.
+    await _clear_stored_credential_values()
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()
@@ -1626,11 +1649,13 @@ app.include_router(mcp_router)
 #   stylesheet it ships resolves against this mount with no rewriting.
 #
 #   The shell mount serves the shared top bar's precompiled stylesheet
-#   (``meho-topbar.css``) out of the same package, and the shell/js one
-#   the shared scripts beside it. That one comes FIRST: the scripts are
-#   a sibling directory of the stylesheets inside the package, so a
-#   script URL that reached the stylesheet mount would be looked up
-#   inside ``css/`` and 404.
+#   (``meho-topbar.css``) out of the same package, and the shell JS mount
+#   the shared scripts beside it: the theme switch (``meho-theme.js``) and
+#   the failed-update message bar (``meho-error-bar.js``). The JS mount is
+#   registered FIRST: the scripts are a sibling directory of the
+#   stylesheets inside the package, so a request under
+#   ``/ui/static/shell/js`` would otherwise land in the shorter
+#   ``/ui/static/shell`` mount, be looked up inside ``css/``, and 404.
 #
 #   Mounted BEFORE the two routers for the same reason as ``/ui/static``:
 #   the session middleware exempts the ``/ui/static/`` prefix, so an

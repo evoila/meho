@@ -2571,8 +2571,12 @@ one.
   there is no `script-src` policy yet. The `<head>` avoids inline
   script so a future nonce-based CSP can land without template
   rewrites.
-- **One theme, from the brand package.** The console renders the evoila
-  light theme, which ships in `meho-ui` and is linked in
+- **The themes come from the brand package.** The console has the evoila
+  light and dark themes and follows the computer's setting unless a
+  person picks Light or Dark in the top bar's user menu (meho-ui's
+  `meho-theme.js`, served at `/ui/static/shell/js/`; see rule 4 in
+  [`ui-conventions.md`](./ui-conventions.md)). The themes ship in
+  `meho-ui` and are linked in
   `_head_assets.html` as three plain stylesheets (`evoila-daisyui.css`,
   `evoila-tokens.css`, `evoila-fonts.css`) served from the
   `/ui/static/brand` mount. They load *after* the compiled bundle on
@@ -3271,6 +3275,8 @@ A new target opens on its own page. The page has a "Credential" card, loaded fro
 * **Form.** Built from the `credential_ways` the connector declares (`connectors/target_form.py`, read in process through `_classes_for`). When the target names a preferred implementation (`<impl_id>` or `<impl_id>-<version>`), only that class counts, also when it declares nothing. A way with no fields shows "This connector needs no credential" and no submit button. Hidden fields are password inputs, "several lines" fields are a hidden text area with a file pick button. Field names are `field__<way>__<field>`. Only the fields of the chosen way are read.
 * **States without a form.** The card works out the store and the path first. The connector declares nothing: the Vault path and status, or the Google Secret Manager text, then "set up with the command line for now" and a guide link. The link goes to the Google Secret Manager section of the guide when the store is Google Secret Manager, else to the section that stores the credential through MEHO. It declares "no credential needed": a plain line. The install keeps credentials in Google Secret Manager (`gsm:` ref, or `CREDENTIAL_BACKEND=gsm` with a plain ref): the card reads the reference with the loader's parser (`_parse_gsm_ref`) and names the project and the secret to create by hand. When the parser refuses the reference (for example `tenants/<tenant>/<name>`), the card says it is not a Google Secret Manager path and asks to set it as `gsm:<project>/<secret>`, a form that works with either default store.
 * **Submit.** The form has `method="post"` and the card address as its `action`, so a value never goes into the address, also without htmx. Each field is written under the name the target's `secret_field_map` points to, where the loader reads it. When two fields of the chosen way go to one stored name, also when one of them is left blank, the card answers 422 with an error that names the fields and that name, and sends no write. The write check of the Vault page (`_outside_tenant_scope`) runs next: a path outside the tenant folder shows the scope message, makes no approval request, and writes one `denied` audit row and one log line through `record_scope_refusal`, as the Vault page does. Then `_dispatch_write` of the Vault page runs `vault.kv.put`, so the write waits for approval as before. An Admin sees "Approve now", which opens the existing approval window. An Operator sees "An Admin of this tenant must approve this" and a link. "Check again" reads the card again.
+* **Replaces the whole secret.** Above the submit button the card says that the write replaces the whole secret at the path: a field stored there now that is not in the write is gone in the new version. The approval window shows the same sentence for every `vault.kv.put` request. Both use the macro in `templates/vault/_kv_put_replaces.html`.
+* **Refresh while the write waits.** After a submit that waits for approval, the card asks `GET /ui/connectors/{name}/credential?approval=<id>&seen=<state>` every 5 seconds, and at once on the `meho:approval-decided` browser event. `credential_follow.py` reads the approval request in the session's tenant and its run, the same way the approvals page does (`live_runs_for`). It never reads the params. The card follows only a request that writes the card's own mount and path. It takes them from the preview of the request (`proposed_effect["preview"]`), which holds no secret. While the state is the one the card shows (`waiting`; `approved` when the request is approved and its write has not started; `running` while the write runs), the answer is 204 and htmx keeps the card. When the state changed, the answer is the whole card: the new stored version and "Credential stored" after the write ran, or one sentence when the write failed, MEHO does not know if it ran, or the request was rejected, ran out of time or was taken back. These states have no poll, so the asking stops. An id that is not a `vault.kv.put` request of the tenant for the card's own mount and path gives the plain card: no outcome, no poll and no approve button. "Check again" sends the same address without `seen`, so it always gets the whole card.
 * **No value leaves.** The form always comes back blank, also after a 422. Error texts name the field, never the value. No log line holds `params`. The audit row keeps only the hash, as for every `vault.kv.put`.
 
 ### Connector resolution
@@ -3324,6 +3330,40 @@ Pydantic runs the identical coercion + validation the REST body runs
 Client-side validation (HTML5 `required` / `minlength` / numeric
 `min`/`max` with DaisyUI `input-error` styling) gives immediate
 feedback; the server-side Pydantic pass is authoritative.
+
+**What the connector declares (Task #6939).** When the person picks a
+product, the form loads its field fragment into `#target-declared-fields`
+(tenant admin + person, like the other form routes): the create form
+`GET /ui/connectors/target-form/create/fields?product=...`, the edit form
+`GET /ui/connectors/target-form/edit/<name>/fields?product=...`. The paths
+have three or more parts after `/ui/connectors/`, so no target page path
+matches them. A change of product or class sends only the product, the
+class, the port and the declared port; no free-text field goes into the
+URL. The fragment shows the connector's one-line `summary`, one
+input for each `target_fields` entry (label, help text, a "required"
+mark; a text, number, choice or boolean input by `kind`), and fills the
+port from `default_port`. The port is filled only when it is empty or was
+only the earlier declared port. Typing in the port input clears the hidden
+`declared_port`, so a port the person typed stays, also when it equals a
+declared port. Posted
+values arrive as `extra__<key>`. `forms_declared.py` reads the
+declarations (through the same class lookup as
+`GET /api/v1/connectors/target-form`), checks them (a missing required
+value, a number that is not whole, a choice not in the list give a 422
+under that field, typed values kept) and merges them into `extras`
+through `create_target` / `update_target`. On edit, the stored `extras`
+fill the fields, and `extras` keys the connector does not declare stay.
+The edit fragment reads the target (in the tenant of the session) and
+fills each setting from the stored `extras` when nothing was typed, so a
+switch of product or class and back keeps the stored values.
+When the classes of a product declare different settings or ports, the
+form adds a "Connector" select and stores the choice as
+`preferred_impl_id`. Its option values are the versioned ids
+(`<impl_id>-<version>`); a stored bare `impl_id` is read too, the same two
+forms the connector resolver accepts; the settings shown are those of the chosen class. A
+product that declares nothing shows the form as before. The Keycloak
+realm keeps its own input; a declared `managed_realm` field is not shown
+for Keycloak.
 
 **Product dropdown source.** The create dropdown is rendered from
 `registered_product_tokens()` — the canonical set `create_target`

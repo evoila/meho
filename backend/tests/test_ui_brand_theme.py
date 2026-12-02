@@ -5,14 +5,20 @@
 
 The console used to ship two DaisyUI themes of its own and a switch
 between them. The evoila brand replaced both. Since meho-ui 0.9.0 the
-brand has a light and a dark theme, and every page follows the
-computer's setting with ``data-theme="evoila-system"`` -- CSS only, no
-script, no switch yet.
+brand has a light and a dark theme, and every page is rendered with
+``data-theme="evoila-system"``, which follows the computer's setting
+with CSS alone.
+
+A person can also pick Light or Dark in the top bar's user
+menu. That switch and its script, ``meho-theme.js``, are meho-ui's, not
+the console's: the console serves the script, loads it before any
+stylesheet, and turns the switch on. It defines no theme and no switch
+of its own.
 
 These are guards, not examples. The removal touched a stylesheet, six
 templates, a service worker, an offline page and a syntax highlighter;
-the way it regresses is one of those growing a second theme back, which
-reads as working until somebody opens the page it broke.
+the way it regresses is one of those growing a console-only theme back,
+which reads as working until somebody opens the page it broke.
 """
 
 from __future__ import annotations
@@ -22,7 +28,13 @@ from pathlib import Path
 
 import pytest
 
-from meho_backplane.ui.paths import brand_css_dir, brand_fonts_dir, static_src_dir, templates_dir
+from meho_backplane.ui.paths import (
+    brand_css_dir,
+    brand_fonts_dir,
+    shell_js_dir,
+    static_src_dir,
+    templates_dir,
+)
 
 #: The theme names the brand package defines (meho-ui 0.9.0).
 _BRAND_THEMES = frozenset({"evoila", "evoila-dark", "evoila-system"})
@@ -50,7 +62,12 @@ def _source_files() -> list[Path]:
 
 @pytest.mark.parametrize("retired", _RETIRED)
 def test_the_retired_theme_machinery_is_gone(retired: str) -> None:
-    """A second theme, or a switch, must not reappear in the UI sources."""
+    """The console's old themes and their toggle must not reappear.
+
+    The theme switch the console has now is meho-ui's (``top_bar(...,
+    theme_switch=True)`` and ``meho-theme.js``); none of these names are
+    part of it.
+    """
     offenders = [
         str(p.relative_to(p.parents[len(p.parts) - 1]))
         for p in _source_files()
@@ -60,7 +77,12 @@ def test_the_retired_theme_machinery_is_gone(retired: str) -> None:
 
 
 def test_theme_js_is_deleted_and_unreferenced() -> None:
-    """The bootstrap script read a stored preference. There is none now."""
+    """The console's own bootstrap script stays deleted.
+
+    It read a stored preference. The stored choice now belongs to
+    meho-ui's ``meho-theme.js``, under one key for all three apps, so a
+    second, console-only copy would make two choices that disagree.
+    """
     assert not (static_src_dir() / "app" / "theme.js").exists()
     for path in _source_files():
         text = path.read_text(encoding="utf-8")
@@ -68,10 +90,13 @@ def test_theme_js_is_deleted_and_unreferenced() -> None:
 
 
 def test_every_hardcoded_theme_is_the_brand_theme() -> None:
-    """Every document follows the computer: ``data-theme="evoila-system"``.
+    """Every document is rendered with ``data-theme="evoila-system"``.
 
-    ``evoila`` would keep a page light on a dark computer, and any other
-    value is not a brand theme at all.
+    That is the default, the theme for a person who picked nothing: it
+    follows the computer. ``evoila`` would keep a page light on a dark
+    computer, and any other value is not a brand theme at all. A picked
+    Light or Dark is applied by ``meho-theme.js`` in the browser, never
+    rendered by the server.
 
     Five documents still set ``data-theme`` themselves: the pages that do
     not inherit ``base.html`` -- the session-ended page, both tenant
@@ -160,6 +185,90 @@ def test_the_service_worker_precaches_only_files_that_exist() -> None:
         assert (brand_fonts_dir() / name).is_file(), f"{name} is pre-cached but not shipped"
     for name in re.findall(r'"/ui/static/brand/([^"]+)"', worker):
         assert (brand_css_dir() / name).is_file(), f"{name} is pre-cached but not shipped"
+    for name in re.findall(r'"/ui/static/shell/js/([^"]+)"', worker):
+        assert (shell_js_dir() / name).is_file(), f"{name} is pre-cached but not shipped"
+
+
+# ---------------------------------------------------------------------------
+# The theme switch
+# ---------------------------------------------------------------------------
+
+_THEME_SCRIPT_TAG = re.compile(r'<script\s+src="/ui/static/shell/js/meho-theme\.js"[^>]*>')
+
+
+def _theme_script_heads() -> list[Path]:
+    """The two places that load the theme script: the shared head include
+    (base.html and every standalone template) and the static offline page."""
+    return [
+        templates_dir() / "_head_assets.html",
+        static_src_dir() / "pwa" / "offline.html",
+    ]
+
+
+@pytest.mark.parametrize("path", _theme_script_heads(), ids=lambda p: p.name)
+def test_the_theme_script_loads_before_any_stylesheet_and_blocks(path: Path) -> None:
+    """A saved Dark has to be on ``<html>`` before the first paint.
+
+    So the script comes ahead of every stylesheet and is neither deferred
+    nor async: a deferred copy runs after the page has painted light, and
+    a dark page flashes white on every load. ``blocking="render"`` says
+    the same to browsers that know it.
+    """
+    text = path.read_text(encoding="utf-8")
+    code = re.sub(r"\{#.*?#\}|<!--.*?-->", "", text, flags=re.S)
+    tag = _THEME_SCRIPT_TAG.search(code)
+    assert tag, f"{path.name} does not load meho-theme.js"
+    assert "defer" not in tag.group(0) and "async" not in tag.group(0), tag.group(0)
+    assert 'blocking="render"' in tag.group(0)
+    first_sheet = code.find('rel="stylesheet"')
+    assert first_sheet != -1
+    assert tag.start() < first_sheet, f"{path.name} links a stylesheet before meho-theme.js"
+
+
+def test_every_document_loads_the_theme_script() -> None:
+    """A page without the script shows the computer's theme to a person who
+    picked the other one: one page of the console in the wrong colours.
+
+    Every document either includes ``_head_assets.html`` (which loads it)
+    or loads it itself.
+    """
+    documents = [
+        p
+        for p in _source_files()
+        if p.suffix == ".html" and re.search(r"<html[\s>]", p.read_text(encoding="utf-8"))
+    ]
+    assert len(documents) >= 6
+    for path in documents:
+        text = path.read_text(encoding="utf-8")
+        assert '{% include "_head_assets.html" %}' in text or _THEME_SCRIPT_TAG.search(text), (
+            f"{path.name} does not load meho-theme.js"
+        )
+    # base.html gets it through the include in its head_assets block.
+    assert '{% include "_head_assets.html" %}' in (templates_dir() / "base.html").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_the_theme_script_sets_only_brand_themes() -> None:
+    """The script is meho-ui's. The names it writes onto ``<html>`` must be
+    the brand's, or a picked theme would match no stylesheet at all, and
+    the console's own per-theme colours (the topology graph, the muted text)
+    key on the same names."""
+    script = (shell_js_dir() / "meho-theme.js").read_text(encoding="utf-8")
+    themes = re.search(r"THEMES\s*=\s*\{([^}]*)\}", script)
+    assert themes, "meho-theme.js no longer declares THEMES"
+    values = set(re.findall(r'"([a-z-]+)"', themes.group(1)))
+    assert values == _BRAND_THEMES
+
+
+def test_the_topology_graph_repaints_when_the_switch_changes_the_theme() -> None:
+    """The graph draws on a canvas, which does not follow a CSS change by
+    itself. The switch changes ``data-theme`` on ``<html>`` -- not the
+    computer's setting -- so watching the media query alone would leave
+    the graph in the old colours until the next reload."""
+    script = (static_src_dir() / "app" / "topology-graph.js").read_text(encoding="utf-8")
+    assert "MutationObserver" in script
+    assert 'attributeFilter: ["data-theme"]' in script
 
 
 def test_the_brand_package_is_the_only_source_of_the_theme() -> None:

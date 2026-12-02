@@ -19,6 +19,7 @@ from meho_backplane.connectors.secret.handoff import (
     secret_handoff_import,
 )
 from meho_backplane.connectors.secret.ops import SECRET_REF_PROPERTY
+from meho_backplane.operations._secret_values import register_plain_fields
 from meho_backplane.operations.typed_register import register_typed_operation
 
 if TYPE_CHECKING:
@@ -238,6 +239,12 @@ async def register_secret_handoff_operations(
     }
     await register_typed_operation(
         op_id="secret.handoff.export",
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=secret_handoff_export,
         when_to_use=_EXPORT_LLM_INSTRUCTIONS["when_to_call"],
         summary="Put a login into a one-time handoff for another MEHO instance.",
@@ -255,6 +262,12 @@ async def register_secret_handoff_operations(
     )
     await register_typed_operation(
         op_id="secret.handoff.import",
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
         handler=secret_handoff_import,
         when_to_use=_IMPORT_LLM_INSTRUCTIONS["when_to_call"],
         summary="Use a handoff from another MEHO instance once and store the login here.",
@@ -270,3 +283,8 @@ async def register_secret_handoff_operations(
         llm_instructions=_IMPORT_LLM_INSTRUCTIONS,
         **common,
     )
+
+
+# The export answers with the one-time handoff, not with the value. The
+# caller hands it to ``secret.handoff.import`` on the other instance.
+register_plain_fields("secret.handoff.export", ("handoff_token",))

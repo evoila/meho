@@ -19,8 +19,9 @@ What this harness proves (issue #622 DoD)
   ``MEHO_TEST_HARBOR_REDIS_IMAGE``, and ``MEHO_TEST_HARBOR_CORE_IMAGE``
   so the CI runner can pull through the in-cluster Harbor proxy.
 * ``harbor.robot.create`` (typed op, ``safety_level="caution"``)
-  dispatches against the live Harbor and returns a minted ``secret``
-  in ``result``. A synchronous ``audit_log`` row commits
+  dispatches against the live Harbor, writes the new secret to an
+  in-process Vault fake and answers with the place. A synchronous
+  ``audit_log`` row commits
   (CLAUDE.md postulate 7).
 * The audit row for ``harbor.robot.create`` is classified
   ``credential_mint`` (by
@@ -79,6 +80,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
@@ -109,8 +111,10 @@ from meho_backplane.operations._request_preview import compute_preview_hash, pre
 from meho_backplane.operations.approval_queue import approve_request
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
+from meho_backplane.settings import get_settings
 from meho_backplane.tenancy import ensure_tenant
 from tests._container_ready import run_docker_step, start_test_container
+from tests._vault_fakes import install_fake_client
 from tests.test_operations_dispatcher import _make_operator
 
 # ---------------------------------------------------------------------------
@@ -154,6 +158,9 @@ _HARBOR_E2E_TENANT_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-00000000a0
 #: row's ``tenant_id`` must equal the operator's). The parked request
 #: pins ``target_id``; resume fails closed if no live row matches.
 _HARBOR_E2E_TARGET_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-00000000ba02")
+
+#: The Vault place the new robot secret goes to (an in-process Vault fake).
+_ROBOT_VAULT_PATH: str = f"tenants/{_HARBOR_E2E_TENANT_ID}/ci/harbor"
 
 
 # ---------------------------------------------------------------------------
@@ -344,6 +351,20 @@ def stub_embedding_service() -> AsyncMock:
 
 
 @pytest.fixture
+def robot_vault(monkeypatch: pytest.MonkeyPatch) -> Iterator[object]:
+    """An in-process Vault fake that takes the write of the new robot secret."""
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+    monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
+    get_settings.cache_clear()
+    fake = install_fake_client(monkeypatch)
+    fake.sys.default_capabilities = ["create", "read", "update", "patch"]
+    yield fake
+    get_settings.cache_clear()
+
+
+@pytest.fixture
 async def harbor_e2e(
     harbor_core_addr: str,
     pg_engine: None,
@@ -478,7 +499,7 @@ async def _create_robot_via_approve_resume(
     by default, enforces real four-eyes) → resume re-dispatch with
     ``_approved=True`` against the **live** ``target`` object. Returns the
     resumed :class:`~meho_backplane.connectors.schemas.OperationResult`
-    (``status`` ``"ok"`` on success, carrying the minted ``secret``).
+    (``status`` ``"ok"`` on success, with the Vault place of the new secret).
 
     The resume deliberately re-dispatches against the live ``_HarborTarget``
     fixture (mirroring the unit lane
@@ -497,7 +518,12 @@ async def _create_robot_via_approve_resume(
         connector_id=HARBOR_CONNECTOR_ID,
         op_id="harbor.robot.create",
         target=target,
-        params={"name": name, "project": project, "duration": duration},
+        params={
+            "name": name,
+            "project": project,
+            "duration": duration,
+            "vault_target": f"vault:{_ROBOT_VAULT_PATH}#secret",
+        },
     )
     assert parked.status == "awaiting_approval", parked.error
     request_id = uuid.UUID(parked.extras["approval_request_id"])
@@ -516,7 +542,12 @@ async def _create_robot_via_approve_resume(
         connector_id=HARBOR_CONNECTOR_ID,
         op_id="harbor.robot.create",
         target=target,
-        params={"name": name, "project": project, "duration": duration},
+        params={
+            "name": name,
+            "project": project,
+            "duration": duration,
+            "vault_target": f"vault:{_ROBOT_VAULT_PATH}#secret",
+        },
         _approved=True,
     )
 
@@ -698,6 +729,7 @@ async def test_robot_list_never_returns_secret(
 @pytest.mark.asyncio
 async def test_robot_create_credential_mint_classification(
     harbor_e2e: tuple[_HarborTarget, str],
+    robot_vault: Any,
 ) -> None:
     """``harbor.robot.create`` mints a secret; op_class is credential_mint (#147).
 
@@ -706,7 +738,8 @@ async def test_robot_create_credential_mint_classification(
     proven through the real approve→resume flow: a lone operator parks the
     mint, a **second** operator approves, and the committed approval drives
     the re-dispatch that mints against the live Harbor container. The
-    executed op's result carries the secret; its audit row does not.
+    new secret goes to the Vault fake; neither the answer nor the audit row
+    holds it.
     """
     target, _ = harbor_e2e
     result = await _create_robot_via_approve_resume(
@@ -719,11 +752,13 @@ async def test_robot_create_credential_mint_classification(
     )
     assert result.status == "ok", result.error
 
-    # The minted secret must be present in the result payload.
-    assert "secret" in result.result, (
-        f"harbor.robot.create result must include 'secret'; got: {result.result!r}"
-    )
-    assert result.result["secret"], "minted secret must be non-empty"
+    # The new secret went to the Vault fake; the answer names the place only.
+    (write,) = robot_vault.secrets.kv.v2.patch_calls
+    minted_secret = write["secret"]["secret"]
+    assert minted_secret, "the new secret must reach the Vault write"
+    assert result.result["status"] == "stored"
+    assert result.result["stored_to"]["path"] == _ROBOT_VAULT_PATH
+    assert minted_secret not in json.dumps(result.model_dump(mode="json"), default=str)
     assert "id" in result.result, "harbor.robot.create result must include 'id'"
     assert "name" in result.result, "harbor.robot.create result must include 'name'"
 
@@ -743,7 +778,7 @@ async def test_robot_create_credential_mint_classification(
 
     # The stored audit row must NOT carry the minted secret.
     assert "secret" not in row.payload, "audit row for credential_mint must not expose robot secret"
-    assert result.result["secret"] not in json.dumps(row.payload, default=str), (
+    assert minted_secret not in json.dumps([row.payload, row.raw_payload], default=str), (
         "minted robot secret leaked into the audit row"
     )
 
@@ -751,6 +786,7 @@ async def test_robot_create_credential_mint_classification(
 @pytest.mark.asyncio
 async def test_robot_delete_classified_write(
     harbor_e2e: tuple[_HarborTarget, str],
+    robot_vault: Any,
 ) -> None:
     """``harbor.robot.delete`` removes the robot; classified write.
 

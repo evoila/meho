@@ -8,6 +8,7 @@ paths spend it:
 
 * an approve of a waiting request (``approval.decision`` audit row, the
   sign-in is in ``payload["approval_auth"]``);
+  a reject row is no use, also when it holds ``approval_auth``;
 * the removal of the person's own block (``principal.unblock`` audit row,
   the sign-in is in ``payload["sign_in"]``).
 
@@ -62,6 +63,8 @@ def _use_of(path: str, payload: Any, sign_in_key: str) -> SignInUse | None:
     if not isinstance(payload, dict):
         return None
     if path == _APPROVAL_PATH:
+        if payload.get("decision") == "rejected":
+            return None
         earlier = payload.get("approval_auth")
         if isinstance(earlier, dict) and earlier.get("sign_in_key") == sign_in_key:
             return SignInUse("approval", single_use=earlier.get("single_use") is True)

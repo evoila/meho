@@ -289,7 +289,7 @@ async def test_approved_run_of_a_stored_credential_mint_keeps_no_copy(
     stored: str | None,
     kept: bool,
 ) -> None:
-    """The new credential is in the caller's answer once, and in no stored place."""
+    """The new credential is in no answer and in no stored place."""
     tenant_id = await _tenant_with_recorder_on()
     await ingest(stub_embedding_service, {GET_CLIENTS: stored} if stored else {}, approval=True)
     parked = await call(operator(tenant_id=tenant_id), GET_CLIENTS, {})
@@ -308,7 +308,7 @@ async def test_approved_run_of_a_stored_credential_mint_keeps_no_copy(
     )
 
     assert result.status == "ok", (result.status, result.error)
-    assert json.dumps(result.result).count(MADE_UP_VALUE) == (0 if kept else 1)
+    assert MADE_UP_VALUE not in json.dumps(result.result)
     # The result store: the reducer is told to store nothing.
     (context,) = _RecordingReducer.contexts
     assert (context.get(SECRET_REVEAL_CONTEXT_KEY) is True) is not kept

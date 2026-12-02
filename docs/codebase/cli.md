@@ -771,6 +771,10 @@ migration marker, `settings export --out`, `targets export --out`,
   changes nothing. The credentials file and the config file use it,
   with a wait of five seconds; `auth.UpdateConfig` is the locked read,
   change and write of the config file (`meho login`, `meho tenants use`).
+  When `meho login` waits longer than that for the credentials file, it
+  stops with an error. When it waits longer for the config file, the
+  token is already stored: the login prints a warning, leaves the config
+  file as it is, and still ends with success.
 - Files that are meant to be shared (for example `kb export`, mode
   `0644`) do not use it.
 - The tests in `privatefile_windows_test.go` build only for Windows:
@@ -798,7 +802,13 @@ migration marker, `settings export --out`, `targets export --out`,
   reports a named profile as `Profile: <name>` (JSON: `profile`), and
   its hints follow the same rule. All profiles share the saved
   backplane URL; `meho login` prints one line when it replaces that URL
-  (`printBackplaneChange`).
+  (`saveLoginConfig`). It builds the line from the config it read under
+  the lock, and prints it only after the write worked. Only a missing
+  config file counts as an empty config: on any other read error the
+  login prints a warning and leaves the file as it is, so its settings
+  (tenant, CA file) are kept. The token is still stored. To repair such
+  a file, the person fixes or deletes it, then runs `meho login` again;
+  the hint of `meho tenants use` says the same (`configReadError`).
 
 The escape hatch (`MEHO_KEYRING_DISABLE=1`) is documented for
 shared dev hosts where the local keyring belongs to a different
@@ -1111,9 +1121,13 @@ lines (indented JSON, an error message) and keeps the line breaks.
   yes, or the script's SHA-256, to approve." From a terminal `yes`
   approves; on a pipe only the matching SHA-256 approves. A wrapper script
   can run `printf '%s\n' "$REVIEWED_SHA256" | meho approvals approve <id>`.
-  There is no `--yes` flag. With several ids and with `--in-order`, a
-  request that runs a script gets the same rule; there a refused answer
-  skips the request or stops the run. An id given twice is refused. A
+  There is no `--yes` flag. A request that runs a script (operation
+  `linux.script.run`, or a preview with a script) is approved on its own,
+  with one id: with several ids and with `--in-order`, approve never asks
+  about it and sends no decision for it, says to approve it with its id,
+  and skips it or stops the run. With answers from a pipe, a run with
+  several ids stops at the first request it cannot ask. An id given twice
+  is refused. A
   request without a script and `reject` are unchanged (#6630).
 - The audit commands (`meho audit show`, `query`, `recent`, `my-recent`,
   `who-touched`, `replay`, `trace show`) pass every server string of the

@@ -128,6 +128,11 @@ def _secret_bearing_properties(schema: Any) -> list[str]:
         if isinstance(properties, Mapping):
             for name, sub in properties.items():
                 declared = sub.get("type") if isinstance(sub, Mapping) else None
+                if isinstance(declared, list):
+                    # A list of types (``["integer", "null"]``) holds no secret
+                    # only when each type is one that holds none.
+                    plain = set(declared) - {"null"} <= _NON_SECRET_JSON_TYPES
+                    declared = "integer" if plain and declared != ["null"] else None
                 if _is_secret_param_name(str(name)) and declared not in _NON_SECRET_JSON_TYPES:
                     hits.append(str(name))
                 hits.extend(_secret_bearing_properties(sub))

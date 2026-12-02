@@ -200,18 +200,33 @@ replacement never breaks the JSON. Other lines are checked as text.
   keys, kubeconfigs, `Authorization` headers, bearer tokens, JWTs, vendor
   access tokens (`ghp_...`, `AKIA...`), URL secrets, password hashes, Ceph
   keys, BIND keys and `password=...` style pairs. Host names, IP addresses and UUIDs stay: they are not secrets.
-- **A private key over many lines is removed whole.** In plain text, the
-  `BEGIN` line of a private key becomes one marker, and every line up to
-  the `END` line goes. A key can start in one upload and end in the next.
-  The upload always holds the whole file, so MEHO reads the stored part
-  before the new tail and knows the tail starts inside a key.
+- **A private key over many lines is removed whole.** In plain text, a
+  key block becomes one marker. The check counts the open keys per label
+  (`RSA`, `EC`, ...), in one pass. A block starts at a `BEGIN` line and ends
+  at the `END` line that closes the last open key, so keys whose lines are
+  mixed are one block. A key with no `END` line hides the text to the
+  end. This is the same rule as the log reads (`redaction.md`), and the
+  laptop check follows it too: one table of test rows
+  (`cli/internal/cmd/sessions/testdata/private_key_spans.json`) runs in the
+  Go test and in the Python test. An `END` line with no `BEGIN` line is the
+  server's rule: the laptop sends that text as it is, and the server hides
+  the text from the start of the new part up to that line before it stores
+  it. This holds for an `END` line outside a key block. An `END` line with
+  no `BEGIN` line inside the block of another key is part of that block:
+  the laptop hides the block with it, so the server gets no such line in
+  that upload. The rows of this case are server rows, and only the Python
+  test runs them. A key can start in one upload and end in the next. The upload
+  always holds the whole file, so MEHO reads the stored part before the new
+  tail and knows which keys are open where the tail starts
+  (`open_private_keys`).
 - **Unclear content goes to quarantine.** The check is not sure when a file
   is not UTF-8 text, when a secret-like name still has a value, for
   example `"password": "..."` in JSON (a secret-like name is one that
   MEHO hides in results, `redaction.md`, or a word of the check's own
   list; a list or object under such a name counts when any text inside
   it is a value), or when a private key starts or
-  ends in another upload. Variables (`${X}`), placeholders (`<x>`), short
+  ends in another upload. An `END` line with no `BEGIN` line in a later
+  upload counts as a key that starts in another upload. Variables (`${X}`), placeholders (`<x>`), short
   values, markers and values made only of mask characters (`*`, `•`, `●`,
   `·`) do not count.
 

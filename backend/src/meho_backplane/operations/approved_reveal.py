@@ -313,7 +313,8 @@ async def fetch_approved_reveal(
             "The value of this request was already fetched. Send the request again.",
         )
     if result.status == "ok":
-        # The answer holds the value. The dispatcher marks a revealed read,
-        # but not an operation that makes a new credential, so mark it here.
+        # The answer of a revealed read holds the value. The dispatcher marks
+        # a revealed read; an operation that makes a new credential answers
+        # with the place, not the value, and is marked here too.
         mark_answer_holds_secret()
     return result

@@ -119,6 +119,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"the user exists already. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -154,6 +160,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"exist. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=True,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -186,6 +198,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"user. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -218,6 +236,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
                 f"group exists already. {UNTRUSTED_TEXT_NOTE}"
             ),
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -269,6 +293,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Check the members with freeipa.group.show. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -317,6 +347,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": f"Check the members with freeipa.role.show. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -347,6 +383,12 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "output_shape": "{deleted, warnings}: the deleted login names and FreeIPA's warnings.",
             "next_step": f"Check with freeipa.user.list. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=True,
     ),
     write_op(
         group_key=GROUP_IDENTITY,
@@ -373,5 +415,11 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "output_shape": "{deleted, warnings}: the deleted role names and FreeIPA's warnings.",
             "next_step": f"Check with freeipa.role.list. {UNTRUSTED_TEXT_NOTE}",
         },
+        effect="change",
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     ),
 )

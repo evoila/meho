@@ -146,6 +146,7 @@ from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     AnswerChange,
     clear_marks_of_changed_answers,
+    lock_connector_groups,
     pack_confirmer,
     person_marks,
 )
@@ -701,6 +702,13 @@ async def _register_in_session(
     refused: list[RefusedOp] = []
     answer_changes: list[AnswerChange] = []
     marks_cleared: dict[UUID, str] = {}
+    await lock_connector_groups(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
     marks_before = await person_marks(
         session,
         product=coords.product,

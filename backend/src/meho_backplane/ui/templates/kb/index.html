@@ -140,6 +140,10 @@
        focus the editor.
 -#}
 <script src="/ui/static/src/vendor/codemirror-bundle.min.js" defer></script>
+{#- The console's look for the editor in both themes (app/editor-theme.js):
+    without it CodeMirror keeps its light caret, gutter and selection on a
+    dark page. After the bundle; both are deferred, so they run in order. -#}
+<script src="/ui/static/src/app/editor-theme.js" defer></script>
 <script defer>
 (function () {
   "use strict";
@@ -175,6 +179,7 @@
       }
     });
 
+    var look = window.mehoEditorTheme ? window.mehoEditorTheme(CM) : null;
     _editorView = new CM.EditorView({
       state: CM.EditorState.create({
         doc: initialContent,
@@ -183,10 +188,13 @@
           CM.markdown(),
           CM.keymap.of([CM.indentWithTab, ...CM.defaultKeymap, ...CM.historyKeymap]),
           updateListener,
-        ],
+        ].concat(look ? look.extensions : []),
       }),
       parent: container,
     });
+    if (look) {
+      look.follow(_editorView);
+    }
   }
 
   function _onModalOpen() {

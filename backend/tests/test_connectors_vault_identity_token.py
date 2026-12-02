@@ -38,6 +38,11 @@ from meho_backplane.connectors.vault import (
     register_vault_identity_token_operations,
     register_vault_typed_operations,
 )
+from meho_backplane.connectors.vault.ops_token import (
+    TOKEN_CREATE_REFUSAL,
+    VaultTokenCreateRefusedError,
+    vault_token_create,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations import dispatch
@@ -380,42 +385,36 @@ async def test_list_empty_store_normalises_to_empty_keys(
 # ---------------------------------------------------------------------------
 
 
-async def test_token_create_returns_accessor_and_no_token(
+async def test_token_create_is_refused_before_vault_is_asked(
     monkeypatch: pytest.MonkeyPatch,
     _registered_vault_typed_ops: None,
 ) -> None:
-    """token.create forwards policies/ttl and returns the accessor, never the token."""
+    """Every token.create call is refused and names token.create_and_store; Vault gets no call."""
     fake = install_fake_client(monkeypatch)
-    fake.auth.token.minted_client_token = "s.minted-token-not-shown"
-    fake.auth.token.minted_accessor = "acc-token-create"
 
     result = await _dispatch_vault(
         "vault.token.create",
         {"policies": ["default"], "ttl": "1h", "num_uses": 1},
     )
 
-    assert result.status == "ok", result.error
-    assert result.result == {"accessor": "acc-token-create", "policies": ["default"]}
-    assert "s.minted-token-not-shown" not in str(result.model_dump())
-    call = fake.auth.token.create_calls[0]
-    assert call["policies"] == ["default"]
-    assert call["ttl"] == "1h"
-    assert call["num_uses"] == 1
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    (problem,) = result.extras["validation_errors"]
+    assert "vault.token.create_and_store" in problem["remediation"]
+    assert fake.auth.token.create_calls == []
 
 
-async def test_token_create_maps_ttl_period_to_hvac_period(
+async def test_token_create_handler_refuses_without_a_vault_call(
     monkeypatch: pytest.MonkeyPatch,
-    _registered_vault_typed_ops: None,
 ) -> None:
-    """The schema's ``ttl_period`` maps onto hvac's ``period=`` (periodic token)."""
+    """The handler refuses a call that gets past the params check, and asks Vault nothing."""
     fake = install_fake_client(monkeypatch)
 
-    result = await _dispatch_vault("vault.token.create", {"ttl_period": "24h"})
+    with pytest.raises(VaultTokenCreateRefusedError) as raised:
+        await vault_token_create(_make_operator("fake.jwt.value"), None, {"policies": ["default"]})
 
-    assert result.status == "ok", result.error
-    call = fake.auth.token.create_calls[0]
-    assert call["period"] == "24h"
-    assert "ttl_period" not in call
+    assert raised.value.remediation == TOKEN_CREATE_REFUSAL
+    assert fake.auth.token.create_calls == []
 
 
 def test_token_create_classifies_credential_mint_and_redacts_broadcast() -> None:
@@ -595,28 +594,3 @@ async def test_group_read_missing_surfaces_connector_error(
     assert result.status == "error"
     assert result.extras["error_code"] == "connector_error"
     assert result.extras["exception_class"] == "InvalidPath"
-
-
-async def test_token_create_failure_surfaces_connector_vault_forbidden(
-    monkeypatch: pytest.MonkeyPatch,
-    _registered_vault_typed_ops: None,
-) -> None:
-    """A Vault ACL denial surfaces as the structured ``connector_vault_forbidden``.
-
-    #2091: :exc:`hvac.exceptions.Forbidden` is classified ahead of the
-    generic ``connector_error`` flatten (pre-#2091 this asserted the bare
-    ``connector_error: Forbidden`` shape). This dispatch carries no
-    target (typed ``vault.*`` op), so the builder's target-less generic
-    shape applies — no fabricated ``secret_ref`` diagnosis.
-    """
-    fake = install_fake_client(monkeypatch)
-    fake.auth.token.raise_on_create = hvac.exceptions.Forbidden("denied")
-
-    result = await _dispatch_vault("vault.token.create", {"policies": ["root"]})
-
-    assert result.status == "error"
-    assert result.extras["error_code"] == "connector_vault_forbidden"
-    assert result.extras["exception_class"] == "Forbidden"
-    assert result.extras["secret_ref"] is None
-    assert result.error is not None
-    assert result.error.startswith("connector_vault_forbidden:")

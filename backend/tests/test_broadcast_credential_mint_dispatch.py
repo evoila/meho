@@ -5,9 +5,10 @@
 
 Proves the load-bearing PII guarantee for ``harbor.robot.create``: the
 stored audit row records the fact that a robot account was minted, never
-the minted secret credential — while the
+the minted secret credential. MEHO writes the secret to the Vault place
+in ``vault_target`` (an in-process Vault fake here), and the
 :class:`~meho_backplane.connectors.schemas.OperationResult` returned to
-the caller still contains the secret. A dispatch publishes no Broadcast
+the caller names that place, not the secret. A dispatch publishes no Broadcast
 event (#3758), so the audit row is the record to check.
 
 Four-eyes gating (#147)
@@ -46,8 +47,8 @@ Mechanism (unchanged from #621)
   audit row records that class.
 * The Harbor HTTP client is intercepted by respx so the real handler runs
   against a mock endpoint; the test does not need a live Harbor instance.
-* The connector's Vault-backed credentials loader is replaced with a stub
-  so no Vault address is reached.
+* The connector's Vault-backed credentials loader is replaced with a stub,
+  and the Vault write of the new secret goes to the in-process fake.
 
 Why assert by exclusion on the *whole* row payload: a regression that
 placed the secret under a new key would pass a key-by-key assertion.
@@ -90,6 +91,7 @@ from meho_backplane.settings import get_settings
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
+from ._vault_fakes import install_fake_client
 
 # ---------------------------------------------------------------------------
 # Sentinel secret material
@@ -107,6 +109,9 @@ _FORBIDDEN_SUBSTRINGS: tuple[str, ...] = (_SENTINEL_SECRET,)
 
 #: Tenant every principal in this module belongs to.
 _TENANT_ID = UUID("00000000-0000-0000-0000-0000000000c9")
+
+#: The Vault place the new robot secret is written to.
+_VAULT_PATH = f"tenants/{_TENANT_ID}/ci/harbor"
 
 #: Stable id for the persisted Harbor target the resume path re-hydrates.
 _TARGET_ID = UUID("00000000-0000-0000-0000-00000000ba01")
@@ -165,11 +170,22 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
     monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+    monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
     get_settings.cache_clear()
     clear_jwks_cache()
+
+
+@pytest.fixture(autouse=True)
+def fake_vault(monkeypatch: pytest.MonkeyPatch, _required_settings_env: None) -> Any:
+    """The Vault fake that takes the write of the new robot secret."""
+    fake = install_fake_client(monkeypatch, secret={"username": "svc", "password": "svc-pass"})
+    fake.sys.default_capabilities = ["create", "read", "update", "patch"]
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -336,7 +352,12 @@ async def _park_robot_create(
         connector_id="harbor-rest-2.x",
         op_id="harbor.robot.create",
         target=_HarborDispatchTarget(),
-        params={"name": "bot", "project": "proj", "duration": -1},
+        params={
+            "name": "bot",
+            "project": "proj",
+            "duration": -1,
+            "vault_target": f"vault:{_VAULT_PATH}#secret",
+        },
     )
     assert parked.status == "awaiting_approval", parked.error
     assert parked.extras["approval_request_id"]
@@ -470,6 +491,7 @@ async def test_robot_create_parks_and_audits_needs_approval(
 async def test_robot_create_secret_not_in_audit_row(
     stub_embedding_service: AsyncMock,
     _persisted_harbor_target: UUID,
+    fake_vault: Any,
 ) -> None:
     """``harbor.robot.create`` is audited as ``credential_mint`` without the secret.
 
@@ -477,7 +499,7 @@ async def test_robot_create_secret_not_in_audit_row(
     **executed** op. The requester parks the mint; a second operator
     approves via ``/decide``; the re-dispatch mints the credential and
     writes its audit row: the minted secret never appears in the stored
-    row, while the dispatch response still carries it (proves the
+    row nor in the answer, while the Vault write carries it (proves the
     exclusion is real, not vacuous).
     """
     requester = _make_operator(sub="op-requester")
@@ -491,9 +513,12 @@ async def test_robot_create_secret_not_in_audit_row(
         body = _approve_via_decide(request_id, mock, approver_sub="op-approver")
 
     assert body["dispatch_status"] == "ok", body
-    # The re-dispatch response carries the minted secret to the caller —
-    # proves the audit-row exclusion below is a real one.
-    assert body["dispatch_result"]["secret"] == _SENTINEL_SECRET
+    # The answer names the Vault place, not the secret. The secret reached
+    # the Vault write, so the audit-row exclusion below is a real one.
+    assert body["dispatch_result"]["status"] == "stored"
+    assert body["dispatch_result"]["stored_to"]["path"] == _VAULT_PATH
+    assert _SENTINEL_SECRET not in json.dumps(body)
+    assert fake_vault.secrets.kv.v2.patch_calls[-1]["secret"] == {"secret": _SENTINEL_SECRET}
 
     mint_rows = await _fetch_audit_rows("harbor.robot.create")
     # Exactly one *executed* credential_mint row (the resume run).

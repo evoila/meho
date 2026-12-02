@@ -25,6 +25,7 @@ import pytest
 from meho_backplane.broadcast.events import (
     is_secret_param_name,
     is_secret_param_name_lowercased,
+    number_name_is_secret,
     scrub_broadcast_params,
     scrub_secret_named_values,
 )
@@ -37,12 +38,21 @@ from meho_backplane.connectors.keycloak.redaction import (
     redact_trace_fields,
 )
 from meho_backplane.connectors.pfsense.redaction_names import is_secret_name as is_pfsense_secret
-from meho_backplane.operations._preview import _PARAM_REDACTED, _scrub_secret_param_keys
+from meho_backplane.operations._preview import (
+    _PARAM_REDACTED,
+    _redact_echoed_params,
+    _scrub_secret_param_keys,
+)
 from meho_backplane.operations._secret_values import hide_secret_values, reveal_hidden_values
+from meho_backplane.operations.approval_queue import (
+    holds_secret_named_value,
+    params_with_secret_fields_hidden,
+)
 from meho_backplane.redaction.secret_fields import (
     scrub_secret_fields,
     scrub_secret_fields_in_text,
 )
+from meho_backplane.redaction.secret_text import hide_secret_text
 from meho_backplane.redaction.url_secret import is_secret_query_name
 from meho_backplane.session_store.secret_check import check_part
 
@@ -67,6 +77,43 @@ _SECRET_NAMES = [
     "store_key",
     "application_key",
     "snmp_community",
+    "cookie",
+    "session_cookie",
+    "db_pw",
+    "admin_pw",
+    "otp",
+    "otp_code",
+    "totp",
+    "pin",
+    "pin_code",
+    "read_community",
+    "write_community",
+    "ro_community",
+    "rw_community",
+    "read_only_community",
+    "trap_community",
+    "read_communities",
+    "preshared",
+    "pre_shared",
+    "psk",
+]
+
+#: Names as programs and products write them, checked as they are.
+_SECRET_NAMES_AS_WRITTEN = [
+    "DB_PW",
+    "adminPw",
+    "ADMINPW",
+    "Cookie",
+    "OTP",
+    "PIN",
+    "readCommunity",
+    "rocommunity",
+    "rwcommunity",
+    "PSK",
+    "PGPASSWORD",
+    "SQLCMDPASSWORD",
+    "REDISCLI_AUTH",
+    "MYSQL_PWD",
 ]
 
 #: Names that end in ``ref`` and are hidden, in snake case. Main hides the
@@ -99,6 +146,23 @@ _PLAIN_NAMES = [
     "partition_key",
     "sort_key",
     "authentication_key_id",
+    "pinned",
+    "pinned_version",
+    "opinion",
+    "spinner",
+    "cookie_policy",
+    "cookie_name",
+    "pw_length",
+    "otp_enabled",
+    "pin_count",
+    "community_name",
+    "pgpassfile",
+    "tls_ca_pin",
+    "cert_pin",
+    "ca_pin",
+    "spki_pin",
+    "public_key_pin",
+    "pubkey_pin",
 ]
 
 
@@ -127,6 +191,7 @@ _ALL_SECRET = [spelling for name in _SECRET_NAMES for spelling in _spellings(nam
 _ALL_SECRET += [spelling for name in _SECRET_REF_NAMES for spelling in _four_spellings(name)]
 _ALL_PLAIN = [spelling for name in _PLAIN_NAMES for spelling in _spellings(name)[:4]]
 # Older names, hidden before this table: the capital spelling is one word.
+_ALL_SECRET += _SECRET_NAMES_AS_WRITTEN
 _ALL_SECRET += ["sharedSecret", "shared_secret", "shared-secret", "PassPhrase", "PASSPHRASE"]
 _ALL_PLAIN += ["snmpCommunityId", "snmp_public_key", "snmpKeyId"]
 
@@ -327,3 +392,74 @@ def test_uploaded_value_inside_a_list_or_object_goes_to_quarantine(node: Any) ->
 )
 def test_uploaded_list_or_object_without_a_value_stays_clear(node: Any) -> None:
     assert check_part(json.dumps(node).encode()).unclear is False
+
+
+#: Every name that ends in ``key_pin`` is hidden, unless ``public`` or
+#: ``pub`` stands before the ``key``. Only a certificate pin is plain.
+_KEY_PIN_NAMES = [
+    "private_key_pin",
+    "privateKeyPin",
+    "PRIVATE_KEY_PIN",
+    "api_key_pin",
+    "license_key_pin",
+    "key_pin",
+    "ssh_key_pin",
+    "sshKeyPin",
+    "SSH_KEY_PIN",
+    "secret_key_pin",
+    "shared_key_pin",
+    "auth_key_pin",
+    "signing_key_pin",
+    "hmac_key_pin",
+]
+
+
+@pytest.mark.parametrize("name", _KEY_PIN_NAMES)
+def test_pin_after_a_secret_key_pair_stays_hidden(name: str) -> None:
+    node = {name: _VALUE}
+    assert is_secret_param_name(name) is True
+    assert scrub_secret_named_values(node) == ({name: _MARK}, True)
+    assert _scrub_secret_param_keys(node) == {name: _PARAM_REDACTED}
+
+
+#: A PIN sent as a number under a key pin name is hidden too: on the card,
+#: in the stored request and in the secret-name check.
+@pytest.mark.parametrize("name", _KEY_PIN_NAMES)
+def test_pin_number_after_a_secret_key_pair_stays_hidden(name: str) -> None:
+    pin = 123456
+    assert number_name_is_secret(name) is True
+    card = _redact_echoed_params(
+        {name: pin}, connector_id="made-up", tenant=None, op_id="made-up.op"
+    )
+    assert card[name] != pin
+    assert _scrub_secret_param_keys({name: pin}) == {name: _PARAM_REDACTED}
+    assert holds_secret_named_value({name: pin}) is True
+    stored = params_with_secret_fields_hidden({name: pin, "n": 1}, op_id="made-up.op")
+    assert stored is not None
+    assert stored[name] != pin
+    assert stored["n"] == 1
+
+
+#: A public certificate pin stays readable, also as a number.
+@pytest.mark.parametrize(
+    "name", ["tls_ca_pin", "cert_pin", "ca_pin", "spki_pin", "public_key_pin", "pubkey_pin"]
+)
+def test_certificate_pin_number_stays_readable(name: str) -> None:
+    pin = 123456
+    assert number_name_is_secret(name) is False
+    card = _redact_echoed_params(
+        {name: pin}, connector_id="made-up", tenant=None, op_id="made-up.op"
+    )
+    assert card[name] == pin
+    assert holds_secret_named_value({name: pin}) is False
+
+
+#: The new names in a text value (a config file, a note): as a YAML key, as
+#: the name of a name/value pair, and as an XML element.
+@pytest.mark.parametrize(
+    "name", ["pin", "cookie", "DB_PW", "adminPw", "otp", "preshared", "pre_shared", "REDISCLI_AUTH"]
+)
+def test_new_secret_name_in_a_text_value_is_hidden(name: str) -> None:
+    assert _VALUE not in hide_secret_text(f"{name}: {_VALUE}\n")
+    assert _VALUE not in hide_secret_text(f"env:\n- name: {name}\n  value: {_VALUE}\n")
+    assert _VALUE not in hide_secret_text(f"<config><{name}>{_VALUE}</{name}></config>")

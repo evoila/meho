@@ -16,7 +16,7 @@
         <link rel="prev" href="../">
       
       
-        <link rel="next" href="../first-operations/">
+        <link rel="next" href="../first-vmware-call/">
       
       
         
@@ -2360,6 +2360,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../first-vmware-call/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    First VMware call
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../first-operations/" class="md-nav__link">
         
   
@@ -3771,6 +3799,12 @@ refuses <code>product: vmware</code> with 422 <code>unknown_product</code>.</p>
   it, dispatch fails with <code>connector_tls_verify_failed</code>, carrying
   Python's own <em>"IP address mismatch"</em> text inside
   <code>extras.exception_message</code>.</li>
+<li>Some appliances also need their name when you reach them by IP,
+  because they pick the organisation from the name in the request. VCF
+  Automation and Aria Automation 8 (<code>product: vcfa</code>) work this way. Set
+  <strong><code>fqdn</code></strong> to the appliance's DNS name (<code>--fqdn</code> on
+  <code>meho targets add</code>), next to <code>tls_server_name</code>. See
+  <a href="#what-vcf-automation-reads">What VCF Automation reads</a>.</li>
 <li>If a target has a <code>tls_ca_pin</code> and TLS fails, the error says the pin
   is stale. It does not tell you to set a pin. <code>extras.pin_stale</code> is
   <code>true</code>, and <code>extras.presented_certificate</code> shows the issuer, the
@@ -3787,10 +3821,10 @@ refuses <code>product: vmware</code> with 422 <code>unknown_product</code>.</p>
 that run side by side. Each part has its own address and its own login,
 so <strong>each part is its own target</strong>. Add one target for each part you
 want MEHO to operate.</p>
-<p>The <code>product</code> value of a target is the first part of the connector id
-(the name before the first dash that is followed by a digit). For
-example <code>vmware-rest-9.0</code> gives <code>vmware</code>, and <code>sddc-rest-9.0</code> gives
-<code>sddc</code>. This table lists the value for each VCF part. The connector ids
+<p>The <code>product</code> value of a target is the first part of the connector id:
+the part before the first dash. For example <code>vmware-rest-9.0</code> gives
+<code>vmware</code>, <code>sddc-vcf5-5.0</code> gives <code>sddc</code>, and <code>vault-1.x</code> gives <code>vault</code>.
+This table lists the value for each VCF part. The connector ids
 are in the <a href="../../reference/connectors/#evoilas-enterprise-pack">connector reference</a>.</p>
 <table>
 <thead>
@@ -4030,8 +4064,12 @@ history:</p>
 <span class="c1"># → status: awaiting_approval</span>
 <span class="c1">#   approval id: 4b1c… — inspect with: meho approvals show 4b1c…</span>
 </code></pre></div>
-<p>You need no <code>--target</code> for this. MEHO logs in to Vault with your own
-token. The <code>--data</code> flag reads a file with <code>@&lt;file&gt;</code>. It does not read
+<p>You need no <code>--target</code> for this, also not on the built-in OpenBao.
+MEHO logs in to its own Vault with your own login, so you need no
+Vault token of your own. If you registered the Vault as a target,
+<code>--target &lt;its name&gt;</code> works too, as in
+<a href="../tenant-bootstrap/#step-8-check-the-first-login-and-the-secret-access">Add a tenant, Step 8</a>.
+The <code>--data</code> flag reads a file with <code>@&lt;file&gt;</code>. It does not read
 standard input, and you should never put the password in the command
 itself. If MEHO refuses the path, check that the mount is <code>secret</code> and
 that the path is the <code>secret_ref</code> from step 1.</p>
@@ -4275,7 +4313,9 @@ Ask the person who runs your MEHO install if your install uses another
 folder.</p>
 <p>To move a target into the folder:</p>
 <ol>
-<li>Copy the secret into the tenant's folder with your own store tooling.
+<li>Store the secret again in the tenant's folder, with
+   <code>meho vault kv put</code> as in
+   <a href="#store-the-credential-through-meho">Store the credential through MEHO</a>.
    With the default folder, that is <code>tenants/&lt;tenant-id&gt;/&lt;target-name&gt;</code>
    in the <code>secret</code> mount.</li>
 <li>Run <code>meho targets update &lt;name&gt; --secret-ref &lt;new path&gt;</code>. With the
@@ -4558,13 +4598,13 @@ copy, never a value or a hash.</p>
         
         
           
-          <a href="../first-operations/" class="md-footer__link md-footer__link--next" aria-label="Next: Run your first operations">
+          <a href="../first-vmware-call/" class="md-footer__link md-footer__link--next" aria-label="Next: First VMware call">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Run your first operations
+                First VMware call
               </div>
             </div>
             <div class="md-footer__button md-icon">

@@ -1198,6 +1198,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#another-release-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Another release name
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2428,6 +2439,34 @@
     
   
     Register targets and secrets
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/first-vmware-call/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    First VMware call
   
 
     
@@ -3683,6 +3722,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#another-release-name" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Another release name
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3882,7 +3932,7 @@ Collect your own values before you start, and use them in their place.</p>
 <tr>
 <td><code>meho</code></td>
 <td>The name of the Helm release</td>
-<td>Keep <code>meho</code>. <code>values-vks.yaml</code> (Step 3.1) and the names in Steps 5 to 8 expect it.</td>
+<td>Keep <code>meho</code>. The names in Steps 5 to 8 expect it. For another name, see <a href="#another-release-name">Another release name</a>.</td>
 </tr>
 <tr>
 <td><code>registry.example.com/meho</code></td>
@@ -3916,8 +3966,15 @@ Collect your own values before you start, and use them in their place.</p>
 <li><code>kubectl</code>, at most one minor version away from the cluster.</li>
 <li><a href="https://helm.sh/">Helm</a> 3.8 or newer.</li>
 <li><code>curl</code> and <code>jq</code>.</li>
-<li>The <code>meho</code> command line. See
-  <a href="../laptop-tools/#step-2-install-the-meho-command-line">Tools for your laptop</a>.</li>
+<li>The <code>meho</code> command line, of the same version as the chart (here
+  <code>v0.45.0</code>). See
+  <a href="../laptop-tools/#step-2-install-the-meho-command-line">Tools for your laptop</a>.
+  An older command line can print wrong answers without an error. For
+  example, <code>meho targets add</code> for a target that waits for approval can
+  print a target with empty fields and the id <code>00000000-…</code>. That looks
+  like a success, but nothing was made yet. <code>meho version</code> prints the
+  version of the command line and of MEHO. <code>meho approvals list</code> shows
+  the real state.</li>
 </ul>
 <h2 id="step-1-what-the-cluster-admin-does-first">Step 1: What the cluster admin does first<a class="headerlink" href="#step-1-what-the-cluster-admin-does-first" title="Permanent link">&para;</a></h2>
 <p>The cluster admin does this once, with a cluster admin login.</p>
@@ -4269,6 +4326,9 @@ of your shell history.</p>
 </ul>
 <p>It expects Traefik in the namespace <code>traefik</code>. If yours is in another
 namespace, change <code>traefik</code> in the file.</p>
+<p>It does not say which networks MEHO may manage. Your own file sets that
+in Step 3.2 (<code>config.targetSsrfAllowlist</code>). Without it, MEHO refuses
+every target on a private address.</p>
 <p>You do not run anything with this file now. Step 4 installs MEHO once,
 with this file and your own file of Step 3.2 together. Where both set
 the same value, your own file wins.</p>
@@ -4313,7 +4373,39 @@ and NSX are usually on one. List their networks in
 <span class="w">  </span><span class="nt">targetSsrfAllowlist</span><span class="p">:</span><span class="w"> </span><span class="s">"192.0.2.0/24"</span>
 </code></pre></div>
 <p>The network rule above decides what the pod may reach. This list decides
-which addresses MEHO accepts as a target. A target needs both.</p>
+which addresses MEHO accepts as a target. A target needs both. Without
+this list, <code>meho targets add</code> for a vCenter on a private address fails
+with 422 and <em>"target destination is not a public address; refusing it
+as a server-side request forgery risk"</em>. You can add the list later with
+<code>helm upgrade</code> and the same command as Step 4.</p>
+<h3 id="another-release-name">Another release name<a class="headerlink" href="#another-release-name" title="Permanent link">&para;</a></h3>
+<p>The steps use the release name <code>meho</code>. You need another name, for
+example, when a second MEHO runs in the same cluster. Then:</p>
+<ul>
+<li>Give each release its own namespace. The cluster admin makes it and
+  its installer account, as in Step 1. Use the new namespace in place
+  of the namespace <code>meho</code> in every command: after <code>-n</code>, in
+  <code>kubectl create namespace</code> and <code>kubectl label namespace</code> (Step 1.1),
+  in <code>--serviceaccount=&lt;namespace&gt;:meho-installer</code> (Step 1.2) and in
+  <code>--namespace=&lt;namespace&gt;</code> (Step 1.3). Otherwise the role in the new
+  namespace goes to the installer account of the first release.
+  Two releases must never share a namespace: the Secrets
+  of the setup Job carry the same label in every release, so the
+  cleanup of Step 8 would also delete the passwords and the OpenBao
+  unseal key of the other release.</li>
+<li>Use your release name in place of <code>meho</code> in <code>helm install</code> and in the
+  names of Steps 5 to 8. For example, for the release <code>meho-two</code>, the
+  Secret <code>meho-core-first-login</code> is <code>meho-two-core-first-login</code>.</li>
+<li>In your own file of Step 3.2, set the Secret of the web console to
+  <code>&lt;release&gt;-core-ui-auth</code>. The install makes this Secret.
+  <code>values-vks.yaml</code> names <code>meho-core-ui-auth</code>, and your file wins. For
+  the release <code>meho-two</code>:</li>
+</ul>
+<div class="highlight"><pre><span></span><code><span class="nt">uiConsole</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">secretName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-two-core-ui-auth</span>
+</code></pre></div>
+<p>Without it, <code>helm install</code> fails with <em>"uiConsole.secretName must be
+  empty or "meho-two-core-ui-auth""</em>.</p>
 <h2 id="step-4-install">Step 4: Install<a class="headerlink" href="#step-4-install" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span>--version<span class="w"> </span><span class="m">0</span>.45.0<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>values-vks.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
@@ -4460,9 +4552,18 @@ keyring of your system.</p>
   Features: all configured
   Connector packages: none
 </code></pre></div>
-<p>Keep the new password in your key store, and delete the file:</p>
+<p><code>Connector packages: none</code> is right for the public image. With a
+connector package, for example evoila's enterprise pack with the
+VMware connectors, the last line lists each package with its version
+and digest instead:</p>
+<div class="highlight"><pre><span></span><code>  Connector packages:
+    &lt;package name&gt; &lt;version&gt; (sha256:...)
+</code></pre></div>
+<p>Keep the new password in your key store, and delete the file. On
+Linux:</p>
 <div class="highlight"><pre><span></span><code>shred<span class="w"> </span>-u<span class="w"> </span>first-login.txt
 </code></pre></div>
+<p>macOS has no <code>shred</code>. There, use <code>rm -P first-login.txt</code>.</p>
 <h2 id="step-7-the-openbao-unseal-key">Step 7: The OpenBao unseal key<a class="headerlink" href="#step-7-the-openbao-unseal-key" title="Permanent link">&para;</a></h2>
 <p>OpenBao, MEHO's built-in password safe, needs its unseal key after
 every restart. The install keeps the key in the Secret
@@ -4473,16 +4574,22 @@ kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </
 <span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.key}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>unseal-key.txt
 </code></pre></div>
 <p>Copy the key from <code>unseal-key.txt</code> into your key store, then delete the
-file with <code>shred -u unseal-key.txt</code>. Keep the Secret in the cluster. To
+file with <code>shred -u unseal-key.txt</code> (on macOS: <code>rm -P unseal-key.txt</code>).
+Keep the Secret in the cluster. To
 copy the key without a file, and to choose who unseals OpenBao, see
 <a href="../openbao-unseal-key/#save-the-key-now">OpenBao unseal key</a>.</p>
 <p><strong>MEHO now runs.</strong> Go on with
-<a href="../setup-page/">the setup page and the settings file</a>.</p>
+<a href="../setup-page/">the setup page and the settings file</a>. To manage a
+vCenter, follow
+<a href="../../guides/first-vmware-call/">From a fresh install to the first VMware call</a>.</p>
 <h2 id="step-8-remove-the-install-fully">Step 8: Remove the install fully<a class="headerlink" href="#step-8-remove-the-install-fully" title="Permanent link">&para;</a></h2>
 <p><code>helm uninstall</code> leaves three kinds of objects behind: the two disks,
 the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.</p>
+<p>The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release
+(see <a href="#another-release-name">Another release name</a>).</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>uninstall<span class="w"> </span>meho<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>--wait
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>pvc<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>secret<span class="w"> </span>-l<span class="w"> </span>meho.evoila.com/managed-by<span class="o">=</span>core-bootstrap
@@ -4545,6 +4652,18 @@ install is left.</p>
 <tr>
 <td>Your login to another MEHO is gone</td>
 <td>You ran <code>meho login</code> without its own folder. Log in to that MEHO again.</td>
+</tr>
+<tr>
+<td><code>helm install</code> fails with <em>"uiConsole.secretName must be empty or …"</em></td>
+<td>Your release name is not <code>meho</code>, and your own values file does not set <code>uiConsole.secretName</code>. See <a href="#another-release-name">Another release name</a>.</td>
+</tr>
+<tr>
+<td><code>meho targets add</code> answers 422 <em>"target destination is not a public address"</em></td>
+<td><code>config.targetSsrfAllowlist</code> does not list the network of the target. See the end of Step 3.2.</td>
+</tr>
+<tr>
+<td><code>meho targets add</code> prints a target with empty fields and the id <code>00000000-…</code></td>
+<td>Your <code>meho</code> command line is older than MEHO. The request waits for approval: check with <code>meho approvals list</code>. Install the command line of the chart's version.</td>
 </tr>
 </tbody>
 </table>

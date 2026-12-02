@@ -93,7 +93,10 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 Both commands must succeed. cosign checks that the appliance build of
 evoila/meho signed the checksum file for this tag. `sha256sum` prints
-`OK` for each file that you downloaded.
+one line for each file that you downloaded. The line
+`meho-appliance-<version>.ova: OK` must be there, so keep the OVA under
+the name it has in `SHA256SUMS`. When that line is missing, the OVA was
+not checked: do not import it.
 
 This check is for a release. A test appliance comes from a build that did
 not start from a tag, so its signature names another ref in place of
@@ -163,11 +166,10 @@ own disk.
     ```
 
     When a step failed, the screen shows `First start stopped:` and one
-    `[FAIL]` line that says what to fix. When the line names a field of
-    the wizard, power the VM off, change the field in the vApp options of
-    the VM, and power it on again. For every other `[FAIL]` line, follow
-    the fix that the line names. The first start goes on from the step
-    that failed.
+    `[FAIL]` line with the fix for that step. Follow that fix. Change the
+    vApp options of the VM only when the fix says so: then power the VM
+    off, change the field in the vApp options, and power it on again. The
+    first start goes on from the step that failed.
 
 2. **Log in as `admin` and change the password.** Use SSH with your key
    from the admin network, or the VM console. The appliance asks for the
@@ -383,7 +385,10 @@ the OS-package file of the appliance. You do not import a new OVA.
 
 4. The script first installs the operating system updates from the file,
    with no network. It checks evoila's signature on them. Then it updates
-   the built-in Kubernetes and MEHO.
+   the built-in Kubernetes and MEHO. In keyholder mode, when the update
+   restarts OpenBao, the update waits up to 10 minutes for the unseal.
+   While it waits, a keyholder runs `sudo meho-host unseal` in a second
+   SSH session.
 5. When the script says that the new packages need a restart, restart
    the appliance with `sudo reboot`. MEHO starts again by itself. In
    keyholder mode, OpenBao stays sealed after the restart, and MEHO waits

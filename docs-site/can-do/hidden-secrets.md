@@ -30,9 +30,10 @@ More rules:
   `reveal_secret: true`. An agent is refused. When the operation reads a
   secret, such as a Vault secret read, the request waits until a second
   person approves it. For every request with `reveal_secret` that waits
-  for approval, also one that creates a credential, approving does not
-  run the operation. The person who asked then runs it and gets the
-  value. This works once, and only for 15 minutes after the approval. The
+  for approval, approving does not run the operation. The person who
+  asked then runs it. When the operation reads an existing secret, the
+  answer has the value. This works once, and only for 15 minutes after
+  the approval. The
   person who approved does not see the value, and MEHO does not store it.
   No browser or proxy keeps the answer with the value: it says
   `Cache-Control: no-store`. The same is true when a person sees the

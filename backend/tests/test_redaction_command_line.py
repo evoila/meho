@@ -159,6 +159,9 @@ def test_url_password_cases_keep_their_hidden_text(text: str, expected: str) -> 
         ("sudo -u root -- snmpwalk -c v h", ["snmpwalk"]),
         ("sudo --user=root snmpwalk -c v h", ["snmpwalk"]),
         ("sudo -u root LANG=C snmpwalk -c v h", ["snmpwalk"]),
+        ('sudo "-u" root "LANG=C" snmpwalk -c v h', ["snmpwalk"]),
+        ("env 'LANG=C' snmpwalk -c v h", ["snmpwalk"]),
+        ('"LANG=C" snmpwalk -c v h', ['"LANG=C"']),
         ("true |\\\nsnmpwalk -c v h", ["true", "snmpwalk"]),
         ("timeout 5 snmpwalk -c v h", ["snmpwalk"]),
         ("timeout -s KILL 5 nice -n 5 nohup snmpwalk -c v h", ["snmpwalk"]),
@@ -210,3 +213,15 @@ def test_read_programs_names_the_program_and_the_scripts_of_a_command_list(
 def test_read_programs_finds_no_program_in_one_argument() -> None:
     words = ["snmpwalk", " ", "-c", " ", "v", " ", "h"]
     assert read_programs(words, shell=False, at_start=False).programs == []
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("snmpwalk -v2c -c v1 h", f"snmpwalk -v2c -c {HIDDEN} h"),
+        ('snmpwalk -c\\" h', f"snmpwalk -c{HIDDEN} h"),
+        ("snmpwalk -c$community v1 h", f"snmpwalk -c{HIDDEN} {HIDDEN} h"),
+    ],
+)
+def test_the_community_preview_hides_the_value_and_no_more(command: str, expected: str) -> None:
+    assert hide_shell_script(command) == expected

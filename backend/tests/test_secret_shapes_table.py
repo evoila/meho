@@ -834,14 +834,16 @@ class CommandRow:
     ``hidden``: the places of :data:`_SNMP_PLACES` hide the community. The
     other places show the text as it is, and so does every place for a row
     that is not ``hidden``. ``shell_only``: the text is no container command
-    list (a redirect or a shell operator), so the list places run it as
-    ``sh -c TEXT``.
+    list (a redirect, a shell operator, or quotes that only a shell reads), so
+    the list places run it as ``sh -c TEXT``. ``value``: a fixed community in
+    place of a made-up one.
     """
 
     name: str
     template: str
     hidden: bool
     shell_only: bool = False
+    value: str = ""
 
 
 COMMAND_ROWS = (
@@ -875,6 +877,37 @@ COMMAND_ROWS = (
         hidden=True,
     ),
     CommandRow("a quoted -c", 'snmpwalk -v2c "-c" {v} agent.example.test', hidden=True),
+    CommandRow(
+        "after sudo and a quoted variable",
+        'sudo "LANG=C" snmpwalk -c {v} agent.example.test',
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "after env and a quoted variable",
+        "env 'LANG=C' snmpwalk -c {v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "after sudo and a quoted option",
+        'sudo "-u" ops snmpwalk -c {v} agent.example.test',
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "an escaped quote glued to -c",
+        "snmpwalk -c\\{v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+        value='"',
+    ),
+    CommandRow(
+        "a variable glued to -c",
+        "snmpwalk -c$community {v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+    ),
     CommandRow("after timeout", "timeout 5 snmpwalk -c {v} agent.example.test", hidden=True),
     CommandRow(
         "after nice and nohup", "nice -n 5 nohup snmpwalk -c {v} agent.example.test", hidden=True
@@ -967,7 +1000,7 @@ _SNMP_PLACES = frozenset({"command", "approval", "container list", "container sc
     ],
 )
 def test_an_snmp_command_row(row: CommandRow, place: str) -> None:
-    value = _word(12, string.ascii_letters)
+    value = row.value or _word(12, string.ascii_letters)
     text = row.template.format(v=value)
     left = _COMMAND_PLACES[place](row, text)
     if row.hidden and place in _SNMP_PLACES:

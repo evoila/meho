@@ -44,7 +44,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from meho_backplane.redaction.shell_words import OPERATOR_CHARS, SHELL_SPACE
+from meho_backplane.redaction.shell_words import OPERATOR_CHARS, SHELL_SPACE, unquote
 
 __all__ = [
     "SNMP_COMMUNITY_PROGRAMS",
@@ -275,8 +275,8 @@ class _Reader:
         command.ssh_host_next = name == "ssh"
 
     def _wrapper_word(self, word: str) -> bool:
-        """Read a word of a wrapper; ``True`` when it is not the program."""
-        command = self.command
+        """Read a word of a wrapper as the shell passes it; ``True`` when it is not the program."""
+        command, word = self.command, unquote(word)[0]
         if word == "--":
             return True
         if _is_option(word):

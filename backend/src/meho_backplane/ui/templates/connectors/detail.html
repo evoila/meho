@@ -157,6 +157,11 @@
         {% include "connectors/_fingerprint_card.html" %}
       </div>
 
+      {# ---------- Test connection card ---------- #}
+      {% if is_tenant_admin %}
+        {% include "connectors/_test_connection.html" %}
+      {% endif %}
+
       {# ---------- Credential card ---------- #}
       {# Loaded from its own route when the page opens, so the page itself
          never waits for the secret store. #}

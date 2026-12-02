@@ -19754,6 +19754,70 @@
         }
       }
     },
+    "/ui/connectors/{name}/test-connection": {
+      "post": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Test Connection",
+        "description": "``POST /ui/connectors/{name}/test-connection``.",
+        "operationId": "ui_connectors_test_connection_ui_connectors__name__test_connection_post",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is not a tenant admin who is a person.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "404": {
+            "description": "Target name does not resolve in the caller's tenant.",
+            "content": {
+              "text/html": {}
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/conventions": {
       "get": {
         "tags": [
@@ -32706,6 +32770,22 @@
         },
         "type": "object",
         "title": "Body_ui_connectors_registry_op_edit_ui_connectors_registry__connector_id__operations__op_id__patch"
+      },
+      "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post": {
+        "properties": {
+          "op_id": {
+            "type": "string",
+            "maxLength": 512,
+            "title": "Op Id",
+            "default": ""
+          },
+          "session_ctx": {
+            "$ref": "#/components/schemas/UISessionContext",
+            "nullable": true
+          }
+        },
+        "type": "object",
+        "title": "Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post"
       },
       "Body_ui_conventions_create_submit_ui_conventions_create_post": {
         "properties": {

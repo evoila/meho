@@ -171,7 +171,7 @@ from meho_backplane.api.v1._wait_for_approval import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.auth.store_errors import has_store_detail, store_text_for_log
+from meho_backplane.auth.store_errors import store_text_for_log
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
@@ -1486,14 +1486,16 @@ def _raise_fingerprint_failed(
     past the route and surface as FastAPI's bare 500 with a ``text/plain``
     body. Catch + convert to a structured 500 via
     :func:`_build_fingerprint_failed_detail` (the builder mirrors the
-    dispatcher's ``connector_error`` envelope). The stacktrace lands in
-    the structured log, except when it would show the secret store's text
-    or address: ``vault_request_failed`` then has the cleaned detail.
+    dispatcher's ``connector_error`` envelope). The log line has the class
+    of the exception and a fixed reason, never the exception's text or its
+    stacktrace: a connector's error text can hold a credential. A secret
+    store error is logged once more as ``vault_request_failed``, with the
+    cleaned detail.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     _log.error(
         "probe_fingerprint_failed",
-        exc_info=None if has_store_detail(exc) else exc,
+        reason="the connector raised an error during the probe",
         target_id=str(t.id),
         target_name=t.name,
         tenant_id=str(operator.tenant_id),

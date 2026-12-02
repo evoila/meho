@@ -68,6 +68,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from meho_backplane.ui.routes.connectors.classify_view import build_classify_router
+from meho_backplane.ui.routes.connectors.connection_router import build_connection_router
 from meho_backplane.ui.routes.connectors.credential import build_credential_router
 from meho_backplane.ui.routes.connectors.detail import build_detail_router
 from meho_backplane.ui.routes.connectors.forms_router import build_forms_router
@@ -156,4 +157,5 @@ def build_router() -> APIRouter:
     router.include_router(build_credential_router())
     router.include_router(build_detail_router())
     router.include_router(build_probe_router())
+    router.include_router(build_connection_router())
     return router

@@ -2933,8 +2933,20 @@ for the person who asked, not a run. The code is in
     send is refused with `already_used`; another login gets
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
-    refused with `is_a_reveal`, which names the reveal ways; nothing is
-    used up.
+    refused with `is_a_reveal`; nothing is used up. Its text names only the
+    ways that give the answer of this operation: `POST
+    /api/v1/approvals/{id}/reveal` for every operation, MCP
+    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
+    is on, and `meho secret read --approval` and the console button only
+    for `vault.kv.read`.
+  - **Size limit.** The answer of the run goes through the response size
+    limit of every `call_operation` answer
+    (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over
+    it, the caller gets the fixed receipt with `delivery: "unavailable"`:
+    no part of the answer and no handle, `extras.delivered_bytes` and
+    `extras.delivery_max_bytes`, and an `extras.next_step` that says the
+    approval is used and to ask again with a new call. No stored copy
+    holds the caller-only field.
   - **The next step each caller reads** (`operations/requester_run_text.py`).
     The answer of the first call has `extras.requester_runs_once: true`
     and an `extras.next_step` that names the REST field and the command
@@ -2943,7 +2955,13 @@ for the person who asked, not a run. The code is in
     answer and names the command line and REST. When a hosted agent's
     wait ends before the approval, the timeout answer says that the
     answer was not collected and that the agent asks again with a new
-    call. The command line prints `meho operation call ... --approval
+    call. When the request is rejected, expires or is withdrawn during the
+    wait, the answer has no step to run it and no
+    `extras.requester_runs_once`. On MCP, `extras.requester_runs_once`
+    shows only while `MCP_RUN_APPROVED_REQUEST` is on. The MCP status read
+    names the step only before the claim; once the call of the one who
+    asked has claimed the run, it says that the operation is running and
+    that only that call gets the answer. The command line prints `meho operation call ... --approval
     <id>` as the step. The approve and decide answers on REST carry the
     step in `dispatch_next_step`.
   - **Audit.** Each try writes one `approval.requester_run` audit row that
@@ -2951,10 +2969,14 @@ for the person who asked, not a run. The code is in
     A try by another login of the same tenant writes a row with the
     outcome `not_request_owner`; an unknown id and a request of another
     tenant write no row. The row of a try that passes the checks is
-    written from the result of the one-run claim (`run`, or
-    `already_used` for the try that lost it), so two sends at the same
-    time write one `run` row and one refusal. The reveal way shares this
-    core, so its `approval.reveal` rows follow the same rule.
+    written from the result of the one-run claim: the try that won it
+    writes `run` in the same transaction as the claim, so a used approval
+    always has its row, also when the task is cancelled during the run;
+    the try that lost it writes `already_used`. So two sends at the same
+    time write one `run` row and one refusal. An answer over the size
+    limit adds one row with the outcome `answer_too_large` and the two
+    sizes. The reveal way shares this core, so its `approval.reveal` rows
+    follow the same rule.
   - Every stored copy of the answer holds the fixed mark in place of the
     caller-only field. Tests: `tests/test_secret_broker_handoff.py`.
 - **Tied to the request.** Only the person who sent the request, in the
@@ -2979,8 +3001,9 @@ for the person who asked, not a run. The code is in
   refuses every call. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code). A fetch that passes the checks writes its row from the result
-  of the one-run claim: `run` for the fetch that won it, `already_used`
-  for a fetch that lost it, `run_failed` when the run raised.
+  of the one-run claim: `run` for the fetch that won it, written in the
+  same transaction as the claim, `already_used` for a fetch that lost it,
+  `run_failed` when the run raised before the claim.
 - A refused fetch answers 409 with `detail` `reveal_<code>: <message>`.
   Codes: `not_a_reveal`, `not_approved`, `already_used`,
   `window_passed`, `params_changed`.

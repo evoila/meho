@@ -277,6 +277,18 @@ def _extract_approval_request_id(awaiting_envelope: dict[str, Any]) -> uuid.UUID
         ) from exc
 
 
+def _final_extras(original_envelope: dict[str, Any]) -> dict[str, Any]:
+    """The extras of a request that ended without a run (rejected, expired, withdrawn).
+
+    For a call that the one who asked runs once after its approval, the
+    step to run it and ``requester_runs_once`` go: no approval can come.
+    """
+    extras = dict(original_envelope.get("extras") or {})
+    if extras.pop(REQUESTER_RUNS_ONCE, None):
+        extras.pop("next_step", None)
+    return extras
+
+
 def _build_rejected_envelope(
     *,
     original_envelope: dict[str, Any],
@@ -297,7 +309,7 @@ def _build_rejected_envelope(
         f"awaiting_approval: operator rejected request {approval_request_id}. "
         "Try a different approach or stop."
     )
-    extras = dict(original_envelope.get("extras") or {})
+    extras = _final_extras(original_envelope)
     extras["error_code"] = "approval_rejected"
     extras["decision"] = "rejected"
     annotated["extras"] = extras
@@ -321,7 +333,7 @@ def _build_expired_envelope(
         f"awaiting_approval: approval request {approval_request_id} expired "
         "and the operation was not run."
     )
-    extras = dict(original_envelope.get("extras") or {})
+    extras = _final_extras(original_envelope)
     extras["error_code"] = "approval_expired"
     extras["decision"] = "expired"
     annotated["extras"] = extras
@@ -344,7 +356,7 @@ def _build_withdrawn_envelope(
         f"awaiting_approval: the sender withdrew approval request {approval_request_id}. "
         "The operation was not run."
     )
-    extras = dict(original_envelope.get("extras") or {})
+    extras = _final_extras(original_envelope)
     extras["error_code"] = "approval_withdrawn"
     extras["decision"] = "withdrawn"
     annotated["extras"] = extras

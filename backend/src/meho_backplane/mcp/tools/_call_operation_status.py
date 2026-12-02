@@ -355,7 +355,13 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     envelope = row.resume_result
     if envelope is not None:
         return _stored_result_answer(envelope, extras)
-    if runs_when_called_again(row):
+    if runs_when_called_again(row) and row.resumed_at is not None:
+        # The one who asked sent the call: the approval is used.
+        next_step = (
+            "Approved. The one who asked sent the call, and the operation is "
+            "running. Only that call gets the answer."
+        )
+    elif runs_when_called_again(row):
         next_step = f"Approved. The operation did not run. {mcp_step(row.id)}"
     elif is_secret_reveal(row):
         next_step = (

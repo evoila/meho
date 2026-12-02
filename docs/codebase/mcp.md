@@ -2254,12 +2254,19 @@ call_operation(connector_id, op_id, run_approved_request)
 - The rest is `run_approved_call_for_requester`: the same login and
   tenant, the same operation, once, within the time after the approval.
   Each try writes one `approval.requester_run` audit row.
-- The answer of the first call has `extras.requester_runs_once: true`.
-  Its `extras.next_step` names `run_approved_request` while the switch is
-  on. With the switch off, it says that this tool cannot collect the
-  answer, and that the person who asked can send the call again on the
-  command line or over REST. The status read of `MCP_OWN_REQUEST_STATUS`
-  follows the same rule.
+- While the switch is on, the answer of the first call has
+  `extras.requester_runs_once: true`, and its `extras.next_step` names
+  `run_approved_request`. With the switch off, the answer has no
+  `extras.requester_runs_once`, and its `extras.next_step` says that this
+  tool cannot collect the answer, and that the person who asked can send
+  the call again on the command line or over REST. The status read of
+  `MCP_OWN_REQUEST_STATUS` follows the same rule. It names the step only
+  before the claim: once the call of the one who asked runs, it says that
+  only that call gets the answer.
+- The answer goes through the response size limit of `call_operation`.
+  Over it, the caller gets the fixed receipt (`delivery: "unavailable"`,
+  no part of the answer) and a step that says to ask again with a new
+  call; the approval is used.
 - `approval_request_id` never runs such a call: it is the status read or
   the value fetch, by their own switches.
 - A hosted agent run has no such input. It gets the answer inside its

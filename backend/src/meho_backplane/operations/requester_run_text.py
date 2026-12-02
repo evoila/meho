@@ -22,7 +22,8 @@ Each caller gets a next step that names only a way this caller has:
 
 The answer of a call that waits for such an approval carries
 ``extras["requester_runs_once"] = True`` (:data:`REQUESTER_RUNS_ONCE`), so a
-client can show its own step.
+client can show its own step. On MCP the field is there only while
+``MCP_RUN_APPROVED_REQUEST`` is on (:func:`with_mcp_step`).
 """
 
 from __future__ import annotations
@@ -108,11 +109,19 @@ def approved_step(request_id: uuid.UUID | str) -> str:
 
 
 def with_mcp_step(answer: dict[str, Any]) -> dict[str, Any]:
-    """*answer* with the MCP next step when it is a call that the one who asked runs once."""
+    """*answer* with the MCP next step when it is a call that the one who asked runs once.
+
+    ``extras["requester_runs_once"]`` stays on the MCP answer only while
+    ``MCP_RUN_APPROVED_REQUEST`` is on: with it off, the MCP tool has no
+    input that this field points to.
+    """
     extras = answer.get("extras")
     if not isinstance(extras, dict) or not extras.get(REQUESTER_RUNS_ONCE):
         return answer
     request_id = extras.get("approval_request_id")
     if not request_id:
         return answer
-    return {**answer, "extras": {**extras, "next_step": mcp_step(str(request_id))}}
+    shown = {**extras, "next_step": mcp_step(str(request_id))}
+    if not get_settings().mcp_run_approved_request:
+        del shown[REQUESTER_RUNS_ONCE]
+    return {**answer, "extras": shown}

@@ -78,7 +78,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -3206,6 +3206,7 @@ async def claim_resume(
     request_id: uuid.UUID,
     *,
     now: datetime | None = None,
+    on_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> bool:
     """Win the exactly-one-resumer claim for *request_id* (#2293, G0.30).
 
@@ -3256,6 +3257,10 @@ async def claim_resume(
     a marker: the row keeps them only until the run starts. A later re-run
     of a failed run needs the params sent again
     (:func:`~meho_backplane.operations.approval_rerun.rerun_failed_request`).
+
+    *on_claim* runs in the same transaction when the claim is won, before
+    the commit. The run of the one who asked writes its audit row there, so
+    a used approval always has the row of the try that used it.
     """
     from meho_backplane.db.engine import get_sessionmaker
 
@@ -3284,6 +3289,8 @@ async def claim_resume(
                 .values(params=hidden)
                 .execution_options(synchronize_session=False)
             )
+        if won and on_claim is not None:
+            await on_claim(session)
         await session.commit()
     return won
 
@@ -3401,6 +3408,7 @@ async def resume_dispatch_after_approval(
     request: ApprovalRequest,
     params: dict[str, Any] | None = None,
     requester_fetch: bool = False,
+    on_claim: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> Any:
     """Re-hydrate the stored target and re-dispatch an approved op (#1503, G11.7-T1).
 
@@ -3476,6 +3484,8 @@ async def resume_dispatch_after_approval(
     claimed. Only the fetch of the person who asked runs it
     (*requester_fetch*,
     :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`).
+    *on_claim* goes to :func:`claim_resume`: it runs in the transaction of
+    a won claim.
     """
     # #5024: a stopping pod starts no new run. The claim stays free, so
     # nothing is used up and nothing was sent.
@@ -3516,7 +3526,12 @@ async def resume_dispatch_after_approval(
     # last point at which nothing is used up yet.
     if is_draining():
         return shutting_down_result(request.op_id)
-    if not await claim_resume(request.id):
+    claim = (
+        claim_resume(request.id)
+        if on_claim is None
+        else claim_resume(request.id, on_claim=on_claim)
+    )
+    if not await claim:
         _log().info(
             "approval_resume_already_claimed",
             approval_request_id=str(request.id),

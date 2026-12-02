@@ -20,8 +20,11 @@ retention loops (for example :mod:`meho_backplane.request_usage.retention`):
   the deleted rows;
 * a failed run is logged and the loop goes on.
 
-The job does nothing while the store is not configured, and the lifespan
-does not start it when ``SESSION_STORE_CLEANUP_ENABLED`` is false.
+The job also runs while the object storage is not configured. It then
+removes only sessions without uploaded files, such as the sessions of
+hosted agent runs, whose events are database rows. A session with uploaded
+files waits until the storage is configured. The lifespan does not start
+the job when ``SESSION_STORE_CLEANUP_ENABLED`` is false.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from decimal import Decimal
 from typing import Final
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, exists, select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
@@ -61,9 +64,17 @@ CLEANUP_PATH: Final[str] = "sessions.cleanup"
 MAX_PER_RUN: Final[int] = 500
 
 
-async def _expired(now: datetime) -> list[tuple[uuid.UUID, uuid.UUID, datetime]]:
-    """Return ``(tenant_id, record_id, cutoff)`` of old sessions, oldest first."""
+async def _expired(
+    now: datetime, *, without_files: bool = False
+) -> list[tuple[uuid.UUID, uuid.UUID, datetime]]:
+    """Return ``(tenant_id, record_id, cutoff)`` of old sessions, oldest first.
+
+    With *without_files*, only sessions that have no uploaded file.
+    """
     config = load_config()
+    which: list[ColumnElement[bool]] = []
+    if without_files:
+        which.append(~exists().where(AgentSessionUpload.record_id == AgentSessionRecord.id))
     found: list[tuple[uuid.UUID, uuid.UUID, datetime]] = []
     async with get_sessionmaker()() as session:
         tenants = list(await session.scalars(select(AgentSessionRecord.tenant_id).distinct()))
@@ -75,6 +86,7 @@ async def _expired(now: datetime) -> list[tuple[uuid.UUID, uuid.UUID, datetime]]
                 .where(
                     AgentSessionRecord.tenant_id == tenant_id,
                     AgentSessionRecord.last_seen_at < cutoff,
+                    *which,
                 )
                 .order_by(AgentSessionRecord.last_seen_at)
                 .limit(MAX_PER_RUN - len(found))
@@ -86,11 +98,12 @@ async def _expired(now: datetime) -> list[tuple[uuid.UUID, uuid.UUID, datetime]]
 
 
 async def _remove(
-    store: ObjectStore, tenant_id: uuid.UUID, record_id: uuid.UUID, cutoff: datetime
+    store: ObjectStore | None, tenant_id: uuid.UUID, record_id: uuid.UUID, cutoff: datetime
 ) -> bool:
     """Delete one old session's files, then its rows with their audit row in one commit.
 
-    Returns ``False`` when the session is gone or had an upload since the search.
+    Returns ``False`` when the session is gone or had an upload since the
+    search, or when it has files and *store* is ``None``.
     """
     async with get_sessionmaker()() as session:
         session_id = await session.scalar(
@@ -107,7 +120,10 @@ async def _remove(
                 )
             )
         )
-        await store.delete(keys)
+        if keys:
+            if store is None:
+                return False
+            await store.delete(keys)
         await delete_record_rows(session, record_id)
         session.add(
             AuditLog(
@@ -127,14 +143,17 @@ async def _remove(
     return True
 
 
-async def cleanup_once(*, now: datetime | None = None) -> int | None:
-    """Run one cleanup. Returns how many sessions went, or ``None`` when not configured."""
-    if not load_config().configured:
-        return None
-    store = get_object_store()
+async def cleanup_once(*, now: datetime | None = None) -> int:
+    """Run one cleanup. Returns how many sessions went.
+
+    Without a configured object storage, only sessions without uploaded
+    files go.
+    """
+    store = get_object_store() if load_config().configured else None
     deleted = 0
     failed = 0
-    for tenant_id, record_id, cutoff in await _expired(now or datetime.now(UTC)):
+    old = await _expired(now or datetime.now(UTC), without_files=store is None)
+    for tenant_id, record_id, cutoff in old:
         try:
             removed = await _remove(store, tenant_id, record_id, cutoff)
         except Exception:

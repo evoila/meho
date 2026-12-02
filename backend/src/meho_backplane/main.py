@@ -688,8 +688,8 @@ async def _run_lifespan_startup() -> None:
     # A request that ended without a run, or an approved request of another
     # release, keeps no secret value and no encrypted handoff row.
     await _hide_values_of_requests_that_cannot_run()
-    # A run row or approval copy of an older release can hold the new
-    # credential of an operation that now stores it in Vault.
+    # A stored answer of an older release can hold the new credential of
+    # an operation that now keeps it out of its answer.
     await _clear_stored_credential_values()
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
@@ -803,8 +803,8 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     if settings.request_usage_retention_days is not None:
         request_usage_retention = start(start_request_usage_retention_sweeper)
     # #4901 -- agent session store cleanup. Gated on
-    # SESSION_STORE_CLEANUP_ENABLED; a run does nothing while the store is
-    # not configured.
+    # SESSION_STORE_CLEANUP_ENABLED; while the object storage is not
+    # configured, a run removes only old sessions without uploaded files.
     session_store_cleanup: asyncio.Task[None] | None = None
     if load_session_store_config().cleanup_enabled:
         session_store_cleanup = start(start_session_store_cleanup)

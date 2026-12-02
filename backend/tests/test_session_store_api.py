@@ -28,7 +28,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.main import app
 from meho_backplane.session_store.hosted_runs import add_run_session
-from meho_backplane.session_store.models import AgentSessionRecord, AgentSessionUpload
+from meho_backplane.session_store.models import (
+    AgentSessionEvent,
+    AgentSessionRecord,
+    AgentSessionUpload,
+)
 from meho_backplane.session_store.object_store import ObjectStoreError, set_object_store_for_testing
 from meho_backplane.session_store.retention import CLEANUP_PATH, cleanup_once
 from meho_backplane.session_store.upload_slots import upload_slot
@@ -568,6 +572,49 @@ async def test_cleanup_removes_an_expired_session_and_its_files(
         rows = list(await session.scalars(select(AuditLog).where(AuditLog.path == CLEANUP_PATH)))
     assert len(uploads) == 2
     assert [(row.tenant_id, row.payload["session_id"]) for row in rows] == [(_TENANT_A, "old")]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_without_object_storage_removes_old_hosted_runs_only(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _upload(client, _transcript(_LINE_1), session_id="uploaded")
+    old_run = UUID("0b5e2a8c-2222-4222-8333-444455556666")
+    new_run = UUID("0b5e2a8c-3333-4222-8333-444455556666")
+    async with get_sessionmaker()() as session:
+        for run_id in (old_run, new_run):
+            add_run_session(
+                session, run_id=run_id, tenant_id=_TENANT_A, started_by="op-a", agent_name="r"
+            )
+        await session.flush()
+        session.add(
+            AgentSessionEvent(
+                record_id=old_run,
+                seq=1,
+                tenant_id=_TENANT_A,
+                kind="tool_result",
+                data={"tool_name": "call_operation", "content": "made-up"},
+                quarantined=False,
+                redactions=0,
+                created_at=datetime.now(UTC),
+            )
+        )
+        await session.execute(
+            update(AgentSessionRecord)
+            .where(AgentSessionRecord.session_id.in_(["uploaded", str(old_run)]))
+            .values(last_seen_at=datetime.now(UTC) - timedelta(days=400))
+        )
+        await session.commit()
+    set_object_store_for_testing(None)
+    monkeypatch.delenv("SESSION_STORE_BUCKET")
+
+    assert await cleanup_once() == 1
+    assert sorted(r.session_id for r in await _records()) == sorted(["uploaded", str(new_run)])
+    async with get_sessionmaker()() as session:
+        assert list(await session.scalars(select(AgentSessionEvent))) == []
+        rows = list(await session.scalars(select(AuditLog).where(AuditLog.path == CLEANUP_PATH)))
+    assert [row.payload["session_id"] for row in rows] == [str(old_run)]
+    assert await cleanup_once() == 0
 
 
 @pytest.mark.asyncio

@@ -14,6 +14,9 @@ words stay, so the approver still reads what runs. Hidden are:
 * the argument after a secret flag (``--password x``, ``--token x``,
   ``-p x``);
 * the password in ``user:password`` after ``-u`` or ``--user``;
+* the SNMP community after ``-c`` (also glued: ``-cVALUE``) in a command
+  whose program is a Net-SNMP tool (``snmpwalk``, ``snmpget``). The program
+  is the word :func:`~.command_program.read_programs` names;
 * the password in a URL that carries a user and password;
 * the shapes of the one list of secret shapes (:mod:`.secret_shapes`) that are
   not one of the labels above, wherever they are: vendor access tokens with a
@@ -40,6 +43,7 @@ from typing import Final
 
 from meho_backplane.broadcast.events import is_secret_param_name
 from meho_backplane.redaction.bind_secret import is_bind_key_value
+from meho_backplane.redaction.command_program import read_programs, takes_community_after_c
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_shapes import listed_patterns
 from meho_backplane.redaction.shell_words import (
@@ -259,6 +263,7 @@ def hide_command_text(
     shell: bool,
     p_programs: re.Pattern[str] | None = None,
     p_program_before: bool = False,
+    at_start: bool = False,
 ) -> tuple[str, str | None]:
     """One command-line string with its secret values hidden.
 
@@ -301,8 +306,15 @@ def hide_command_text(
 
     *p_program_before* says that a word of *p_programs* came before the
     text, in an earlier item of the same command line.
+
+    *at_start* says that the text starts a command (a script, the string of
+    ``sh -c``). A command whose program is a Net-SNMP tool
+    (:func:`~.command_program.read_programs`) has the value after ``-c``
+    hidden, also glued to it.
     """
     words = (SHELL_TOKEN if shell else _ARGUMENT_TOKEN).findall(text)
+    programs = read_programs(words, shell=shell, at_start=at_start)
+    snmp = {i for i in programs.programs if takes_community_after_c(words[i])}
     previous = ""
     p_start = _P_FLAG if p_programs is None else _P_NONE
     p_rule = _P_GLUED if p_programs is not None and p_program_before else p_start
@@ -322,16 +334,20 @@ def hide_command_text(
             # and a new line is the flag ``-u``. A quoted string is read as it is.
             word = word.replace("\\\n", "")
         previous, prior = word, previous
-        hidden, pending = _hide_word(
-            word,
-            words,
-            index,
-            prior=prior,
-            pending=pending,
-            shell=shell,
-            p_rule=p_rule,
-            p_programs=p_programs,
-        )
+        if word.startswith("-c") and programs.program_of[index] in snmp:
+            hidden, pending = _hide_community(word)
+        else:
+            hidden, pending = _hide_word(
+                word,
+                words,
+                index,
+                prior=prior,
+                pending=pending,
+                shell=shell,
+                p_rule=p_rule,
+                p_programs=p_programs,
+                script=index in programs.scripts,
+            )
         if p_programs is not None and p_programs.fullmatch(word.rsplit("/", 1)[-1]):
             p_rule = _P_GLUED
         if hidden is None:
@@ -340,6 +356,11 @@ def hide_command_text(
         if not shell:
             return "".join(words[: index + 1]), pending
     return "".join(words), pending
+
+
+def _hide_community(word: str) -> tuple[str | None, str | None]:
+    """``-c`` of a Net-SNMP tool waits for the community; ``-cVALUE`` is hidden."""
+    return (None, "secret") if word == "-c" else (f"-c{HIDDEN}", None)
 
 
 def _hide_word(
@@ -352,13 +373,16 @@ def _hide_word(
     shell: bool,
     p_rule: str,
     p_programs: re.Pattern[str] | None,
+    script: bool = False,
 ) -> tuple[str | None, str | None]:
     """One word of a command line: its hidden form, or ``None`` when it is shown.
 
     *words* and *index* give the span a secret in *word* hides: the word
     itself in a shell string, the rest of the argument (``words[index:]``) in
     a direct one. That span is joined only when a value is hidden. *prior*
-    is the word before it. *p_rule* says how ``-p`` is read in this command. Returned
+    is the word before it. *p_rule* says how ``-p`` is read in this command.
+    *script* says that the word is a command line of its own (the shell
+    string of ``sh -c``, the command of ``ssh``). Returned
     with the hidden form is the secret flag that waits for the next word.
     The rules are those of :func:`hide_command_text`.
     """
@@ -369,10 +393,12 @@ def _hide_word(
     if pending is not None and not word.startswith("-"):
         return hide_flag_value(pending, value()), None
     assignment = _secret_assignment(word)
-    script = reads_shell_script(prior)
-    quoted_assignment = assignment is not None and assignment.start() == 1 and not script
+    after_c = reads_shell_script(prior)
+    quoted_assignment = assignment is not None and assignment.start() == 1 and not after_c
     if shell and not quoted_assignment and _QUOTED_STRING.fullmatch(word):
-        inner, waiting = hide_command_text(word[1:-1], None, shell=script, p_programs=p_programs)
+        inner, waiting = hide_command_text(
+            word[1:-1], None, shell=after_c, p_programs=p_programs, at_start=script
+        )
         return f"{word[0]}{inner}{word[0]}", waiting
     if assignment is not None:
         return _hide_assignment(value(), assignment), None
@@ -410,6 +436,6 @@ def hide_shell_script(script: str) -> str:
     of :data:`PASSWORD_P_PROGRAMS`, so ``mkdir -p`` and ``ssh -p 22`` stay.
     """
     text, _ = hide_command_text(
-        hide_in_text(script), None, shell=True, p_programs=PASSWORD_P_PROGRAMS
+        hide_in_text(script), None, shell=True, p_programs=PASSWORD_P_PROGRAMS, at_start=True
     )
     return text

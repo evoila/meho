@@ -31,6 +31,7 @@ import base64
 import json
 import random
 import re
+import shlex
 import string
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -38,6 +39,10 @@ from pathlib import Path
 
 import pytest
 
+from meho_backplane.connectors.kubernetes.op_classes import (
+    hide_command_secrets,
+    manifest_holds_credential,
+)
 from meho_backplane.connectors.linux.script_preview import shown_script
 from meho_backplane.instance_settings.schema import (
     contains_secret,
@@ -820,3 +825,161 @@ def test_the_command_preview_keeps_the_name_of_a_secret_object_in_every_new_form
     command: str,
 ) -> None:
     assert _command(command) == command
+
+
+@dataclass(frozen=True)
+class CommandRow:
+    """One SNMP command: its text (``{v}`` is the made-up community) and its answer.
+
+    ``hidden``: the places of :data:`_SNMP_PLACES` hide the community. The
+    other places show the text as it is, and so does every place for a row
+    that is not ``hidden``. ``shell_only``: the text is no container command
+    list (a redirect or a shell operator), so the list places run it as
+    ``sh -c TEXT``.
+    """
+
+    name: str
+    template: str
+    hidden: bool
+    shell_only: bool = False
+
+
+COMMAND_ROWS = (
+    CommandRow("after -c", "snmpwalk -v2c -c {v} agent.example.test", hidden=True),
+    CommandRow("glued to -c", "snmpgetnext -v1 -c{v} agent.example.test sysDescr", hidden=True),
+    CommandRow(
+        "of a tool by its path",
+        "/usr/bin/snmpbulkwalk -v 2c -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow(
+        "after env and a variable",
+        "env LC_ALL=C snmpwalk -v2c -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow("after a variable, quoted", "LC_ALL=C snmpwalk -c '{v}' \"$target\"", hidden=True),
+    CommandRow(
+        "after a redirect, quoted",
+        "2>/dev/null snmpwalk -c '{v}' \"$target\"",
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow("double-quoted", 'snmpget -c "{v}" agent.example.test sysDescr.0', hidden=True),
+    CommandRow("after sudo", "sudo snmpwalk -c {v} agent.example.test", hidden=True),
+    CommandRow(
+        "after sudo and its user", "sudo -u ops snmpwalk -c {v} agent.example.test", hidden=True
+    ),
+    CommandRow("after timeout", "timeout 5 snmpwalk -c {v} agent.example.test", hidden=True),
+    CommandRow(
+        "after nice and nohup", "nice -n 5 nohup snmpwalk -c {v} agent.example.test", hidden=True
+    ),
+    CommandRow(
+        "after kubectl exec",
+        "kubectl exec poller -- snmpwalk -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow(
+        "after the host of ssh",
+        "ssh poller.example.test snmpwalk -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow(
+        "in the command string of ssh",
+        "ssh poller.example.test 'snmpwalk -c {v} agent.example.test'",
+        hidden=True,
+    ),
+    CommandRow("in a sh -c string", "sh -c 'snmpset -c {v} agent.example.test'", hidden=True),
+    CommandRow(
+        "after a shell operator",
+        "echo start; snmpwalk -c {v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "a pod with the name of a tool", 'kubectl exec snmpwalk -- sh -c "id"', hidden=False
+    ),
+    CommandRow(
+        "a container with the name of a tool", "docker exec snmpwalk sh -c whoami", hidden=False
+    ),
+    CommandRow("a search word", "grep snmpwalk -c /var/log/messages", hidden=False),
+    CommandRow("the SNMP agent", "snmpd -c /etc/snmp/snmpd.conf", hidden=False),
+)
+
+
+def _command_list(row: CommandRow, text: str) -> list[str]:
+    return ["sh", "-c", text] if row.shell_only else shlex.split(text)
+
+
+def _container_list(row: CommandRow, text: str) -> str:
+    """The list with its values hidden, joined; *text* when nothing is hidden."""
+    items = _command_list(row, text)
+    hidden = hide_command_secrets(items)
+    return text if hidden == items else shlex.join(hidden)
+
+
+def _container_script(_row: CommandRow, text: str) -> str:
+    return hide_command_secrets(["sh", "-c", text])[2]
+
+
+def _manifest(row: CommandRow, text: str) -> str:
+    command = json.dumps(_command_list(row, text))
+    manifest = (
+        "apiVersion: v1\nkind: Pod\nmetadata: {name: poller}\nspec:\n  containers:\n"
+        f"    - name: tools\n      image: tools\n      command: {command}\n"
+    )
+    return "" if manifest_holds_credential({"manifest": manifest}) else text
+
+
+#: Each place an SNMP command row runs through. The rows that hide the
+#: community hide it in the places of :data:`_SNMP_PLACES`: the command
+#: preview of a script and its approval page, a container command list,
+#: the shell string of a container (``sh -c``), and the check that keeps a
+#: manifest only in the encrypted hand-off.
+_COMMAND_PLACES: dict[str, Callable[[CommandRow, str], str]] = {
+    **{place.name: (lambda _row, text, run=place.run: run(text)) for place in PLACES},
+    "approval": lambda _row, text: _approval(text),
+    "container list": _container_list,
+    "container script": _container_script,
+    "manifest": _manifest,
+}
+_SNMP_PLACES = frozenset({"command", "approval", "container list", "container script", "manifest"})
+
+
+@pytest.mark.parametrize(
+    ("row", "place"),
+    [
+        pytest.param(row, place, id=f"{row.name}-{place}")
+        for row in COMMAND_ROWS
+        for place in _COMMAND_PLACES
+    ],
+)
+def test_an_snmp_command_row(row: CommandRow, place: str) -> None:
+    value = _word(12, string.ascii_letters)
+    text = row.template.format(v=value)
+    left = _COMMAND_PLACES[place](row, text)
+    if row.hidden and place in _SNMP_PLACES:
+        assert value not in left
+        if place != "manifest":
+            assert HIDDEN in left
+    else:
+        assert left == text
+
+
+#: An SNMP command row named on the docs page:
+#: ``* `<example>`: command row `<row name>`;``, with ``<community>`` for the value.
+_DOCS_COMMAND_EXAMPLE = re.compile(r"\s*\* `(?P<text>.+)`: command row `(?P<row>[^`]+)`[;.]")
+
+
+def test_every_snmp_command_on_the_docs_page_is_a_row_of_the_table() -> None:
+    lines = [
+        line
+        for line in _DOCS_PAGE.read_text(encoding="utf-8").splitlines()
+        if ": command row `" in line
+    ]
+    assert lines
+    rows = {row.name: row for row in COMMAND_ROWS}
+    for line in lines:
+        example = _DOCS_COMMAND_EXAMPLE.fullmatch(line)
+        assert example is not None, line
+        assert example["row"] in rows, line
+        assert example["text"].replace("<community>", "{v}") == rows[example["row"]].template, line

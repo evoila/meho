@@ -157,6 +157,7 @@ All types are Pydantic v2 frozen models, defined in
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
 | `COMMAND_SECRET` | `command_secret.py` | The `command_line_secret` finder: reports a password that stands as one plain word on a command line (see "A password on a command line" below) |
 | `SHELL_TOKEN` / `takes_password_after_p` | `shell_words.py` | The one shell word reader, and the list of programs that take a password after `-p`. `command_line.py` and `command_secret.py` both use it |
+| `read_programs` | `command_program.py` | The one answer to "which word is the program of this command?", for a shell command string and for a container command list. The command preview and the Kubernetes command line use it for the SNMP community after `-c` |
 | `hide_command_text` / `hide_shell_script` | `command_line.py` | Hide secret values on a command line or in a shell script, word by word (`PGPASSWORD=...`, `--password x`, `curl -u user:...`). Used by the `k8s.job.create` / `k8s.cronjob.run` and `linux.script.run` approval previews. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` and a command with the word `login` (`docker login`) |
 
 `PATTERN_NAMES` (`patterns.py`) is the source of truth for the named
@@ -315,6 +316,18 @@ one list of secret shapes. These places use it:
   * `sed -i 's/secret ".*";/secret "<key>";/' /etc/bind/rndc.key`: row `BIND key in a script, a lone secret line, plain`;
   * `key = <key>`: row `Ceph key that holds pwd`;
   * `key: <key>`: row `Ceph key that holds key`.
+
+  The rows of `COMMAND_ROWS` in the same table are the exact list of the
+  SNMP commands whose community the command preview, the approval page of a
+  script, a container command line and the manifest check of `k8s.apply`
+  hide, and of the commands that they show as they are. Examples, each a row of
+  the table (`<community>` stands for the made-up value of the row):
+  * `snmpwalk -v2c -c <community> agent.example.test`: command row `after -c`;
+  * `env LC_ALL=C snmpwalk -v2c -c <community> agent.example.test`: command row `after env and a variable`;
+  * `kubectl exec poller -- snmpwalk -c <community> agent.example.test`: command row `after kubectl exec`;
+  * `ssh poller.example.test snmpwalk -c <community> agent.example.test`: command row `after the host of ssh`;
+  * `kubectl exec snmpwalk -- sh -c "id"`: command row `a pod with the name of a tool`;
+  * `grep snmpwalk -c /var/log/messages`: command row `a search word`.
 
   The knowledge page check refuses a page
   with a BIND key secret and names the rule and the line. It leaves out

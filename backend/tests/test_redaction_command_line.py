@@ -10,6 +10,7 @@
   and a command with the word ``login``, also with the value glued to it,
   and a new line ends the command. It also hides a password glued to
   ``-u`` (``curl -uuser:password``).
+* ``read_programs`` names the program of each command on a command line.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from meho_backplane.redaction.command_line import (
     hide_in_text,
     hide_shell_script,
 )
+from meho_backplane.redaction.command_program import read_programs
+from meho_backplane.redaction.shell_words import SHELL_TOKEN
 from tests._time_limits import wallclock_limit
 
 _FAKE = "made-up-value-not-real-4471"
@@ -140,3 +143,68 @@ def test_url_password_is_still_hidden_inside_a_long_line() -> None:
 )
 def test_url_password_cases_keep_their_hidden_text(text: str, expected: str) -> None:
     assert hide_in_text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "programs"),
+    [
+        ("snmpwalk -v2c -c v h", ["snmpwalk"]),
+        ("/usr/bin/snmpget -c v h", ["/usr/bin/snmpget"]),
+        ("env LC_ALL=C snmpwalk -v2c -c v h", ["snmpwalk"]),
+        ("env -u HOME -i snmpwalk -c v h", ["snmpwalk"]),
+        ("LC_ALL=C snmpwalk -c 'v' \"$target\"", ["snmpwalk"]),
+        ("2>/dev/null snmpwalk -c 'v' \"$target\"", ["snmpwalk"]),
+        ("> out.txt snmpwalk -c v h", ["snmpwalk"]),
+        ("sudo snmpwalk -c v h", ["snmpwalk"]),
+        ("sudo -u root -- snmpwalk -c v h", ["snmpwalk"]),
+        ("sudo --user=root snmpwalk -c v h", ["snmpwalk"]),
+        ("timeout 5 snmpwalk -c v h", ["snmpwalk"]),
+        ("timeout -s KILL 5 nice -n 5 nohup snmpwalk -c v h", ["snmpwalk"]),
+        ("nice -n5 snmpwalk -c v h", ["snmpwalk"]),
+        ("kubectl exec poller -- snmpwalk -c v h", ["kubectl", "snmpwalk"]),
+        ("kubectl -n ops exec -it poller -c tools -- snmpwalk -c v h", ["kubectl", "snmpwalk"]),
+        ("docker exec poller -- snmpwalk -c v h", ["docker", "snmpwalk"]),
+        ("ssh poller snmpwalk -c v h", ["ssh", "snmpwalk"]),
+        ("ssh -p 22 -i id_ops -c aes256-ctr ops@poller snmpwalk -c v h", ["ssh", "snmpwalk"]),
+        ("echo start; snmpwalk -c v h && id | wc -l", ["echo", "snmpwalk", "id", "wc"]),
+        ("echo start\nsnmpwalk -c v h", ["echo", "snmpwalk"]),
+        ("for h in a b; do snmpwalk -c v $h; done", ["for", "snmpwalk", "done"]),
+        ('kubectl exec snmpwalk -- sh -c "id"', ["kubectl", "sh"]),
+        ("docker exec snmpwalk sh -c whoami", ["docker"]),
+        ("grep snmpwalk -c /var/log/messages", ["grep"]),
+        ("kubectl run snmpwalk -- snmpwalk -c v h", ["kubectl"]),
+    ],
+)
+def test_read_programs_names_the_program_of_each_shell_command(
+    command: str, programs: list[str]
+) -> None:
+    words = SHELL_TOKEN.findall(command)
+    found = read_programs(words, shell=True)
+    assert [words[i] for i in found.programs] == programs
+
+
+@pytest.mark.parametrize(
+    ("items", "programs", "scripts"),
+    [
+        (["snmpwalk", "-v2c", "-c", "v", "h"], ["snmpwalk"], []),
+        (["env", "LC_ALL=C", "snmpwalk", "-c", "v"], ["snmpwalk"], []),
+        (["kubectl", "exec", "poller", "--", "snmpwalk", "-c", "v"], ["kubectl", "snmpwalk"], []),
+        (["sh", "-c", "snmpwalk -c v h"], ["sh"], ["snmpwalk -c v h"]),
+        (["bash", "-lc", "snmpwalk -c v h"], ["bash"], ["snmpwalk -c v h"]),
+        (["ssh", "poller", "snmpwalk -c v h"], ["ssh"], ["snmpwalk -c v h"]),
+        (["kubectl", "exec", "snmpwalk", "--", "sh", "-c", "id"], ["kubectl", "sh"], ["id"]),
+        (["grep", "snmpwalk", "-c", "/var/log/messages"], ["grep"], []),
+        (["myapp", "-c", "snmpwalk -c v h"], ["myapp"], []),
+    ],
+)
+def test_read_programs_names_the_program_and_the_scripts_of_a_command_list(
+    items: list[str], programs: list[str], scripts: list[str]
+) -> None:
+    found = read_programs(items, shell=False)
+    assert [items[i] for i in found.programs] == programs
+    assert [items[i] for i in sorted(found.scripts)] == scripts
+
+
+def test_read_programs_finds_no_program_in_one_argument() -> None:
+    words = ["snmpwalk", " ", "-c", " ", "v", " ", "h"]
+    assert read_programs(words, shell=False, at_start=False).programs == []

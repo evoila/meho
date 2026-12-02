@@ -10,13 +10,17 @@ call in :mod:`meho_backplane.main`. Every value is made up.
 from __future__ import annotations
 
 import inspect
+import io
 import json
+import logging
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select, update
+import structlog
+from sqlalchemy import insert, select, text, update
+from sqlalchemy.exc import IntegrityError
 from structlog.testing import capture_logs
 
 import meho_backplane.main as main_module
@@ -29,9 +33,11 @@ from meho_backplane.db.models import (
     OperationRunStatus,
     Tenant,
 )
+from meho_backplane.logging import configure_logging
 from meho_backplane.operations import stored_credential_values as module
 from meho_backplane.operations._secret_values import SECRET_VALUE_PLACEHOLDER
 from meho_backplane.operations.stored_credential_values import (
+    CREDENTIAL_CONNECTORS,
     answer_without_credential,
     clear_stored_credential_values,
 )
@@ -90,21 +96,29 @@ async def _tenant() -> uuid.UUID:
     return tenant_id
 
 
-def _run_values(tenant_id: uuid.UUID, op_id: str, answer: Any) -> dict[str, Any]:
+def _connector(op_id: str) -> str:
+    return CREDENTIAL_CONNECTORS.get(op_id, "made-up-1.x")
+
+
+def _run_values(
+    tenant_id: uuid.UUID, op_id: str, answer: Any, connector_id: str | None = None
+) -> dict[str, Any]:
     return {
         "id": uuid.uuid4(),
         "tenant_id": tenant_id,
         "identity_sub": "op-1",
         "origin": OperationRunOrigin.APPROVAL_RESUME.value,
-        "connector_id": "made-up-1.x",
+        "connector_id": connector_id or _connector(op_id),
         "op_id": op_id,
         "status": OperationRunStatus.SUCCEEDED.value,
         "result": answer,
     }
 
 
-async def _run(tenant_id: uuid.UUID, op_id: str, answer: Any) -> uuid.UUID:
-    values = _run_values(tenant_id, op_id, answer)
+async def _run(
+    tenant_id: uuid.UUID, op_id: str, answer: Any, connector_id: str | None = None
+) -> uuid.UUID:
+    values = _run_values(tenant_id, op_id, answer, connector_id)
     async with get_sessionmaker()() as session:
         session.add(OperationRun(**values))
         await session.commit()
@@ -112,8 +126,11 @@ async def _run(tenant_id: uuid.UUID, op_id: str, answer: Any) -> uuid.UUID:
     return run_id
 
 
-async def _approval(tenant_id: uuid.UUID, op_id: str, answer: Any) -> uuid.UUID:
+async def _approval(
+    tenant_id: uuid.UUID, op_id: str, answer: Any, connector_id: str | None = None
+) -> uuid.UUID:
     request_id = uuid.uuid4()
+    connector_id = connector_id or _connector(op_id)
     async with get_sessionmaker()() as session:
         session.add(
             ApprovalRequest(
@@ -121,11 +138,11 @@ async def _approval(tenant_id: uuid.UUID, op_id: str, answer: Any) -> uuid.UUID:
                 tenant_id=tenant_id,
                 run_id=None,
                 principal_sub="requester",
-                connector_id="made-up-1.x",
+                connector_id=connector_id,
                 op_id=op_id,
                 params_hash="0" * 64,
                 params=None,
-                proposed_effect={"op_id": op_id, "connector_id": "made-up-1.x"},
+                proposed_effect={"op_id": op_id, "connector_id": connector_id},
                 status=ApprovalRequestStatus.APPROVED.value,
                 resume_result=answer,
             )
@@ -199,6 +216,84 @@ async def test_rows_of_other_operations_and_other_shapes_stay() -> None:
     assert await _approval_copy(other_copy) == other
     for run_id, shape in zip(shape_runs, shapes, strict=True):
         assert await _run_result(run_id) == shape
+
+
+async def test_a_row_of_another_connector_with_the_same_op_id_stays() -> None:
+    tenant_id = await _tenant()
+    runs = [
+        await _run(tenant_id, _APPROLE, _approle_answer(), "made-up-1.x"),
+        await _run(tenant_id, _ROBOT, _robot_answer(), "made-up-1.x"),
+    ]
+    copies = [
+        await _approval(tenant_id, _APPROLE, _approle_answer(), "made-up-1.x"),
+        await _approval(tenant_id, _ROBOT, _robot_answer(), "made-up-1.x"),
+    ]
+
+    count = await clear_stored_credential_values()
+
+    assert count.runs == {}
+    assert count.approval_copies == {}
+    assert [await _run_result(run_id) for run_id in runs] == [_approle_answer(), _robot_answer()]
+    assert [await _approval_copy(copy) for copy in copies] == [_approle_answer(), _robot_answer()]
+
+
+def _value_parts() -> set[str]:
+    """Every 8-character piece of the made-up value."""
+    return {_MADE_UP[i : i + 8] for i in range(len(_MADE_UP) - 7)}
+
+
+async def test_a_failed_write_puts_no_part_of_the_value_in_the_log_or_the_error() -> None:
+    tenant_id = await _tenant()
+    run_ids = [
+        await _run(tenant_id, _APPROLE, _approle_answer()),
+        await _run(tenant_id, _ROBOT, _robot_answer()),
+    ]
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            text(
+                "CREATE TRIGGER made_up_write_failure BEFORE UPDATE ON operation_run "
+                "BEGIN SELECT RAISE(ABORT, 'made-up write failure'); END"
+            )
+        )
+        await session.commit()
+
+    with pytest.raises(IntegrityError) as raised:
+        await clear_stored_credential_values()
+    error_text = f"{raised.value!s} {raised.value!r}"
+
+    buf = io.StringIO()
+    structlog.reset_defaults()
+    configure_logging(level=logging.INFO)
+    current = structlog.get_config()
+    structlog.configure(
+        processors=current["processors"],
+        wrapper_class=current["wrapper_class"],
+        logger_factory=structlog.PrintLoggerFactory(file=buf),
+        cache_logger_on_first_use=False,
+    )
+    try:
+        await main_module._clear_stored_credential_values()
+    finally:
+        structlog.reset_defaults()
+    log = buf.getvalue()
+
+    event = "stored_credential_values_clear_failed"
+    [line] = [json.loads(row) for row in log.splitlines() if event in row]
+    assert line["error_type"] == "IntegrityError"
+    assert "exception" not in line
+    for part in _value_parts():
+        assert part not in log
+        assert part not in error_text
+    async with get_sessionmaker()() as session:
+        rows = (
+            await session.execute(
+                select(OperationRun.error, OperationRun.result).where(OperationRun.id.in_(run_ids))
+            )
+        ).all()
+    assert sorted(json.dumps(row.result) for row in rows) == sorted(
+        json.dumps(answer) for answer in (_approle_answer(), _robot_answer())
+    )
+    assert [row.error for row in rows] == [None, None]
 
 
 async def test_a_second_run_changes_nothing() -> None:

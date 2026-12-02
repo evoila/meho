@@ -472,12 +472,15 @@ async def _clear_stored_credential_values() -> None:
     """Replace a new credential kept in an old stored answer with the placeholder.
 
     Fail-open: a failure here is logged and the start goes on. The next
-    start runs the clean-up again.
+    start runs the clean-up again. The log line names only the error type:
+    a database error text can quote the values of its statement.
     """
     try:
         await clear_stored_credential_values()
-    except Exception:
-        structlog.get_logger().exception("stored_credential_values_clear_failed")
+    except Exception as exc:
+        structlog.get_logger().error(
+            "stored_credential_values_clear_failed", error_type=type(exc).__name__
+        )
 
 
 async def _recover_interrupted_approvals() -> None:

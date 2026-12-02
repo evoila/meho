@@ -109,12 +109,16 @@ with the place, not the value. A run row or approval copy stored by an
 older release can hold the value in `result.secret_id` or `result.secret`.
 At each start, `main.py` runs `clear_stored_credential_values`
 (`operations/stored_credential_values.py`) after the approval clean-up. It
-replaces that one field with `[REDACTED:secret_value]` in
-`operation_run.result` and `approval_request.resume_result`, and keeps
-every other field, also `extras`. It reads 500 rows per transaction,
-writes a row only when its stored answer is still the one it read, and
-logs the number of changed rows per op id (`stored_credential_values_cleared`).
-It is safe to run twice. A failure is logged and the start goes on.
+takes only rows of the connector each operation belongs to (`vault-1.x`,
+`harbor-rest-2.x`). It replaces that one field with
+`[REDACTED:secret_value]` in `operation_run.result` and
+`approval_request.resume_result`, and keeps every other field, also
+`extras`. It reads 500 rows per transaction. It writes a row only when the
+database's `md5` of the stored text is still the one it read, so no
+statement carries the value. It logs the number of changed rows per op id
+(`stored_credential_values_cleared`). It is safe to run twice. A failure is
+logged with the error type only (`stored_credential_values_clear_failed`),
+and the start goes on.
 
 Async approve (`POST /approvals/{id}/approve`, `async: true`): the decision
 is recorded + audited synchronously (unchanged), then

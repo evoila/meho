@@ -16,7 +16,9 @@ session in the store:
   the same secret check as an upload (:func:`check_event`). A ``final`` or
   ``error`` event sets the session state to ``ended``. An event that comes
   after the session left ``open`` (the run ended, for example by a cancel)
-  is not saved.
+  is not saved. The saved copy of an operation's answer holds the fixed
+  mark in place of each field that only the caller gets
+  (:func:`without_caller_only_answer`); the agent reads the whole answer.
 * :func:`end_run_session` runs when the run reaches its end state (it
   succeeded, failed or was cancelled). It writes the outcome. A session
   that is still ``open`` then becomes ``unfinished``: the run stopped
@@ -34,6 +36,7 @@ import asyncio
 import functools
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
@@ -43,6 +46,7 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.operations._secret_values import without_caller_only_fields
 from meho_backplane.session_store.models import AgentSessionEvent, AgentSessionRecord
 from meho_backplane.session_store.secret_check import check_part
 
@@ -57,6 +61,7 @@ __all__ = [
     "add_run_session",
     "check_event",
     "end_run_session",
+    "without_caller_only_answer",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -79,6 +84,28 @@ class CheckedEvent:
     data: dict[str, Any]
     quarantined: bool
     redactions: int
+
+
+def without_caller_only_answer(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the copy of an event's data that MEHO saves.
+
+    When ``content`` is the answer of an operation (a mapping with an
+    ``op_id`` and a mapping ``result``), each field of the result that only
+    the caller gets is replaced by the fixed mark
+    (:func:`~meho_backplane.operations._secret_values.without_caller_only_fields`).
+    Any other data is returned as is.
+    """
+    content = data.get("content")
+    if not isinstance(content, Mapping):
+        return data
+    op_id = content.get("op_id")
+    result = content.get("result")
+    if not isinstance(op_id, str) or not isinstance(result, Mapping):
+        return data
+    stored = without_caller_only_fields(op_id, result)
+    if stored is result:
+        return data
+    return {**data, "content": {**content, "result": stored}}
 
 
 def check_event(data: dict[str, Any]) -> CheckedEvent:
@@ -210,7 +237,7 @@ class RunEventLog:
         await self.save(event.kind.value, event.data)
 
     async def _save(self, kind: str, data: dict[str, Any]) -> None:
-        checked = check_event(data)
+        checked = check_event(without_caller_only_answer(data))
         now = datetime.now(UTC)
         async with get_sessionmaker()() as session:
             if not await self._claim_open_session(session, kind, now):

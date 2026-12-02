@@ -978,7 +978,8 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `operations/_secret_values.py`). A top-level answer field the caller
   needs but no stored copy may keep. The caller gets it as is. The audit
   row's `raw_payload` and the stored answer of a background run
-  (`operation_run.result`, written by `operation_run.succeed_run`)
+  (`operation_run.result`, written by `operation_run.succeed_run`) and the
+  saved events of a hosted agent run (`session_store/hosted_runs.py`)
   hold the fixed mark `[NOT_STORED:caller_only]` in its place
   (`without_caller_only_fields`). The policy replay treats the mark like a
   fingerprint (`fingerprinted_paths`). Declared today: `handoff_token` of

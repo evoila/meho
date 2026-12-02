@@ -375,10 +375,12 @@ the value once, so it is handled as a credential:
 - The export result returns the token to the caller. No copy that MEHO
   stores keeps it: `handoff_ops.py` declares `handoff_token` caller-only
   (`register_caller_only_fields` in `operations/_secret_values.py`). A's
-  audit row (`raw_payload`) and the stored answer of a background run
-  (`operation_run.result`) keep `status`, `value_fingerprint`, `length`
-  and `handoff_ttl_seconds`, and the fixed mark `[NOT_STORED:caller_only]`
-  in place of the token. The stored copy on the approval request keeps no
+  audit row (`raw_payload`), the stored answer of a background run
+  (`operation_run.result`) and the saved events of a hosted agent run
+  (`agent_session_event.data`, written by `session_store/hosted_runs.py`)
+  keep `status`, `value_fingerprint`, `length` and `handoff_ttl_seconds`,
+  and the fixed mark `[NOT_STORED:caller_only]` in place of the token. The
+  agent itself reads the whole answer in its run. The stored copy on the approval request keeps no
   answer at all, like every operation that makes a new credential. So the
   export and import audit rows still match by `value_fingerprint`.
 

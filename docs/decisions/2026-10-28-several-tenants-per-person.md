@@ -77,7 +77,7 @@ Other ways, and why not:
   - keep the cross-tenant actions of today: `--tenant` reads and writes (`auth/rbac.py:234`), built-in connectors, shared doc collections.
 - **A platform admin may not:**
   - approve their own change. Self-approval comes only from an SA-Operators group of the current tenant;
-    - **Changed on 2 December 2026:** a platform admin may approve their own change of rights in MEHO's own login realm, also one asked with a token or by their own agent. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet.
+    - **Changed on 2 December 2026:** a platform admin may approve their own change of rights in MEHO's own login realm, also one asked with a token or by their own agent. See [the policy model, decision 4](2026-11-29-policy-model.md#4-who-approves). Not built yet for a request made with a token, the command line or MCP.
   - approve in a way that #3325 does not allow. Approval decisions stay per person, one tenant at a time;
   - get the `approver` flag from the platform group;
   - pick a tenant that does not exist. A typo never creates a new tenant;

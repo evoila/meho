@@ -21,6 +21,7 @@ from meho_backplane.connectors.secret.handoff import (
 from meho_backplane.connectors.secret.ops import SECRET_REF_PROPERTY
 from meho_backplane.operations._secret_values import (
     register_caller_only_fields,
+    register_caller_only_inputs,
     register_plain_fields,
 )
 from meho_backplane.operations.typed_register import register_typed_operation
@@ -290,7 +291,8 @@ async def register_secret_handoff_operations(
 
 # The export answers with the one-time handoff, not with the value. The
 # caller hands it to ``secret.handoff.import`` on the other instance. The
-# handoff can fetch the value once, so the audit row and the stored answer
-# of a background run hold a fixed mark in its place.
+# handoff can fetch the value once, so every copy MEHO stores holds a fixed
+# mark in its place: of the export's answer, and of the import's call.
 register_plain_fields("secret.handoff.export", ("handoff_token",))
 register_caller_only_fields("secret.handoff.export", ("handoff_token",))
+register_caller_only_inputs("secret.handoff.import", ("handoff_token",))

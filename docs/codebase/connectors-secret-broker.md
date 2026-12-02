@@ -383,6 +383,13 @@ the value once, so it is handled as a credential:
   agent itself reads the whole answer in its run. The stored copy on the approval request keeps no
   answer at all, like every operation that makes a new credential. So the
   export and import audit rows still match by `value_fingerprint`.
+- The import gets the token as an input. `handoff_ops.py` declares that
+  input caller-only too (`register_caller_only_inputs`). The import runs
+  with the token. The saved copy of the import call in a hosted agent run
+  (`agent_session_event.data`, the `tool_call` event) holds the fixed mark
+  in its place. The import's audit row and its run row keep no params
+  (only their hash), and the params of a waiting import are stored
+  encrypted (`approval_handoff.py`).
 
 **Errors** (`handoff.py`, all subclasses of `SecretHandoffError`). Each
 message names the store, the Vault path and the next step, never the

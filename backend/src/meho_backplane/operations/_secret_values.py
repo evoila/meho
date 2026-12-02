@@ -37,6 +37,9 @@ redaction:
   (:func:`register_caller_only_fields`) is replaced by one fixed mark,
   :data:`CALLER_ONLY_VALUE_MARK`. The caller gets the field; no stored
   copy holds it.
+* :func:`without_caller_only_inputs` does the same for the inputs of a call
+  that the operation declared caller-only (:func:`register_caller_only_inputs`).
+  The operation gets the input; the saved copy of the call holds the mark.
 """
 
 from __future__ import annotations
@@ -60,16 +63,19 @@ __all__ = [
     "fingerprint_hidden_values",
     "fingerprint_value",
     "fingerprinted_paths",
+    "has_caller_only_fields",
     "hide_secret_values",
     "hides_secret_values",
     "plain_fields_of",
     "register_caller_only_fields",
+    "register_caller_only_inputs",
     "register_plain_fields",
     "reveal_hidden_values",
     "reveal_requested",
     "split_reveal_secret",
     "with_reveal_secret",
     "without_caller_only_fields",
+    "without_caller_only_inputs",
 ]
 
 #: What a hidden value of a secret read is replaced with.
@@ -178,6 +184,9 @@ _PLAIN_FIELDS: Final[dict[str, frozenset[str]]] = {}
 #: Filled at import time by the connector modules.
 _CALLER_ONLY_FIELDS: Final[dict[str, frozenset[str]]] = {}
 
+#: Per operation, the top-level inputs that no saved copy of a call keeps.
+_CALLER_ONLY_INPUTS: Final[dict[str, frozenset[str]]] = {}
+
 
 def split_reveal_secret(params: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Return *params* without ``reveal_secret``, and whether it was set.
@@ -249,6 +258,31 @@ def register_caller_only_fields(op_id: str, field_names: Iterable[str]) -> None:
     _CALLER_ONLY_FIELDS[op_id] = frozenset(str(name) for name in field_names)
 
 
+def has_caller_only_fields(op_id: str) -> bool:
+    """True when the answer of *op_id* has a field that only the caller gets."""
+    return bool(_CALLER_ONLY_FIELDS.get(op_id))
+
+
+def register_caller_only_inputs(op_id: str, input_names: Iterable[str]) -> None:
+    """Declare the top-level inputs of *op_id* that no saved copy of a call keeps.
+
+    The operation gets these inputs. A saved copy of the call holds
+    :data:`CALLER_ONLY_VALUE_MARK` in their place
+    (:func:`without_caller_only_inputs`). An example is the one-time handoff
+    that ``secret.handoff.import`` uses. Registering again replaces the
+    earlier set.
+    """
+    _CALLER_ONLY_INPUTS[op_id] = frozenset(str(name) for name in input_names)
+
+
+def without_caller_only_inputs(op_id: str, params: Any) -> Any:
+    """Return *params* with each caller-only input of *op_id* set to the mark.
+
+    Same rules as :func:`without_caller_only_fields`, for the inputs.
+    """
+    return _with_mark(_CALLER_ONLY_INPUTS.get(op_id), params)
+
+
 def without_caller_only_fields(op_id: str, answer: Any) -> Any:
     """Return *answer* with each caller-only field of *op_id* set to the mark.
 
@@ -256,11 +290,15 @@ def without_caller_only_fields(op_id: str, answer: Any) -> Any:
     answer does not have is not added. Without declared fields, or for an
     answer that is not a mapping, *answer* is returned as is.
     """
-    fields = _CALLER_ONLY_FIELDS.get(op_id)
-    if not fields or not isinstance(answer, Mapping):
-        return answer
+    return _with_mark(_CALLER_ONLY_FIELDS.get(op_id), answer)
+
+
+def _with_mark(names: frozenset[str] | None, mapping: Any) -> Any:
+    """*mapping* with each top-level key in *names* set to the mark."""
+    if not names or not isinstance(mapping, Mapping):
+        return mapping
     return {
-        key: CALLER_ONLY_VALUE_MARK if key in fields else value for key, value in answer.items()
+        key: CALLER_ONLY_VALUE_MARK if key in names else value for key, value in mapping.items()
     }
 
 

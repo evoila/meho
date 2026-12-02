@@ -882,8 +882,10 @@ async def test_move_between_two_stores_with_matching_audit_hashes(
         "handoff_token": CALLER_ONLY_VALUE_MARK,
         "handoff_ttl_seconds": exported.result["handoff_ttl_seconds"],
     }
-    assert token not in json.dumps(export_rows[0].payload, default=str)
-    assert token not in json.dumps(export_rows[0].raw_payload, default=str)
+    # No audit row on either side holds the handoff, also not the import's
+    # row of the call that used it.
+    for row in (*export_rows, *import_rows):
+        assert token not in json.dumps([row.payload, row.raw_payload], default=str)
 
     # The value is in no result and no audit column on either side, and
     # neither is its plain hash.
@@ -990,6 +992,9 @@ async def test_both_steps_wait_for_approval(
     assert imported.status == "awaiting_approval", imported.error
     assert instances.store_a.unwrap_calls == 0
     assert instances.store_b.writes == []
+    # The waiting import's request row does not hold the handoff it got.
+    request_blob = await _row_blob(ApprovalRequest, UUID(imported.extras["approval_request_id"]))
+    assert "some-handoff" not in request_blob
 
 
 # ---------------------------------------------------------------------------

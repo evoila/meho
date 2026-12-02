@@ -4,15 +4,17 @@
 """Operation table, group texts and registrar of the FreeIPA connector.
 
 The connector has typed operations only: FreeIPA has no OpenAPI description.
-Seventeen operations read (``safe``). Twenty-five change something: host
-groups, their members, automember rules and hosts; sudo commands, sudo rules
-and access rules; password policies; users, groups and role members. Each
-change waits until a second person approves. They are registered at start-up
-with ``source_kind="typed"``, so they work on a fresh install with nothing to
+Seventeen operations read (``safe``). Twenty-six change something: host
+groups, their members, automember rules and hosts (also a new host with a
+one-time join password kept in Vault); sudo commands, sudo rules and access
+rules; password policies; users, groups and role members. Each change waits
+until a second person approves. They are registered at start-up with
+``source_kind="typed"``, so they work on a fresh install with nothing to
 ingest. The read bodies live in
 :mod:`meho_backplane.connectors.freeipa.reads`, the write bodies in
-:mod:`.writes`, :mod:`.access_writes` and :mod:`.identity_writes`; their
-metadata in :mod:`.ops_directory`, :mod:`.ops_access`, :mod:`.ops_host_writes`,
+:mod:`.writes`, :mod:`.host_create`, :mod:`.access_writes` and
+:mod:`.identity_writes`; their metadata in :mod:`.ops_directory`,
+:mod:`.ops_access`, :mod:`.ops_host_writes`, :mod:`.ops_host_create`,
 :mod:`.ops_access_writes` and :mod:`.ops_identity_writes`.
 """
 
@@ -32,6 +34,7 @@ from meho_backplane.connectors.freeipa._op_common import (
 from meho_backplane.connectors.freeipa.ops_access import ACCESS_OPS
 from meho_backplane.connectors.freeipa.ops_access_writes import ACCESS_WRITE_OPS
 from meho_backplane.connectors.freeipa.ops_directory import DIRECTORY_OPS
+from meho_backplane.connectors.freeipa.ops_host_create import HOST_CREATE_OPS
 from meho_backplane.connectors.freeipa.ops_host_writes import HOST_WRITE_OPS
 from meho_backplane.connectors.freeipa.ops_identity_writes import IDENTITY_WRITE_OPS
 
@@ -86,6 +89,7 @@ FREEIPA_TYPED_OPS: tuple[FreeipaTypedOp, ...] = (
     *DIRECTORY_OPS,
     *ACCESS_OPS,
     *HOST_WRITE_OPS,
+    *HOST_CREATE_OPS,
     *ACCESS_WRITE_OPS,
     *IDENTITY_WRITE_OPS,
 )

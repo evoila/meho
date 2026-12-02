@@ -19,13 +19,19 @@ hyphen (``freeipa``), or the backplane does not start.
 It also queues the typed-operation registrar, which stores the FreeIPA
 operations at start-up. The connector has typed operations only. Loading the
 package also registers the approval previews of ``freeipa.host.delete``
-(:mod:`meho_backplane.connectors.freeipa.writes`), ``freeipa.hbacrule.disable``
+(:mod:`meho_backplane.connectors.freeipa.writes`), ``freeipa.host.create``
+(:mod:`meho_backplane.connectors.freeipa.host_create`), ``freeipa.hbacrule.disable``
 and ``freeipa.pwpolicy.set``
-(:mod:`meho_backplane.connectors.freeipa.access_writes`).
+(:mod:`meho_backplane.connectors.freeipa.access_writes`), and declares
+``freeipa.host.create`` as ``credential_mint``
+(:mod:`meho_backplane.connectors.freeipa.op_classes`).
 """
 
 from typing import Final
 
+from meho_backplane.connectors.freeipa import (
+    op_classes,  # noqa: F401 -- declares the op classes
+)
 from meho_backplane.connectors.freeipa.connector import (
     FreeipaConnector,
     FreeipaRequestRefusedError,

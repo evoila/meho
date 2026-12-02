@@ -752,10 +752,47 @@ and each register path says so and names the probe:
   and the approved run checks the requester again. A deny for the target
   added while the request waited still stops it; nothing is stored then.
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
-  reachable, probed_at, probe_method}`. The connector's `extras` are not in
-  the result. An unreachable system that the connector reports as
-  `reachable: false` is stored and returned like that; a connector that
-  raises gives an error.
+  reachable, probed_at, probe_method, reason}`. The connector's `extras` are
+  not in the result. An unreachable system that the connector reports as
+  `reachable: false` is stored and returned like that, with its `reason`
+  (see "Why a probe failed" below); a connector that raises gives an error.
+
+### Why a probe failed (`reason`)
+
+A probe that cannot detect the system stores `reachable: false` and a
+`reason`. The list is the same for every connector kind
+(`ProbeFailureReason` in `connectors/schemas.py`):
+
+| `reason` | What happened |
+|---|---|
+| `address_refused` | MEHO's address rule refused the address. Nothing was called. |
+| `name_unresolved` | The host name has no address, so the rule could not check it. Nothing was called. |
+| `connect_failed` | MEHO got no connection: refused, timed out, no route. |
+| `auth_failed` | The system refused the login. |
+| `tls_failed` | MEHO did not trust the certificate of the system. |
+| `other` | Any other failure, for example a credential MEHO could not read. |
+
+- **Set where the failure happens, from the class of the error.** Never
+  from the text of the error. The shared helpers are in
+  `connectors/_shared/fingerprint.py`: `failure_reason` picks the reason,
+  `unreachable_fingerprint` builds the result. The address rule's error is
+  found also when a driver or the shared HTTP client wraps it.
+- **`refusal`.** For `address_refused` and `name_unresolved` the result
+  also keeps the address rule's own fixed text from the failed try. The
+  "Test connection" card shows it and never asks the rule again.
+- **`extras.error`** is the error's class name and the reason, for example
+  `InvalidPasswordError: auth_failed`. It never holds the text of the
+  system (a URL, a user name, an address), and neither does the log line
+  of the probe.
+- **Which kinds.** The shared HTTP client and the HTTP connectors, the SSH
+  connectors, PostgreSQL, MSSQL, MongoDB and Kubernetes. A Kubernetes probe
+  that cannot reach the API server stores `reachable: false` with a reason;
+  a credential MEHO cannot read still gives an error. The Vault probe is
+  left out: it checks MEHO's own Vault connection, not the target's
+  address, so it has no `reason`.
+- Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through
+  the real probe path and the real address rule) and
+  `tests/test_connectors_shared_fingerprint.py`.
 - **Errors.** An unknown target, a target of another tenant, a product
   with no connector, or a failing connector give an error that names the
   cause (the same cause the REST route gives as 404, 501, 409 or 500).

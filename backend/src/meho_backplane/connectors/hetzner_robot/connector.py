@@ -90,6 +90,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
@@ -456,13 +457,12 @@ class HetznerRobotConnector(HttpConnector):
         try:
             payload = await self._get_robot_json(target, "/server")
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="hetzner",
                 product="robot-webservice",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method="GET /server",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         # The Robot API wraps list responses as {"servers": [...]} or
         # returns the list directly depending on the endpoint version.

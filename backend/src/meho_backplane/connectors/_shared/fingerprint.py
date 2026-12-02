@@ -1,53 +1,162 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Redaction for direct-protocol connector fingerprint failure arms.
+"""Why a probe failed: one reason for every connector kind.
 
-The DB-driver connectors (``mssql`` / ``postgres`` / ``mongodb``) degrade a
-failed :meth:`fingerprint` to ``reachable=False`` with the failure recorded
-under ``FingerprintResult.extras['error']`` and a paired
-``*_fingerprint_unreachable`` warning log. The historical shape embedded the
-raw driver exception verbatim::
+A connector's :meth:`fingerprint` that cannot detect the system returns
+``reachable=False``. This module sets the same fields on that result for
+every connector kind:
 
-    error=f"{type(exc).__name__}: {exc}"
+* ``reason`` -- one of
+  :data:`~meho_backplane.connectors.schemas.ProbeFailureReason`, chosen from
+  the class of the error where the failure happens (:func:`failure_reason`).
+  Never from the text of the error.
+* ``refusal`` -- the address rule's own fixed text, when the rule refused the
+  address. The "Test connection" card shows it without asking the rule again.
+* ``extras["error"]`` -- the class name of the error and the reason
+  (:func:`redact_fingerprint_error`). Never ``str(exc)``: the text of a
+  system can hold a URL, a user name or an address (evoila/meho#3297).
 
-For an authentication failure the driver's message carries the
-**Vault-sourced username** -- pytds raises ``LoginError: Login failed for
-user '<sql_username>'``; asyncpg and pymongo echo the same identity on their
-auth rejections. That username then landed in both an audit-adjacent
-``extras`` blob and a structured log line, verbatim (evoila/meho#3297).
-
-This module is the single seam that ends that leak. A fingerprint failure
-arm classifies the exception into one of a fixed set of reasons and calls
-:func:`redact_fingerprint_error`, which emits the exception *type name* plus
-the *classified reason* and never ``str(exc)``. The classification itself is
-driver-specific (each connector's exception hierarchy differs) and stays in
-the connector next to the ``probe()`` taxonomy it mirrors; only the safe
-string shape is shared here.
-
-The ``probe()`` paths already discard the driver message and are unchanged.
+The address rule's error is found also when a driver or the shared HTTP
+client wraps it (:func:`address_refusal` follows the error chain).
 """
 
 from __future__ import annotations
 
-from typing import Literal
+import ssl
+from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime
+from typing import Any
 
-#: The fixed set of classified fingerprint failure reasons. Mirrors the
-#: ``reason`` values the direct-protocol connectors' ``probe()`` methods
-#: already emit (``auth_failed`` / ``tcp_unreachable`` / ``connect_failed``)
-#: so a target that degrades on ``fingerprint`` and one that degrades on
-#: ``probe`` read consistently. Typed as a ``Literal`` so mypy rejects any
-#: attempt to pass a free-form string (e.g. a regressed ``str(exc)``) as the
-#: reason.
-FingerprintFailureReason = Literal["auth_failed", "tcp_unreachable", "connect_failed"]
+import aiohttp
+import httpx
+
+from meho_backplane.auth.vault import VaultClientError
+from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.dial_guard import DialHostUnresolvedError
+from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
+from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
+
+__all__ = [
+    "address_refusal",
+    "failure_reason",
+    "redact_fingerprint_error",
+    "unreachable_fingerprint",
+]
+
+#: Errors that mean MEHO got no connection to the system.
+_CONNECT_ERRORS: tuple[type[BaseException], ...] = (
+    OSError,
+    httpx.TransportError,
+    aiohttp.ClientConnectionError,
+)
+
+#: Errors of MEHO's own read of the credential: not a fault of the system.
+_CREDENTIAL_READ_ERRORS: tuple[type[BaseException], ...] = (
+    CredentialsReadError,
+    VaultClientError,
+)
 
 
-def redact_fingerprint_error(exc: BaseException, reason: FingerprintFailureReason) -> str:
-    """Return a redacted fingerprint failure string: type name + classified reason.
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    """*exc*, then each error it was raised from or during, once each."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
 
-    The returned string is safe to record in ``FingerprintResult.extras`` and
-    to log: it names the exception class and the classified *reason*, and
-    never interpolates ``str(exc)`` -- which, on an auth failure, echoes the
-    Vault-sourced username (evoila/meho#3297).
+
+def address_refusal(exc: BaseException | None) -> TargetDestinationBlockedError | None:
+    """The address rule's error in the chain of *exc*, or ``None``."""
+    if exc is None:
+        return None
+    for error in _chain(exc):
+        if isinstance(error, TargetDestinationBlockedError):
+            return error
+        # The shared HTTP client's wrap keeps the rule's error as ``refusal``.
+        refusal = getattr(error, "refusal", None)
+        if isinstance(refusal, TargetDestinationBlockedError):
+            return refusal
+    return None
+
+
+def _login_refused(error: BaseException) -> bool:
+    """A login refusal that every kind shares: HTTP 401 or 403, or MEHO's login error."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in (401, 403)
+    return isinstance(error, ConnectorAuthError)
+
+
+def failure_reason(
+    exc: BaseException,
+    *,
+    login_refused: bool = False,
+    connect_errors: tuple[type[BaseException], ...] = (),
+) -> ProbeFailureReason:
+    """The reason of a failed probe, from the class of *exc*.
+
+    In this order: the address rule's error (also wrapped), MEHO's own read
+    of the credential (``other``), a TLS error in the chain, a refused login
+    (*login_refused*, which the connector sets from its driver's login
+    errors, an HTTP 401 or 403, or a
+    :class:`~meho_backplane.connectors._shared.vcf_auth.ConnectorAuthError`),
+    then an error of the connection
+    (*connect_errors* adds a driver's own classes). Anything else is
+    ``other``.
+    """
+    refusal = address_refusal(exc)
+    if refusal is not None:
+        if isinstance(refusal, DialHostUnresolvedError):
+            return "name_unresolved"
+        return "address_refused"
+    if isinstance(exc, _CREDENTIAL_READ_ERRORS):
+        return "other"
+    chain = list(_chain(exc))
+    if any(isinstance(error, ssl.SSLError) for error in chain):
+        return "tls_failed"
+    if login_refused or any(_login_refused(error) for error in chain):
+        return "auth_failed"
+    if any(isinstance(error, _CONNECT_ERRORS + connect_errors) for error in chain):
+        return "connect_failed"
+    return "other"
+
+
+def redact_fingerprint_error(exc: BaseException, reason: ProbeFailureReason) -> str:
+    """The stored error of a failed probe: the class name and the reason.
+
+    Safe to store and to log: it never holds ``str(exc)``, which can carry
+    a URL, the login's user name or an address.
     """
     return f"{type(exc).__name__}: {reason}"
+
+
+def unreachable_fingerprint(
+    exc: BaseException,
+    *,
+    vendor: str,
+    product: str,
+    probe_method: str,
+    probed_at: datetime | None = None,
+    reason: ProbeFailureReason | None = None,
+    extras: Mapping[str, Any] | None = None,
+) -> FingerprintResult:
+    """A ``reachable=False`` result for *exc*, with the reason and the stored error.
+
+    *reason* defaults to :func:`failure_reason` of *exc*. *extras* are kept,
+    and ``extras["error"]`` is set to :func:`redact_fingerprint_error`.
+    """
+    why = reason or failure_reason(exc)
+    refusal = address_refusal(exc)
+    return FingerprintResult(
+        vendor=vendor,
+        product=product,
+        reachable=False,
+        probed_at=probed_at or datetime.now(UTC),
+        probe_method=probe_method,
+        reason=why,
+        refusal=str(refusal) if refusal is not None else None,
+        extras={**(extras or {}), "error": redact_fingerprint_error(exc, why)},
+    )

@@ -14,6 +14,9 @@ step that fails:
 2. **Product and version.** The probe of the target
    (:func:`~meho_backplane.api.v1.targets.probe_and_store_fingerprint`). It
    stores the detected product and version, as the re-probe button does.
+   A failed probe stores a ``reason`` (one fixed list for every connector
+   kind); the step shows a fixed text for it. For a refused address it shows
+   the address rule's own text, kept from the failed try.
 3. **A first read.** The connector's ``test_operation``, run on the target
    through :func:`~meho_backplane.operations.meta_tools.call_operation`, like
    the Operations page runs an operation. It runs only when it is on for the
@@ -33,11 +36,9 @@ it, so the dispatcher reads the stored product and version.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
-import httpx
 import structlog
 from fastapi import HTTPException
 from sqlalchemy import Select, func, select
@@ -45,20 +46,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, update_target
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses_async
+from meho_backplane.connectors._shared.fingerprint import address_refusal, failure_reason
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     secret_field_map_of,
 )
-from meho_backplane.connectors.adapters.http import HttpConnector, SsrfBlockedError
-from meho_backplane.connectors.adapters.ssh import SshConnector
-from meho_backplane.connectors.adapters.ssh_target_form import SSH_DEFAULT_PORT
 from meho_backplane.connectors.base import Connector
-from meho_backplane.connectors.mongodb.connector import MongoDbConnector
-from meho_backplane.connectors.mssql.connector import MssqlConnector
-from meho_backplane.connectors.postgres.connector import PostgresConnector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
+from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.db.models import Target as TargetORM
@@ -76,7 +72,6 @@ from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
 from meho_backplane.operations.role_floors import asks_for_change
 from meho_backplane.targets.schemas import TargetUpdate
-from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from meho_backplane.ui.routes.connectors.credential_plan import (
     StoredStatus,
     plan_credential_card,
@@ -239,13 +234,6 @@ async def _check_credential(session: AsyncSession, operator: Operator, target: T
 # ---------------------------------------------------------------------------
 
 
-def _login_refused(cause: BaseException | None, class_name: str) -> bool:
-    if isinstance(cause, httpx.HTTPStatusError):
-        return cause.response.status_code in (401, 403)
-    lowered = class_name.lower()
-    return any(word in lowered for word in ("auth", "login", "unauthorized", "forbidden"))
-
-
 def _missing_map_fields(detail: Any, target: TargetORM) -> list[str] | None:
     """The missing field names of a "field map points to a missing field" error.
 
@@ -262,28 +250,11 @@ def _missing_map_fields(detail: Any, target: TargetORM) -> list[str] | None:
 
 
 def _probe_http_failure(exc: HTTPException, target: TargetORM) -> str:
-    """Plain words for a probe that failed with an HTTP error.
+    """Plain words for a probe that failed with an HTTP error other than a connector's.
 
     Only fixed texts: the detail of the error can hold a connector's own text.
     """
     detail = exc.detail
-    cause = exc.__cause__
-    if exc.status_code == 500 and isinstance(detail, dict):
-        # The class of the exception MEHO caught, not a text of the error.
-        class_name = type(cause).__name__ if cause is not None else ""
-        if isinstance(cause, TargetDestinationBlockedError):
-            return f"MEHO did not call the address. {cause} Nothing was probed."
-        if isinstance(cause, httpx.TransportError | OSError):
-            return (
-                "MEHO could not reach the system at this address. Check the host, the port "
-                "and the network, then test again."
-            )
-        if _login_refused(cause, class_name):
-            return (
-                "The system refused the login. Check the credential in the Credential card, "
-                "then test again."
-            )
-        return f"The probe of the system failed ({class_name or 'unknown error'})."
     if exc.status_code == 501:
         return f"No connector matches the product {target.product!r} of this target."
     if exc.status_code == 409:
@@ -306,69 +277,48 @@ def _probe_http_failure(exc: HTTPException, target: TargetORM) -> str:
     return f"The probe failed (HTTP status {exc.status_code})."
 
 
-#: The failure reasons a connector's probe stores (``"<class>: <reason>"``).
-_UNREACHABLE_TEXTS: Final[dict[str, tuple[str, str]]] = {
+#: The text and what to do for each reason of a failed probe. The address
+#: rule's two reasons show the rule's own text (:func:`_refused_step`).
+_REASON_TEXTS: Final[dict[str, tuple[str, str]]] = {
+    "connect_failed": (
+        "MEHO could not reach the system at this address.",
+        "Check the host, the port and the network, then test again.",
+    ),
     "auth_failed": (
         "The system refused the login.",
         "Check the credential in the Credential card, then test again.",
     ),
-    "connect_failed": (
-        "MEHO reached the address, but the system did not accept the connection.",
-        "Check that the service runs and takes connections, then test again.",
+    "tls_failed": (
+        "MEHO could not trust the certificate of the system.",
+        "Check the certificate settings of the target (its CA pin and TLS server name), "
+        "then test again.",
+    ),
+    "other": (
+        "The probe of the system failed.",
+        "Check the settings of the target and that the system works, then test again.",
     ),
 }
-_NOT_REACHED: Final[tuple[str, str]] = (
-    "MEHO could not reach the system at this address.",
-    "Check the host, the port and the network, then test again.",
-)
-
-
-def _unreachable_step(extras: Mapping[str, Any]) -> Step:
-    error = extras.get("error")
-    reason = error.rsplit(": ", 1)[-1] if isinstance(error, str) else ""
-    text, todo = _UNREACHABLE_TEXTS.get(reason, _NOT_REACHED)
-    return Step(_TITLE_PRODUCT, "failed", text, todo)
-
-
-#: The two errors of the address guard: its own, and the shared HTTP client's wrap.
-_GUARD_ERRORS: Final = (TargetDestinationBlockedError, SsrfBlockedError)
-_GUARD_ERROR_NAMES: Final = frozenset(error.__name__ for error in _GUARD_ERRORS)
-#: Connectors whose own client checks and dials the target's host.
-_OWN_CLIENT: Final = (SshConnector, PostgresConnector, MssqlConnector, MongoDbConnector)
+#: For a failed probe with no reason (a connector that sets none).
+_NOT_REACHED: Final[tuple[str, str]] = _REASON_TEXTS["connect_failed"]
+_ADDRESS_REASONS: Final = frozenset({"address_refused", "name_unresolved"})
 _REFUSED_BEFORE: Final[str] = "MEHO did not call the address: the address rule refused it."
 
 
-def _refused_deeper(exc: HTTPException) -> bool:
-    """Whether a guard error is in the cause chain, when the direct cause is not the guard's own."""
-    cause = exc.__cause__
-    if isinstance(cause, TargetDestinationBlockedError):
-        return False  # The direct cause: its own text is shown.
-    while cause is not None:
-        if isinstance(cause, _GUARD_ERRORS):
-            return True
-        cause = cause.__cause__
-    return False
+def _refused_step(refusal: str | None) -> Step:
+    """The address rule refused the address: show the rule's own text from the failed try."""
+    if not refusal:
+        return Step(_TITLE_PRODUCT, "failed", _REFUSED_BEFORE)
+    return Step(
+        _TITLE_PRODUCT, "failed", f"MEHO did not call the address. {refusal} Nothing was probed."
+    )
 
 
-async def _refusal_text(target: TargetORM) -> str:
-    """Step 2's text after the probe's own failure showed the guard's refusal.
-
-    The guard is asked again only for its text, for the address the connector
-    dials. When it no longer refuses, or the connector dials another address,
-    the text is a fixed sentence. No stored error text is shown.
-    """
-    cls, _label, _message = resolve_connector_or_label(target, for_probe=True)
-    try:
-        if cls is not None and issubclass(cls, HttpConnector):
-            # The connect-time check of the client: it also refuses a name that does not resolve.
-            await screen_dial_addresses_async(str(target.host), cls()._dial_port(target))
-        elif cls is not None and issubclass(cls, _OWN_CLIENT):
-            # Only the linux SSH connector has no default port; its client dials 22.
-            port = target.port or cls.default_port or SSH_DEFAULT_PORT
-            await screen_dial_addresses_async(str(target.host), port, use_embedded_port=False)
-    except TargetDestinationBlockedError as exc:
-        return f"MEHO did not call the address. {exc} Nothing was probed."
-    return _REFUSED_BEFORE
+def _reason_step(reason: ProbeFailureReason | None, refusal: str | None) -> Step:
+    """Step 2's fixed text for the *reason* of a failed probe."""
+    if reason in _ADDRESS_REASONS:
+        return _refused_step(refusal)
+    text, todo = _REASON_TEXTS.get(reason or "", _NOT_REACHED)
+    return Step(_TITLE_PRODUCT, "failed", text, todo)
 
 
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
@@ -377,15 +327,14 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
-        if _refused_deeper(exc):
-            return Step(_TITLE_PRODUCT, "failed", await _refusal_text(target))
+        cause = exc.__cause__
+        if exc.status_code == 500 and cause is not None:
+            # The connector let its error out: the same reason, from the error's class.
+            refusal = address_refusal(cause)
+            return _reason_step(failure_reason(cause), str(refusal) if refusal else None)
         return Step(_TITLE_PRODUCT, "failed", _probe_http_failure(exc, target))
     if not fp.reachable:
-        error = (fp.extras or {}).get("error")
-        # Only the class name at the start of the stored error is read.
-        if isinstance(error, str) and error.partition(":")[0] in _GUARD_ERROR_NAMES:
-            return Step(_TITLE_PRODUCT, "failed", await _refusal_text(target))
-        return _unreachable_step(fp.extras or {})
+        return _reason_step(fp.reason, fp.refusal)
     version = f" {fp.version}" if fp.version else ""
     return Step(
         _TITLE_PRODUCT, "ok", f"Detected {fp.product}{version}. MEHO stored it on the target."

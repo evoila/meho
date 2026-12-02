@@ -38,6 +38,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.microsoft_login import (
     MicrosoftAccessToken,
     MicrosoftLoginError,
@@ -542,13 +543,12 @@ class AzureConnector(
         try:
             config, payload = await self.read_subscription(target, effective_operator)
         except _UNREACHABLE_ERRORS as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="microsoft",
                 product="azure",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         return FingerprintResult(
             vendor="microsoft",

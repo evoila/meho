@@ -46,6 +46,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.microsoft_login import (
     MicrosoftAccessToken,
     MicrosoftLoginError,
@@ -459,13 +460,12 @@ class EntraConnector(HttpConnector):
         try:
             config, organization = await self.read_organization(target, effective_operator)
         except _UNREACHABLE_ERRORS as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="microsoft",
                 product="entra",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         from meho_backplane.connectors.entra.typed_reads import default_domain
 

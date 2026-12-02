@@ -15,7 +15,8 @@ is ready to use after one ``targets.probe``.
 Risk level ``safe``: the op reads the system and writes only the detected
 fields of MEHO's own target row. Role: like the REST route, it needs the
 ``operator`` or ``tenant_admin`` role; a ``read_only`` login is refused
-before the target is looked up. The result holds the detected fields only,
+before the target is looked up. The result holds the detected fields and
+``reason`` (why a detection failed, one fixed list for every connector kind),
 not the connector's ``extras``.
 
 Policy for the named target: the op is targetless, so the dispatcher's
@@ -37,12 +38,13 @@ added while the request waited still stops it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, get_args
 
 from fastapi import HTTPException
 
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, resolve_route_target
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
     _GROUP_WHEN_TO_USE,
@@ -84,6 +86,9 @@ _PROBE_ON_TARGET: Final[SecondaryTargetWrite] = SecondaryTargetWrite(
 
 _NULLABLE_STRING: Final[list[str]] = ["string", "null"]
 
+#: The reasons of a failed detection, as ``reason`` lists them.
+PROBE_FAILURE_REASONS: Final[tuple[str, ...]] = get_args(ProbeFailureReason)
+
 TARGETS_PROBE_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -124,6 +129,18 @@ TARGETS_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
             "type": "string",
             "description": "How the connector detected it, for example an API endpoint.",
         },
+        "reason": {
+            "type": _NULLABLE_STRING,
+            "enum": [*PROBE_FAILURE_REASONS, None],
+            "description": (
+                "Null when the detection worked. Else why it failed: "
+                "`address_refused` (MEHO's address rule refused the address; "
+                "nothing was called), `name_unresolved` (the host name has no "
+                "address), `connect_failed` (no connection to the system), "
+                "`auth_failed` (the system refused the login), `tls_failed` "
+                "(MEHO did not trust the system's certificate), or `other`."
+            ),
+        },
     },
     "required": [
         "target_id",
@@ -136,6 +153,7 @@ TARGETS_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
         "reachable",
         "probed_at",
         "probe_method",
+        "reason",
     ],
 }
 
@@ -162,12 +180,16 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": (
         "{'target_id', 'name', 'vendor', 'product', 'version', 'build', "
-        "'edition', 'reachable', 'probed_at', 'probe_method'}"
+        "'edition', 'reachable', 'probed_at', 'probe_method', 'reason'}"
     ),
     "next_step": (
-        "If `reachable` is false, check the target's host and network, then "
-        "call again. Otherwise call operations against the target: MEHO now "
-        "uses the detected version. An error means nothing was stored."
+        "If `reachable` is false, `reason` says why: for `address_refused` or "
+        "`name_unresolved` fix the host or ask an Admin to allow the address; "
+        "for `connect_failed` check the host, the port and the network; for "
+        "`auth_failed` fix the target's credential; for `tls_failed` fix the "
+        "target's certificate settings. Then call again. Otherwise call "
+        "operations against the target: MEHO now uses the detected version. "
+        "An error means nothing was stored."
     ),
 }
 
@@ -230,6 +252,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                 "reachable",
                 "probed_at",
                 "probe_method",
+                "reason",
             },
         ),
     }

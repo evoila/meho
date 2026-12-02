@@ -75,8 +75,8 @@ from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.ssh import (
     SshConnector,
-    fingerprint_error_extras,
     run_capped,
+    ssh_unreachable_fingerprint,
 )
 from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
@@ -508,19 +508,19 @@ class Bind9Connector(SshConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="isc",
+                product="bind9",
+                probe_method="ssh: named -v",
+                probed_at=probed_at,
+            )
             _log.warning(
                 "bind9_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="isc",
-                product="bind9",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="ssh: named -v",
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         # ``named.conf`` lives at ``/etc/bind/named.conf`` on every
         # Debian-family distro and at ``/etc/named.conf`` on

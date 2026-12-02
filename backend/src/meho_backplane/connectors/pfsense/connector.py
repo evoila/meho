@@ -72,7 +72,7 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.adapters.ssh import (
     SshConnector,
     _known_hosts_from_secret,
-    fingerprint_error_extras,
+    ssh_unreachable_fingerprint,
 )
 from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
@@ -497,19 +497,19 @@ class PfSenseConnector(SshConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="netgate",
+                product="pfsense",
+                probe_method="ssh: cat /etc/version",
+                probed_at=probed_at,
+            )
             _log.warning(
                 "pfsense_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="netgate",
-                product="pfsense",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="ssh: cat /etc/version",
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
         content = stdout if isinstance(stdout, str) else ""

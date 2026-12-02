@@ -149,6 +149,14 @@ operations you register, not `execute`.
 
 - **The target.** Read only the six fields of `kit.Target`. Put settings
   that only your connector needs in `extras`.
+- **A failed `fingerprint`.** When it cannot detect the system, return a
+  `FingerprintResult` with `reachable=False` and set `reason` to one of
+  `address_refused`, `name_unresolved`, `connect_failed`, `auth_failed`,
+  `tls_failed` or `other`. Pick it from the class of the error, never from
+  its text. Put only the error's class name and the reason into
+  `extras["error"]`, never the text of the system. The "Test connection"
+  card and `targets.probe` show the reason. A result with no `reason` shows
+  as "could not reach the system".
 - **Secrets.** Read the target's secret with `kit.load_vault_secret_data`.
   It reads as the caller, so MEHO's rules for who may read what still
   hold. Never write a secret into an answer, an error text or a log line.

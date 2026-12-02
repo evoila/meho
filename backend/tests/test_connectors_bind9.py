@@ -750,7 +750,7 @@ async def test_about_raises_connector_unreachable_on_unreachable_target() -> Non
             "_run_command",
             AsyncMock(side_effect=OSError("Connection refused")),
         ),
-        pytest.raises(ConnectorUnreachableError, match="Connection refused"),
+        pytest.raises(ConnectorUnreachableError, match="OSError: connect_failed"),
     ):
         await connector.about(_TARGET, {})
 

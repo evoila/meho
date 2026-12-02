@@ -627,7 +627,8 @@ closed) and inspects `target.host`:
   `ticket_event_workflows`, `ticket_write_warning`; see "Workflow check").
 
 Transport / credential failures surface as `reachable=False` with both
-the exception class+message in `extras["error"]` and the structured T11
+a `reason`, the exception's class name and the reason in `extras["error"]`
+(never the error's text), and the structured T11
 `extras["error_code"]` (when a `GitHubCredentialError` fired) so the
 operator can branch programmatically.
 

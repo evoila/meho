@@ -51,6 +51,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.rejected_token import drop_rejected_token
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
@@ -403,13 +404,12 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
                 and exc.response.status_code == httpx.codes.UNAUTHORIZED
             ):
                 await self.invalidate_session(target, rejected=exc.request)
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="freeipa",
                 product="freeipa",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         summary = answer.result.get("summary") if isinstance(answer.result, dict) else None
         server_version, api_version = parse_ping_summary(summary)

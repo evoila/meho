@@ -106,6 +106,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.profile_auth import (
     SESSION_SCHEME_SPECS,
@@ -699,13 +700,12 @@ class ProfiledRestConnector(HttpConnector):
             else:
                 payload = await self._get_unauthenticated_json(target, spec.path)
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor=product,
                 product=product,
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=f"GET {spec.path}",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         raw_version = payload.get(spec.version_key)
         version_str, build_str = split_version(

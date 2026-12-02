@@ -64,6 +64,7 @@ import structlog
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
     load_vault_secret_data,
@@ -413,13 +414,12 @@ class TempoConnector(HttpConnector):
             build_resp = await self._unauth_get(target, _BUILDINFO_PATH)
             buildinfo = build_resp.json()
         except (httpx.HTTPError, OSError, ValueError, ResponseTooLargeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="grafana",
                 product="tempo",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=f"GET {_BUILDINFO_PATH}",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         if not isinstance(buildinfo, dict):
             buildinfo = {}

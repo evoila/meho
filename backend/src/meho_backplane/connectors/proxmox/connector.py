@@ -56,10 +56,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
-from meho_backplane.connectors._shared.log_host import (
-    followed_redirect_status_text,
-    redirect_status_text,
-)
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -120,11 +117,6 @@ def _is_acceptable_auth_model(value: Any) -> bool:
     if value is AuthModel.SHARED_SERVICE_ACCOUNT:
         return True
     return bool(value == AuthModel.SHARED_SERVICE_ACCOUNT.value)
-
-
-def _error_text(exc: BaseException) -> str:
-    """Return the text of *exc*; an answer after a redirect names host names only."""
-    return redirect_status_text(exc) or followed_redirect_status_text(exc) or str(exc)
 
 
 class ProxmoxConnector(HttpConnector):
@@ -372,13 +364,12 @@ class ProxmoxConnector(HttpConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="proxmox",
                 product="proxmox",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {_error_text(exc)}"},
+                probed_at=probed_at,
             )
 
         version_data = version_payload.get("data") if isinstance(version_payload, dict) else None

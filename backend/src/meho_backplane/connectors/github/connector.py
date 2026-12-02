@@ -104,6 +104,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
@@ -489,25 +490,21 @@ class GitHubRestConnector(HttpConnector):
         try:
             payload = await self._get_json(target, path, operator=eff_operator)
         except GitHubCredentialError as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="github",
                 product="gh",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=probe_method,
-                extras={
-                    "error": f"{type(exc).__name__}: {exc}",
-                    "error_code": exc.code,
-                },
+                probed_at=probed_at,
+                extras={"error_code": exc.code},
             )
         except (httpx.HTTPError, OSError, CredentialsReadError, RuntimeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="github",
                 product="gh",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=probe_method,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
 
         if repo_path is None:

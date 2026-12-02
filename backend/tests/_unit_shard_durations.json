@@ -1108,6 +1108,7 @@
   "tests/test_principal_block_steps.py": 4.74,
   "tests/test_principal_display_name.py": 0.99,
   "tests/test_probe_keeps_sign_ins.py": 0.98,
+  "tests/test_probe_reason_by_kind.py": 35.0,
   "tests/test_proxy_headers.py": 0.2,
   "tests/test_published_tool_schema_shape.py": 0.37,
   "tests/test_read_docs_route.py": 2.73,

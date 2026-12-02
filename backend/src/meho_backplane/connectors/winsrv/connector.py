@@ -45,7 +45,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.pwsh import PwshRunError, pwsh_run
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.ssh import SshConnector, fingerprint_error_extras
+from meho_backplane.connectors.adapters.ssh import SshConnector, ssh_unreachable_fingerprint
 from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
     WINDOWS_USER_HELP,
@@ -166,19 +166,19 @@ class WinsrvConnector(SshConnector):
             CredentialsReadError,
             PwshRunError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="microsoft",
+                product="windows-server",
+                probe_method=method,
+                probed_at=probed_at,
+            )
             _log.warning(
                 "winsrv_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="microsoft",
-                product="windows-server",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method=method,
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         data = payload if isinstance(payload, dict) else {}
         return FingerprintResult(

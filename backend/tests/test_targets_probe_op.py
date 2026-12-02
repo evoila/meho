@@ -247,11 +247,29 @@ async def test_an_agent_probes_a_target_and_the_version_is_stored() -> None:
         "reachable": True,
         "probed_at": "2026-11-02T12:00:00Z",
         "probe_method": "version-endpoint",
+        "reason": None,
     }
     stored = await _stored_fingerprint(row.id)
     assert stored is not None
     assert (stored["product"], stored["version"]) == (_PRODUCT, "2.4.1")
     assert await _audit_rows()
+
+
+async def test_a_failed_probe_returns_its_reason_and_the_stored_one_matches() -> None:
+    down = _fingerprint(reachable=False).model_copy(
+        update={"version": None, "build": None, "reason": "name_unresolved", "refusal": "fixed"}
+    )
+    _use_connector(down)
+    row = await _seed("no-address")
+
+    result = await _probe("no-address")
+
+    assert result["status"] == "ok", result
+    assert result["result"]["reachable"] is False
+    assert result["result"]["reason"] == "name_unresolved"
+    stored = await _stored_fingerprint(row.id)
+    assert stored is not None
+    assert stored["reason"] == result["result"]["reason"]
 
 
 async def test_the_target_is_found_by_id_too() -> None:

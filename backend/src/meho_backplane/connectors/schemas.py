@@ -51,6 +51,7 @@ __all__ = [
     "NodeKind",
     "OperationResult",
     "PaginationHint",
+    "ProbeFailureReason",
     "ProbeResult",
     "ResultHandle",
     "TopologyHints",
@@ -121,8 +122,39 @@ class AuthModel(StrEnum):
     PER_USER = "per_user"
 
 
+#: Why a probe could not detect the system. One fixed list for every
+#: connector kind, set where the failure happens, from the class of the error:
+#:
+#: * ``address_refused`` -- MEHO's address rule refused the address; nothing
+#:   was called.
+#: * ``name_unresolved`` -- the host name has no address, so the rule could not
+#:   check it; nothing was called.
+#: * ``connect_failed`` -- no connection to the system (refused, timed out,
+#:   no route).
+#: * ``auth_failed`` -- the system refused the login.
+#: * ``tls_failed`` -- MEHO did not trust the certificate of the system.
+#: * ``other`` -- any other failure (for example a credential MEHO could not
+#:   read, or an answer the probe could not use).
+ProbeFailureReason = Literal[
+    "address_refused",
+    "name_unresolved",
+    "connect_failed",
+    "auth_failed",
+    "tls_failed",
+    "other",
+]
+
+
 class FingerprintResult(BaseModel):
-    """Connector fingerprint per consumer-needs L95."""
+    """Connector fingerprint per consumer-needs L95.
+
+    ``reason`` is empty when the probe worked. When it did not, it says why:
+    ``address_refused``, ``name_unresolved``, ``connect_failed``,
+    ``auth_failed``, ``tls_failed`` or ``other``. ``refusal`` is the address
+    rule's own fixed text when the rule refused the address (``reason`` is
+    ``address_refused`` or ``name_unresolved``), so a reader shows it without
+    asking the rule again. Neither holds a text of the system.
+    """
 
     model_config = ConfigDict(frozen=True)
 
@@ -134,6 +166,8 @@ class FingerprintResult(BaseModel):
     reachable: bool
     probed_at: datetime
     probe_method: str
+    reason: ProbeFailureReason | None = None
+    refusal: str | None = None
     extras: Mapping[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

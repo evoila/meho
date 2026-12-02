@@ -51,6 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors._shared.dial_guard import DialHostUnresolvedError
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors.postgres import (
     PG_OPS,
@@ -81,6 +82,7 @@ from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from tests._time_limits import coverage_time_limit
 
 from ._vault_fakes import install_fake_client
@@ -960,7 +962,8 @@ async def test_fingerprint_unreachable_maps_to_not_reachable(
     fp = await PostgresConnector().fingerprint(_PgTarget(), _make_operator())
     assert fp.reachable is False
     # type name + classified reason only -- never the raw driver message (#3297).
-    assert fp.extras["error"] == "OSError: tcp_unreachable"
+    assert fp.extras["error"] == "OSError: connect_failed"
+    assert fp.reason == "connect_failed"
     assert "connection refused" not in fp.extras["error"]
 
 
@@ -976,7 +979,8 @@ async def test_fingerprint_degrades_on_gsm_credential_read_error(
     )
     fp = await PostgresConnector().fingerprint(_PgTarget(), _make_operator())
     assert fp.reachable is False
-    assert fp.extras["error"] == "GcpSecretManagerReadError: auth_failed"
+    assert fp.extras["error"] == "GcpSecretManagerReadError: other"
+    assert fp.reason == "other"
 
 
 @pytest.mark.asyncio
@@ -1015,14 +1019,16 @@ async def test_fingerprint_auth_failure_never_leaks_username(
     [
         (asyncpg.InvalidPasswordError("bad password"), "auth_failed"),
         (asyncpg.InvalidAuthorizationSpecificationError("no pg_hba entry"), "auth_failed"),
-        (GcpSecretManagerReadError("gsm read failed"), "auth_failed"),
-        (ValueError("operator-less"), "auth_failed"),
-        (OSError("no route to host"), "tcp_unreachable"),
-        (asyncpg.PostgresError("startup failed"), "connect_failed"),
+        (GcpSecretManagerReadError("gsm read failed"), "other"),
+        (ValueError("operator-less"), "other"),
+        (TargetDestinationBlockedError("refused"), "address_refused"),
+        (DialHostUnresolvedError("no address"), "name_unresolved"),
+        (OSError("no route to host"), "connect_failed"),
+        (asyncpg.PostgresError("startup failed"), "other"),
     ],
 )
 def test_classify_fingerprint_error_mirrors_probe(exc: Exception, reason: str) -> None:
-    """The fingerprint classifier matches the probe taxonomy (#3297)."""
+    """Only a login error of the server is ``auth_failed``; the rest by class."""
     assert _classify_fingerprint_error(exc) == reason
 
 

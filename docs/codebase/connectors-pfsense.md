@@ -221,7 +221,7 @@ because the resolver compares it with the range as a PEP 440 version. The
 full first line stays in `build`.
 Unreachable targets (`OSError` or `asyncssh.Error` from `_run_command`), and
 credential failures (`ValueError`, `VaultClientError`, `CredentialsReadError`), return
-`reachable=False` with `extras["error"]` holding the exception message.
+`reachable=False` with a `reason` and `extras["error"]` holding the exception's class name and the reason (see `docs/codebase/targets.md`, "Why a probe failed").
 
 ### Probe (shell-access assertion)
 

@@ -71,6 +71,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
@@ -403,13 +404,12 @@ class HarborConnector(HttpConnector):
                 target, _SYSTEMINFO_PATH, operator=synthesise_system_operator()
             )
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="vmware",
                 product="harbor",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=f"GET {_SYSTEMINFO_PATH}",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         harbor_version = payload.get("harbor_version") or ""
         version_str, build_str = _parse_harbor_version(harbor_version)

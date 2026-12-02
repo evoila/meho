@@ -206,9 +206,10 @@ reason.
 and per-database sizes; any connect/credential failure maps to
 `reachable=False` with the error under `extras` (never raises). The
 `extras["error"]` value and the paired `postgres_fingerprint_unreachable`
-warning log carry only the exception type name plus a classified reason
-(the same `auth_failed` / `tcp_unreachable` / `connect_failed` taxonomy the
-probe uses), never `str(exc)` — asyncpg's auth rejection echoes the connecting
+warning log carry only the exception type name plus the probe's `reason`
+(the list every connector kind shares, see `docs/codebase/targets.md`, "Why a
+probe failed"; only an asyncpg login error is `auth_failed`, the address
+rule's errors and a credential MEHO could not read are not), never `str(exc)` — asyncpg's auth rejection echoes the connecting
 username, so the raw driver message must not reach either surface (#3297;
 redaction seam `connectors/_shared/fingerprint.py`). `probe()` is a
 `SELECT 1` handshake carrying no operator, so its failure reasons are

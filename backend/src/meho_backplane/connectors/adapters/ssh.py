@@ -114,6 +114,7 @@ from meho_backplane.auth.secret_read_as import (
 )
 from meho_backplane.connectors._shared.cache_key import target_cache_key, target_secret_cache_key
 from meho_backplane.connectors._shared.dial_guard import connect_checked
+from meho_backplane.connectors._shared.fingerprint import failure_reason, unreachable_fingerprint
 from meho_backplane.connectors._shared.system_operator import (
     SYSTEM_OPERATOR_SUB,
     is_system_operator,
@@ -444,17 +445,31 @@ class ConnectorLoginRequiredError(RuntimeError):
 _NO_LOGIN_KEY: Final = "no_login"
 
 
-def fingerprint_error_extras(exc: BaseException) -> dict[str, Any]:
-    """Build the ``extras`` of an unreachable :class:`FingerprintResult`.
+def ssh_unreachable_fingerprint(
+    exc: BaseException,
+    *,
+    vendor: str,
+    product: str,
+    probe_method: str,
+    probed_at: datetime,
+) -> FingerprintResult:
+    """The ``reachable=False`` result of an SSH connector's failed fingerprint.
 
-    Keeps the error text. Also marks the failure when the cause is a call
+    Sets the reason from the class of *exc* (:func:`failure_reason`): a
+    login the server refused (:exc:`asyncssh.PermissionDenied`) is
+    ``auth_failed``. The stored error is the class name and the reason, never
+    the text of the error. Also marks the failure when the cause is a call
     with no login, so :meth:`SshConnector._assert_reachable` can say so.
-    The probe route still gets ``reachable=False``, as before.
     """
-    extras: dict[str, Any] = {"error": str(exc)}
-    if isinstance(exc, OperatorTokenRequiredError):
-        extras[_NO_LOGIN_KEY] = True
-    return extras
+    return unreachable_fingerprint(
+        exc,
+        vendor=vendor,
+        product=product,
+        probe_method=probe_method,
+        probed_at=probed_at,
+        reason=failure_reason(exc, login_refused=isinstance(exc, asyncssh.PermissionDenied)),
+        extras={_NO_LOGIN_KEY: True} if isinstance(exc, OperatorTokenRequiredError) else None,
+    )
 
 
 async def _dial(

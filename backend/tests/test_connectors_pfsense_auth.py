@@ -390,8 +390,9 @@ async def test_fingerprint_unreachable_on_os_error() -> None:
     assert result.reachable is False
     assert result.vendor == "netgate"
     assert result.product == "pfsense"
-    assert "error" in result.extras
-    assert "Connection refused" in result.extras["error"]
+    assert result.reason == "connect_failed"
+    # The class name and the reason; never the text of the error.
+    assert result.extras["error"] == "OSError: connect_failed"
 
 
 async def test_fingerprint_unreachable_on_ssh_error() -> None:
@@ -578,7 +579,7 @@ async def test_about_raises_connector_unreachable_on_unreachable_target() -> Non
             "_run_command",
             AsyncMock(side_effect=OSError("Connection refused")),
         ),
-        pytest.raises(ConnectorUnreachableError, match="Connection refused"),
+        pytest.raises(ConnectorUnreachableError, match="OSError: connect_failed"),
     ):
         await connector.about(_NO_CREDS_TARGET, {})
 

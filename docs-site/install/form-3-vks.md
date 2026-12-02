@@ -576,12 +576,18 @@ example, when a second MEHO runs in the same cluster. Then:
 - Use your release name in place of `meho` in `helm install` and in the
   names of Steps 5 to 8. For example, for the release `meho-two`, the
   Secret `meho-core-first-login` is `meho-two-core-first-login`.
-- Take a new copy of `values-vks.yaml` (Step 3.1). It leaves
-  `uiConsole.secretName` empty, so the chart uses the Secret of the web
-  console that the install makes, `<release>-core-ui-auth`. An older copy
-  names `meho-core-ui-auth`. With another release name, `helm install`
-  then fails with *"uiConsole.secretName must be empty or
-  "meho-two-core-ui-auth""*.
+- In your own file of Step 3.2, set the Secret of the web console to
+  `<release>-core-ui-auth`. The install makes this Secret.
+  `values-vks.yaml` names `meho-core-ui-auth`, and your file wins. For
+  the release `meho-two`:
+
+  ```yaml
+  uiConsole:
+    secretName: meho-two-core-ui-auth
+  ```
+
+  Without it, `helm install` fails with *"uiConsole.secretName must be
+  empty or "meho-two-core-ui-auth""*.
 
 ## Step 4: Install
 
@@ -785,7 +791,8 @@ kubectl -n meho get secret meho-core-vault-unseal \
 ```
 
 Copy the key from `unseal-key.txt` into your key store, then delete the
-file with `shred -u unseal-key.txt` (on macOS: `rm -P unseal-key.txt`). Keep the Secret in the cluster. To
+file with `shred -u unseal-key.txt` (on macOS: `rm -P unseal-key.txt`).
+Keep the Secret in the cluster. To
 copy the key without a file, and to choose who unseals OpenBao, see
 [OpenBao unseal key](openbao-unseal-key.md#save-the-key-now).
 
@@ -833,6 +840,6 @@ install is left.
 | The worker nodes are rebuilt every few minutes | A firewall rule, for example in NSX, blocks the traffic from the workers to the control plane. Remove that rule. |
 | `the server has asked for the client to provide credentials` | The installer's token has ended after 8 hours. Ask the cluster admin for a new login file, as at the end of Step 1.3. |
 | Your login to another MEHO is gone | You ran `meho login` without its own folder. Log in to that MEHO again. |
-| `helm install` fails with *"uiConsole.secretName must be empty or …"* | Your release name is not `meho`, and your `values-vks.yaml` is an old copy. See [Another release name](#another-release-name). |
+| `helm install` fails with *"uiConsole.secretName must be empty or …"* | Your release name is not `meho`, and your own values file does not set `uiConsole.secretName`. See [Another release name](#another-release-name). |
 | `meho targets add` answers 422 *"target destination is not a public address"* | `config.targetSsrfAllowlist` does not list the network of the target. See the end of Step 3.2. |
 | `meho targets add` prints a target with empty fields and the id `00000000-…` | Your `meho` command line is older than MEHO. The request waits for approval: check with `meho approvals list`. Install the command line of the chart's version. |

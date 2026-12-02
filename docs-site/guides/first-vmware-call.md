@@ -171,16 +171,24 @@ Find a read operation, for example the list of virtual machines:
 meho operation search vmware-rest-9.0 "list virtual machines"
 ```
 
-Each hit has an `op_id` and a `safety_level`. Pick a hit with
-`safety_level: safe`. Then call it on your target:
+The answer is a table with the columns `op_id`, `safety` and
+`summary`. Pick a hit with `safe` in the `safety` column. Then call it
+on your target:
 
 ```bash
 meho operation call vmware-rest-9.0 <op_id> --target vcenter-01
 ```
 
-A result with `status: "ok"` means the whole chain works: the address,
-the certificate, the login and the connector. A long list comes back as
-a link to the stored result. See
+The first line of the answer names the operation and its status, for
+example:
+
+```text
+vmware-rest-9.0 <op_id> — status=ok (412ms)
+```
+
+`status=ok` means the whole chain works: the address, the certificate,
+the login and the connector. The command then exits with 0. A long list
+comes back as a link to the stored result (`result handle:`). See
 [Run your first operations](first-operations.md) for the rest of the
 ladder.
 

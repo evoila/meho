@@ -40,11 +40,13 @@ networkPolicy:
   # Only Traefik may reach the backplane.
   ingressControllerNamespace: traefik
 # The web console at https://<host>/ui/. Off by default in the chart. The
-# install makes its Secret `<release>-core-ui-auth`. An empty secretName
-# means that Secret, so any release name works.
+# install makes its Secret `<release>-core-ui-auth`. With a release name
+# other than `meho`, set `uiConsole.secretName: <release>-core-ui-auth` in
+# your own values file. The name stays set here, not empty: chart 0.45.0
+# refuses an empty name.
 uiConsole:
   enabled: true
-  secretName: ""
+  secretName: meho-core-ui-auth
 config:
   # The schema asks for the console's Keycloak client when the console is on.
   uiKeycloakClientId: meho-web

@@ -36,7 +36,15 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.mark.parametrize("release", ["meho", "meho-two"])
 def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> None:
-    """The file works for any release name, also a second MEHO in one cluster (#7613)."""
+    """The file works for any release name, also a second MEHO in one cluster (#7613).
+
+    Another release sets the web console's Secret in its own values file, as
+    form-3-vks.md says: values-vks.yaml names `meho-core-ui-auth`, because
+    chart 0.45.0 refuses an empty name.
+    """
+    own_values = (
+        [] if release == "meho" else ["--set", f"uiConsole.secretName={release}-core-ui-auth"]
+    )
     result = subprocess.run(
         [
             "helm",
@@ -53,6 +61,7 @@ def test_values_vks_renders_the_built_in_core_behind_traefik(release: str) -> No
             "coreKeycloak.hostname=meho.test",
             "--set",
             "coreKeycloak.firstTenantId=00000000-0000-0000-0000-000000000001",
+            *own_values,
         ],
         capture_output=True,
         text=True,

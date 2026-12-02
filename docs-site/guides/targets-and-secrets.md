@@ -145,7 +145,8 @@ want MEHO to operate.
 
 The `product` value of a target is the first part of the connector id:
 the part before the first dash. For example `vmware-rest-9.0` gives
-`vmware`, `sddc-vcf5-5.0` gives `sddc`, and `vault-1.x` gives `vault`. This table lists the value for each VCF part. The connector ids
+`vmware`, `sddc-vcf5-5.0` gives `sddc`, and `vault-1.x` gives `vault`.
+This table lists the value for each VCF part. The connector ids
 are in the [connector reference](../reference/connectors.md#evoilas-enterprise-pack).
 
 | VCF part | `product` value | Connector ids |
@@ -344,7 +345,8 @@ built-in OpenBao. It is not for Google Secret Manager (see below).
     MEHO logs in to its own Vault with your own login, so you need no
     Vault token of your own. If you registered the Vault as a target,
     `--target <its name>` works too, as in
-    [Add a tenant, Step 8](tenant-bootstrap.md#step-8-check-the-first-login-and-the-secret-access). The `--data` flag reads a file with `@<file>`. It does not read
+    [Add a tenant, Step 8](tenant-bootstrap.md#step-8-check-the-first-login-and-the-secret-access).
+    The `--data` flag reads a file with `@<file>`. It does not read
     standard input, and you should never put the password in the command
     itself. If MEHO refuses the path, check that the mount is `secret` and
     that the path is the `secret_ref` from step 1.

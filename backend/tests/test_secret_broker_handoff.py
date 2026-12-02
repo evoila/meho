@@ -61,12 +61,18 @@ from meho_backplane.connectors.secret.handoff_preview import (
 )
 from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, OperationRun
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import PreviewContext
+from meho_backplane.operations._secret_values import (
+    CALLER_ONLY_VALUE_MARK,
+    without_caller_only_fields,
+)
 from meho_backplane.operations._validate import compute_value_fingerprint
 from meho_backplane.operations._vendor_text import VENDOR_TEXT_WITHHELD
+from meho_backplane.operations.approval_queue import approve_request
+from meho_backplane.operations.operation_run_service import OperationRunService
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.ssrf_guard import TARGET_SSRF_ALLOWLIST_ENV
 
@@ -867,6 +873,18 @@ async def test_move_between_two_stores_with_matching_audit_hashes(
     assert export_rows[0].raw_payload["value_fingerprint"] == fingerprint
     assert import_rows[0].raw_payload["value_fingerprint"] == fingerprint
 
+    # The caller got the handoff; the export's audit row keeps the other
+    # fields and a fixed mark in its place.
+    assert export_rows[0].raw_payload == {
+        "status": "exported",
+        "value_fingerprint": fingerprint,
+        "length": len(_VALUE.encode()),
+        "handoff_token": CALLER_ONLY_VALUE_MARK,
+        "handoff_ttl_seconds": exported.result["handoff_ttl_seconds"],
+    }
+    assert token not in json.dumps(export_rows[0].payload, default=str)
+    assert token not in json.dumps(export_rows[0].raw_payload, default=str)
+
     # The value is in no result and no audit column on either side, and
     # neither is its plain hash.
     for result in (exported, imported):
@@ -877,6 +895,78 @@ async def test_move_between_two_stores_with_matching_audit_hashes(
         assert _VALUE_SHA256 not in json.dumps(row.payload, default=str)
         assert _VALUE_SHA256 not in json.dumps(row.raw_payload, default=str)
         assert _VALUE not in json.dumps(row.raw_payload, default=str)
+
+
+async def _row_blob(model: Any, key: UUID) -> str:
+    async with get_sessionmaker()() as session:
+        row = await session.get(model, key)
+        assert row is not None
+        columns = {c.key: getattr(row, c.key, None) for c in model.__mapper__.column_attrs}
+    return json.dumps(columns, default=str)
+
+
+async def test_approved_export_in_the_background_stores_no_handoff(
+    instances: _Instances, _registered_ops: None
+) -> None:
+    instances.on_a()
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
+    assert parked.status == "awaiting_approval", parked.error
+    request_id = UUID(parked.extras["approval_request_id"])
+    approver = _operator(_TENANT_A).model_copy(
+        update={"sub": "approver-a", "tenant_role": TenantRole.TENANT_ADMIN}
+    )
+    async with get_sessionmaker()() as session:
+        request = await approve_request(session, request_id, operator=approver)
+        await session.commit()
+
+    service = OperationRunService()
+    run_id = await service.submit_approval_resume(approver, request, params=None)
+    await service._store[run_id].task
+
+    # The run made a handoff in store A.
+    assert len(instances.store_a.handoffs) == 1
+    token = next(iter(instances.store_a.handoffs))
+    fingerprint = _handoff_fingerprint(instances.store_a, token)
+
+    # The stored answer of the run keeps the other fields and the mark.
+    async with get_sessionmaker()() as session:
+        run = await session.get(OperationRun, run_id)
+        assert run is not None
+        stored = run.result
+    assert stored is not None
+    assert stored["status"] == "ok"
+    assert stored["result"] == {
+        "status": "exported",
+        "value_fingerprint": fingerprint,
+        "length": len(_VALUE.encode()),
+        "handoff_token": CALLER_ONLY_VALUE_MARK,
+        "handoff_ttl_seconds": 3600,
+    }
+
+    # No stored place holds the handoff: the run row, the approval copy,
+    # the audit rows.
+    rows = await _audit_rows("secret.handoff.export")
+    assert len(rows) == 1
+    assert rows[0].raw_payload["handoff_token"] == CALLER_ONLY_VALUE_MARK
+    assert rows[0].raw_payload["value_fingerprint"] == fingerprint
+    for blob in (
+        await _row_blob(OperationRun, run_id),
+        await _row_blob(ApprovalRequest, request_id),
+        *(json.dumps([row.payload, row.raw_payload], default=str) for row in rows),
+    ):
+        assert token not in blob
+        assert _VALUE not in blob
+
+
+def test_only_declared_top_level_fields_get_the_mark() -> None:
+    answer = {"status": "exported", "handoff_token": "t", "nested": {"handoff_token": "n"}}
+    assert without_caller_only_fields("secret.handoff.export", answer) == {
+        "status": "exported",
+        "handoff_token": CALLER_ONLY_VALUE_MARK,
+        "nested": {"handoff_token": "n"},
+    }
+    assert without_caller_only_fields("secret.handoff.import", answer) is answer
+    assert without_caller_only_fields("secret.handoff.export", ["t"]) == ["t"]
 
 
 async def test_both_steps_wait_for_approval(

@@ -29,6 +29,9 @@
   data-testid="approval-run-state"
   data-result-state="{{ run.result_state if run else 'executed' }}"
   {% if run and run.polling %}
+  {# Only while it polls. The link to the waiting request appears once
+     polling stops, and that is a click. #}
+  data-meho-error-bar="off"
   hx-get="/ui/approvals/{{ request.id }}/run"
   hx-trigger="every {{ poll_seconds }}s"
   hx-target="this"

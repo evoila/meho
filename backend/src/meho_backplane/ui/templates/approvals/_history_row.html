@@ -45,6 +45,9 @@
   id="approval-row-{{ req.id }}"
   {% if req.get("waiting_for_me") %}data-waiting-for-me{% endif %}
   {% if live and live.polling %}
+  {# No opt-out here. The Review/View button below is rendered whether the
+     row polls or not, so an opt-out on the row would reach it and a failed
+     click would open no modal and say nothing. The poll stays loud. #}
   hx-get="/ui/approvals/{{ req.id }}/row"
   hx-trigger="every {{ poll_seconds }}s"
   hx-target="this"

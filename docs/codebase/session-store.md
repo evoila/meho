@@ -303,8 +303,10 @@ locks the session row and checks the age again, so a session that got an
 upload after the search stays. Then it deletes the files, then the rows with an `INTERNAL` audit row
 (`sessions.cleanup`, `system:session-store-cleanup`) in the same commit.
 When the store fails, the rows stay and the next run tries again. One run
-removes at most 500 sessions. The job does nothing while the store is not
-configured.
+removes at most 500 sessions. While the store is not configured, the job
+still runs, and it removes only old sessions that have no uploaded files,
+such as hosted runs with their events. A session with uploaded files then
+waits until the store is configured.
 
 ## Laptop uploader (`meho sessions push`)
 
@@ -573,9 +575,8 @@ link rows.
   open it.
 - A changed JSON line is stored as compact JSON, so its bytes differ from
   the upload. The hashes in the index are of the uploaded bytes.
-- The cleanup job and `DELETE /api/v1/sessions/{session_id}` need the
-  object storage to be set up. Without it, the sessions of hosted runs and
-  their events stay.
+- `DELETE /api/v1/sessions/{session_id}` needs the object storage to be
+  set up.
 
 ## References
 

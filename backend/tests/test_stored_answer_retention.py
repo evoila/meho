@@ -491,6 +491,21 @@ async def test_a_run_stops_after_its_time(monkeypatch: pytest.MonkeyPatch) -> No
     assert (result.runs, result.approval_copies, result.stopped_early) == (1, 0, True)
 
 
+async def test_no_approval_copies_start_when_the_runs_used_up_the_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(module, "MAX_RUN_SECONDS", -1.0)
+    tenant_id = await _tenant()
+    run_id = await _run(tenant_id, _answer(), age=_OLD)
+    copy_id = await _approval(tenant_id, _answer(), age=_OLD)
+
+    result = await remove_stored_answers_older_than(_cutoff())
+
+    assert (result.runs, result.approval_copies, result.stopped_early) == (1, 0, True)
+    assert _is_stub(await _run_answer(run_id))
+    assert (await _approval_row(copy_id)).resume_result == _answer()
+
+
 @pytest.mark.parametrize("status", ["ok", "error", "awaiting_approval"])
 def test_the_console_result_view_shows_the_note(status: str) -> None:
     from meho_backplane.ui.templating import get_templates

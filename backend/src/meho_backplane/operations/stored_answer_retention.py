@@ -261,6 +261,7 @@ async def remove_stored_answers_older_than(cutoff: datetime) -> CleanupResult:
         OperationRun, OperationRun.result, _old_runs(cutoff), OperationRun.ended_at, deadline
     )
     copies = 0
+    stopped = stopped or time.monotonic() >= deadline
     if not stopped:
         copies, stopped = await _stub_table(
             ApprovalRequest,

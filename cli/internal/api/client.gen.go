@@ -3811,6 +3811,38 @@ type BodyUiConnectorsRegistryOpEditUiConnectorsRegistryConnectorIdOperationsOpId
 	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
 }
 
+// BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost defines model for Body_ui_connectors_test_connection_ui_connectors__name__test_connection_post.
+type BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost struct {
+	OpId *string `json:"op_id,omitempty"`
+
+	// SessionCtx Per-request session identity exposed on ``request.state``.
+	//
+	// Frozen so a route handler that stashes the context on a logger
+	// or forwards it to a service layer cannot accidentally mutate
+	// fields downstream. The shape mirrors :class:`Operator` for the
+	// fields T5 (#866) needs to render an authenticated page header;
+	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
+	// the session-cookie path does not load them today (the encrypted
+	// row carries only the access token, not the decoded claims).
+	//
+	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
+	// from a same-request lookup against the ``tenant`` table (keyed on
+	// :attr:`tenant_id`). The fields are surfaced into every UI template
+	// by the chassis context processor so the page header's tenant chip
+	// renders the operator-readable name without each route having to
+	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
+	// tenant row was deleted between session-creation and the request
+	// (an ops anomaly; the operator still authenticates fine, the chip
+	// just falls back to the tenant UUID).
+	//
+	// ``tenant_id`` is the session's current tenant (#5240).
+	// ``tenant_chosen`` is ``False`` while a person with several tenants
+	// has not picked one; the middleware then lets the request reach only
+	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
+	// a switch.
+	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
+}
+
 // BodyUiConventionsCreateSubmitUiConventionsCreatePost defines model for Body_ui_conventions_create_submit_ui_conventions_create_post.
 type BodyUiConventionsCreateSubmitUiConventionsCreatePost struct {
 	Body     string `json:"body"`
@@ -16225,6 +16257,9 @@ type UiConnectorsEditModalUiConnectorsNameEditGetJSONRequestBody = UISessionCont
 // UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody defines body for UiConnectorsReprobeUiConnectorsNameProbePost for application/json ContentType.
 type UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody = UISessionContext
 
+// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody defines body for UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost for application/x-www-form-urlencoded ContentType.
+type UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody = BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost
+
 // UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody defines body for UiConventionsCreateModalUiConventionsCreateGet for application/json ContentType.
 type UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody = UISessionContext
 
@@ -19848,6 +19883,11 @@ type ClientInterface interface {
 
 	// UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet request
 	UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody request with any body
+	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsListUiConventionsGet request
 	UiConventionsListUiConventionsGet(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26410,6 +26450,30 @@ func (c *Client) UiConnectorsReprobeUiConnectorsNameProbePost(ctx context.Contex
 
 func (c *Client) UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGet(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest(c.Server, name)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody(c.Server, name, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBody(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithFormdataBody(c.Server, name, body)
 	if err != nil {
 		return nil, err
 	}
@@ -50753,6 +50817,53 @@ func NewUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRequest(s
 	return req, nil
 }
 
+// NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithFormdataBody calls the generic UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost builder with application/x-www-form-urlencoded body
+func NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithFormdataBody(server string, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody(server, name, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody generates requests for UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost with any type of body
+func NewUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostRequestWithBody(server string, name string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "name", runtime.ParamLocationPath, name)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/connectors/%s/test-connection", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewUiConventionsListUiConventionsGetRequest generates requests for UiConventionsListUiConventionsGet
 func NewUiConventionsListUiConventionsGetRequest(server string, params *UiConventionsListUiConventionsGetParams) (*http.Request, error) {
 	var err error
@@ -58845,6 +58956,11 @@ type ClientWithResponsesInterface interface {
 
 	// UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse request
 	UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetWithResponse(ctx context.Context, name string, reqEditors ...RequestEditorFn) (*UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse, error)
+
+	// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse request with any body
+	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error)
+
+	UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error)
 
 	// UiConventionsListUiConventionsGetWithResponse request
 	UiConventionsListUiConventionsGetWithResponse(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*UiConventionsListUiConventionsGetResponse, error)
@@ -67436,6 +67552,28 @@ func (r UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse)
 	return 0
 }
 
+type UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiConventionsListUiConventionsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -74887,6 +75025,23 @@ func (c *ClientWithResponses) UiConnectorsRecentOperationsUiConnectorsNameRecent
 		return nil, err
 	}
 	return ParseUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse(rsp)
+}
+
+// UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse request with arbitrary body returning *UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse
+func (c *ClientWithResponses) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBodyWithResponse(ctx context.Context, name string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error) {
+	rsp, err := c.UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithBody(ctx, name, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBodyWithResponse(ctx context.Context, name string, body UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error) {
+	rsp, err := c.UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithFormdataBody(ctx, name, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse(rsp)
 }
 
 // UiConventionsListUiConventionsGetWithResponse request returning *UiConventionsListUiConventionsGetResponse
@@ -87458,6 +87613,32 @@ func ParseUiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetRespons
 	}
 
 	response := &UiConnectorsRecentOperationsUiConnectorsNameRecentOperationsGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse parses an HTTP response from a UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostWithResponse call
+func ParseUiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse(rsp *http.Response) (*UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

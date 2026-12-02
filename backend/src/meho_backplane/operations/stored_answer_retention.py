@@ -24,6 +24,11 @@ before the clean-up:
 * ``status``, ``op_id``, ``duration_ms`` (the answer shape needs it) and
   ``audit_id`` (the audit row of the call);
 * ``extras.execution_outcome`` and ``extras.error_code``;
+* ``extras.retry`` (``False``) and ``extras.remediation`` (the fixed advice
+  :data:`~meho_backplane.operations.uncertain_outcome.UNCERTAIN_ADVICE`)
+  when MEHO does not know if the change happened (``execution_outcome`` is
+  ``uncertain``). An agent that reads its old answer still gets "do not
+  run it again". The stub writes both fixed values, never the stored ones;
 * ``extras.approval_request_id`` when ``status`` is ``awaiting_approval``
   (a step of a multi-step operation waits for its own approval);
 * ``result.exit_code`` when ``status`` is ``ok`` and the answer has an
@@ -93,6 +98,7 @@ from meho_backplane.loop_schedule import FIRST_RUN_DELAY_SECONDS, wait_until_fir
 from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
 from meho_backplane.metrics import note_loop_tick
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
+from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, envelope_is_uncertain
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -161,6 +167,9 @@ def answer_stub(answer: dict[str, Any], removed_at: datetime) -> dict[str, Any]:
     old_extras = answer.get("extras")
     old_extras = old_extras if isinstance(old_extras, dict) else {}
     extras = {name: old_extras[name] for name in _KEPT_EXTRAS if name in old_extras}
+    if envelope_is_uncertain(answer):
+        extras["retry"] = False
+        extras["remediation"] = UNCERTAIN_ADVICE
     if answer.get("status") == _AWAITING_APPROVAL and "approval_request_id" in old_extras:
         extras["approval_request_id"] = old_extras["approval_request_id"]
     body = answer.get("result")

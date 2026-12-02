@@ -853,3 +853,26 @@ func TestPrintCallResultOkWithoutRemovedNote(t *testing.T) {
 		t.Errorf("unexpected note line; got:\n%s", buf.String())
 	}
 }
+
+// TestPrintCallResultRemovedUncertainAnswerKeepsAdvice — the stub of an
+// answer whose outcome MEHO does not know still prints retry=false and
+// the advice not to run it again.
+func TestPrintCallResultRemovedUncertainAnswerKeepsAdvice(t *testing.T) {
+	advice := "MEHO does not know if the change happened. Do not run it again. Check the target first."
+	r := &CallResult{
+		Status: "error",
+		OpID:   "vault.kv.put",
+		Extras: json.RawMessage(`{"execution_outcome":"uncertain","retry":false,` +
+			`"remediation":"` + advice + `",` +
+			`"result_removed_at":"2026-01-01T00:00:00+00:00",` +
+			`"result_removed_note":"MEHO removed the stored answer of this operation after its keep time. Its status stays."}`),
+	}
+	var buf bytes.Buffer
+	PrintCallResult(&buf, "vault-1.x", "vault.kv.put", r)
+	out := buf.String()
+	for _, want := range []string{advice, `"retry": false`, `"execution_outcome": "uncertain"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("removed uncertain answer render missing %q; got:\n%s", want, out)
+		}
+	}
+}

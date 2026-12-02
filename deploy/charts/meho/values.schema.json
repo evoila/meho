@@ -1337,6 +1337,20 @@
         }
       }
     },
+    "storedAnswers": {
+      "type": "object",
+      "description": "Keep time of stored operation answers: the answer of a background run (`operation_run.result`) and the copy of the answer on an approved request (`approval_request.resume_result`). After `retentionDays` a daily clean-up replaces the answer with a short stub that keeps the result state. The audit log is not changed. The setting in `backend/src/meho_backplane/settings.py` checks the same range at start.",
+      "additionalProperties": false,
+      "required": ["retentionDays"],
+      "properties": {
+        "retentionDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3650,
+          "description": "Days MEHO keeps a stored answer (`OPERATION_RESULT_RETENTION_DAYS`). Range [0, 3650]; default 30; 0 keeps the answers for ever."
+        }
+      }
+    },
     "broadcastAnnouncement": {
       "type": "object",
       "description": "Broadcast v2 T2 (#2547) durable-announcement retention knobs. Agent-authored announcements are persisted to an append-only `agent_announcement` DB table; the retention prune (`pruneEnabled` gated) is the only place the application deletes from it. `retentionDays: 0` is the keep-forever opt-out sentinel (the loop still runs as a logged heartbeat but every tick is a no-op); `pruneEnabled: false` skips starting the loop entirely. Distinct from the `broadcast` subchart (the Valkey substrate) and from the stream read-window heuristic (`BROADCAST_RETENTION_HOURS`). The Pydantic validators in `backend/src/meho_backplane/settings.py` enforce the same bounds at app startup.",

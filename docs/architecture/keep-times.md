@@ -22,12 +22,17 @@ and which setting changes it. The values are the defaults.
 A daily clean-up
 ([`stored_answer_retention.py`](../../backend/src/meho_backplane/operations/stored_answer_retention.py))
 replaces an answer older than `OPERATION_RESULT_RETENTION_DAYS` (default
-30) with a small stub. `0` keeps answers for ever.
+30) with a small stub. `0` keeps answers for ever. In the Helm chart the
+value `storedAnswers.retentionDays` sets it.
 
 The stub keeps only what MEHO needs to show the state of the run:
 
 - `status`, `op_id`, `duration_ms` and `audit_id`;
 - `extras.execution_outcome` and `extras.error_code`;
+- `extras.retry` (`false`) and `extras.remediation` (the fixed advice "MEHO
+  does not know if the change happened. Do not run it again. Check the
+  target first.") when the outcome is `uncertain`. The stub writes these
+  two fixed values, not the stored ones;
 - `extras.approval_request_id` when `status` is `awaiting_approval`;
 - `result.exit_code` when `status` is `ok` and the answer has a number
   there (a script that ended with a code other than 0 failed).
@@ -44,6 +49,8 @@ So after the clean-up:
 - the API (`GET /api/v1/operations/runs/{handle}`,
   `GET /api/v1/approvals/{id}/result`), MCP `call_operation`, the command
   line and the console show that sentence instead of the data;
+- an answer with an `uncertain` outcome still says `retry: false` and "Do
+  not run it again" over the API, MCP and the command line;
 - an approved request still shows `executed`, `failed` or `uncertain`;
 - a restart does not mark the request "outcome unknown";
 - the "outcome unknown" list holds the same requests;

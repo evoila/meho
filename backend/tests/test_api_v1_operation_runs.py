@@ -22,6 +22,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from meho_backplane.api.v1.operations import router as operations_router
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun, OperationRunOrigin, OperationRunStatus
 from meho_backplane.middleware import RequestContextMiddleware
@@ -42,6 +44,8 @@ from meho_backplane.operations.operation_run_service import (
     MAX_RUN_WAIT_SECONDS,
     OperationRunService,
 )
+from meho_backplane.operations.stored_answer_retention import REMOVED_NOTE, answer_stub
+from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, with_uncertain_outcome
 from meho_backplane.settings import get_settings
 from tests._time_limits import coverage_time_limit
 
@@ -222,6 +226,31 @@ async def test_poll_returns_persisted_result_envelope() -> None:
     assert body["status"] == "succeeded"
     assert body["result"] == envelope
     assert body["connector_id"] == "vmware-rest-9.0"
+
+
+@pytest.mark.asyncio
+async def test_poll_of_a_removed_uncertain_answer_keeps_the_advice() -> None:
+    """The stub of an uncertain answer still says: do not run it again."""
+    answer = with_uncertain_outcome(
+        OperationResult(status="error", op_id="vm.list", error="read timeout", duration_ms=5.0)
+    ).model_dump(mode="json")
+    stub = answer_stub(answer, datetime.now(UTC))
+    run_id = await _insert_run(status=OperationRunStatus.SUCCEEDED, result=stub)
+
+    key = make_rsa_keypair("kid-A")
+    client = TestClient(_build_app())
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = client.get(
+            f"/api/v1/operations/runs/{run_id}",
+            headers={"Authorization": f"Bearer {_token(key)}"},
+        )
+    assert response.status_code == 200
+    extras = response.json()["result"]["extras"]
+    assert extras["execution_outcome"] == "uncertain"
+    assert extras["retry"] is False
+    assert extras["remediation"] == UNCERTAIN_ADVICE
+    assert extras["result_removed_note"] == REMOVED_NOTE
 
 
 @pytest.mark.asyncio

@@ -33,8 +33,13 @@ whole; every row keeps its place and loses only its part of the match
 policy order: each of the two private key rules runs as one scan over
 the text values of each field in every entry, joined in order, so a key
 printed one entry per line is found whole, and every other rule checks
-each field by itself (see :func:`_apply_to_objects`). Anything that is
-not a str / Mapping /
+each field by itself (see :func:`_apply_to_objects`). A sequence of
+lists of one length (the ``[time, line]`` pairs of ``loki.query``) is
+walked the same way, with the positions as fields. When the operation
+says where the time of an entry is (:mod:`.entry_time`), the key rules
+join the entries oldest first, so a log read that returns the newest
+entry first is scanned in time order; every entry stays at its place in
+the answer. Anything that is not a str / Mapping /
 Sequence (numbers, booleans, None, bytes) is passed through verbatim
 -- regex redaction on numerics is nonsensical and bytes are not
 expected at the JSONFlux boundary.
@@ -69,11 +74,14 @@ policy is responsible for ordering.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meho_backplane.redaction.entry_time import entry_time_key, time_order
+from meho_backplane.redaction.key_rows import cell_spans, merge_spans, row_key_spans
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 
@@ -158,11 +166,15 @@ def redact(
     to short-circuit non-matching calls. All three default to ``None``
     for test convenience -- a scope-less rule fires regardless.
 
-    Rule ordering: rules apply in policy order. The payload is walked
-    one time; at each string leaf every rule runs in turn, and a later
-    rule sees the already-redacted output of earlier ones (see module
-    docstring). The manifest holds the entries of the first rule, then
-    those of the next, each in traversal order.
+    Rule ordering: rules apply in policy order. The plain read walks
+    the payload first; at each string leaf every rule runs in turn, and
+    a later rule sees the already-redacted output of earlier ones (see
+    module docstring). The manifest holds the entries of the plain read:
+    those of the first rule, then those of the next, each in traversal
+    order. When the payload has a list read by column or in time order,
+    or a key rule has the ``mask`` action, a second read walks the
+    payload on its own. Entries that only the second read finds come
+    after all of them (:func:`_add_other_read`).
 
     **Shadow / detection-only mode (G11.4-T4 #1073).** When
     ``policy.mode == "shadow"`` the engine still walks the payload
@@ -197,13 +209,21 @@ def redact(
     # without the substitutions, but with the same JSON shape
     # (``OrderedDict`` flattens to ``dict``, ``tuple`` flattens to
     # ``list``) that the JSONFlux reducer relies on.
-    current = _walk_and_apply(payload, applicable_rules, manifests, path="")
+    time_key = entry_time_key(op)
+    current = _walk_and_apply(payload, applicable_rules, manifests, path="", plain=True)
+    added: list[RedactionManifestEntry] = []
+    if _has_new_read(payload, time_key) or any(
+        rule.action == "mask" and rule.pattern in _KEY_BLOCK_PATTERNS for rule in applicable_rules
+    ):
+        current, added = _add_other_read(payload, current, applicable_rules, manifests, time_key)
     if policy.mode == "shadow":
         current = _walk_and_apply(payload, (), [], path="")
 
     return RedactionResult(
         redacted=current,
-        manifest=tuple(entry for rule_manifest in manifests for entry in rule_manifest),
+        manifest=tuple(
+            _public_path(entry) for rule_manifest in [*manifests, added] for entry in rule_manifest
+        ),
     )
 
 
@@ -218,6 +238,8 @@ def _walk_and_apply(
     manifests: list[list[RedactionManifestEntry]],
     *,
     path: str,
+    time_key: object = None,
+    plain: bool = False,
 ) -> object:
     """Recurse through *node* once, applying every rule of *rules* at each string leaf.
 
@@ -237,12 +259,18 @@ def _walk_and_apply(
     payloads only at the connector boundary, not here -- the engine
     is duck-typed against ``Mapping`` and ``Sequence``.
     With no rules the walk only makes this JSON-shaped copy (shadow
-    mode, see :func:`redact`).
+    mode, see :func:`redact`). *time_key* is where the operation keeps
+    the time of a log entry (:mod:`.entry_time`), or ``None``. With
+    *plain* the walk is the plain read: every list in list order, with
+    no time and no column read, and the ``mask`` of a key block keeps
+    its last characters inside the read, so a later rule sees them
+    (:func:`_replacement_for`). The answer never shows them
+    (:func:`_merge_texts`).
     """
     if isinstance(node, str):
         leaf = node
         for rule, manifest in zip(rules, manifests, strict=True):
-            leaf = _apply_to_str(leaf, rule, manifest, path=path)
+            leaf = _apply_to_str(leaf, rule, manifest, path=path, plain=plain)
         return leaf
     if isinstance(node, Mapping):
         return {
@@ -251,6 +279,8 @@ def _walk_and_apply(
                 rules,
                 manifests,
                 path=_join_path(path, str(key)),
+                time_key=time_key,
+                plain=plain,
             )
             for key, value in node.items()
         }
@@ -258,16 +288,26 @@ def _walk_and_apply(
         if len(node) > 1 and all(isinstance(item, str) for item in node):
             rows = list(node)
             for rule, manifest in zip(rules, manifests, strict=True):
-                rows = _apply_to_rows(rows, rule, manifest, path=path)
+                rows = _apply_to_rows(rows, rule, manifest, path=path, plain=plain)
             return rows
         if rules and len(node) > 1 and all(isinstance(item, Mapping) for item in node):
-            return _apply_to_objects(node, rules, manifests, path=path)
+            return _apply_to_objects(
+                node, rules, manifests, path=path, time_key=time_key, plain=plain
+            )
+        if rules and len(node) > 1 and not plain and _same_length_lists(node):
+            columns: list[dict[object, object]] = [dict(enumerate(item)) for item in node]
+            objects = _apply_to_objects(
+                columns, rules, manifests, path=path, time_key=time_key, rows=True
+            )
+            return [list(item.values()) for item in objects]
         return [
             _walk_and_apply(
                 item,
                 rules,
                 manifests,
                 path=_join_path(path, str(index)),
+                time_key=time_key,
+                plain=plain,
             )
             for index, item in enumerate(node)
         ]
@@ -277,12 +317,145 @@ def _walk_and_apply(
     return node
 
 
+def _has_new_read(node: object, time_key: object) -> bool:
+    """Return whether the walk reads a list of *node* by column or in time order."""
+    if isinstance(node, Mapping):
+        return any(_has_new_read(value, time_key) for value in node.values())
+    if not isinstance(node, Sequence) or isinstance(node, (str, bytes, bytearray)):
+        return False
+    if len(node) > 1 and (
+        _same_length_lists(node)
+        or (time_key is not None and all(isinstance(item, Mapping) for item in node))
+    ):
+        return True
+    return any(_has_new_read(item, time_key) for item in node)
+
+
+def _add_other_read(
+    payload: object,
+    plain: object,
+    rules: tuple[RedactionRule, ...],
+    manifests: list[list[RedactionManifestEntry]],
+    time_key: object,
+) -> tuple[object, list[RedactionManifestEntry]]:
+    """Run the column and time read on *payload*; hide each text that either read hides.
+
+    *plain* and *manifests* are the plain read (:func:`redact`). The
+    other read walks the same *payload* on its own. A text that only one
+    read changes is taken from it. A text that the two reads change in
+    two ways is hidden whole, with the key block rule. When a key rule
+    has the ``mask`` action, so is a text that only the plain read
+    changes, and every text for which the plain read records a key
+    match. *manifests* stays as it is. An entry of the other read is
+    returned, to be added after all of them, only for a rule and text
+    that the plain read has no entry for. The paths name each text by
+    its keys (:func:`_join_path`).
+    """
+    found: list[list[RedactionManifestEntry]] = [[] for _ in manifests]
+    current = _walk_and_apply(payload, rules, found, path="", time_key=time_key)
+    keys = sorted(
+        (rule for rule in rules if rule.pattern in _KEY_BLOCK_PATTERNS),
+        key=lambda rule: rule.pattern != "pem_private_key",
+    )
+    masked = any(rule.action == "mask" for rule in keys)
+    keyed = frozenset(
+        entry.path
+        for own in manifests
+        for entry in own
+        if masked and entry.pattern in _KEY_BLOCK_PATTERNS
+    )
+    taken: set[str] = set()
+    merged = _merge_texts(
+        payload,
+        current,
+        plain,
+        path="",
+        taken=taken,
+        block=keys[0] if keys else None,
+        masked=masked,
+        keyed=keyed,
+    )
+    added: list[RedactionManifestEntry] = []
+    for own, other in zip(manifests, found, strict=True):
+        texts = {entry.path for entry in own}
+        added.extend(entry for entry in other if entry.path not in texts)
+    return merged, added
+
+
+def _merge_texts(
+    original: object,
+    new: object,
+    plain: object,
+    *,
+    path: str,
+    taken: set[str],
+    block: RedactionRule | None,
+    masked: bool = False,
+    keyed: frozenset[str] = frozenset(),
+) -> object:
+    """Return *new*, with each text that *plain* changed in another way taken or hidden whole.
+
+    With *masked* (a key rule has the ``mask`` action) a text that only
+    *plain* changed is hidden whole too: the mask of *plain* keeps the
+    last characters of a key line. A text at a path in *keyed* (the
+    plain read records a key match for it) is hidden whole, also when
+    it is the same in the two reads.
+    """
+    if isinstance(new, str) and isinstance(original, str):
+        if plain in (original, new) and path not in keyed:
+            return new
+        taken.add(path)
+        if block is None or (new == original and not masked):
+            return plain
+        return _replacement_for(block, original)
+    if isinstance(new, dict) and isinstance(original, Mapping) and isinstance(plain, dict):
+        return {
+            key: _merge_texts(
+                original[key],
+                value,
+                plain[key],
+                path=_join_path(path, str(key)),
+                taken=taken,
+                block=block,
+                masked=masked,
+                keyed=keyed,
+            )
+            for key, value in new.items()
+        }
+    if isinstance(new, list) and isinstance(original, Sequence) and isinstance(plain, list):
+        return [
+            _merge_texts(
+                original[index],
+                value,
+                plain[index],
+                path=_join_path(path, str(index)),
+                taken=taken,
+                block=block,
+                masked=masked,
+                keyed=keyed,
+            )
+            for index, value in enumerate(new)
+        ]
+    return new
+
+
+def _same_length_lists(node: Sequence[object]) -> bool:
+    """Return whether every item of *node* is a list, all of one non-zero length."""
+    text = (str, bytes, bytearray)
+    widths = {
+        len(item) if isinstance(item, Sequence) and not isinstance(item, text) else 0
+        for item in node
+    }
+    return len(widths) == 1 and 0 not in widths
+
+
 def _apply_to_str(
     leaf: str,
     rule: RedactionRule,
     manifest: list[RedactionManifestEntry],
     *,
     path: str,
+    plain: bool = False,
 ) -> str:
     """Match *rule* against *leaf*; emit manifest + return new string.
 
@@ -308,7 +481,7 @@ def _apply_to_str(
             path=path,
         ),
     )
-    return _replace_spans(rule, leaf, spans)
+    return _replace_spans(rule, leaf, spans, plain=plain)
 
 
 def _apply_to_rows(
@@ -317,6 +490,7 @@ def _apply_to_rows(
     manifest: list[RedactionManifestEntry],
     *,
     path: str,
+    plain: bool = False,
 ) -> list[str]:
     """Match *rule* against *rows* as one text; rewrite each row's part of a match.
 
@@ -337,7 +511,7 @@ def _apply_to_rows(
     out = list(rows)
     for index, row_spans in _row_hits(rows, rule):
         manifest.append(_row_entry(rule, row_spans, _join_path(path, str(index))))
-        out[index] = _replace_spans(rule, rows[index], row_spans)
+        out[index] = _replace_spans(rule, rows[index], row_spans, plain=plain)
     return out
 
 
@@ -347,7 +521,10 @@ def _apply_to_objects(
     manifests: list[list[RedactionManifestEntry]],
     *,
     path: str,
-) -> list[object]:
+    time_key: object = None,
+    rows: bool = False,
+    plain: bool = False,
+) -> list[dict[object, object]]:
     """Walk a list of objects; run each key block rule over each field of all entries.
 
     A log read often returns one object per entry, with the text of the
@@ -360,7 +537,8 @@ def _apply_to_objects(
     as in a lone object. Each of the two key block rules
     (:data:`_KEY_BLOCK_PATTERNS`) runs as one scan per field over the
     text values of that field in every object, joined with newlines in
-    list order (:func:`_scan_key_block`). A value that is not a text
+    time order when *time_key* names the time of each entry, else in list
+    order (:func:`_scan_key_block`). A value that is not a text
     (missing, ``None``, a number) adds nothing to the join and stays as
     it is; a nested value is walked with the rule. Only these two rules
     see the joined values: a key block is marked by its own ``BEGIN`` and
@@ -368,14 +546,34 @@ def _apply_to_objects(
     later rule sees the output of the earlier ones, as at a string leaf.
 
     The manifest of each rule keeps the walk order of the objects and
-    their fields.
+    their fields. With *rows* (a list of lists, positions as keys) the
+    two key rules also run over each inner list (:mod:`.key_rows`), and
+    every other rule reads each inner list as one text, as for a list of
+    texts, so a label in one position and its value in the next are found.
     """
     out = [dict(item) for item in items]
+    order = None if time_key is None or plain else time_order(out, time_key)
     for start, stop in _rule_runs(rules):
         key_block = rules[start].pattern in _KEY_BLOCK_PATTERNS
-        joined = _scan_key_block(out, rules[start], path=path) if key_block else {}
+        joined = (
+            _scan_key_block(
+                out, rules[start], path=path, order=order, rows=rows, time_key=time_key, plain=plain
+            )
+            if key_block
+            else {}
+        )
         for index, item in enumerate(out):
             item_path = _join_path(path, str(index))
+            if rows and not key_block:
+                values = _walk_and_apply(
+                    list(item.values()),
+                    rules[start:stop],
+                    manifests[start:stop],
+                    path=item_path,
+                    time_key=time_key,
+                )
+                out[index] = dict(enumerate(values))  # type: ignore[arg-type]
+                continue
             for key, value in list(item.items()):
                 hit = joined.get((index, key))
                 if hit is not None:
@@ -387,8 +585,10 @@ def _apply_to_objects(
                         rules[start:stop],
                         manifests[start:stop],
                         path=_join_path(item_path, str(key)),
+                        time_key=time_key,
+                        plain=plain,
                     )
-    return list(out)
+    return out
 
 
 def _rule_runs(rules: tuple[RedactionRule, ...]) -> list[tuple[int, int]]:
@@ -415,66 +615,55 @@ def _scan_key_block(
     rule: RedactionRule,
     *,
     path: str,
+    order: list[int] | None,
+    rows: bool = False,
+    time_key: object = None,
+    plain: bool = False,
 ) -> dict[tuple[int, object], tuple[str, RedactionManifestEntry]]:
     """Run one key block rule over the joined text values of each field.
 
-    Returns, for each ``(object index, key)`` that a key block touches,
-    the new text and the manifest entry.
+    The values are joined in *order* (object indexes, oldest entry first),
+    or in list order when *order* is ``None``. With *rows* the rule also
+    runs over the texts of each object, and a span found either way is
+    hidden (:func:`.key_rows.row_key_spans`). Returns, for each
+    ``(object index, key)`` that a key block touches, the new text and the
+    manifest entry.
     """
+    found: dict[tuple[int, object], list[tuple[int, int]]] = {}
+    whole: set[tuple[int, object]] = set()
+    if rows:
+        scan_order = range(len(items)) if order is None else order
+        found, whole = row_key_spans(items, rule.pattern, time_key=time_key, order=scan_order)
     fields: dict[object, list[tuple[int, str]]] = {}
-    for index, item in enumerate(items):
-        for key, value in item.items():
+    for index in range(len(items)) if order is None else order:
+        for key, value in items[index].items():
             if isinstance(value, str):
-                fields.setdefault(key, []).append((index, value))
-    touched: dict[tuple[int, object], tuple[str, RedactionManifestEntry]] = {}
+                text = "" if (index, key) in whole else value
+                fields.setdefault(key, []).append((index, text))
     for key, cells in fields.items():
-        texts = [text for _, text in cells]
-        for row, row_spans in _row_hits(texts, rule):
-            index = cells[row][0]
-            entry_path = _join_path(_join_path(path, str(index)), str(key))
-            touched[(index, key)] = (
-                _replace_spans(rule, texts[row], row_spans),
-                _row_entry(rule, row_spans, entry_path),
-            )
+        for row, row_spans in _row_hits([text for _, text in cells], rule):
+            cell = (cells[row][0], key)
+            found[cell] = merge_spans(found[cell], row_spans) if cell in found else row_spans
+    touched: dict[tuple[int, object], tuple[str, RedactionManifestEntry]] = {}
+    for (index, key), spans in found.items():
+        entry_path = _join_path(_join_path(path, str(index)), str(key))
+        touched[(index, key)] = (
+            _replace_spans(rule, str(items[index][key]), spans, plain=plain),
+            _row_entry(rule, spans, entry_path),
+        )
     return touched
 
 
 def _row_hits(rows: list[str], rule: RedactionRule) -> list[tuple[int, list[tuple[int, int]]]]:
     """Return ``(row index, spans in that row)`` for each row a match of *rule* touches.
 
-    The rows are joined with newlines and matched once. The spans come
-    sorted and never overlap, so rows and spans are walked together,
-    each once, by index: a span that ends before the current row is left
-    behind, and a span that starts after the row's end waits for a later
-    row. The span list is never sliced or copied per row. The cost grows
-    with the number of rows plus the number of matches, not their
-    product, so a long log tail with many secrets in every row is
-    handled in about the time its rows take one by one.
+    The rows are joined with newlines and matched once, and the spans are
+    mapped back to the rows in one walk (:func:`.key_rows.cell_spans`), so
+    a long log tail with many secrets in every row is handled in about the
+    time its rows take one by one.
     """
     pattern = get_pattern(rule.pattern)
-    spans = secret_spans(pattern, "\n".join(rows))
-    if not spans:
-        return []
-
-    hits: list[tuple[int, list[tuple[int, int]]]] = []
-    offset = 0
-    first = 0
-    total = len(spans)
-    for index, row in enumerate(rows):
-        end = offset + len(row)
-        while first < total and spans[first][1] <= offset:
-            first += 1
-        row_spans: list[tuple[int, int]] = []
-        probe = first
-        while probe < total and spans[probe][0] < end:
-            start, stop = spans[probe]
-            if start < stop:
-                row_spans.append((max(start, offset) - offset, min(stop, end) - offset))
-            probe += 1
-        if row_spans:
-            hits.append((index, row_spans))
-        offset = end + 1
-    return hits
+    return cell_spans(rows, secret_spans(pattern, "\n".join(rows)))
 
 
 def _row_entry(
@@ -492,19 +681,21 @@ def _row_entry(
     )
 
 
-def _replace_spans(rule: RedactionRule, leaf: str, spans: list[tuple[int, int]]) -> str:
+def _replace_spans(
+    rule: RedactionRule, leaf: str, spans: list[tuple[int, int]], *, plain: bool = False
+) -> str:
     """Rewrite *leaf*: replace every span, keep the rest."""
     parts: list[str] = []
     cursor = 0
     for start, end in spans:
         parts.append(leaf[cursor:start])
-        parts.append(_replacement_for(rule, leaf[start:end]))
+        parts.append(_replacement_for(rule, leaf[start:end], plain=plain))
         cursor = end
     parts.append(leaf[cursor:])
     return "".join(parts)
 
 
-def _replacement_for(rule: RedactionRule, matched: str) -> str:
+def _replacement_for(rule: RedactionRule, matched: str, *, plain: bool = False) -> str:
     """Return the replacement string for *matched* under *rule*'s action.
 
     Centralised so the three actions stay alignable; adding a new
@@ -518,8 +709,12 @@ def _replacement_for(rule: RedactionRule, matched: str) -> str:
         # Length-preserving asterisk run + last-N suffix. When the
         # match is shorter than the suffix we want to preserve, fall
         # back to a pure asterisk run -- exposing the whole value as
-        # "suffix" defeats the masking.
-        if len(matched) <= _MASK_SUFFIX_LEN:
+        # "suffix" defeats the masking. A key block keeps no suffix: a
+        # key printed one entry per line would show 4 characters of
+        # every body line. The plain read keeps the suffix inside, so a
+        # later rule sees it; the answer never shows it (_merge_texts).
+        key_block = rule.pattern in _KEY_BLOCK_PATTERNS and not plain
+        if len(matched) <= _MASK_SUFFIX_LEN or key_block:
             return "*" * len(matched)
         return "*" * (len(matched) - _MASK_SUFFIX_LEN) + matched[-_MASK_SUFFIX_LEN:]
     if rule.action == "hash":
@@ -558,8 +753,23 @@ def _join_path(parent: str, child: str) -> str:
 
     Root leaves get the empty path ``""`` so a top-level string
     payload (uncommon but legal) emits ``path=""`` rather than a
-    leading dot.
+    leading dot. Inside the walk a dot or a backslash in a key gets a
+    backslash before it, and an empty key is ``\\_``, so two texts never
+    share a path; :func:`_public_path` takes these out for the manifest.
     """
+    if not child or "." in child or "\\" in child:
+        child = child.replace("\\", "\\\\").replace(".", "\\.") or "\\_"
     if not parent:
         return child
     return f"{parent}.{child}"
+
+
+def _public_path(entry: RedactionManifestEntry) -> RedactionManifestEntry:
+    """Return *entry* with the path of the manifest: the keys as they are, joined with dots."""
+    if "\\" not in entry.path:
+        return entry
+    path = ""
+    for key in re.findall(r"(?:\\.|[^\\.])+", entry.path):
+        key = "" if key == "\\_" else re.sub(r"\\(.)", r"\1", key)
+        path = f"{path}.{key}" if path else key
+    return entry.model_copy(update={"path": path})

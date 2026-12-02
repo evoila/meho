@@ -71,10 +71,66 @@ once, however many rules the policy has. The engine returns:
   of each entry (time, unit) stay. No other rule sees the joined
   values. The manifest keeps its paths (`rows.3.message`) and its walk
   order.
+  A list of two or more lists of one length is walked the same way,
+  with the positions as fields, for the two key rules. Every other
+  rule reads each inner list as one text, joined with line breaks, as
+  for a list of texts, so a label in one position and its value in the
+  next position are found (`["password:", "<value>"]`). So the `[time, line]` pairs of
+  `loki.query` and `loki.query_range` (`data.result[].values`) give
+  one text per position, and the line column is scanned as one text.
+  Each stream of a Loki answer has its own `values` list, so a key in
+  one stream hides no line of another stream.
+  The two key rules also read each inner list as one text, in position
+  order, as for a list of texts (`redaction/key_rows.py`), and a span
+  found either way is hidden. A whole key inside one inner list is
+  hidden there and is left out of the column scan, so a row with no
+  key below it stays as it is. Part of a key inside one inner list is
+  hidden there too. The row scan leaves it when the column holds that
+  key whole, and the plain read (below) hides it. The entry time is
+  left out of the row scan.
+  A log read can return the newest entry first (Loki's default
+  `direction=backward`). So an operation can say where the time of
+  each entry is, with `declare_entry_time(key, op_ids)` in
+  `redaction/entry_time.py`: a field name for objects, a position for
+  lists. The Loki connector declares position 0 for `loki.query`,
+  `loki.query_range` and `loki.get`. For such an operation the two
+  private key rules join the entries oldest first: a list that goes
+  from newest to oldest is read backwards, and a list in no time order
+  is read sorted by time. Each entry is written back at its place in
+  the answer, and the manifest keeps the answer's paths. When an entry
+  has no time that is a number or a text of digits, the list order is
+  used. The engine reads the declaration by the call's op id, so the
+  answer, the audit replay and the trace of the call (the flight
+  recorder passes the op id to `scrub_content`) all read the entries
+  in the same order.
+  The engine first reads the whole payload the plain way: every list
+  in list order, with no time and no column read, each inner list on
+  its own. Inside this read the `mask` of a key rule keeps the last 4
+  characters, so a later rule sees the text as with any other masked
+  rule; the answer never shows them. When the payload has a list that
+  is read by column or in time order, or a key rule has the `mask`
+  action, the engine reads the payload a second time, on its own, with
+  the column and time read. A text that either read changes is hidden.
+  A text that the two reads change in two ways is hidden whole, with
+  the replacement of the `pem_private_key` rule (of the
+  `pem_private_key_tail` rule in a policy without the first). When a
+  key rule has the `mask` action, a text that only the plain read
+  changes is hidden whole too, and so is every text for which the
+  plain read records a key match, also a text that the two reads leave
+  as it is (a key line that holds `*` in the payload).
+  The audit record is the list of entries of the plain read, as it
+  comes out. The other read adds an entry after all of them only for
+  a rule and text with no plain-read entry; where both count a text, the
+  plain read's count stands, also when the other read finds more there.
+  Texts are told apart by their keys, also a key with a dot and an
+  empty key. So the column read and the time order can only hide more.
+  A time that the plain read hides (the time of an `END` line) is
+  hidden too.
 - `manifest` — a tuple of `RedactionManifestEntry` records, one per
   rule firing per leaf, carrying `rule`, `pattern`, `action`,
   `count`, `span`, `reason`, and `path`. The entries of the first
-  rule come first, then those of the next rule, each in walk order. C1-b will persist this
+  rule come first, then those of the next rule, each in walk order.
+  Entries that only the column or time read adds come after all of them. C1-b will persist this
   verbatim into the audit row.
 
 The engine is **pure and side-effect-free**: no I/O, no logging, no
@@ -633,7 +689,7 @@ capture.
 | Action | Replacement |
 | --- | --- |
 | `redact` | `[REDACTED:<pattern>]` (fixed marker; default) |
-| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable) |
+| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) every character of the match becomes `*`, so a key printed one entry per line shows no character of any line. Where the plain read finds the match (see the engine above), the whole text is hidden: every character becomes `*`, also the words around the match, or the text becomes the `pem_private_key` mark when that rule has the `redact` action |
 | `hash` | `hmac-sha256:<first-12-hex-of-keyed-fingerprint(match)>` (stable inside one install; replay-correlatable) |
 
 Choose `redact` for raw secrets, `mask` when downstream consumers

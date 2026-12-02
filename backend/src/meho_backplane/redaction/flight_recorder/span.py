@@ -118,12 +118,14 @@ def redact_span(
             paths=body_paths,
             content_type=request_content_type,
             truncated=request_truncated,
+            op_id=op_id,
         )
         resp_body = redact_body(
             response_body,
             paths=body_paths,
             content_type=response_content_type,
             truncated=response_truncated,
+            op_id=op_id,
         )
         body_recorded = True
 

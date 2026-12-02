@@ -3354,9 +3354,10 @@ result of an operation.</p>
 <li>A call with <code>reveal_secret: true</code> cannot run in the background. With
   <code>async: true</code> it is refused. It runs at once, or through an approval.</li>
 <li>How the person who asked gets the value:<ul>
-<li><strong>Command line:</strong> <code>meho secret read --approval &lt;id&gt; --field &lt;name&gt;</code>.</li>
-<li><strong>Console:</strong> "Show value" in the Vault view.</li>
-<li><strong>REST:</strong> <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code>.</li>
+<li><strong>REST, for every operation:</strong> <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code>.</li>
+<li><strong>Command line, for a Vault secret read (<code>vault.kv.read</code>):</strong>
+  <code>meho secret read --approval &lt;id&gt; --field &lt;name&gt;</code>.</li>
+<li><strong>Console, for a Vault secret read:</strong> "Show value" in the Vault view.</li>
 <li><strong>MCP (an AI tool such as Claude Code):</strong> call <code>call_operation</code>
   again with the same <code>connector_id</code> and <code>op_id</code>, and
   <code>approval_request_id: &lt;id&gt;</code>. Send nothing else. This needs the

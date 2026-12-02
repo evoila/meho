@@ -103,6 +103,19 @@ with `reveal_secret`). So for anyone else in the tenant
 run check answers `unknown_run`. `GET /operations/runs` lists no results
 for anyone.
 
+The two operations that make a credential and store it in Vault
+(`vault.auth.approle.generate_secret_id`, `harbor.robot.create`) answer
+with the place, not the value. A run row or approval copy stored by an
+older release can hold the value in `result.secret_id` or `result.secret`.
+At each start, `main.py` runs `clear_stored_credential_values`
+(`operations/stored_credential_values.py`) after the approval clean-up. It
+replaces that one field with `[REDACTED:secret_value]` in
+`operation_run.result` and `approval_request.resume_result`, and keeps
+every other field, also `extras`. It reads 500 rows per transaction,
+writes a row only when its stored answer is still the one it read, and
+logs the number of changed rows per op id (`stored_credential_values_cleared`).
+It is safe to run twice. A failure is logged and the start goes on.
+
 Async approve (`POST /approvals/{id}/approve`, `async: true`): the decision
 is recorded + audited synchronously (unchanged), then
 `submit_approval_resume` launches `resume_dispatch_after_approval` on the

@@ -668,6 +668,6 @@ async def test_a_failed_store_read_in_a_probe_shows_no_store_text(
     for hidden in ("vault.test", password, token):
         assert hidden not in str(logs)
     failed = [e for e in logs if e["event"] == "probe_fingerprint_failed"]
-    assert [e["exc_info"] for e in failed] == [None]
+    assert [e.get("exc_info") for e in failed] == [None]
     assert asked == []
     assert await _stored_fingerprint(row.id) is None

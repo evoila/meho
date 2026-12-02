@@ -164,7 +164,15 @@ approval id. Who may approve it depends on your MEHO version:
 - MEHO before v0.46.0 refuses that with 403 `self_approval_forbidden`.
   Then a second person who is a tenant admin (`MEHO-Admins`) in the same
   tenant approves it, in the web console or with
-  `meho approvals approve <approval id>`.
+  `meho approvals approve <approval id>`. A fresh install has one
+  tenant admin, `admin`. The second login of the install, `approver`,
+  is a tenant operator (`MEHO-SA-Operators`). It may approve the
+  request, but MEHO then runs the write with its rights, and OpenBao
+  lets a tenant operator write only under
+  `tenants/<tenant-id>/rotation/`. So the write fails. Add a second
+  person to `MEHO-Admins` first, with the steps "To add a second
+  admin" in
+  [If you are the only admin](../install/form-3-your-kubernetes.md#if-you-are-the-only-admin).
 
 After the approval, MEHO writes the login. `meho approvals show
 <approval id>` shows the result. Then delete the file:

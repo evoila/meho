@@ -574,8 +574,13 @@ The steps use the release name `meho`. You need another name, for
 example, when a second MEHO runs in the same cluster. Then:
 
 - Give each release its own namespace. The cluster admin makes it and
-  its installer account, as in Step 1, and you use it in place of `meho` after `-n` in
-  every command. Two releases must never share a namespace: the Secrets
+  its installer account, as in Step 1. Use the new namespace in place
+  of the namespace `meho` in every command: after `-n`, in
+  `kubectl create namespace` and `kubectl label namespace` (Step 1.1),
+  in `--serviceaccount=<namespace>:meho-installer` (Step 1.2) and in
+  `--namespace=<namespace>` (Step 1.3). Otherwise the role in the new
+  namespace goes to the installer account of the first release.
+  Two releases must never share a namespace: the Secrets
   of the setup Job carry the same label in every release, so the
   cleanup of Step 8 would also delete the passwords and the OpenBao
   unseal key of the other release.

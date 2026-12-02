@@ -52,7 +52,7 @@ from meho_backplane.redaction.patterns import MASK_CHARS, get_pattern, secret_sp
 from meho_backplane.redaction.secret_fields import iter_quoted_secret_fields
 from meho_backplane.redaction.secret_shapes import listed_patterns
 
-__all__ = ["CheckedPart", "check_part", "open_private_keys"]
+__all__ = ["CheckedPart", "check_part", "is_secret_key_name", "open_private_keys"]
 
 #: The patterns that are replaced: the one list of secret shapes, in its
 #: order, without the shapes named here.
@@ -152,6 +152,19 @@ _SECRET_NAME: Final[re.Pattern[str]] = re.compile(
 )
 
 
+def is_secret_key_name(name: str) -> bool:
+    """Whether the JSON key *name* of an uploaded session line names a secret.
+
+    It is :data:`_SECRET_NAME` or the shared name rule
+    (``is_secret_param_name``). The check of ``meho sessions push`` on the
+    laptop (``isSecretKeyName`` in ``cli/internal/cmd/sessions/secretname.go``)
+    gives the same answer for every name. One table of names with their
+    answers, ``cli/internal/cmd/sessions/testdata/secret_names.json``, is read
+    by the tests of both.
+    """
+    return bool(_SECRET_NAME.search(name)) or is_secret_param_name(name)
+
+
 class _JsonWalk:
     """Check every string of one parsed JSON value, and every name with its value."""
 
@@ -168,10 +181,9 @@ class _JsonWalk:
         return cleaned
 
     def walk(self, node: object, *, in_snmp: bool = False) -> object:
-        """Check *node*. A name counts as secret by :data:`_SECRET_NAME` or by
-        the shared name rule of every other place (``is_secret_param_name``,
-        a bare ``community`` in an SNMP place, the ``value`` of a name/value
-        pair with a secret name)."""
+        """Check *node*. A name counts as secret by :func:`is_secret_key_name`,
+        as a bare ``community`` in an SNMP place, or as the ``value`` of a
+        name/value pair with a secret name."""
         if isinstance(node, str):
             return self.text(node)
         if isinstance(node, list):
@@ -182,8 +194,7 @@ class _JsonWalk:
             for key, value in node.items():
                 checked = self.walk(value, in_snmp=in_snmp or has_snmp_word(key))
                 secret_name = (
-                    _SECRET_NAME.search(key)
-                    or is_secret_param_name(key)
+                    is_secret_key_name(key)
                     or is_snmp_community_key(node, key, in_snmp=in_snmp)
                     or (secret_pair and key == "value")
                 )

@@ -1029,15 +1029,22 @@ _PUBLIC_KEY_WORDS: Final[frozenset[str]] = frozenset({"public", "pub"})
 #: (``PGPASSWORD``, ``SQLCMDPASSWORD``), and a name in capitals has no word
 #: boundary (``DBPW``, ``ADMINPW``, ``SESSIONCOOKIE``). ``pwd`` is not
 #: here: ``OLDPWD`` is a folder. ``pin`` is not here either: ``spin``
-#: ends in it.
+#: ends in it. ``passwd`` is here (``USERPASSWD``), but a word that ends
+#: in ``nopasswd`` stays plain: ``NOPASSWD`` is the sudo option that needs
+#: no password (:data:`_PLAIN_WORD_ENDINGS`).
 _SECRET_WORD_ENDINGS: Final[tuple[str, ...]] = (
     "password",
     "passwords",
+    "passwd",
     "passphrase",
     "pw",
     "cookie",
     "cookies",
 )
+
+#: Endings of a last word that keep it plain, although it ends in one of
+#: :data:`_SECRET_WORD_ENDINGS`.
+_PLAIN_WORD_ENDINGS: Final[tuple[str, ...]] = ("nopasswd",)
 
 #: Whole names that hold a password with no secret word in them: the
 #: password variable of the Redis command line client.
@@ -1194,7 +1201,11 @@ def _tokens_are_secret(normalised: str) -> bool:
     if any(token in _SECRET_NAME_TOKENS_ANYWHERE for token in tokens):
         return True
     if (
-        tokens[-1] in _SECRET_NAME_TOKENS_FINAL or tokens[-1].endswith(_SECRET_WORD_ENDINGS)
+        tokens[-1] in _SECRET_NAME_TOKENS_FINAL
+        or (
+            tokens[-1].endswith(_SECRET_WORD_ENDINGS)
+            and not tokens[-1].endswith(_PLAIN_WORD_ENDINGS)
+        )
     ) and not _is_certificate_pin(tokens):
         return True
     if normalised in _SECRET_WHOLE_NAMES:
@@ -1465,16 +1476,19 @@ def name_ends_in_secret_word(name: str) -> bool:
 
 #: Last words that name another copy of the secret before them, not a
 #: setting of it: ``password_confirm``, ``password_repeat``,
-#: ``secret_old``. A word of digits only (``password_1``) counts too.
+#: ``secret_old``. A word with no letter from ``a`` to ``z`` (``password_1``)
+#: counts too: no word of the lists above is such a word.
 _COPY_WORDS: Final[frozenset[str]] = frozenset(
     {"confirm", "confirmation", "repeat", "again", "verify", "new", "old", "current"}
 )
+
+_ASCII_LETTER: Final[re.Pattern[str]] = re.compile("[a-z]")
 
 
 def _last_words_are_secret(normalised: str) -> bool:
     """Apply the word rules to the last word, and to the last two words as a pair."""
     tokens = [token for token in normalised.split("_") if token]
-    while len(tokens) > 1 and (tokens[-1] in _COPY_WORDS or tokens[-1].isdigit()):
+    while len(tokens) > 1 and (tokens[-1] in _COPY_WORDS or not _ASCII_LETTER.search(tokens[-1])):
         tokens.pop()
     if not tokens:
         return False

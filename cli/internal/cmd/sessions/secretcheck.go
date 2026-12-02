@@ -88,29 +88,6 @@ var (
 		`(?i)(?:^|[^A-Za-z0-9])(?:password|passwd|pwd|pw|passphrase|secret|client[_-]?secret` +
 			`|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token)` +
 			`(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([^\s"'\\,}]{6,})`)
-	// A JSON key that names a secret by its last word, as in the server's
-	// name rule: also a short password word (DB_PW), a cookie, a one-time
-	// code, a PIN, a pre-shared key, an SNMP community named by its access
-	// (read_community, rocommunity) and the password variables of database
-	// clients (PGPASSWORD, SQLCMDPASSWORD, REDISCLI_AUTH).
-	secretName = regexp.MustCompile(
-		`(?i)(?:(?:^|[_-])(?:pwd|secret|client[_-]?secret|api[_-]?key` +
-			`|access[_-]?key|secret[_-]?key|private[_-]?key|token` +
-			`|[th]?otp|pin|psk|preshared` +
-			`|(?:read|write|ro|rw|readonly|readwrite|only|trap)[_-]?communit(?:y|ies))` +
-			`|password|passwd|passphrase|pw|cookies?|^rediscli_auth)$`)
-	// A certificate pin: a pin after a certificate word, or after a key of
-	// public or pub (tls_ca_pin, cert_pin, public_key_pin). It is the
-	// fingerprint a connection checks, not a secret, as in the server's
-	// name rule. Every other key_pin (ssh_key_pin) stays a secret name.
-	certificatePin = regexp.MustCompile(
-		`(?i)(?:^|[_-])(?:ca|cert|certificate|tls|spki|pubkey|pub[_-]key|public[_-]key)[_-]pin$`)
-	// A secret word or key pair anywhere in the name, as in the server's
-	// name rule. It keeps a certificate pin name secret (private_key_cert_pin).
-	secretAnywhere = regexp.MustCompile(
-		`(?i)(?:^|[_-])(?:passwords?|passwd|pwd|passphrases?|pass[_-]?phrases?|kubeconfig` +
-			`|(?:api|access|private|encryption|product)[_-]?key|licen[cs]e[_-]?keys?` +
-			`|secret[_-]?(?:id|value|data)|shared[_-]?secret)(?:[_-]|$)`)
 	notAValue = regexp.MustCompile(`^(?:\[REDACTED|\$|<|\{|\*{3})`)
 	// A quoted BIND value that runs to the end of the text: its closing
 	// quote is not there yet. See bindValueOpen.
@@ -283,8 +260,7 @@ func (c *lineCheck) walk(node any) any {
 	case map[string]any:
 		for key, value := range v {
 			checked := c.walk(value)
-			if s, ok := checked.(string); ok && secretName.MatchString(key) &&
-				(!certificatePin.MatchString(key) || secretAnywhere.MatchString(key)) &&
+			if s, ok := checked.(string); ok && isSecretKeyName(key) &&
 				len(s) >= 6 && !notAValue.MatchString(s) {
 				c.unsure = true
 			}

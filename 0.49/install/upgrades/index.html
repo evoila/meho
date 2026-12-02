@@ -4480,6 +4480,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The operation search (<code>search_operations</code>, <code>meho operation search</code>) now finds the operations that are really nearest in meaning to the question. Before, it read only a small part of its vector index and missed many of them. So the order of search results can change, and operations that were missing can now appear.</td>
+<td>None. If you saved search results to compare against, expect a new order.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>In MEHO's own login realm, in <code>master</code> and in the target's admin realm, only a platform admin approves a change of rights. The note on a waiting change of rights counts the platform admins on their own. The note shows when MEHO finds no platform admin in the tenant other than the person who asked, also when the tenant has other admins. Its last sentence is "MEHO found no other platform admin in this tenant." For a change that can change the approval sign-in, and for a change that sets the password of the asker's own login, the note leaves out the sentence "You can approve it yourself only if you are a platform admin and asked for it in the web console." Who may approve does not change.</td>
 <td>When the note shows on a waiting change of rights, add a platform admin other than the person who asks in Keycloak (in <code>MEHO-Platform-Admins</code>). A script that reads the text of the note reads the new text. No schema action.</td>
 </tr>

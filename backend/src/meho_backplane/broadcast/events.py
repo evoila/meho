@@ -1029,15 +1029,22 @@ _PUBLIC_KEY_WORDS: Final[frozenset[str]] = frozenset({"public", "pub"})
 #: (``PGPASSWORD``, ``SQLCMDPASSWORD``), and a name in capitals has no word
 #: boundary (``DBPW``, ``ADMINPW``, ``SESSIONCOOKIE``). ``pwd`` is not
 #: here: ``OLDPWD`` is a folder. ``pin`` is not here either: ``spin``
-#: ends in it.
+#: ends in it. ``passwd`` is here (``USERPASSWD``), but a word that ends
+#: in ``nopasswd`` stays plain: ``NOPASSWD`` is the sudo option that needs
+#: no password (:data:`_PLAIN_WORD_ENDINGS`).
 _SECRET_WORD_ENDINGS: Final[tuple[str, ...]] = (
     "password",
     "passwords",
+    "passwd",
     "passphrase",
     "pw",
     "cookie",
     "cookies",
 )
+
+#: Endings of a last word that keep it plain, although it ends in one of
+#: :data:`_SECRET_WORD_ENDINGS`.
+_PLAIN_WORD_ENDINGS: Final[tuple[str, ...]] = ("nopasswd",)
 
 #: Whole names that hold a password with no secret word in them: the
 #: password variable of the Redis command line client.
@@ -1194,7 +1201,11 @@ def _tokens_are_secret(normalised: str) -> bool:
     if any(token in _SECRET_NAME_TOKENS_ANYWHERE for token in tokens):
         return True
     if (
-        tokens[-1] in _SECRET_NAME_TOKENS_FINAL or tokens[-1].endswith(_SECRET_WORD_ENDINGS)
+        tokens[-1] in _SECRET_NAME_TOKENS_FINAL
+        or (
+            tokens[-1].endswith(_SECRET_WORD_ENDINGS)
+            and not tokens[-1].endswith(_PLAIN_WORD_ENDINGS)
+        )
     ) and not _is_certificate_pin(tokens):
         return True
     if normalised in _SECRET_WHOLE_NAMES:

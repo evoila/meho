@@ -471,7 +471,8 @@ def test_non_utf8_json_typed_body_is_uncertain() -> None:
     ["text/plain", "application/x-www-form-urlencoded", "text/html"],
 )
 def test_known_non_json_content_type_is_uncertain(content_type: str) -> None:
-    out = redact_body("password=PLACEHOLDER-pw123456", content_type=content_type)  # gitleaks:allow
+    """The content type alone decides: a body that is valid JSON is dropped too."""
+    out = redact_body('{"note": "PLACEHOLDER"}', content_type=content_type)
     assert out.uncertain is True
     assert out.value == BODY_OMITTED_MARKER
     _assert_no_secret(out.value, _SENTINEL)
@@ -505,6 +506,15 @@ def test_oversized_body_truncated_mid_secret_never_leaks_to_agent() -> None:
     out = redact_body(cut, content_type="application/json", truncated=True)
     assert out.uncertain is True
     _assert_no_secret(out.value, _SENTINEL)
+
+    # A cut at a value boundary leaves valid JSON (here the first of two
+    # JSON documents in a stream), so the parse does not drop it. Only the
+    # "truncated" rule makes it uncertain.
+    stream = _json.dumps({"page": 1}) + "\n" + serialized
+    cut = stream[: stream.index("\n")]
+    out = redact_body(cut, content_type="application/json", truncated=True)
+    assert out.uncertain is True
+    assert "truncated" in " ".join(out.reasons)
 
 
 def test_body_path_runtime_fault_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:

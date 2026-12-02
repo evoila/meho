@@ -328,6 +328,11 @@ def test_default_policy_hides_a_token_value_whole(link: str, expected: str) -> N
             "https://made-up-user-token@h.example.com/repo",
             "https://[REDACTED:url_secret]@h.example.com/repo",
         ),
+        # An ``@`` in the password: the user part ends at the last ``@``.
+        (
+            "https://user:p@ss@h.example.com/f",  # trufflehog:ignore
+            "https://[REDACTED:url_secret]@h.example.com/f",
+        ),
         # ``&amp;`` as written in HTML and XML text.
         (
             "<a href='https://h.example.com/f?a=1&amp;Signature=abc'>",

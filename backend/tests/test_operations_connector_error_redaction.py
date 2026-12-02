@@ -45,6 +45,10 @@ _PASSWORD_SECRET = "P@ssw0rd" + "!withMore"
 _PASSWORD_TEXT = "login failed for dsn admin:" + "password" + "=" + _PASSWORD_SECRET
 _BEARER_SECRET = "eyJtoken" + "$value!123" + "abcdef"
 _BEARER_TEXT = "request rejected; header was " + "Bearer " + _BEARER_SECRET
+# A bare JWT: no ``Bearer`` or ``token=`` before it, so only the ``jwt``
+# rule hides it, and that rule needs all three parts.
+_JWT_HEADER = "eyJ" + "madeUpHeader0"
+_JWT_SECRET = _JWT_HEADER + "." + "madeUpPayload" * 4 + "." + "madeUpSignature0"
 
 
 class _Target:
@@ -121,17 +125,17 @@ def test_connector_upstream_error_without_message() -> None:
 def test_connector_error_redacts_before_capping() -> None:
     """Redaction runs before the length cap.
 
-    Capping first would truncate the secret mid-value into a fragment
-    the ``api_key`` pattern no longer matches (the value run drops
-    under its 8-char minimum), leaving cleartext in the envelope.
+    The JWT starts before the 256-character cut and ends after it.
+    Capping first would cut it inside its second part. The ``jwt`` rule
+    then no longer matches, and the part before the cut stays in
+    cleartext in the envelope.
     """
-    prefix = "x" * 250
-    text = prefix + " " + "password" + "=" + _PASSWORD_SECRET
+    text = "x" * 220 + " " + _JWT_SECRET + " " + "y" * 60
     result = result_connector_error("op.read", RuntimeError(text), 1.0)
     msg = result.extras["exception_message"]
+    assert _JWT_HEADER not in msg
+    assert "[REDACTED:jwt]" in msg
     assert msg.endswith("...<truncated>")
-    assert "P@ssw0rd" not in msg
-    assert "withMore" not in msg
 
 
 def test_connector_error_benign_message_unchanged() -> None:

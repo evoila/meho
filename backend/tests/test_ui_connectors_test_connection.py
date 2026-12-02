@@ -21,7 +21,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import select, update
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import TenantRole
@@ -33,8 +34,15 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor
+from meho_backplane.db.models import (
+    AuditLog,
+    EndpointDescriptor,
+    OperationPolicyOverride,
+    TenantOperationSetting,
+)
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.operations import _left_out
+from meho_backplane.operations.result_query import ResultHandleNotFoundError
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from tests.test_ui_operations import (  # noqa: F401  (_bff_env is an autouse fixture)
     _OP_ADMIN,
@@ -54,6 +62,8 @@ _VERSIONS = "meho_backplane.ui.routes.vault.routes.call_operation"
 _READ = "meho_backplane.ui.routes.connectors.connection_check.call_operation"
 _VAULT_ID = "meho_backplane.ui.routes.connectors.connection_check._vault_connector_id"
 _FORGET = "meho_backplane.api.v1.targets.forget_target_in_connectors"
+_HANDLE_READ = "meho_backplane.ui.routes.connectors.credential_plan.run_result_query"
+_ROUTER_RESOLVE = "meho_backplane.ui.routes.connectors.connection_router.resolve_target"
 
 
 def _fingerprint(version: str = "3.1", *, reachable: bool = True) -> FingerprintResult:
@@ -107,37 +117,48 @@ def _register(cls: type[_Base]) -> type[_Base]:
     return cls
 
 
-def _seed_op(
+def _op_row(
     op_id: str,
     *,
     schema: dict[str, Any] | None = None,
     safety_level: str = "safe",
     requires_approval: bool = False,
     is_enabled: bool = True,
-) -> None:
+    tenant_id: uuid.UUID | None = None,
+) -> EndpointDescriptor:
+    return EndpointDescriptor(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        product="tcprod",
+        version="3",
+        impl_id="tcprod-rest",
+        op_id=op_id,
+        source_kind="ingested",
+        method="GET",
+        path=op_id.split(":", 1)[1],
+        summary=f"Summary of {op_id}.",
+        description="A test read.",
+        parameter_schema=schema or {"type": "object", "properties": {}},
+        safety_level=safety_level,
+        requires_approval=requires_approval,
+        is_enabled=is_enabled,
+    )
+
+
+def _add(*rows: Any) -> None:
     async def _do() -> None:
         async with get_sessionmaker()() as session, session.begin():
-            session.add(
-                EndpointDescriptor(
-                    id=uuid.uuid4(),
-                    tenant_id=None,
-                    product="tcprod",
-                    version="3",
-                    impl_id="tcprod-rest",
-                    op_id=op_id,
-                    source_kind="ingested",
-                    method="GET",
-                    path=op_id.split(":", 1)[1],
-                    summary=f"Summary of {op_id}.",
-                    description="A test read.",
-                    parameter_schema=schema or {"type": "object", "properties": {}},
-                    safety_level=safety_level,
-                    requires_approval=requires_approval,
-                    is_enabled=is_enabled,
-                )
-            )
+            session.add_all(rows)
 
     asyncio.run(_do())
+
+
+def _seed_op(op_id: str, **kwargs: Any) -> None:
+    _add(_op_row(op_id, **kwargs))
+
+
+def _op_key(op_id: str) -> dict[str, Any]:
+    return {"product": "tcprod", "version": "3", "impl_id": "tcprod-rest", "op_id": op_id}
 
 
 def _seed_target(
@@ -367,6 +388,11 @@ def test_an_unreadable_secret_store_is_not_shown_as_no_credential(
             RuntimeError("raw system text " + _PASSWORD),
             "The probe of the system failed (RuntimeError)",
         ),
+        (HTTPException(503, detail="vendor text " + _PASSWORD), "HTTP status 503"),
+        (
+            HTTPException(500, detail={"exception_class": "vendor " + _PASSWORD}),
+            "The probe of the system failed (unknown error)",
+        ),
     ],
 )
 def test_step_two_failures_say_why_and_stop(error: BaseException, expected: str) -> None:
@@ -381,23 +407,35 @@ def test_step_two_failures_say_why_and_stop(error: BaseException, expected: str)
     assert _states(response.text) == ["ok", "failed", "not_run"]
     assert expected in response.text
     assert _PASSWORD not in response.text
-    # The existing probe log line keeps the exception for the server log; the
-    # check itself logs no text of the system.
-    assert not [
-        e for e in logs if _PASSWORD in repr(e) and e["event"] != "probe_fingerprint_failed"
-    ]
+    assert "vendor text" not in response.text
+    # No log line holds the text of the system, the probe's own line included.
+    assert logs
+    assert not [e for e in logs if _PASSWORD in repr(e)]
     assert _PING not in _audit_op_ids()
 
 
-def test_a_system_that_is_not_reachable_stops_at_step_two() -> None:
+@pytest.mark.parametrize(
+    ("error", "expected", "not_expected"),
+    [
+        (None, "could not reach the system", "refused the login"),
+        ("OSError: tcp_unreachable", "could not reach the system", "refused the login"),
+        ("InvalidPasswordError: auth_failed", "refused the login", "Check the host"),
+        ("PostgresError: connect_failed", "did not accept the connection", "Check the host"),
+    ],
+)
+def test_a_system_that_is_not_reachable_stops_at_step_two(
+    error: str | None, expected: str, not_expected: str
+) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
-    _register(
-        type("_Down", (_WithTestRead,), {"fingerprint_result": _fingerprint(reachable=False)})
-    )
+    down = _fingerprint(reachable=False)
+    if error is not None:
+        down = down.model_copy(update={"extras": {"error": error}})
+    _register(type("_Down", (_WithTestRead,), {"fingerprint_result": down}))
     _seed_target()
     response = _post()
     assert _states(response.text) == ["ok", "failed", "not_run"]
-    assert "could not reach the system" in response.text
+    assert expected in response.text
+    assert not_expected not in response.text
 
 
 def test_no_connector_for_the_product_stops_at_step_two(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,3 +568,179 @@ def test_only_an_admin_sees_the_button_on_the_target_page() -> None:
         assert response.status_code == 200, response.text
         seen[role] = "/ui/connectors/tc-1/test-connection" in response.text
     assert seen == {TenantRole.TENANT_ADMIN: True, TenantRole.OPERATOR: False}
+
+
+def _long_history(current: int = 40) -> Any:
+    async def _fake(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "op_id": "vault.kv.versions",
+            "result": {"current_version": current, "result_record": "document"},
+            "handle": {"handle_id": str(uuid.uuid4())},
+            "error": None,
+            "extras": {},
+        }
+
+    return _fake
+
+
+def _credential_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_NeedsCredential)
+    _seed_op(_PING)
+    _seed_target(secret_ref=f"tenants/{_TENANT_A}/tc-1")
+    monkeypatch.setattr(_VAULT_ID, AsyncMock(return_value="vault-1.x"))
+
+
+def test_a_long_version_history_is_read_from_the_stored_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _credential_setup(monkeypatch)
+    monkeypatch.setattr(_VERSIONS, _long_history(40))
+    asked: list[str] = []
+
+    async def _read(operator: Any, handle_id: Any, spec: Any, **_: Any) -> dict[str, Any]:
+        asked.append(spec.path)
+        return {"value": {"created_time": "2026-11-20T10:00:00Z", "deletion_time": ""}}
+
+    monkeypatch.setattr(_HANDLE_READ, _read)
+    response = _post()
+    assert _states(response.text) == ["ok", "ok", "ok"]
+    assert "version 40" in response.text
+    assert asked == ["/versions/40"]
+
+
+def test_a_stored_result_that_cannot_be_read_is_not_shown_as_no_credential(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _credential_setup(monkeypatch)
+    monkeypatch.setattr(_VERSIONS, _long_history(40))
+
+    async def _gone(operator: Any, handle_id: Any, spec: Any, **_: Any) -> dict[str, Any]:
+        raise ResultHandleNotFoundError(handle_id)
+
+    monkeypatch.setattr(_HANDLE_READ, _gone)
+    response = _post()
+    assert _states(response.text) == ["failed", "not_run", "not_run"]
+    assert "could not read the details" in response.text
+    assert "No credential is stored" not in response.text
+
+
+def test_step_one_sends_the_secret_path_stored_when_the_row_is_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _credential_setup(monkeypatch)
+    monkeypatch.setattr(_VERSIONS, _versions())
+    monkeypatch.setattr(_FORGET, AsyncMock())
+    new_ref = f"tenants/{_TENANT_A}/tc-1-new"
+    from meho_backplane.ui.routes.connectors import connection_router
+
+    real_resolve = connection_router.resolve_target
+
+    async def _resolve_then_change(session: Any, tenant_id: Any, name: str) -> Any:
+        found = await real_resolve(session, tenant_id, name)
+        # Another admin saves a new secret path after the route read the row.
+        async with get_sessionmaker()() as other, other.begin():
+            await other.execute(
+                update(TargetORM).where(TargetORM.id == found.id).values(secret_ref=new_ref)
+            )
+        return found
+
+    monkeypatch.setattr(_ROUTER_RESOLVE, _resolve_then_change)
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _load_target().secret_ref == new_ref
+
+
+def test_a_test_read_the_tenant_raised_above_safe_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _setup_ok()
+    _seed_op(_LIST)
+    _add(
+        OperationPolicyOverride(
+            tenant_id=_TENANT_A, safety_level="caution", set_by_sub="admin", **_op_key(_PING)
+        )
+    )
+    ran = AsyncMock()
+    monkeypatch.setattr(_READ, ran)
+    response = _post()
+    assert _states(response.text) == ["ok", "ok", "not_run"]
+    ran.assert_not_awaited()
+    # The picker offers the other read, not the raised one.
+    assert f'value="{_LIST}"' in response.text
+    assert f'value="{_PING}"' not in response.text
+    picked = _post(data={"op_id": _PING})
+    assert _states(picked.text) == ["ok", "ok", "not_run"]
+    ran.assert_not_awaited()
+
+
+def test_the_picker_leaves_out_reads_the_tenant_turned_off() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    _seed_op(_LIST)
+    _seed_op(_PING)
+    _add(
+        TenantOperationSetting(
+            tenant_id=_TENANT_A,
+            enabled=False,
+            set_by_sub="admin",
+            set_at=datetime.now(UTC),
+            **_op_key(_PING),
+        )
+    )
+    _seed_target()
+    response = _post()
+    assert f'value="{_LIST}"' in response.text
+    assert f'value="{_PING}"' not in response.text
+
+
+def test_the_picker_uses_the_tenants_own_copy_of_the_connector() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    _seed_op(_LIST)
+    _seed_op(_LIST, tenant_id=_TENANT_A, is_enabled=False)
+    _seed_target()
+    response = _post()
+    assert f'value="{_LIST}"' not in response.text
+    assert "no read to test with" in response.text
+
+
+def test_a_left_out_test_read_offers_the_picker(monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_ok()
+    _seed_op(_LIST)
+    left_out = _left_out.LeftOutOp("tcprod", "3", "tcprod-rest", _PING, None)
+    monkeypatch.setattr(_left_out, "_LEFT_OUT", frozenset({left_out}))
+    ran = AsyncMock()
+    monkeypatch.setattr(_READ, ran)
+    response = _post()
+    assert _states(response.text) == ["ok", "ok", "not_run"]
+    assert f'value="{_LIST}"' in response.text
+    ran.assert_not_awaited()
+
+
+def test_the_picker_reads_past_the_first_batch() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    needs_input = {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}
+    _add(*[_op_row(f"GET:/a{i:04d}/{{id}}", schema=needs_input) for i in range(501)])
+    _seed_op("GET:/zz")
+    _seed_target()
+    response = _post()
+    assert 'value="GET:/zz"' in response.text
+
+
+def test_a_long_op_id_that_the_picker_lists_can_be_run() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_WithoutTestRead)
+    long_id = "GET:/" + "x" * 400
+    too_long = "GET:/" + "y" * 600
+    _seed_op(long_id)
+    _seed_op(too_long)
+    _seed_target()
+    listed = _post()
+    assert f'value="{long_id}"' in listed.text
+    assert too_long not in listed.text
+    picked = _post(data={"op_id": long_id})
+    assert picked.status_code == 200, picked.text
+    assert _states(picked.text) == ["ok", "ok", "ok"]

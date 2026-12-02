@@ -16,9 +16,11 @@ step that fails:
    stores the detected product and version, as the re-probe button does.
 3. **A first read.** The connector's ``test_operation``, run on the target
    through :func:`~meho_backplane.operations.meta_tools.call_operation`, like
-   the Operations page runs an operation. A connector with no test read gets
-   a short list of its enabled ``safe`` reads that need no input; the person
-   picks one.
+   the Operations page runs an operation. It runs only when it is on for the
+   tenant, its risk level for the tenant is ``safe`` and it needs no
+   approval. Otherwise, and for a connector with no test read (or one that
+   MEHO left out at start), the page lists up to 25 such reads that need no
+   input; the person picks one.
 
 Every failure says what happened in plain words and what to do. Texts that
 MEHO already has are reused. The answer never holds a value of the
@@ -30,13 +32,14 @@ it, so the dispatcher reads the stored product and version.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
 import httpx
 import structlog
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, update_target
@@ -45,14 +48,23 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
 )
+from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
-from meho_backplane.operations._lookup import enabled_for_tenant_clause, parse_connector_id
+from meho_backplane.operations._left_out import left_out_op
+from meho_backplane.operations._lookup import (
+    enabled_for_tenant_clause,
+    installed_owner_clause,
+    lookup_descriptor,
+    parse_connector_id,
+    visible_scope_clause,
+)
 from meho_backplane.operations.connector_declaration_check import _empty_call_problems
 from meho_backplane.operations.meta_tools import call_operation
+from meho_backplane.operations.op_policy import EffectivePolicy, OpKey, effective_policy_map
 from meho_backplane.targets.schemas import TargetUpdate
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from meho_backplane.ui.routes.connectors.credential_plan import (
@@ -64,6 +76,7 @@ from meho_backplane.ui.routes.connectors.detail import _build_connector_id
 from meho_backplane.ui.routes.vault.routes import _vault_connector_id
 
 __all__ = [
+    "MAX_OP_ID_LENGTH",
     "CheckResult",
     "ReadChoice",
     "Step",
@@ -77,9 +90,12 @@ _log = structlog.get_logger(__name__)
 
 StepState = Literal["ok", "failed", "not_run"]
 
-#: The most reads the picker lists, and the most rows looked at to find them.
+#: The most reads the picker lists, and the rows read from the catalog at a time.
 _MAX_CHOICES: Final[int] = 25
-_MAX_ROWS_SCANNED: Final[int] = 500
+_BATCH_SIZE: Final[int] = 500
+
+#: The longest op id the form takes, the same as on the Operations page.
+MAX_OP_ID_LENGTH: Final[int] = 512
 
 _PICK_HINT: Final[str] = "Pick one of the reads below. MEHO runs it on this target."
 
@@ -123,17 +139,6 @@ def _not_run(title: str) -> Step:
 _TITLE_CREDENTIAL: Final[str] = "Credential"
 _TITLE_PRODUCT: Final[str] = "Product and version"
 _TITLE_READ: Final[str] = "First read"
-
-
-def _detail_message(detail: Any) -> str | None:
-    """The sentence of an HTTP error detail that MEHO wrote, if there is one."""
-    if isinstance(detail, str):
-        return detail
-    if isinstance(detail, dict):
-        message = detail.get("message")
-        if isinstance(message, str):
-            return message
-    return None
 
 
 def _secret_failure(
@@ -200,8 +205,13 @@ async def _check_credential(session: AsyncSession, operator: Operator, target: T
     try:
         await update_target(target.name, TargetUpdate(secret_ref=secret_ref), operator, session)
     except HTTPException as exc:
-        text = _detail_message(exc.detail) or "MEHO could not refresh the target's login."
-        return Step(_TITLE_CREDENTIAL, "failed", text)
+        # A fixed text: the detail of an error is not shown on the page.
+        return Step(
+            _TITLE_CREDENTIAL,
+            "failed",
+            f"MEHO could not refresh the target's login (HTTP status {exc.status_code}).",
+            "Open the target's edit page, check its settings, then test again.",
+        )
     if plan.store == "vault":
         connector_id = await _vault_connector_id(operator)
         stored = await read_stored_status(operator, connector_id, plan.mount, plan.path)
@@ -226,12 +236,26 @@ def _login_refused(cause: BaseException | None, class_name: str) -> bool:
     return any(word in lowered for word in ("auth", "login", "unauthorized", "forbidden"))
 
 
-def _probe_http_failure(exc: HTTPException) -> str:
-    """Plain words for a probe that failed with an HTTP error."""
+def _missing_map_fields(detail: Any) -> str | None:
+    """The field names of MEHO's own "field map points to a missing field" error."""
+    if not isinstance(detail, dict) or detail.get("kind") != "secret_field_map_source_missing":
+        return None
+    fields = detail.get("missing_source_fields")
+    if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+        return None
+    return ", ".join(fields)
+
+
+def _probe_http_failure(exc: HTTPException, target: TargetORM) -> str:
+    """Plain words for a probe that failed with an HTTP error.
+
+    Only fixed texts: the detail of the error can hold a connector's own text.
+    """
     detail = exc.detail
     cause = exc.__cause__
     if exc.status_code == 500 and isinstance(detail, dict):
-        class_name = str(detail.get("exception_class", ""))
+        # The class of the exception MEHO caught, not a text of the error.
+        class_name = type(cause).__name__ if cause is not None else ""
         if isinstance(cause, TargetDestinationBlockedError):
             return f"MEHO did not call the address. {cause} Nothing was probed."
         if isinstance(cause, httpx.TransportError | OSError):
@@ -246,8 +270,43 @@ def _probe_http_failure(exc: HTTPException) -> str:
             )
         return f"The probe of the system failed ({class_name or 'unknown error'})."
     if exc.status_code == 501:
-        return _detail_message(detail) or "No connector matches this target's product."
-    return _detail_message(detail) or "The probe failed."
+        return f"No connector matches the product {target.product!r} of this target."
+    if exc.status_code == 409:
+        return (
+            f"More than one connector matches the product {target.product!r}. Pick one on "
+            "the target's edit page, then test again."
+        )
+    missing = _missing_map_fields(detail) if exc.status_code == 422 else None
+    if missing is not None:
+        return (
+            f"The stored credential has no field named {missing}, but the target's field "
+            "map points to it. Fix the field map or the credential, then test again."
+        )
+    return f"The probe failed (HTTP status {exc.status_code})."
+
+
+#: The failure reasons a connector's probe stores (``"<class>: <reason>"``).
+_UNREACHABLE_TEXTS: Final[dict[str, tuple[str, str]]] = {
+    "auth_failed": (
+        "The system refused the login.",
+        "Check the credential in the Credential card, then test again.",
+    ),
+    "connect_failed": (
+        "MEHO reached the address, but the system did not accept the connection.",
+        "Check that the service runs and takes connections, then test again.",
+    ),
+}
+_NOT_REACHED: Final[tuple[str, str]] = (
+    "MEHO could not reach the system at this address.",
+    "Check the host, the port and the network, then test again.",
+)
+
+
+def _unreachable_step(extras: Mapping[str, Any]) -> Step:
+    error = extras.get("error")
+    reason = error.rsplit(": ", 1)[-1] if isinstance(error, str) else ""
+    text, todo = _UNREACHABLE_TEXTS.get(reason, _NOT_REACHED)
+    return Step(_TITLE_PRODUCT, "failed", text, todo)
 
 
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
@@ -256,14 +315,9 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
-        return Step(_TITLE_PRODUCT, "failed", _probe_http_failure(exc))
+        return Step(_TITLE_PRODUCT, "failed", _probe_http_failure(exc, target))
     if not fp.reachable:
-        return Step(
-            _TITLE_PRODUCT,
-            "failed",
-            "MEHO could not reach the system at this address.",
-            "Check the host, the port and the network, then test again.",
-        )
+        return _unreachable_step(fp.extras or {})
     version = f" {fp.version}" if fp.version else ""
     return Step(
         _TITLE_PRODUCT, "ok", f"Detected {fp.product}{version}. MEHO stored it on the target."
@@ -288,37 +342,69 @@ async def check_credential_and_product(
 # ---------------------------------------------------------------------------
 
 
-async def safe_reads_without_input(operator: Operator, connector_id: str) -> list[ReadChoice]:
-    """Enabled ``safe`` reads of the connector that a call with no input accepts."""
-    product, version, impl_id = parse_connector_id(connector_id)
+def _runs_without_approval(policy: EffectivePolicy) -> bool:
+    """The tenant's own risk level is ``safe`` and the read needs no approval."""
+    return policy.safety_level == "safe" and not policy.requires_approval and not policy.always_wait
+
+
+def _catalog_batch(
+    operator: Operator, product: str, version: str, impl_id: str, after: str | None
+) -> Select[tuple[EndpointDescriptor]]:
+    """The next rows of the connector a call on it can use, as the dispatcher finds them."""
     stmt = (
         select(EndpointDescriptor)
         .where(
             EndpointDescriptor.product == product,
             EndpointDescriptor.version == version,
             EndpointDescriptor.impl_id == impl_id,
-            EndpointDescriptor.safety_level == "safe",
-            EndpointDescriptor.requires_approval.is_(False),
+            visible_scope_clause(
+                EndpointDescriptor,
+                tenant_id=operator.tenant_id,
+                product=product,
+                version=version,
+                impl_id=impl_id,
+            ),
             enabled_for_tenant_clause(tenant_id=operator.tenant_id),
-            (EndpointDescriptor.tenant_id.is_(None))
-            | (EndpointDescriptor.tenant_id == operator.tenant_id),
+            installed_owner_clause(),
+            func.length(EndpointDescriptor.op_id) <= MAX_OP_ID_LENGTH,
         )
         .order_by(EndpointDescriptor.op_id)
-        .limit(_MAX_ROWS_SCANNED)
+        .limit(_BATCH_SIZE)
     )
-    async with get_sessionmaker()() as db_session:
-        rows = (await db_session.execute(stmt)).scalars().all()
+    if after is not None:
+        stmt = stmt.where(EndpointDescriptor.op_id > after)
+    return stmt
+
+
+async def safe_reads_without_input(operator: Operator, connector_id: str) -> list[ReadChoice]:
+    """Reads of the connector that the tenant may run now and that need no input.
+
+    The tenant's own risk level and approval count, not the stored ones. The
+    catalog is read in batches until the list is full or the catalog ends.
+    """
+    product, version, impl_id = parse_connector_id(connector_id)
     choices: list[ReadChoice] = []
-    seen: set[str] = set()
-    for row in rows:
-        if row.op_id in seen:
-            continue
-        seen.add(row.op_id)
-        if _empty_call_problems(row.op_id, row.parameter_schema, row.source_kind):
-            continue
-        choices.append(ReadChoice(op_id=row.op_id, summary=(row.summary or "").strip()))
-        if len(choices) >= _MAX_CHOICES:
-            break
+    after: str | None = None
+    async with get_sessionmaker()() as db_session:
+        while len(choices) < _MAX_CHOICES:
+            stmt = _catalog_batch(operator, product, version, impl_id, after)
+            rows = list((await db_session.execute(stmt)).scalars().all())
+            if not rows:
+                break
+            policies = await effective_policy_map(
+                db_session, tenant_id=operator.tenant_id, rows=rows
+            )
+            for row in rows:
+                if not _runs_without_approval(policies[OpKey.of(row)]):
+                    continue
+                if _empty_call_problems(row.op_id, row.parameter_schema, row.source_kind):
+                    continue
+                choices.append(ReadChoice(op_id=row.op_id, summary=(row.summary or "").strip()))
+                if len(choices) >= _MAX_CHOICES:
+                    break
+            if len(rows) < _BATCH_SIZE:
+                break
+            after = rows[-1].op_id
     return choices
 
 
@@ -353,21 +439,50 @@ def _read_failure_text(envelope: dict[str, Any]) -> str:
     return f"The read failed (error code {code})."
 
 
+async def _declared_read(operator: Operator, cls: type[Connector], connector_id: str) -> str | None:
+    """The connector's test read, when the tenant may run it now; else ``None``.
+
+    A test read that MEHO left out at start counts as none, as in the
+    target-form API. The read must be on for the tenant, and its risk level
+    for the tenant must be ``safe`` with no approval.
+    """
+    op_id = cls.test_operation
+    if not op_id:
+        return None
+    product, version, impl_id = parse_connector_id(connector_id)
+    if left_out_op(product=product, version=version, impl_id=impl_id, op_id=op_id) is not None:
+        return None
+    row = await lookup_descriptor(
+        tenant_id=operator.tenant_id,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_id=op_id,
+    )
+    # lookup_descriptor gives the tenant's own risk level and approval.
+    if row is None or row.safety_level != "safe" or row.requires_approval:
+        return None
+    if getattr(row, "policy_always_wait", False):
+        return None
+    return op_id
+
+
 async def pick_read(
     operator: Operator, target: TargetORM, op_id: str
 ) -> tuple[str | None, str | None, list[ReadChoice]]:
     """Return ``(connector_id, op_id to run, choices)`` for step 3.
 
-    The connector names a test read: that read runs, whatever the form sent.
-    Otherwise the form's ``op_id`` runs only when it is on the list of safe
-    reads with no input that MEHO builds here, never because the form says so.
+    The connector's test read runs when the tenant may run it now, whatever
+    the form sent. Otherwise the form's ``op_id`` runs only when it is on the
+    list of reads that MEHO builds here, never because the form says so.
     """
     cls, label, _message = resolve_connector_or_label(target)
     connector_id = _build_connector_id(target).connector_id
     if cls is None or label is not None or connector_id is None:
         return None, None, []
-    if cls.test_operation:
-        return connector_id, cls.test_operation, []
+    declared = await _declared_read(operator, cls, connector_id)
+    if declared is not None:
+        return connector_id, declared, []
     choices = await safe_reads_without_input(operator, connector_id)
     if op_id and any(choice.op_id == op_id for choice in choices):
         return connector_id, op_id, choices

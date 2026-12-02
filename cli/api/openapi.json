@@ -32775,7 +32775,7 @@
         "properties": {
           "op_id": {
             "type": "string",
-            "maxLength": 300,
+            "maxLength": 512,
             "title": "Op Id",
             "default": ""
           },

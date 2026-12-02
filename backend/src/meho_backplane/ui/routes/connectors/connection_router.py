@@ -9,7 +9,8 @@ admin who is a person, like the target edit page: step 1 is a target update.
 A non-admin POST gets 403 before anything runs.
 
 The route opens its own transaction for steps 1 and 2 and commits it before
-step 3, so the read runs against the stored product and version.
+step 3, so the read runs against the stored product and version. It locks the
+target row first, so step 1 sends the secret path that is stored now.
 """
 
 from __future__ import annotations
@@ -20,9 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_raw_session
-from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.targets.resolver import resolve_target, resolve_target_by_id
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.connection_check import (
+    MAX_OP_ID_LENGTH,
     CheckResult,
     check_credential_and_product,
     run_test_read,
@@ -33,7 +35,6 @@ from meho_backplane.ui.templating import get_templates
 __all__ = ["build_connection_router"]
 
 _MAX_NAME_LENGTH = 200
-_MAX_OP_ID_LENGTH = 300
 
 _require_ui_session_dep = Depends(require_ui_session)
 _get_raw_session_dep = Depends(get_raw_session)
@@ -47,7 +48,7 @@ def build_connection_router() -> APIRouter:
     async def _handler(
         request: Request,
         name: str,
-        op_id: str = Form(default="", max_length=_MAX_OP_ID_LENGTH),
+        op_id: str = Form(default="", max_length=MAX_OP_ID_LENGTH),
         session_ctx: UISessionContext = _require_ui_session_dep,
         db_session: AsyncSession = _get_raw_session_dep,
         operator: Operator = _require_admin_person_dep,
@@ -56,7 +57,14 @@ def build_connection_router() -> APIRouter:
         if not name or len(name) > _MAX_NAME_LENGTH:
             raise HTTPException(status_code=404, detail=f"target {name!r} not found")
         async with db_session.begin():
-            target = await resolve_target(db_session, session_ctx.tenant_id, name)
+            found = await resolve_target(db_session, session_ctx.tenant_id, name)
+            # Lock the row and read it again before step 1 reads its secret path,
+            # so a change saved meanwhile is not written back with the old path.
+            target = await resolve_target_by_id(
+                db_session, session_ctx.tenant_id, found.id, for_update=True
+            )
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"target {name!r} not found")
             steps = await check_credential_and_product(db_session, operator, target)
         result = CheckResult(target_name=target.name, steps=steps)
         if len(steps) == 2:

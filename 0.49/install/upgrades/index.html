@@ -4571,7 +4571,7 @@ Rows of the next release are in this table at once.</p>
 <tr>
 <td><strong>v0.50.0</strong></td>
 <td>MEHO keeps the stored answer of a run and the copy of the answer on an approved request for 30 days (<code>OPERATION_RESULT_RETENTION_DAYS</code>). A daily clean-up then replaces the answer with a short stub that keeps the result state and says that the answer was removed. The first run after the update starts about one minute after MEHO starts and replaces the answers older than 30 days. A run starts no new batch after 15 minutes, so a very large store can need more than one daily run. The audit log is not changed.</td>
-<td>To keep the answers longer, set <code>OPERATION_RESULT_RETENTION_DAYS</code> to a higher number of days before the update, or to <code>0</code> to keep them for ever. The log line <code>stored_answer_retention_done</code> gives the number of changed rows. The list of all keep times is at https://github.com/evoila/meho/blob/main/docs/architecture/keep-times.md</td>
+<td>To keep the answers longer, set <code>OPERATION_RESULT_RETENTION_DAYS</code> to a higher number of days before the update, or to <code>0</code> to keep them for ever. With the Helm chart, set the value <code>storedAnswers.retentionDays</code> (for example <code>--set storedAnswers.retentionDays=90</code>). The log line <code>stored_answer_retention_done</code> gives the number of changed rows. The list of all keep times is at https://github.com/evoila/meho/blob/main/docs/architecture/keep-times.md</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>

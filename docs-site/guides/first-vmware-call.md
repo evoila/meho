@@ -67,13 +67,21 @@ config:
 ```
 
 If you set them after the install, run `helm upgrade` with the same
-files and version as your `helm install`:
+release name, namespace, chart version and values files as your
+`helm install`. Give every `-f` file of the install, in the same order.
+That includes the file that selects the image with the VMware
+connectors, if your install has one. A file you leave out falls back to
+the chart's default, for example the public image without the VMware
+connectors:
 
 ```bash
-helm upgrade meho oci://ghcr.io/evoila/meho-chart --version <chart version> -n meho \
-  -f values-vks.yaml -f values.yaml \
+helm upgrade <release> oci://ghcr.io/evoila/meho-chart --version <chart version> -n <namespace> \
+  -f <first values file> -f <next values file> ... \
   --wait --wait-for-jobs --timeout 20m
 ```
+
+`helm get values <release> -n <namespace>` shows the values of the
+running install, so you can check that none is lost.
 
 Without the list, Step 2 fails with 422 and *"target destination is not
 a public address; refusing it as a server-side request forgery risk"*.

@@ -16,8 +16,8 @@ The program is the first word of a command that is none of these:
 * a redirect and its destination (``2>/dev/null``, ``> out``), in a shell
   string only;
 * a shell keyword that comes before a command (``do``, ``then``, ``!``);
-* a wrapper with its own options and their values: ``env`` (and its
-  assignments), ``sudo`` (``-u root``), ``timeout`` (and its duration),
+* a wrapper with its own options and their values: ``env`` and ``sudo``
+  (and their assignments, ``sudo -u root LANG=C``), ``timeout`` (and its duration),
   ``nice`` (``-n 5``) and ``nohup``.
 
 A new command starts:
@@ -44,7 +44,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from meho_backplane.redaction.shell_words import OPERATOR_CHARS
+from meho_backplane.redaction.shell_words import OPERATOR_CHARS, SHELL_SPACE
 
 __all__ = [
     "SNMP_COMMUNITY_PROGRAMS",
@@ -141,6 +141,9 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 #: A redirect operator: ``>``, ``>>``, ``<``, ``<<``, ``&>``, ``>&``, ``>|``.
 _REDIRECT = re.compile(r"^&?[<>]+[&|]?$")
 
+#: Space between shell words, with line continuations (``\\`` and a new line).
+_SPACE = re.compile(SHELL_SPACE)
+
 #: The characters a program name loses: quotes and backslash escapes.
 _QUOTING = re.compile(r"""['"\\]""")
 
@@ -231,7 +234,7 @@ class _Reader:
                 self.command = _Command()
             self.program_of.append(None)
             return
-        if self.shell and word.isspace():
+        if self.shell and _SPACE.fullmatch(word):
             if "\n" in word.replace("\\\n", ""):
                 self.command = _Command()
             self.program_of.append(None)
@@ -279,7 +282,7 @@ class _Reader:
         if _is_option(word):
             command.skip_next = _option_takes_value(word, _WRAPPERS[command.wrapper])
             return True
-        if command.wrapper == "env" and _ASSIGNMENT.match(word):
+        if command.wrapper in ("env", "sudo") and _ASSIGNMENT.match(word):
             return True
         if command.wrapper_argument:
             command.wrapper_argument = False
@@ -325,7 +328,7 @@ def read_programs(words: Sequence[str], *, shell: bool, at_start: bool = True) -
         if not word or (not shell and word.isspace()):
             reader.program_of.append(reader.command.program)
             continue
-        if shell and word[0] not in OPERATOR_CHARS and not word.isspace():
+        if shell and word[0] not in OPERATOR_CHARS and not _SPACE.fullmatch(word):
             word = word.replace("\\\n", "")
         reader.read(index, word)
     return CommandPrograms(tuple(reader.program_of), frozenset(reader.scripts))

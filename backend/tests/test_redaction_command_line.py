@@ -158,6 +158,8 @@ def test_url_password_cases_keep_their_hidden_text(text: str, expected: str) -> 
         ("sudo snmpwalk -c v h", ["snmpwalk"]),
         ("sudo -u root -- snmpwalk -c v h", ["snmpwalk"]),
         ("sudo --user=root snmpwalk -c v h", ["snmpwalk"]),
+        ("sudo -u root LANG=C snmpwalk -c v h", ["snmpwalk"]),
+        ("true |\\\nsnmpwalk -c v h", ["true", "snmpwalk"]),
         ("timeout 5 snmpwalk -c v h", ["snmpwalk"]),
         ("timeout -s KILL 5 nice -n 5 nohup snmpwalk -c v h", ["snmpwalk"]),
         ("nice -n5 snmpwalk -c v h", ["snmpwalk"]),

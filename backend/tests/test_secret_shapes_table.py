@@ -869,6 +869,12 @@ COMMAND_ROWS = (
     CommandRow(
         "after sudo and its user", "sudo -u ops snmpwalk -c {v} agent.example.test", hidden=True
     ),
+    CommandRow(
+        "after sudo and a variable",
+        "sudo LANG=C snmpwalk -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow("a quoted -c", 'snmpwalk -v2c "-c" {v} agent.example.test', hidden=True),
     CommandRow("after timeout", "timeout 5 snmpwalk -c {v} agent.example.test", hidden=True),
     CommandRow(
         "after nice and nohup", "nice -n 5 nohup snmpwalk -c {v} agent.example.test", hidden=True
@@ -895,6 +901,13 @@ COMMAND_ROWS = (
         hidden=True,
         shell_only=True,
     ),
+    CommandRow(
+        "after a line continuation",
+        "echo start |\\\nsnmpwalk -c {v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow("a line continuation after a pipe", "true |\\\ncat", hidden=False, shell_only=True),
     CommandRow(
         "a pod with the name of a tool", 'kubectl exec snmpwalk -- sh -c "id"', hidden=False
     ),

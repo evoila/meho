@@ -130,6 +130,9 @@ _BIND_KEY_HEAD = re.compile(
 #: double-quoted shell string.
 _BIND_QUOTES = '\\"'
 
+#: The quotes and backslashes the shell removes from a word.
+_QUOTES = re.compile(r"""['"\\]""")
+
 #: A command-line flag: ``-u``, ``--password``.
 _FLAG = re.compile(r"^--?(?P<name>[A-Za-z][A-Za-z0-9_-]*)$")
 
@@ -334,8 +337,8 @@ def hide_command_text(
             # and a new line is the flag ``-u``. A quoted string is read as it is.
             word = word.replace("\\\n", "")
         previous, prior = word, previous
-        if word.startswith("-c") and programs.program_of[index] in snmp:
-            hidden, pending = _hide_community(word)
+        if _QUOTES.sub("", word).startswith("-c") and programs.program_of[index] in snmp:
+            hidden, pending = _hide_community(_QUOTES.sub("", word))
         else:
             hidden, pending = _hide_word(
                 word,
@@ -359,7 +362,11 @@ def hide_command_text(
 
 
 def _hide_community(word: str) -> tuple[str | None, str | None]:
-    """``-c`` of a Net-SNMP tool waits for the community; ``-cVALUE`` is hidden."""
+    """``-c`` of a Net-SNMP tool waits for the community; ``-cVALUE`` is hidden.
+
+    *word* is the flag as the shell gives it to the program, without quotes
+    (``"-c"`` is ``-c``).
+    """
     return (None, "secret") if word == "-c" else (f"-c{HIDDEN}", None)
 
 

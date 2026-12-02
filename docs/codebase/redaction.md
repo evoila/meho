@@ -317,7 +317,7 @@ one list of secret shapes. These places use it:
   * `key = <key>`: row `Ceph key that holds pwd`;
   * `key: <key>`: row `Ceph key that holds key`.
 
-  The rows of `COMMAND_ROWS` in the same table are the exact list of the
+  The rows of `COMMAND_ROWS` in the same table are examples of the
   SNMP commands whose community the command preview, the approval page of a
   script, a container command line and the manifest check of `k8s.apply`
   hide, and of the commands that they show as they are. Examples, each a row of

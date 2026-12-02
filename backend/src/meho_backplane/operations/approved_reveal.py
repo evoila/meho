@@ -55,7 +55,7 @@ outcome in the same transaction as the claim (``run``, or the error code of
 a refusal that took the claim, for example a changed release), a try that
 loses it writes ``already_used``. So two tries at the same time write one
 ``run`` row and one refusal, and a used approval always has the row of its
-try. A try that wins the claim and ends with no result stores
+try. A try whose claim is committed and that ends with no result stores
 ``run_ended_without_outcome`` on the request, so a status read says that
 the approval was used and no outcome was recorded.
 """
@@ -503,19 +503,18 @@ async def _run_and_write_try_row(
     :class:`RevealFetchRefusedError` (``already_used``) when another try
     won the claim. Every path writes one row for this try.
 
-    A try that won the claim and then ends with no result (the task is
+    A try whose claim is committed and then ends with no result (the task is
     cancelled, or the run raised) stores :func:`result_ended_without_outcome`
     on the request, so a later status read says that the approval was used
     and no outcome was recorded.
     """
     from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
 
-    claimed: str | None = None
+    claimed: tuple[str, uuid.UUID] | None = None
 
     async def write_claim_row(session: AsyncSession, outcome: str) -> None:
         nonlocal claimed
-        await _add_try_row(session, operator, request, way, outcome)
-        claimed = outcome
+        claimed = (outcome, await _add_try_row(session, operator, request, way, outcome))
 
     try:
         result = await resume_dispatch_after_approval(
@@ -527,8 +526,10 @@ async def _run_and_write_try_row(
         )
     except BaseException as exc:
         if claimed is not None:
-            ran = claimed == "run"
-            await asyncio.shield(_store_ended_without_outcome(request, ran=ran))
+            outcome, row_id = claimed
+            await asyncio.shield(
+                _store_ended_without_outcome(request, ran=outcome == "run", claim_row=row_id)
+            )
         elif isinstance(exc, Exception):
             await _write_try_row(operator, request, way, "run_failed")
         raise
@@ -638,8 +639,13 @@ def _is_a_reveal_text(request: ApprovalRequest) -> str:
     )
 
 
-async def _store_ended_without_outcome(request: ApprovalRequest, *, ran: bool) -> None:
+async def _store_ended_without_outcome(
+    request: ApprovalRequest, *, ran: bool, claim_row: uuid.UUID
+) -> None:
     """Store :func:`result_ended_without_outcome` on *request* when it has no result yet.
+
+    Only when this try's row *claim_row*, written in the claim's transaction,
+    exists: a claim whose commit failed stores nothing.
 
     *ran* is false when a refusal took the claim: nothing ran, so the
     result is not ``uncertain``.
@@ -647,10 +653,11 @@ async def _store_ended_without_outcome(request: ApprovalRequest, *, ran: bool) -
     A failed write is logged: the restart recovery closes such a request
     later (:mod:`meho_backplane.operations.approval_restart_recovery`).
     """
-    from sqlalchemy import update
+    from sqlalchemy import select, update
 
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import ApprovalRequest as ApprovalRequestRow
+    from meho_backplane.db.models import AuditLog
 
     envelope = result_ended_without_outcome(
         request.op_id, changes_something=ran and is_write_reveal(request)
@@ -661,6 +668,7 @@ async def _store_ended_without_outcome(request: ApprovalRequest, *, ran: bool) -
                 update(ApprovalRequestRow)
                 .where(ApprovalRequestRow.id == request.id)
                 .where(ApprovalRequestRow.resume_result.is_(None))
+                .where(select(AuditLog.id).where(AuditLog.id == claim_row).exists())
                 .values(resume_result=envelope)
                 .execution_options(synchronize_session=False)
             )
@@ -681,14 +689,15 @@ async def _add_try_row(
     outcome: str,
     *,
     sizes: dict[str, int] | None = None,
-) -> None:
-    """Add the audit row of a try by the one who asked to *session*; the caller commits."""
+) -> uuid.UUID:
+    """Add the audit row of a try by the one who asked to *session*; return its id."""
     from meho_backplane.db.models import AuditEventClass
     from meho_backplane.operations.approval_queue import _write_audit_row
 
+    audit_id = uuid.uuid4()
     await _write_audit_row(
         session,
-        audit_id=uuid.uuid4(),
+        audit_id=audit_id,
         event_class=AuditEventClass.APPROVAL_DECISION,
         operator=operator,
         request=request,
@@ -697,6 +706,7 @@ async def _add_try_row(
         duration_ms=0.0,
         extra_payload={"outcome": outcome, **(sizes or {})},
     )
+    return audit_id
 
 
 async def _write_try_row(

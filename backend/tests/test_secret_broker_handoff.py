@@ -1404,6 +1404,93 @@ async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
     assert status["extras"]["remediation"].startswith("MEHO does not know")
 
 
+class _CommitFailedError(Exception):
+    """The commit of the one-run claim fails: its transaction rolls back."""
+
+
+@pytest.mark.parametrize("other_claims", [False, True])
+@pytest.mark.parametrize("reveal", [False, True])
+async def test_a_claim_whose_commit_fails_stores_no_result(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+    other_claims: bool,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    way = "reveal" if reveal else "call"
+    real_claim = approval_queue.claim_resume
+
+    async def claim_whose_commit_fails(claim_id: UUID, **kwargs: Any) -> bool:
+        on_claim = kwargs.pop("on_claim")
+
+        async def write_then_fail(session: Any) -> None:
+            await on_claim(session)
+            raise _CommitFailedError
+
+        try:
+            return await real_claim(claim_id, on_claim=write_then_fail, **kwargs)
+        finally:
+            if other_claims:
+                # Another resumer wins the claim before this try ends.
+                assert await real_claim(claim_id)
+
+    monkeypatch.setattr(approval_queue, "claim_resume", claim_whose_commit_fails)
+    with pytest.raises(_CommitFailedError):
+        await run_once_for_requester(asker, request_id, way=way)
+    monkeypatch.setattr(approval_queue, "claim_resume", real_claim)
+
+    # This try did not take the claim, so it stored no result.
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        assert row.resume_result is None
+    status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert "run_ended_without_outcome" not in json.dumps(status)
+    assert "The approval was used" not in json.dumps(status)
+    if other_claims:
+        return
+    # The approval is unused, and the next run works as a first run.
+    assert await _still_usable(request_id)
+    result = await run_once_for_requester(asker, request_id, way=way)
+    assert result.status == "ok", result.error
+    assert len(instances.store_a.handoffs) == 1
+    assert await _outcomes(f"approval.{'reveal' if reveal else 'requester_run'}") == ["run"]
+
+
+@pytest.mark.parametrize("reveal", [False, True])
+async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    real_claim = approval_queue.claim_resume
+
+    async def claim_then_cancel(claim_id: UUID, **kwargs: Any) -> bool:
+        await real_claim(claim_id, **kwargs)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "claim_resume", claim_then_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way="reveal" if reveal else "call")
+
+    # The claim is committed, so the status says the approval was used.
+    assert not await _still_usable(request_id)
+    status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert status["extras"]["error_code"] == "run_ended_without_outcome", status
+    assert "is running" not in json.dumps(status)
+
+
 #: The response size limit of the size tests, and a handoff token that makes
 #: the answer of the export just over it (the answer counts the token twice
 #: on MCP: in the text block and in ``structuredContent``).

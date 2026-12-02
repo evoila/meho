@@ -188,6 +188,26 @@ async def test_a_secret_id_call_without_a_place_is_refused_before_vault_is_asked
     assert await _approval_count() == 0
 
 
+async def test_a_secret_id_call_with_a_bad_mount_is_refused_before_it_waits(
+    fake: _FakeClient, _registered: None
+) -> None:
+    """The path check of the role and the mount still runs next to the place check."""
+    result = await dispatch(
+        operator=_operator("requester"),
+        connector_id="vault-1.x",
+        op_id=_SECRET_ID_OP,
+        target=None,
+        params={**_SECRET_ID_PARAMS, "mount": "team/ /approle"},
+    )
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    (problem,) = result.extras["validation_errors"]
+    assert problem["path"] == "mount"
+    assert fake.auth.approle.generate_secret_id_calls == []
+    assert await _approval_count() == 0
+
+
 async def test_an_approved_secret_id_is_stored_in_vault_and_kept_nowhere_else(
     fake: _FakeClient, _registered: None
 ) -> None:

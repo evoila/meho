@@ -37,7 +37,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import _validate, reset_dispatcher_caches
 from meho_backplane.operations.approved_reveal import fetch_approved_reveal
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
@@ -203,20 +203,20 @@ async def test_mcp_client_fetches_the_value_once_and_a_second_fetch_is_refused(
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_a_fetch_of_a_new_credential_says_no_store(
+async def test_a_fetch_of_a_new_credential_shows_no_value(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An approved reveal of an operation that makes a new credential says no-store."""
+    """An approved reveal of an operation that makes a new credential shows no value."""
     _switch(monkeypatch, on=True)
+    # The stand-in takes no store place: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, MINT_OP, raising=False)
     request_id = await approved_reveal(_REQUESTER, None)
 
     response = _fetch(client, request_id, op_id=MINT_OP)
     assert response.status_code == 200, response.text
     structured = response.json()["result"]["structuredContent"]
     assert structured["status"] == "ok", structured
-    assert SECRET_VALUE in response.text
-    assert response.headers["cache-control"] == "no-store"
-    assert response.headers["pragma"] == "no-cache"
+    assert SECRET_VALUE not in response.text
 
 
 @pytest.mark.usefixtures("vault_read")

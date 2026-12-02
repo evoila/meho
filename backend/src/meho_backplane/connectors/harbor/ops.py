@@ -91,8 +91,9 @@ __all__ = [
 _HARBOR_ROBOT_WHEN_TO_USE: str = (
     "Use for project-scoped robot-account lifecycle on Harbor: "
     "mint a new robot credential (``harbor.robot.create`` -- "
-    "the response carries a freshly-minted secret returned "
-    "ONLY on creation, never again) and decommission an "
+    "MEHO writes the new secret to the Vault place in "
+    "vault_target and answers with the place, never the "
+    "secret) and decommission an "
     "existing one by numeric id (``harbor.robot.delete``). "
     "Both ops are non-idempotent writes; create is "
     "credential_mint-classified so the minted secret never "

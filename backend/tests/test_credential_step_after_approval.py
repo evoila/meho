@@ -27,7 +27,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import _validate, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
 from meho_backplane.operations.composite import (
     DispatchChild,
@@ -105,6 +105,8 @@ def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    # The stand-in step takes no params: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, _CREDENTIAL, raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()

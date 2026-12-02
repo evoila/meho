@@ -29,10 +29,11 @@ from meho_backplane.db.models import OperationRun
 from meho_backplane.main import app
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.no_store import NO_STORE_HEADERS, answer_scope, mark_answer_holds_secret
-from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations import _validate, reset_dispatcher_caches
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
+    MINT_OP,
     PLAIN_OP,
     SECRET_VALUE,
     approved_reveal,
@@ -119,16 +120,18 @@ async def test_rest_reveal_answer_with_the_value_says_no_store(client: TestClien
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_rest_reveal_of_a_new_credential_says_no_store(client: TestClient) -> None:
-    """An approved reveal of an operation that makes a new credential says no-store."""
+async def test_rest_reveal_of_a_new_credential_shows_no_value(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An approved reveal of an operation that makes a new credential shows no value."""
+    # The stand-in takes no store place: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, MINT_OP, raising=False)
     request_id = await approved_reveal(_REQUESTER, None)
 
     shown = client.post(f"/api/v1/approvals/{request_id}/reveal")
     assert shown.status_code == 200, shown.text
     assert shown.json()["status"] == "ok", shown.text
-    assert SECRET_VALUE in shown.text
-    assert shown.headers["cache-control"] == "no-store"
-    assert shown.headers["pragma"] == "no-cache"
+    assert SECRET_VALUE not in shown.text
 
 
 @pytest.mark.usefixtures("vault_read")

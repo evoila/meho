@@ -42,7 +42,7 @@ from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors.secret.endpoints import SecretMaterial
 from meho_backplane.connectors.vault import ops as _kv_ops
 from meho_backplane.connectors.vault.ops_auth import _reclassify_not_found
-from meho_backplane.connectors.vault.path_params import MOUNT, NAME, path_param
+from meho_backplane.connectors.vault.path_params import MOUNT, NAME, check_path_params, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.connectors.vault.tenant_scope import (
     VaultTenantScopeError,
@@ -92,8 +92,19 @@ def _kv_store(params: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return kv if isinstance(kv, Mapping) and kv.get("path") else None
 
 
+#: The path check of ``role_name`` and ``mount``. This op has one params check,
+#: so :func:`check_secret_id_store` runs it first.
+_check_path_params: Final = check_path_params(GENERATE_SECRET_ID_OP)
+
+
 def check_secret_id_store(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Params check: refuse a call without ``store.vault_kv`` before it can wait for approval."""
+    """Params check: refuse a bad role or mount, or a call without ``store.vault_kv``.
+
+    Both run before the call can wait for approval.
+    """
+    problem = _check_path_params(params)
+    if problem is not None:
+        return problem
     if _kv_store(params) is None:
         return params_problem("store.vault_kv.path", "a Vault KV path", _NEEDS_STORE)
     return None

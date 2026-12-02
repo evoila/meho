@@ -3978,9 +3978,11 @@ def _dump_result_envelope(result: Any) -> dict[str, Any] | None:
 def _without_new_credential(dumped: dict[str, Any]) -> dict[str, Any]:
     """*dumped* without its answer: the run made a new credential.
 
-    The person who approved gets the credential in the answer of the run,
-    once. The copy MEHO keeps on the request has the status, the error and
-    the audit id, and no answer and no handle.
+    The answer of the run is the default view, in which secret fields are
+    hidden; a ``reveal_secret`` does not change that view for such a run.
+    The copy MEHO keeps on the request has the status, the error, the audit
+    id and ``extras`` with the mark ``secret_value_withheld``, and no answer
+    and no handle.
     """
     extras = dumped.get("extras")
     return {

@@ -486,7 +486,7 @@ already set. These verbs are for operators only; they are not MCP tools.
 | `meho harbor repository list <project_name>` / `info <project_name> <repository_name>` | `harbor.repository.list` / `harbor.repository.info` |
 | `meho harbor artifact list <project_name> <repository_name>` / `info <project_name> <repository_name> <reference>` | `harbor.artifact.list` / `harbor.artifact.info` |
 | `meho harbor robot list` | `harbor.robot.list` |
-| `meho harbor robot create --name --project [--duration]` | `harbor.robot.create` |
+| `meho harbor robot create --name --project --vault-target [--duration]` | `harbor.robot.create` |
 | `meho harbor robot delete --project --id` | `harbor.robot.delete` |
 | `meho harbor operation search <query>` / `call <op_id>` | any op of the connector |
 

@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride
-from meho_backplane.operations import run_step_rules
+from meho_backplane.operations import _validate, run_step_rules
 from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.op_policy import (
@@ -86,6 +86,8 @@ _BOTH_STATES = pytest.mark.parametrize("on", [True, False], ids=["switch-on", "s
 
 @pytest.fixture(autouse=True)
 def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # The stand-in steps take no params: the real operation's params check is not under test.
+    monkeypatch.delitem(_validate._PARAMS_CHECKS, "vault.token.create", raising=False)
     yield from c.reset(monkeypatch)
 
 

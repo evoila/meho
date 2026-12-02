@@ -1,6 +1,6 @@
 # The policy model of release 0.50: declared attributes, one rule table, one approve rule (decision)
 
-**Status:** Proposed, waits for the owner's word. The project owner decided these points on 28 and 29 November 2026. This record becomes the decision when the owner merges its pull request.
+**Status:** Proposed, waits for the owner's word. The project owner decided these points on 28 and 29 November 2026, and decision 13 on 1 December 2026. This record becomes the decision when the owner merges its pull request.
 **Date:** 2026-11-29
 **Initiatives:** [#7283](https://github.com/evoila/meho/issues/7283) (operations declare their attributes), [#7321](https://github.com/evoila/meho/issues/7321) (one decision for every call), [#7322](https://github.com/evoila/meho/issues/7322) (prove that the build equals the plan).
 **Replaces:** [2026-11-25-custom-policy-model.md](2026-11-25-custom-policy-model.md) and [sandbox-mode.md](sandbox-mode.md). **Changes:** [approval-groups-and-self-approval.md](approval-groups-and-self-approval.md), [2026-11-18-four-default-roles.md](2026-11-18-four-default-roles.md) and more records. See "This record replaces" below.
@@ -16,6 +16,7 @@ Most of this record is not built yet. Where it says "MEHO will", the code does n
 - **Only a person approves.** An agent never approves. There is no path for an agent to approve through MCP. The one exception is test mode, for test installs only: there a named robot login approves (decision 8).
 - **One approve rule:** an Operator approves up to `dangerous`, an Admin also `destructive`. No special cases.
 - **A multi-step operation is one official kind of operation,** with one level and one approval.
+- **A secret value is shown only in the web console,** to a person who signed in again a short time before. No command line, REST or MCP answer holds a secret value, and a call that makes a credential stores it in Vault (decision 13).
 - **Signing in is not approving.** Later, an approval can ask for a signature: one touch for one request. It is off by default. While signatures are off, a normal session is enough to approve.
 - **One test mode, `YOLO_MODE`,** for test installs. It replaces sandbox mode.
 - **No switch** between the old model and the new one. The new model is the only one.
@@ -64,7 +65,7 @@ The new model has one source of truth for the level, one grid, one approve rule 
 | Attribute | The coder's test | Example |
 |---|---|---|
 | Effect: read or change | "Read": with any input, the call changes nothing in the target system and nothing stored in MEHO. The test looks at what the operation does. Rows that MEHO writes for audit, or to hand over the result, do not count. Anything else is "change". | `vault.kv.list` is a read. `rke2.etcd-snapshot.save` is a change: it writes a file. |
-| Credential | "Read": the answer can hold a secret value. "Make": the call makes a new credential and returns it. "Store": it sets or stores a password, key, token or certificate. "Use": the request carries a secret but stores none. | `k8s.secret.read_to_ref` is "read". `vault.kv.list` has none: it returns key names only. |
+| Credential | "Read": the answer can hold a secret value. "Make": the call makes a new credential and stores it in Vault; its answer names the place. "Store": it sets or stores a password, key, token or certificate. "Use": the request carries a secret but stores none. | `k8s.secret.read_to_ref` is "read". `vault.kv.list` has none: it returns key names only. |
 | Changes rights | The call changes who or what may reach or use something in the target: a login, a group or role, an access list, a firewall rule. | `freeipa.sudorule.create` yes. `bind9.record.add` no. |
 | Address from the caller | A parameter is a host or a web address that MEHO or the target then connects to. | `pfsense.diag.ping` yes. `vault.kv.read` no: it uses the stored target. |
 | Cannot be undone | No later call of the same connector brings back the same thing, with nothing lost. For every delete the coder must answer this with yes or no. A missing answer counts as yes. | An overwrite of a value that keeps no copy of the old one: yes. A change of one setting that can be set back: no. |
@@ -193,7 +194,7 @@ Role rules say who may decide: only an Admin for a change of rights inside MEHO,
 - A person approves once, for the whole operation.
 - The approval covers exactly the steps the person was shown. Nothing more.
 - Every way a call comes in goes through one decision and gets the same answer: a single call, a step of a multi-step run, a child call, a preview, and a run after approval.
-- The wait before a secret value is shown follows from the level alone.
+- Whether a secret value waits for an approval before it is shown follows from the level alone. Where and to whom MEHO shows it is decision 13.
 - An approval covers the call that was approved. It does not replace the other checks that MEHO makes when that call runs; those checks stay as in release 0.49.
 - Separate checks for a step and for a child call go away.
 
@@ -237,6 +238,7 @@ Signing in and approving are two things. The product says so in its words and sc
 - Approving and rejecting from the command line stay: `meho approvals approve` hands over to the browser. While signatures are off, the person's normal session is enough there too: no fresh sign-in, also not for a reject.
 - For approvals, "your sign-in is too old, please sign in again" goes away in release 0.50. The separate freshness times for approvals go away too.
 - **These dangerous settings keep a fresh sign-in, not a signature:** turn approval off, lower a risk level, remove a block on your own login, and an Admin's own change of rights or of the policy. A signature is only for approving a waiting request. In test mode the robot login's approval is enough instead (decision 8).
+- Seeing a secret value needs a fresh sign-in, also while signatures are off (decision 13).
 - The rules of the sign-in itself (session length, a second factor at sign-in) are set in MEHO, in the platform policy. Only a platform admin sets them, with a fresh sign-in.
 
 ### 8. Test mode `YOLO_MODE`
@@ -316,8 +318,12 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - Sandbox mode and its settings `MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`: test mode replaces them.
 - The approval sign-in level `APPROVAL_SIGN_IN_LEVEL` and the approval freshness time `FRESH_SIGN_IN_MAX_AGE_SECONDS`: an approval needs no fresh sign-in. They are removed in release 0.50, not fixed in the code.
 - **A decision on another person's written instruction** (`APPROVAL_ALLOW_DELEGATED_DECISION`): the setting goes away with release 0.50. Such a decision is allowed only while test mode `YOLO_MODE` is on.
-- Three approval exceptions. The risk level and the approve rule of decision 4 decide instead:
-  - an agent fetches an approved secret value once (`MCP_REVEAL_FETCH`);
+- Every way to get a secret value outside the web console (decision 13):
+  - a person fetches an approved secret value once on MCP (`MCP_REVEAL_FETCH`);
+  - the fetch on REST (`POST /api/v1/approvals/{id}/reveal`) and on the command line (`meho secret read`);
+  - a call with `reveal_secret` that shows the value in its own answer, on the command line, REST or MCP;
+  - the pipe use of `meho secret read`, which passes an approved value once into another command. Before it goes, every script and guide of ours that uses it is changed; one is known, `scripts/setup/mint-review-app-token.sh`.
+- Two approval exceptions. The risk level and the approve rule of decision 4 decide instead:
   - a person approves their own request in an emergency (`APPROVAL_ALLOW_SELF_APPROVAL`);
   - a list of operation names that a standing grant may never cover (`SERVICE_GRANT_DELETE_SHAPED_PATTERNS`).
 
@@ -362,6 +368,22 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - **Release 0.51** brings approval chains, signatures, the connector wizard and the policy tables in the console.
 - **After release 0.50:** custom roles.
 
+### 13. A secret value is shown only in the web console
+
+The project owner decided this on 1 December 2026. It is stricter than the rest of this record: the level decides whether a value waits for an approval, and this decision says where and to whom MEHO shows it. MEHO will build it with the policy core of release 0.50.
+
+- **One place.** MEHO shows a secret value only on a page of the web console.
+- **A fresh sign-in.** The person must have signed in again at most 5 minutes before the value is shown. MEHO checks the time of the sign-in when it shows the value. A person whose sign-in is older gets a link to sign in again, and then sees the value.
+- **One sign-in, every value inside the time.** One fresh sign-in covers every value the person opens inside the 5 minutes. Each value that MEHO shows writes its own audit row.
+- **Once, and not kept.** MEHO shows the value once. It stores no copy, and the page tells every browser and proxy not to keep it.
+- **The other fronts get a link.** A call on the command line, REST or MCP that asks for a value with `reveal_secret` gets no value. It gets one sentence and the link to the console page where the person can see the value. Only such a call gets the sentence and the link.
+- **No pipe.** The pipe use of `meho secret read`, which passes an approved value once into another command, goes away. A person copies the value from the console page. Before it goes, every script and guide of ours that uses it is changed; one is known, `scripts/setup/mint-review-app-token.sh`.
+- **A new credential goes to Vault.** A call that makes a credential (for example a new token) stores it in Vault and answers with its place: the path and the field. Its answer holds no secret value, for any caller.
+- **Never for a machine.** An agent login and a service login never get a secret value. Automation uses the operations that take a secret by its path in Vault, not by its value.
+- **A plain read stays as it is.** A call without `reveal_secret` gets its answer as today, in every front: every field it has today (for example the version of a Vault entry), with each secret value replaced by the fixed placeholder. Nothing is dropped. It gets no link and no new sentence.
+- **The level decides the wait.** Whether a person must approve before the value is shown follows from the risk level (decisions 2 and 4). After the approval, the person who asked sees the value on the console page, within the fetch time after the approval.
+- **The audit row names the place.** Each value that MEHO shows writes an audit row that says it was shown in the web console.
+
 ## What goes away
 
 - **The guessed class.** MEHO no longer guesses read, change or delete from a name or an HTTP verb.
@@ -372,6 +394,7 @@ MEHO reads 319 install variables today. A check of every one sorted them into 28
 - **The "safe write" exception.** The six safe writes become `caution`: the five GitHub ticket writes and the snapshot save `rke2.etcd-snapshot.save`.
 - **Rules that read an attribute.** The attribute gives the level, and the level decides.
 - **Separate checks for a step and for a child call.** A multi-step operation is one official kind of operation, with one level.
+- **A secret value outside the web console.** A plain read on the command line, REST and MCP keeps its fields and shows the placeholder for each secret value. Only a call that asks for a value with `reveal_secret` gets one sentence and a link to the console page. The pipe use of `meho secret read` goes too (decision 13).
 
 ## Where the plan is kept as data, and how it is proven
 
@@ -440,6 +463,8 @@ The older records keep their text. Each one should get one status line at the to
 - **Turning approval off for one operation in release 0.50.** Decision 7 says that it keeps a fresh sign-in. Whether it still exists in release 0.50, or comes back only with lowering a level after it, is not decided here.
 - **Where a change of rights inside MEHO is approved.** Only an Admin approves it (decision 4). Whether this works only in the web console, as today, or also on the command line, is not decided here.
 - **The announce check and the remote runner path:** whether the check that an agent announced its work, and the path through a remote runner, stay outside the one decision.
+- **Which sign-in counts as fresh for a secret value.** A second sign-in through the console's own sign-in client, or a new sign-in through the normal console login. Both force a new login and give the time of the sign-in.
+- **Service logins that ask for a value today.** Planning checks that no install depends on it before the build.
 - **Smaller points with a working default** (for example: a connector wizard warning for a missing description, one freshness time for all dangerous settings). They are working defaults, not decisions.
 
 ## References

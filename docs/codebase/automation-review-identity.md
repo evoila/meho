@@ -58,40 +58,25 @@ Origin".
 ## Secret custody
 
 The review App credentials are operator-held: never in the repository or CI
-secrets. The normal source is an operator-only MEHO secret path. The helper
-reads each required field through the governed, audited operator primitive;
-it does not use a raw Vault CLI, Vault address, or token.
+secrets. The helper gets them in one of two ways:
 
-| Secret | Normal custody | Field |
+| Way | Option | What it reads |
 |---|---|---|
-| App private key (PEM) | operator-only MEHO secret path | `private-key` |
-| Client ID | same path | `client-id` |
+| 1Password | `--credential-source 1password` | the `client-id` and `private-key` fields of one item |
+| Key file | `--client-id <id> --key-file <pem-path\|->` | a PEM file, or the PEM on standard input with `-` |
 
-The path is an operator-owned deployment setting, conventionally under the
-automation review identity namespace (for example
-`automation/review-app/<environment>`). It is supplied at mint time as a
-target and path, not embedded in public source. The target, path, and both
-field names are configurable with `--vault-*` options or matching
-`MEHO_REVIEW_APP_VAULT_*` environment settings.
+With 1Password, the PEM goes from `op read` to OpenSSL through a pipe and
+is used once for signing. It is never printed, placed in argv, written to
+a regular file, or read twice. `--key-file -` keeps the same rule for a
+PEM that the caller pipes in.
 
-Canonical governed read pattern:
+The helper no longer reads the key through a MEHO command. It refuses that
+old source with exit code 2 and tells you to use `--key-file` or
+`--credential-source 1password`.
 
-```bash
-scripts/setup/mint-review-app-token.sh \
-  --credential-source governed-vault \
-  --vault-target <operator-vault-target> \
-  --vault-path automation/review-app/<environment>
-```
+### 1Password
 
-The PEM moves from `meho secret read` to OpenSSL through a pipe descriptor and
-is consumed once for signing. It is never printed, placed in argv, written to
-a regular file, or separately parsed before signing.
-
-### Explicit 1Password fallback
-
-1Password remains available for environments whose governed custody has not
-yet been provisioned. Select it explicitly; it is not an implicit fallback
-from a failed governed read:
+Select it explicitly:
 
 ```bash
 scripts/setup/mint-review-app-token.sh \
@@ -130,9 +115,8 @@ GraphQL):
 
 ```bash
 MEHO_REVIEW_APP_TOKEN=$(scripts/setup/mint-review-app-token.sh \
-  --credential-source governed-vault \
-  --vault-target <operator-vault-target> \
-  --vault-path automation/review-app/<environment>)
+  --credential-source 1password \
+  --op-vault <vault>)
 
 # Formal review — the ONLY calls that use the App token:
 GH_TOKEN="$MEHO_REVIEW_APP_TOKEN" gh pr review <n> --repo evoila/meho \
@@ -147,8 +131,7 @@ Contract implemented by the `auto-review-pr` skill
 (review posting) and consumed by the orchestrators' merge gates:
 
 1. **Machine token present** (`MEHO_REVIEW_APP_TOKEN` set, or mintable
-   from the governed custody path; explicitly from 1Password only where
-   selected) → post the review
+   from the selected 1Password item or key file) → post the review
    formally under the App identity. `reviewDecision` flips; this is
    the normal path.
 2. **Machine credential absent or invalid** → the mint step fails
@@ -200,14 +183,12 @@ echo "exit=$?"                                            # expect non-zero, emp
 ## Rotation
 
 - **Routine rotation** (or key compromise): the review identity custody
-  operator generates a new key in App settings, updates the operator-only
-  governed path, then **deletes the old key** in App settings. The App admin
-  owns GitHub key generation and deletion; the custody operator owns the
-  governed field update and records the rotation. Delete invalidates JWT
-  minting immediately; already-minted installation tokens die within 1 hour.
-- **Fallback-only environments:** update the selected `meho-review-app`
-  1Password item before deleting the old GitHub key, then migrate the
-  environment to governed custody when available.
+  operator generates a new key in App settings, updates the `meho-review-app`
+  1Password item (or the key file), then **deletes the old key** in App
+  settings. The App admin owns GitHub key generation and deletion; the
+  custody operator owns the stored key and records the rotation. Delete
+  invalidates JWT minting immediately; already-minted installation tokens
+  die within 1 hour.
 - **Immediate revocation** of a live token:
   `DELETE /installation/token` authenticated with that token.
 - **Losing the key entirely** is recoverable: generate a new key in the
@@ -234,14 +215,12 @@ by automation. Record completion in the decision record's
    *Generate a private key*; a `.pem` downloads.
 4. **Install the App** — *Install App* (left sidebar) → `evoila` →
    *Only select repositories* → `evoila/meho` → Install.
-5. **Store the credentials** in the operator-only governed path (then delete
-   the downloaded `.pem`). Provisioning and access policy are owned by the
-   custody operator; the path must expose only `client-id` and `private-key`
-   to the review operator identity. 1Password is a selectable transitional
-   fallback, not the normal source:
+5. **Store the credentials** in the operator-only `meho-review-app`
+   1Password item, fields `client-id` and `private-key` (then delete the
+   downloaded `.pem`). Access to the item is owned by the custody operator:
 
    ```bash
-   # Use the governed custody runbook; never put PEM data on a command line.
+   # Never put PEM data on a command line.
    # Plain rm — secure-wipe flags are platform-specific (and moot on
    # modern filesystems); if deletion worries you, rotate the key.
    rm ~/Downloads/meho-review.*.private-key.pem
@@ -251,9 +230,8 @@ by automation. Record completion in the decision record's
 
    ```bash
    scripts/setup/mint-review-app-token.sh \
-     --credential-source governed-vault \
-     --vault-target <operator-vault-target> \
-     --vault-path automation/review-app/<environment> | wc -c
+     --credential-source 1password \
+     --op-vault <vault> | wc -c
    # expect a non-zero length, no errors
    ```
 
@@ -262,9 +240,8 @@ by automation. Record completion in the decision record's
 
    ```bash
    GH_TOKEN=$(scripts/setup/mint-review-app-token.sh \
-     --credential-source governed-vault \
-     --vault-target <operator-vault-target> \
-     --vault-path automation/review-app/<environment>) \
+     --credential-source 1password \
+     --op-vault <vault>) \
    gh pr review <n> --repo evoila/meho --approve --body "Provisioning smoke test (#2733)."
    gh pr view <n> --repo evoila/meho --json reviewDecision   # expect "APPROVED"
    ```

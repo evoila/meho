@@ -1,5 +1,0 @@
-## Note
-At each start, MEHO replaces the field `secret_id` of `vault.auth.approle.generate_secret_id` and the field `secret` of `harbor.robot.create` with `[REDACTED:secret_value]` in stored run results and approval results. Every other field of those answers stays. The log line `stored_credential_values_cleared` gives the number of changed rows for each operation.
-
-## Action
-None. To check, after a start whose log has the line `stored_credential_values_cleared`, run these two counts on the MEHO database: `SELECT op_id, count(*) FROM operation_run WHERE (connector_id = 'vault-1.x' AND op_id = 'vault.auth.approle.generate_secret_id' AND result->'result'->>'secret_id' <> '[REDACTED:secret_value]') OR (connector_id = 'harbor-rest-2.x' AND op_id = 'harbor.robot.create' AND result->'result'->>'secret' <> '[REDACTED:secret_value]') GROUP BY op_id;` and the same query on `approval_request` with `resume_result` in place of `result`. A count above 0 is a row that changed while the step ran, or a row written later by a server of the older release. Start MEHO again and count again.

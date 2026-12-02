@@ -13,8 +13,10 @@ import inspect
 import io
 import json
 import logging
+import re
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -46,6 +48,13 @@ from meho_backplane.settings import get_settings
 _MADE_UP = "madeUpValue0123456789abcdef"
 _APPROLE = "vault.auth.approle.generate_secret_id"
 _ROBOT = "harbor.robot.create"
+_UPGRADE_NOTE = (
+    Path(__file__).resolve().parents[2]
+    / "docs"
+    / "upgrade-rows"
+    / "v0.50.0"
+    / "stored-answers-current-form.md"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -294,6 +303,42 @@ async def test_a_failed_write_puts_no_part_of_the_value_in_the_log_or_the_error(
         json.dumps(answer) for answer in (_approle_answer(), _robot_answer())
     )
     assert [row.error for row in rows] == [None, None]
+
+
+def _note_queries() -> list[str]:
+    """The two count queries of the upgrade note, as written there."""
+    found = re.findall(r"`(SELECT op_id, count\(\*\) FROM \w+ .*?;)`", _UPGRADE_NOTE.read_text())
+    assert [query.split()[4] for query in found] == ["operation_run", "approval_request"]
+    return found
+
+
+async def _note_counts() -> list[dict[str, int]]:
+    async with get_sessionmaker()() as session:
+        return [
+            {row[0]: row[1] for row in (await session.execute(text(query))).all()}
+            for query in _note_queries()
+        ]
+
+
+async def test_the_count_queries_of_the_upgrade_note_count_the_rows_with_a_value() -> None:
+    tenant_id = await _tenant()
+    await _run(tenant_id, _APPROLE, _approle_answer())
+    await _approval(tenant_id, _ROBOT, _robot_answer())
+    for answer in (
+        _approle_answer(None),
+        _approle_answer(SECRET_VALUE_PLACEHOLDER),
+        _answer(_APPROLE, ["not", "a", "dict"]),
+        None,
+    ):
+        await _run(tenant_id, _APPROLE, answer)
+        await _approval(tenant_id, _APPROLE, answer)
+    await _run(tenant_id, _ROBOT, _robot_answer(), "made-up-1.x")
+    await _approval(tenant_id, _APPROLE, _approle_answer(), "made-up-1.x")
+    await _run(tenant_id, "vault.kv.read", _answer("vault.kv.read", {"secret_id": _MADE_UP}))
+
+    assert await _note_counts() == [{_APPROLE: 1}, {_ROBOT: 1}]
+    await clear_stored_credential_values()
+    assert await _note_counts() == [{}, {}]
 
 
 async def test_a_second_run_changes_nothing() -> None:

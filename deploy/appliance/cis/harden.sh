@@ -24,7 +24,7 @@
 #      only for admin; root's PATH without /snap/bin; /etc/cron.allow in
 #      the group crontab; the folders AIDE skips; nftables.service loads
 #      the MEHO firewall too, without its flush; the login message without
-#      Ubuntu's advice about updates
+#      Ubuntu's advice about updates; sysstat's daily files at 0640
 #   5. the MEHO firewall blocks by default: policy drop on the chains input,
 #      forward and output. Last, because the fixes of step 3 install
 #      packages from the internet
@@ -78,6 +78,9 @@ readonly MOTD_UPDATE_ADVICE=(10-help-text 85-fwupd 90-updates-available 91-contr
 # A timer runs 50-motd-news, so the script stays; ENABLED=0 silences it.
 readonly MOTD_NEWS=/etc/default/motd-news
 readonly RELEASE_UPGRADES=/etc/update-manager/release-upgrades
+# sysstat's sa1 and sa2 read UMASK from here before they write a file under
+# /var/log/sysstat. Ubuntu ships 0022, so each new day's file gets 0644.
+readonly SYSSTAT_CONF=/etc/sysstat/sysstat
 readonly FSTAB=/etc/fstab
 readonly UBUNTU_TMP_MOUNT=/usr/share/systemd/tmp.mount
 readonly TMP_MOUNT=/etc/systemd/system/tmp.mount
@@ -426,6 +429,24 @@ quiet_login_message() {
     ok "the login message gives no advice about updates, a new Ubuntu release, Ubuntu Pro or news"
 }
 
+# CIS 6.1.4.1 wants files in /var/log at 0640 or less. The scan of step 6
+# cannot see this: sysstat writes the next day's file after the build. A
+# package update keeps the changed file (dpkg --force-confold).
+sysstat_logs_at_most_0640() {
+    local settings
+    if [[ ! -f ${HOST_ROOT}${SYSSTAT_CONF} ]]; then
+        note "sysstat is not installed, so no sysstat file goes to /var/log"
+        return 0
+    fi
+    if ! settings=$(sed 's/^UMASK=.*/UMASK=0027/' "${HOST_ROOT}${SYSSTAT_CONF}") ||
+        ! grep -qx 'UMASK=0027' <<<"$settings"; then
+        fail "$SYSSTAT_CONF has no UMASK line in the form of Ubuntu 24.04." \
+            "read the file, then adapt sysstat_logs_at_most_0640 in harden.sh."
+    fi
+    printf '%s\n' "$settings" | write_root_file "$SYSSTAT_CONF" 0644
+    ok "sysstat writes its files in /var/log/sysstat with 0640 (CIS 6.1.4.1)"
+}
+
 # --- Step 5 ----------------------------------------------------------------
 
 # The form-2 file has the chains input, forward and output with policy
@@ -523,6 +544,7 @@ main() {
     set_aide_skipped_folders
     enable_nftables_service
     quiet_login_message
+    sysstat_logs_at_most_0640
     step "Hardening 5: the firewall blocks by default"
     set_firewall_drop_policies
     step "Hardening 6: the scan"

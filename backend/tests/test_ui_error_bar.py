@@ -488,6 +488,77 @@ def test_an_unconfirmed_write_is_not_reported_as_a_write_that_did_not_happen(
     )
 
 
+def test_no_opening_tag_holds_a_whitespace_eating_comment() -> None:
+    """``{#-`` inside a tag glues the attribute above to the one below.
+
+    It renders, it looks right in the source, and the result can be a
+    single attribute with a made-up name. After a bare attribute it is
+    silent and total: ``hidden`` plus ``{#- ... -#}`` plus
+    ``data-meho-error-bar="off"`` became one attribute called
+    ``hiddendata-meho-error-bar`` -- the element lost the opt-out *and*
+    stopped being hidden, and the markup looked fine.
+
+    After a quoted value a browser recovers and both attributes survive,
+    so whether this bites depends on which attribute happens to come
+    first. That is not a property to rely on: no opening tag carries one.
+    """
+    offenders = []
+    for path in _templates():
+        source = path.read_text(encoding="utf-8")
+        for tag in re.findall(r"<[a-zA-Z][^<>]*?\{#.*?#\}[^<>]*?>", source, re.S):
+            if "{#-" in tag or "-#}" in tag:
+                offenders.append(path.relative_to(_TEMPLATES).as_posix())
+    assert not offenders, (
+        "a whitespace-eating Jinja comment sits inside an opening tag in "
+        f"{sorted(set(offenders))}; move it above the tag, or drop the "
+        "dashes so the whitespace survives"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "context"),
+    [
+        (
+            "connectors/_credential_card.html",
+            {"poll_url": "/x", "poll_seconds": 5},
+        ),
+    ],
+)
+def test_a_polling_span_renders_its_attributes_apart(name: str, context: dict[str, object]) -> None:
+    """Rendered and parsed, not read off the source.
+
+    The opt-out only works if a browser sees it as its own attribute. The
+    source can look correct while the render glues it to its neighbour,
+    so this asserts on what the parser ends up with.
+    """
+    from html.parser import HTMLParser
+
+    source = (_TEMPLATES / name).read_text(encoding="utf-8")
+    fragment = re.search(r"<span\b.*?</span>", source, re.S)
+    assert fragment, f"{name} no longer holds the polling span"
+
+    class _Follow:
+        polling = True
+        state = "waiting"
+
+    html = get_jinja_env().from_string(fragment.group(0)).render(follow=_Follow(), **context)
+
+    class _Collect(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.attrs: dict[str, str | None] = {}
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            self.attrs = dict(attrs)
+
+    parser = _Collect()
+    parser.feed(html)
+    assert "hidden" in parser.attrs, f"{name}: the span is no longer hidden"
+    assert parser.attrs.get("data-meho-error-bar") == "off", (
+        f"{name}: the opt-out did not survive the render as its own attribute"
+    )
+
+
 def test_no_template_tries_to_silence_the_bar_by_cancelling() -> None:
     """A cancelled ``hx-on::`` error event never reaches the bar in time.
 

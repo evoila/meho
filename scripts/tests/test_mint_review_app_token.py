@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Focused contract tests for the review-App mint helper.
 
-The fake MEHO, 1Password, and GitHub endpoints are intentionally local.  No
+The fake 1Password and GitHub endpoints are intentionally local.  No
 credential source or GitHub API is contacted by this test.
 """
 
@@ -30,18 +30,6 @@ class MintReviewAppTokenTests(unittest.TestCase):
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-        )
-        self._stub(
-            "meho",
-            """\
-            #!/bin/sh
-            printf '%s\\n' "$@" >> "$ARGS_LOG"
-            case "$*" in
-              *client-id*) printf '%s' test-client-id ;;
-              *private-key*) cat "$TEST_KEY_FILE" ;;
-              *) exit 71 ;;
-            esac
-            """,
         )
         self._stub(
             "op",
@@ -104,15 +92,16 @@ class MintReviewAppTokenTests(unittest.TestCase):
         self.assertNotIn(key_bytes, (self.temp / "arguments.log").read_bytes())
         self.assertEqual([], list(self.temp.glob("tmp.*")), "helper must not stage a PEM in TMPDIR")
 
-    def test_governed_vault_mints_from_pipe_without_persisting_key(self) -> None:
-        result = self.run_helper(
-            "--credential-source", "governed-vault", "--vault-target", "test-vault",
-            "--vault-path", "automation/review-app/test",
+    def test_retired_governed_vault_source_is_refused(self) -> None:
+        result = self.run_helper("--credential-source", "governed-vault")
+        self.assertEqual(2, result.returncode)
+        self.assertEqual(b"", result.stdout)
+        self.assertIn(
+            b"governed-vault is no longer supported; "
+            b"use --key-file or --credential-source 1password",
+            result.stderr,
         )
-        self.assertEqual(0, result.returncode, result.stderr.decode())
-        self.assertEqual(b"test-installation-token\n", result.stdout)
-        self.assert_no_secret_persisted(result)
-        self.assertIn(b"minted installation token", result.stderr)
+        self.assertFalse((self.temp / "arguments.log").exists(), "no source or GitHub call")
 
     def test_explicit_1password_fallback_mints(self) -> None:
         result = self.run_helper(
@@ -141,22 +130,19 @@ class MintReviewAppTokenTests(unittest.TestCase):
         self.assertEqual(b"test-installation-token\n", result.stdout)
         self.assert_no_secret_persisted(result)
 
-    def test_missing_governed_private_key_fails_closed(self) -> None:
+    def test_missing_1password_private_key_fails_closed(self) -> None:
         self._stub(
-            "meho",
+            "op",
             "#!/bin/sh\ncase \"$*\" in *client-id*) printf test-client-id ;; *) exit 42 ;; esac\n",
         )
-        result = self.run_helper(
-            "--credential-source", "governed-vault", "--vault-target", "test-vault",
-            "--vault-path", "automation/review-app/test",
-        )
+        result = self.run_helper("--credential-source", "1password", "--op-vault", "test-vault")
         self.assertNotEqual(0, result.returncode)
         self.assertEqual(b"", result.stdout)
         self.assertIn(b"private key", result.stderr)
 
-    def test_governed_source_error_after_key_output_fails_closed(self) -> None:
+    def test_1password_error_after_key_output_fails_closed(self) -> None:
         self._stub(
-            "meho",
+            "op",
             """\
             #!/bin/sh
             case "$*" in
@@ -165,10 +151,7 @@ class MintReviewAppTokenTests(unittest.TestCase):
             esac
             """,
         )
-        result = self.run_helper(
-            "--credential-source", "governed-vault", "--vault-target", "test-vault",
-            "--vault-path", "automation/review-app/test",
-        )
+        result = self.run_helper("--credential-source", "1password", "--op-vault", "test-vault")
         self.assertNotEqual(0, result.returncode)
         self.assertEqual(b"", result.stdout)
         self.assertIn(b"private key", result.stderr)
@@ -181,8 +164,7 @@ class MintReviewAppTokenTests(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 result = self.run_helper(
-                    "--credential-source", "governed-vault", "--vault-target", "test-vault",
-                    "--vault-path", "automation/review-app/test", **extra,
+                    "--credential-source", "1password", "--op-vault", "test-vault", **extra,
                 )
                 self.assertNotEqual(0, result.returncode)
                 self.assertEqual(b"", result.stdout)

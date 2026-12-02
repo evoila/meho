@@ -29,18 +29,16 @@
 # Usage:
 #   mint-review-app-token.sh --client-id <id> --key-file <pem-path|->
 #                            [--repo owner/name]
-#   mint-review-app-token.sh --credential-source governed-vault \
-#     --vault-target <target> --vault-path <path> [--repo owner/name]
+#   mint-review-app-token.sh --credential-source 1password \
+#     --op-vault <vault> [--op-item <item>] [--repo owner/name]
 #
 #   Environment fallbacks: MEHO_REVIEW_APP_CLIENT_ID,
 #   MEHO_REVIEW_APP_KEY_FILE. --key-file - reads the PEM from stdin so
 #   the key never touches the filesystem:
 #
-# Credential-source modes resolve both credentials without exposing the PEM in
-# argv, a terminal, or a regular file. `governed-vault` uses the audited MEHO
-# operator path; `1password` remains an explicit fallback. The original
-# --client-id / --key-file mode stays available for callers that already own
-# their source plumbing.
+# The `1password` mode reads both credentials with `op read` and never puts
+# the PEM in argv, a terminal, or a regular file. The --client-id /
+# --key-file mode is for callers that bring their own key.
 
 set -euo pipefail
 
@@ -49,10 +47,6 @@ REPO="evoila/meho"
 CLIENT_ID="${MEHO_REVIEW_APP_CLIENT_ID:-}"
 KEY_FILE="${MEHO_REVIEW_APP_KEY_FILE:-}"
 CREDENTIAL_SOURCE="${MEHO_REVIEW_APP_CREDENTIAL_SOURCE:-manual}"
-VAULT_TARGET="${MEHO_REVIEW_APP_VAULT_TARGET:-}"
-VAULT_PATH="${MEHO_REVIEW_APP_VAULT_PATH:-}"
-VAULT_CLIENT_ID_FIELD="${MEHO_REVIEW_APP_VAULT_CLIENT_ID_FIELD:-client-id}"
-VAULT_PRIVATE_KEY_FIELD="${MEHO_REVIEW_APP_VAULT_PRIVATE_KEY_FIELD:-private-key}"
 OP_VAULT="${MEHO_REVIEW_APP_OP_VAULT:-}"
 OP_ITEM="${MEHO_REVIEW_APP_OP_ITEM:-meho-review-app}"
 OP_CLIENT_ID_FIELD="${MEHO_REVIEW_APP_OP_CLIENT_ID_FIELD:-client-id}"
@@ -63,7 +57,6 @@ err() { printf 'mint-review-app-token: %s\n' "$*" >&2; }
 usage() {
   printf '%s\n' \
     'usage: mint-review-app-token.sh --client-id <id> --key-file <pem-path|-> [--repo owner/name]' \
-    '       mint-review-app-token.sh --credential-source governed-vault --vault-target <target> --vault-path <path> [--repo owner/name]' \
     '       mint-review-app-token.sh --credential-source 1password --op-vault <vault> [--op-item <item>] [--repo owner/name]'
 }
 
@@ -78,10 +71,6 @@ while [[ $# -gt 0 ]]; do
     --client-id) [[ $# -ge 2 ]] || usage_exit "missing value for --client-id"; CLIENT_ID="$2"; shift 2 ;;
     --key-file)  [[ $# -ge 2 ]] || usage_exit "missing value for --key-file";  KEY_FILE="$2";  shift 2 ;;
     --credential-source) [[ $# -ge 2 ]] || usage_exit "missing value for --credential-source"; CREDENTIAL_SOURCE="$2"; shift 2 ;;
-    --vault-target) [[ $# -ge 2 ]] || usage_exit "missing value for --vault-target"; VAULT_TARGET="$2"; shift 2 ;;
-    --vault-path) [[ $# -ge 2 ]] || usage_exit "missing value for --vault-path"; VAULT_PATH="$2"; shift 2 ;;
-    --vault-client-id-field) [[ $# -ge 2 ]] || usage_exit "missing value for --vault-client-id-field"; VAULT_CLIENT_ID_FIELD="$2"; shift 2 ;;
-    --vault-private-key-field) [[ $# -ge 2 ]] || usage_exit "missing value for --vault-private-key-field"; VAULT_PRIVATE_KEY_FIELD="$2"; shift 2 ;;
     --op-vault) [[ $# -ge 2 ]] || usage_exit "missing value for --op-vault"; OP_VAULT="$2"; shift 2 ;;
     --op-item) [[ $# -ge 2 ]] || usage_exit "missing value for --op-item"; OP_ITEM="$2"; shift 2 ;;
     --op-client-id-field) [[ $# -ge 2 ]] || usage_exit "missing value for --op-client-id-field"; OP_CLIENT_ID_FIELD="$2"; shift 2 ;;
@@ -95,10 +84,6 @@ done
 for dep in openssl curl jq; do
   command -v "$dep" >/dev/null 2>&1 || { err "missing dependency: $dep"; exit 3; }
 done
-
-read_governed_field() {
-  meho secret read --target "$VAULT_TARGET" secret "$VAULT_PATH" --field "$1"
-}
 
 read_1password_field() {
   op read --no-newline "op://${OP_VAULT}/${OP_ITEM}/$1"
@@ -114,7 +99,6 @@ read_key() {
         cat -- "$KEY_FILE"
       fi
       ;;
-    governed-vault) read_governed_field "$VAULT_PRIVATE_KEY_FIELD" ;;
     1password) read_1password_field "$OP_PRIVATE_KEY_FIELD" ;;
   esac
 }
@@ -128,11 +112,8 @@ case "$CREDENTIAL_SOURCE" in
     [[ "$KEY_FILE" != "-" ]] || exec 3<&0
     ;;
   governed-vault)
-    command -v meho >/dev/null 2>&1 || { err "missing dependency: meho (required for governed-vault)"; exit 3; }
-    [[ -n "$VAULT_TARGET" ]] || usage_exit "no Vault target (--vault-target or MEHO_REVIEW_APP_VAULT_TARGET)"
-    [[ -n "$VAULT_PATH" ]] || usage_exit "no Vault path (--vault-path or MEHO_REVIEW_APP_VAULT_PATH)"
-    CLIENT_ID="$(read_governed_field "$VAULT_CLIENT_ID_FIELD")" || { err "governed Vault read failed for client id"; exit 4; }
-    [[ -n "$CLIENT_ID" ]] || { err "governed Vault client-id field is empty"; exit 4; }
+    err "governed-vault is no longer supported; use --key-file or --credential-source 1password"
+    exit 2
     ;;
   1password)
     command -v op >/dev/null 2>&1 || { err "missing dependency: op (required for 1password)"; exit 3; }
@@ -140,7 +121,7 @@ case "$CREDENTIAL_SOURCE" in
     CLIENT_ID="$(read_1password_field "$OP_CLIENT_ID_FIELD")" || { err "1Password read failed for client id"; exit 4; }
     [[ -n "$CLIENT_ID" ]] || { err "1Password client-id field is empty"; exit 4; }
     ;;
-  *) usage_exit "unsupported credential source: $CREDENTIAL_SOURCE (choose manual, governed-vault, or 1password)" ;;
+  *) usage_exit "unsupported credential source: $CREDENTIAL_SOURCE (choose manual or 1password)" ;;
 esac
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }

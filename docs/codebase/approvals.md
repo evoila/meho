@@ -2846,13 +2846,13 @@ for the person who asked, not a run. The code is in
   approving person holds no value. An `async` approve starts no
   background run. The CLI `meho approvals approve` prints the same.
 - **The request view says so too.** `ApprovalRequestView.waits_for_requester`
-  is `true` for such a request (`is_secret_reveal`). When the answer to
+  is `true` for such a request (`waits_for_requester`). When the answer to
   `meho approvals approve --wait` is lost on the network, the CLI reads
   the request again. For such a request it does not wait for a run, and
   prints how the person who asked gets the value.
 - **An approve in order stops at a change that has not happened.**
   `ApprovalRequestView.reveal_changes_something` is `true` when such a
-  request may change something when it runs (`is_write_reveal`). Only
+  request may change something when it runs (`is_write_waiting_for_requester`). Only
   an op of class `read` or `credential_read` counts as a read, and both
   the class of its op id and the class stored on the request must say
   so. Every other class counts as a change: a credential write, a token
@@ -2907,6 +2907,30 @@ for the person who asked, not a run. The code is in
   minutes) of the approval (`reveal_window_passed`). After that, the
   person sends the request again. Such a request also never runs again
   with "run again" (`state_secret_reveal`), also when its one run failed.
+- **A call whose answer only the caller gets uses the same core.** An
+  operation can declare answer fields that only the caller gets
+  (`register_caller_only_fields`, for example the handoff of
+  `secret.handoff.export`). Its request waits for the person who asked
+  too (`runs_when_called_again`, part of `waits_for_requester`): approving
+  runs nothing, on every approve surface, inline or `async`. The approver's
+  answer, the console card and the CLI say that the person who asked sends
+  the same call once more. The first call's wait answer says the same
+  (`extras.next_step`). The person who asked, a person or an agent, sends
+  the same call once more with `approval_request_id`: `POST
+  /api/v1/operations/call`, MCP `call_operation` (no switch needed;
+  `mcp/tools/_call_operation_again.py`), or `meho operation call ...
+  --approval <id>`. All three call `run_approved_call_for_requester`,
+  which uses the same checks and the same one-resumer claim as the
+  reveal (`run_once_for_requester`): same login, same tenant, same
+  operation, approved, not used, within the time window, stored params
+  unchanged. What runs is the stored call. It runs once under the login of
+  the person who asked, and only they get the whole answer. A second send
+  is refused with `already_used`; another login gets `not_request_owner`;
+  another tenant gets `approval_request_not_found`. Each try writes one
+  `approval.requester_run` audit row that names the request, and the run
+  writes its own audit row. Every stored copy of the answer holds the
+  fixed mark in place of the caller-only field. Tests:
+  `tests/test_secret_broker_handoff.py`.
 - **Tied to the request.** Only the person who sent the request, in the
   same tenant, may fetch (403 / 404). The stored params must still match
   the stored hash (`reveal_params_changed`), and the usual checks of an
@@ -3929,7 +3953,7 @@ Three invariants make the hook safe to wire on the park path:
    the request is the class of the run, so a new request of a
    hand-written operation says `read` or `write`, not `other`. It is a
    label only: no rule reads it alone (the in-order check reads the op id
-   class too, `is_write_reveal`). A **bespoke
+   class too, `is_write_waiting_for_requester`). A **bespoke
    builder is the deliberate exception (#1857)**: like the
    permission-preflight hook, it is trusted to own its own field
    discipline and runs even for a credential-class op (e.g. the keycloak

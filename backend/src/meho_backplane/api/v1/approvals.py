@@ -188,7 +188,10 @@ from meho_backplane.operations.approval_script import (
     ApprovalScriptUnreadableError,
     read_script_page,
 )
-from meho_backplane.operations.approved_reveal import is_secret_reveal, is_write_reveal
+from meho_backplane.operations.approved_reveal import (
+    is_write_waiting_for_requester,
+    waits_for_requester,
+)
 from meho_backplane.operations.grant_approval import is_rights_change
 from meho_backplane.operations.operation_run_service import get_operation_run_service
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
@@ -854,8 +857,8 @@ def _view(
         preview_hash=row.preview_hash,
         proposed_effect=_proposed_effect_for(operator, row),
         reveal_secret=bool(row.reveal_secret),
-        waits_for_requester=is_secret_reveal(row),
-        reveal_changes_something=is_write_reveal(row),
+        waits_for_requester=waits_for_requester(row),
+        reveal_changes_something=is_write_waiting_for_requester(row),
         status=ApprovalRequestStatus(row.status),
         result_state=approval_result_state(row),
         resume_outcome=_resume_outcome_view(row),
@@ -1502,7 +1505,7 @@ async def approve_approval_request(
     # inside the background task.
     # A secret reveal runs nothing on an approve (``approved_reveal``), so it
     # needs no background run.
-    if body.async_ and not is_secret_reveal(request):
+    if body.async_ and not waits_for_requester(request):
         run_id = await get_operation_run_service().submit_approval_resume(
             operator, request, params=body.params
         )
@@ -2081,7 +2084,7 @@ async def decide_approval_request(
     # the claim is free (waiter gone), else it no-ops already_resumed —
     # so the run_id-is-not-None skip guard is gone: it was the source of
     # the silent-non-execution seam when the waiter had died.
-    if decision == "approved" and body.async_ and not is_secret_reveal(request):
+    if decision == "approved" and body.async_ and not waits_for_requester(request):
         return await _decide_in_background(operator, request, body)
     if decision == "approved":
         dispatch_result = await _resume_dispatch_after_approval(

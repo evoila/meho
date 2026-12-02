@@ -25,6 +25,7 @@ import hmac
 import json
 import secrets
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -35,8 +36,10 @@ import pytest
 import requests.exceptions
 import structlog
 from cryptography.fernet import Fernet
+from fastapi import Response
 from sqlalchemy import select
 
+from meho_backplane.api.v1.operations import post_call
 from meho_backplane.auth import vault as vault_module
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op
@@ -63,15 +66,27 @@ from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, OperationRun
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.mcp.tools.operations import _call_operation_handler
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import PreviewContext
 from meho_backplane.operations._secret_values import (
+    AFTER_APPROVAL_CALL_AGAIN,
     CALLER_ONLY_VALUE_MARK,
     without_caller_only_fields,
 )
 from meho_backplane.operations._validate import compute_value_fingerprint
 from meho_backplane.operations._vendor_text import VENDOR_TEXT_WITHHELD
-from meho_backplane.operations.approval_queue import approve_request
+from meho_backplane.operations.approval_queue import (
+    approve_request,
+    resume_dispatch_after_approval,
+)
+from meho_backplane.operations.approved_reveal import (
+    WAITING_FOR_REQUESTER,
+    RevealFetchRefusedError,
+    run_once_for_requester,
+    waits_for_requester,
+)
+from meho_backplane.operations.meta_tools import CallOperationBody
 from meho_backplane.operations.operation_run_service import OperationRunService
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.ssrf_guard import TARGET_SSRF_ALLOWLIST_ENV
@@ -907,12 +922,11 @@ async def _row_blob(model: Any, key: UUID) -> str:
     return json.dumps(columns, default=str)
 
 
-async def test_approved_export_in_the_background_stores_no_handoff(
-    instances: _Instances, _registered_ops: None
-) -> None:
-    instances.on_a()
+async def _approve_export_request() -> tuple[UUID, Operator]:
+    """Ask for the export, approve it the inline and the background way; return the request."""
     parked = await _dispatch(_TENANT_A, "secret.handoff.export", {"from": _FROM}, approved=False)
     assert parked.status == "awaiting_approval", parked.error
+    assert parked.extras["next_step"] == AFTER_APPROVAL_CALL_AGAIN
     request_id = UUID(parked.extras["approval_request_id"])
     approver = _operator(_TENANT_A).model_copy(
         update={"sub": "approver-a", "tenant_role": TenantRole.TENANT_ADMIN}
@@ -920,44 +934,106 @@ async def test_approved_export_in_the_background_stores_no_handoff(
     async with get_sessionmaker()() as session:
         request = await approve_request(session, request_id, operator=approver)
         await session.commit()
-
+    assert waits_for_requester(request)
+    inline = await resume_dispatch_after_approval(operator=approver, request=request)
     service = OperationRunService()
     run_id = await service.submit_approval_resume(approver, request, params=None)
     await service._store[run_id].task
+    background = (await _row_blob(OperationRun, run_id), await service.poll(approver, run_id))
+    # Approving ran nothing, and the approver's answers say what comes next.
+    assert inline.status == WAITING_FOR_REQUESTER
+    assert "sends the same call once more" in inline.extras["next_step"]
+    assert background[1].result["status"] == WAITING_FOR_REQUESTER
+    return request_id, approver
 
-    # The run made a handoff in store A.
+
+async def test_approved_export_runs_once_for_the_one_who_asked(
+    instances: _Instances, store_target: None, _registered_ops: None
+) -> None:
+    instances.on_a()
+    request_id, _ = await _approve_export_request()
+    assert instances.store_a.handoffs == {}
+    asker = _operator(_TENANT_A)
+    call = {"connector_id": "secret-broker-1.x", "op_id": "secret.handoff.export"}
+
+    # Another login, another tenant, a send after the time: refused, nothing ran.
+    other = asker.model_copy(update={"sub": "someone-else"})
+    other_tenant = _operator(_TENANT_B).model_copy(update={"sub": asker.sub})
+    for caller, code in (
+        (other, "not_request_owner"),
+        (other_tenant, "approval_request_not_found"),
+    ):
+        refused = await _call_operation_handler(
+            caller, {**call, "approval_request_id": str(request_id)}
+        )
+        assert refused["status"] == "denied"
+        assert refused["extras"]["error_code"] == code
+    late = datetime.now(UTC) + timedelta(days=1)
+    with pytest.raises(RevealFetchRefusedError) as excinfo:
+        await run_once_for_requester(asker, request_id, way="call", now=late)
+    assert excinfo.value.code == "window_passed"
+    assert instances.store_a.handoffs == {}
+
+    # The one who asked sends the same call once more on REST: it runs once.
+    response = Response()
+    body = CallOperationBody(**call, approval_request_id=request_id)
+    answer = await post_call(body, None, response, operator=asker)  # type: ignore[arg-type]
+    assert answer["status"] == "ok", answer
+    token = answer["result"]["handoff_token"]
+    assert token in instances.store_a.handoffs
+    assert response.headers["Cache-Control"] == "no-store"
+
+    # A second send, on REST or on MCP, is refused with a clear text.
+    again = await post_call(body, None, Response(), operator=asker)  # type: ignore[arg-type]
+    over_mcp = await _call_operation_handler(
+        asker, {**call, "approval_request_id": str(request_id)}
+    )
+    for refused in (again, over_mcp):
+        assert refused["status"] == "denied"
+        assert refused["extras"]["error_code"] == "already_used"
+        assert "already used" in refused["error"]
     assert len(instances.store_a.handoffs) == 1
-    token = next(iter(instances.store_a.handoffs))
-    fingerprint = _handoff_fingerprint(instances.store_a, token)
 
-    # The stored answer of the run keeps the other fields and the mark.
+    # The token completes an import on the other instance.
+    instances.on_b()
+    imported = await _dispatch(_TENANT_B, "secret.handoff.import", _import_params(token))
+    assert imported.status == "ok", imported.error
+
+    # No stored place holds the token: the audit rows (also the rows of the
+    # sends with the approval), the approval request, the run rows.
+    rows = [
+        *await _audit_rows("secret.handoff.export"),
+        *await _audit_rows("approval.requester_run"),
+    ]
+    assert any(row.path == "approval.requester_run" for row in rows)
     async with get_sessionmaker()() as session:
-        run = await session.get(OperationRun, run_id)
-        assert run is not None
-        stored = run.result
-    assert stored is not None
-    assert stored["status"] == "ok"
-    assert stored["result"] == {
-        "status": "exported",
-        "value_fingerprint": fingerprint,
-        "length": len(_VALUE.encode()),
-        "handoff_token": CALLER_ONLY_VALUE_MARK,
-        "handoff_ttl_seconds": 3600,
-    }
-
-    # No stored place holds the handoff: the run row, the approval copy,
-    # the audit rows.
-    rows = await _audit_rows("secret.handoff.export")
-    assert len(rows) == 1
-    assert rows[0].raw_payload["handoff_token"] == CALLER_ONLY_VALUE_MARK
-    assert rows[0].raw_payload["value_fingerprint"] == fingerprint
+        runs = list((await session.scalars(select(OperationRun))).all())
     for blob in (
-        await _row_blob(OperationRun, run_id),
         await _row_blob(ApprovalRequest, request_id),
+        *[await _row_blob(OperationRun, run.id) for run in runs],
         *(json.dumps([row.payload, row.raw_payload], default=str) for row in rows),
     ):
         assert token not in blob
         assert _VALUE not in blob
+
+
+async def test_approved_export_runs_on_mcp_for_the_one_who_asked(
+    instances: _Instances, store_target: None, _registered_ops: None
+) -> None:
+    instances.on_a()
+    request_id, approver = await _approve_export_request()
+    call = {"connector_id": "secret-broker-1.x", "op_id": "secret.handoff.export"}
+
+    # The approver cannot send it; the one who asked gets the token once.
+    refused = await _call_operation_handler(
+        approver, {**call, "approval_request_id": str(request_id)}
+    )
+    assert refused["extras"]["error_code"] == "not_request_owner"
+    answer = await _call_operation_handler(
+        _operator(_TENANT_A), {**call, "approval_request_id": str(request_id)}
+    )
+    assert answer["status"] == "ok", answer
+    assert answer["result"]["handoff_token"] in instances.store_a.handoffs
 
 
 def test_only_declared_top_level_fields_get_the_mark() -> None:

@@ -1637,6 +1637,30 @@ func TestPostCallThreadsPreviewHash(t *testing.T) {
 	}
 }
 
+// TestPostCallSendsTheApproval — --approval lands on
+// body.ApprovalRequestId; a value that is not a UUID is refused before
+// anything is sent.
+func TestPostCallSendsTheApproval(t *testing.T) {
+	const id = "8a3f4c1e-2b7d-4e6a-9c1f-0d2e3b4a5c6d"
+	cr, _ := json.Marshal(CallResult{Status: "ok", OpID: "secret.handoff.export", DurationMs: 1})
+	f := &fakeOperationsClient{
+		callResponses: []*api.PostCallApiV1OperationsCallPostResponse{
+			{HTTPResponse: makeHTTPResp(200), Body: cr},
+		},
+	}
+	opts := callOptions{ConnectorID: "secret-1.x", OpID: "secret.handoff.export", ApprovalID: id}
+	if _, err := postCall(context.Background(), f, opts, nil); err != nil {
+		t.Fatalf("postCall: %v", err)
+	}
+	if f.lastCallBody.ApprovalRequestId == nil || f.lastCallBody.ApprovalRequestId.String() != id {
+		t.Fatalf("approval not on body.ApprovalRequestId; got %+v", f.lastCallBody.ApprovalRequestId)
+	}
+	opts.ApprovalID = "not-a-uuid"
+	if _, err := postCall(context.Background(), &fakeOperationsClient{}, opts, nil); err == nil {
+		t.Fatal("postCall with a bad --approval must fail")
+	}
+}
+
 // TestPostCallPreviewHashNilWhenOmitted — no --preview-hash leaves
 // body.PreviewHash nil.
 func TestPostCallPreviewHashNilWhenOmitted(t *testing.T) {

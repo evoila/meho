@@ -372,6 +372,11 @@ the value once, so it is handled as a credential:
   the approval row.
 - The import's approval preview (`handoff_preview.py`) shows the store
   target, the sink and `expect_fingerprint`, never the token.
+- The export needs approval, and approving it runs nothing. After the
+  approval, the person who asked sends the same call once more with
+  `approval_request_id` (REST, MCP, or `meho operation call ...
+  --approval <id>`). It runs once, under their login, and only they get
+  the token ([approvals.md](approvals.md)). The approver never gets it.
 - The export result returns the token to the caller. No copy that MEHO
   stores keeps it: `handoff_ops.py` declares `handoff_token` caller-only
   (`register_caller_only_fields` in `operations/_secret_values.py`). A's

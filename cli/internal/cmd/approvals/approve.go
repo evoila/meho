@@ -302,7 +302,7 @@ func runDecision(
 	}
 	printDecision(cmd.OutOrStdout(), idArg, detail, answer.decided())
 	if recoveredRead {
-		fmt.Fprintln(cmd.OutOrStdout(), requesterFetchNote(idArg))
+		fmt.Fprintln(cmd.OutOrStdout(), requesterFetchNote(idArg, detail))
 	}
 	if !waiting {
 		printRunHint(cmd.OutOrStdout(), idArg, detail, endedWithoutResult)
@@ -333,7 +333,7 @@ func printDecision(w io.Writer, idArg string, detail *api.ApprovalRequestView, d
 	// An approve runs the operation; say how the run ended (#3543).
 	printRunOutcome(w, detail)
 	if waitsForRequester(decided) {
-		fmt.Fprintln(w, requesterFetchNote(idArg))
+		fmt.Fprintln(w, requesterFetchNote(idArg, detail))
 	}
 }
 

@@ -619,6 +619,16 @@ class CallOperationBody(BaseModel):
             "call does not wait for approval."
         ),
     )
+    approval_request_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "Only after a second person approved your call of an operation "
+            "whose answer only you get (the call answered "
+            "`extras.approval_request_id`): send the same call once more "
+            "with that id. MEHO runs the approved call once, as it was "
+            "stored, and only you get the answer. A second send is refused."
+        ),
+    )
     async_: bool = Field(
         default=False,
         alias="async",

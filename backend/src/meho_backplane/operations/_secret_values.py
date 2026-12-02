@@ -54,6 +54,7 @@ from meho_backplane.operations._validate import compute_audit_digest_hash
 from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 
 __all__ = [
+    "AFTER_APPROVAL_CALL_AGAIN",
     "CALLER_ONLY_VALUE_MARK",
     "FINGERPRINT_PREFIX",
     "REVEAL_NOT_IN_BACKGROUND",
@@ -86,6 +87,14 @@ FINGERPRINT_PREFIX: Final[str] = "[FINGERPRINT:hmac-sha256:"
 
 #: What a caller-only field is replaced with in every copy MEHO stores.
 CALLER_ONLY_VALUE_MARK: Final[str] = "[NOT_STORED:caller_only]"
+
+#: What the first call of an operation with a caller-only field says while it
+#: waits for approval: the approval runs nothing.
+AFTER_APPROVAL_CALL_AGAIN: Final[str] = (
+    "After the approval, send the same call once more with "
+    "`approval_request_id` (on the command line: `--approval <id>`). It runs "
+    "once, and only you get the answer."
+)
 
 #: The dispatch control a person or a service principal sets to get the
 #: hidden values of an answer back.

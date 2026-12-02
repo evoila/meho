@@ -45,7 +45,7 @@ from meho_backplane.operations._vendor_text import withhold_vendor_text
 from meho_backplane.operations.approval_context import _preview_subject, _resolve_subject
 from meho_backplane.operations.approval_handoff import ApprovalExecutionPayload
 from meho_backplane.operations.approval_outcome import with_approval_guidance
-from meho_backplane.operations.approved_reveal import is_write_reveal
+from meho_backplane.operations.approved_reveal import is_write_waiting_for_requester
 from meho_backplane.operations.ingest.safety_floors import _FLOORS
 from meho_backplane.operations.jsonflux_reducer import _is_credential_class
 from meho_backplane.operations.op_class_of import (
@@ -182,9 +182,9 @@ async def test_stored_write_class_is_a_change_for_the_reveal_check(
     request.reveal_secret = True
 
     assert request_op_class(request.op_id, request.proposed_effect) == "write"
-    assert is_write_reveal(request) is True
+    assert is_write_waiting_for_requester(request) is True
     request.proposed_effect = {**request.proposed_effect, "op_class": "read"}
-    assert is_write_reveal(request) is False
+    assert is_write_waiting_for_requester(request) is False
 
 
 # -- the stored parameters of an approval request ---------------------------------------

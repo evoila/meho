@@ -1403,6 +1403,10 @@ def result_awaiting_approval(
     shorter form), which is about who must approve, and keeps the rest, in ``error`` and in
     ``extras["approval_note"]``. ``status`` and the ``extras`` keys stay the
     same.
+
+    For an operation whose answer has a field only the caller gets,
+    ``extras["next_step"]`` says to send the same call once more with the
+    approval (``AFTER_APPROVAL_CALL_AGAIN`` in ``_secret_values``).
     """
     extras: dict[str, Any] = {
         "error_code": "awaiting_approval",
@@ -1418,6 +1422,13 @@ def result_awaiting_approval(
     if note:
         extras["approval_note"] = note
         error = f"{error}. {note}"
+    from meho_backplane.operations._secret_values import (
+        AFTER_APPROVAL_CALL_AGAIN,
+        has_caller_only_fields,
+    )
+
+    if has_caller_only_fields(op_id):
+        extras["next_step"] = AFTER_APPROVAL_CALL_AGAIN
     return OperationResult(
         status="awaiting_approval",
         op_id=op_id,

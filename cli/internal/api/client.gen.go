@@ -4537,6 +4537,9 @@ type BudgetWindowKind string
 // untouched. The field stores an opaque string -- no validation, no
 // tracker API call (Goal #1651 ships the field only).
 type CallOperationBody struct {
+	// ApprovalRequestId Only after a second person approved your call of an operation whose answer only you get (the call answered `extras.approval_request_id`): send the same call once more with that id. MEHO runs the approved call once, as it was stored, and only you get the answer. A second send is refused.
+	ApprovalRequestId *openapi_types.UUID `json:"approval_request_id"`
+
 	// Async Async governed dispatch (#3079). When true, ``/call`` returns a durable run handle (HTTP 202) immediately instead of holding the connection for the op's full duration; execution proceeds server-side and the caller polls / cancels via ``/api/v1/operations/runs/{handle}``. The completed ``OperationResult`` envelope is persisted on the run, so a dropped response never loses the outcome. Default false — sync mode is byte-identical to the pre-#3079 behaviour.
 	Async       *bool  `json:"async,omitempty"`
 	ConnectorId string `json:"connector_id"`

@@ -60,6 +60,15 @@ from meho_backplane.operation_picks.recorder import (
     recorded_search,
 )
 from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND, asks_reveal
+from meho_backplane.operations.approval_queue import (
+    ApprovalNotFoundError,
+    ResultAccessForbiddenError,
+)
+from meho_backplane.operations.approved_reveal import (
+    RevealFetchRefusedError,
+    refused_approved_call,
+    run_approved_call_for_requester,
+)
 from meho_backplane.operations.caller_gone import watch_caller
 from meho_backplane.operations.governed_subops import GovernedSubopsResponse
 from meho_backplane.operations.meta_tools import (
@@ -424,7 +433,9 @@ async def post_call(
     # dispatch arguments (``call_operation`` reads connector_id / op_id /
     # target / params / work_ref; ``async`` is a MEHO submit control, not
     # an op param).
-    arguments = body.model_dump(exclude={"async_"})
+    if body.approval_request_id is not None:
+        return await _run_approved_call(body, response, operator)
+    arguments = body.model_dump(exclude={"async_", "approval_request_id"})
     if body.async_ and asks_reveal(body.params):
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -454,6 +465,41 @@ async def post_call(
     if mark.holds_secret:
         set_no_store(response)
     return answer
+
+
+async def _run_approved_call(
+    body: CallOperationBody, response: Response, operator: Operator
+) -> dict[str, Any]:
+    """Run the caller's approved call once (``approval_request_id``).
+
+    :func:`~meho_backplane.operations.approved_reveal.run_approved_call_for_requester`.
+    A refusal answers ``status="denied"`` with ``extras.error_code``;
+    nothing ran. The answer says ``Cache-Control: no-store``.
+    """
+    request_id = body.approval_request_id
+    assert request_id is not None
+    if body.async_:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "message": "send `approval_request_id` without `async`",
+                "error_code": "approval_request_with_async",
+            },
+        )
+    try:
+        with answer_scope() as mark:
+            result = await run_approved_call_for_requester(
+                operator, request_id, connector_id=body.connector_id, op_id=body.op_id
+            )
+    except ApprovalNotFoundError:
+        return refused_approved_call(body.op_id, request_id, "approval_request_not_found")
+    except ResultAccessForbiddenError:
+        return refused_approved_call(body.op_id, request_id, "not_request_owner")
+    except RevealFetchRefusedError as exc:
+        return refused_approved_call(body.op_id, request_id, exc.code, exc.message)
+    if mark.holds_secret:
+        set_no_store(response)
+    return result.model_dump(mode="json")
 
 
 class ResultQueryBody(BaseModel):

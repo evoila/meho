@@ -93,7 +93,11 @@ from meho_backplane.operations.approval_queue import (
     read_approval_result,
     rights_change_note,
 )
-from meho_backplane.operations.approved_reveal import is_secret_reveal
+from meho_backplane.operations.approved_reveal import (
+    call_again_text,
+    is_secret_reveal,
+    runs_when_called_again,
+)
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
 from meho_backplane.settings import get_settings
@@ -353,7 +357,9 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     envelope = row.resume_result
     if envelope is not None:
         return _stored_result_answer(envelope, extras)
-    if is_secret_reveal(row):
+    if runs_when_called_again(row):
+        next_step = call_again_text(row.id)
+    elif is_secret_reveal(row):
         next_step = (
             "Approved. The operation did not run. It runs once, when the person "
             "who asked gets the value."

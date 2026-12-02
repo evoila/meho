@@ -65,6 +65,10 @@ from meho_backplane.mcp.registry import (
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.short_texts import with_short_text
+from meho_backplane.mcp.tools._call_operation_again import (
+    APPROVED_CALL_PROPERTY_TEXT,
+    run_approved_call_over_mcp,
+)
 from meho_backplane.mcp.tools._call_operation_async import poll_call, submit_async_call
 from meho_backplane.mcp.tools._call_operation_reveal import (
     APPROVAL_REQUEST_ID,
@@ -120,7 +124,11 @@ from meho_backplane.operations._contract_guidance import (
 )
 from meho_backplane.operations._group_listing_operations import GROUP_OPERATIONS_LINE
 from meho_backplane.operations._search_typed_first import INCLUDE_RAW_LINE
-from meho_backplane.operations._secret_values import REVEAL_NOT_IN_BACKGROUND, asks_reveal
+from meho_backplane.operations._secret_values import (
+    REVEAL_NOT_IN_BACKGROUND,
+    asks_reveal,
+    has_caller_only_fields,
+)
 from meho_backplane.operations.meta_tools import (
     SEARCH_NARROWING_MAX,
     SEARCH_OUTCOMES,
@@ -249,8 +257,11 @@ async def _call_operation_handler(
     (:mod:`meho_backplane.mcp.tools._operation_recall`), also when it
     starts in the background with ``async: true``. A check of a run with
     ``run_id`` does not. Each call (not a check) writes one call record
-    (:mod:`meho_backplane.operation_picks`). With ``MCP_REVEAL_FETCH`` on,
-    ``approval_request_id`` fetches the value of the caller's approved
+    (:mod:`meho_backplane.operation_picks`).
+    ``approval_request_id`` on an operation whose answer has a field only the
+    caller gets runs the caller's approved call once
+    (:mod:`._call_operation_again`), with or without a switch. Else, with
+    ``MCP_REVEAL_FETCH`` on, ``approval_request_id`` fetches the value of the caller's approved
     secret reveal instead (:mod:`._call_operation_reveal`); it writes no
     call record. With ``MCP_OWN_REQUEST_STATUS`` on, any other
     ``approval_request_id`` reads the state of the caller's own request
@@ -258,6 +269,8 @@ async def _call_operation_handler(
     ``reveal_secret: true`` with ``async: true`` is refused
     (``reveal_secret_with_async``).
     """
+    if APPROVAL_REQUEST_ID in arguments and has_caller_only_fields(str(arguments.get("op_id", ""))):
+        return await run_approved_call_over_mcp(operator, arguments)
     if APPROVAL_REQUEST_ID in arguments:
         settings = get_settings()
         if settings.mcp_own_request_status and not (
@@ -872,6 +885,11 @@ register_mcp_tool(
                         "reveal on a secret read, waits for a person's "
                         "approval first; an agent is refused."
                     ),
+                },
+                APPROVAL_REQUEST_ID: {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": APPROVED_CALL_PROPERTY_TEXT,
                 },
                 "work_ref": {
                     "type": "string",

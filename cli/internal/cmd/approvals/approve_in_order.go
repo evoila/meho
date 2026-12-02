@@ -315,11 +315,11 @@ func checkDispatch(resp *api.DecideApprovalRequestApiV1ApprovalsRequestIdDecideP
 		// changes something (for example it creates a token) has not
 		// changed it yet, so the steps after it must wait.
 		if item != nil && item.RevealChangesSomething != nil && *item.RevealChangesSomething {
-			return &stepStop{detail: requesterFetchNote(step.ID) + " The steps after it wait until it has run"}, false
+			return &stepStop{detail: requesterFetchNote(step.ID, item) + " The steps after it wait until it has run"}, false
 		}
 		// A read changes nothing, so the steps after it may go on.
 		step.Outcome = stepApproved
-		step.Detail = requesterFetchNote(step.ID)
+		step.Detail = requesterFetchNote(step.ID, item)
 		return nil, false
 	}
 	if status == runAwaitingApproval {

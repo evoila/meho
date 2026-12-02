@@ -1634,7 +1634,7 @@ func TestApproveWaitDoesNotWaitForASecretRead(t *testing.T) {
 	if strings.Contains(stderr, "Waiting until it ends") || strings.Contains(stdout, "The operation is running") {
 		t.Errorf("no run to wait for; got stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
-	if !strings.Contains(stdout, requesterFetchNote(stubID)) {
+	if !strings.Contains(stdout, requesterFetchNote(stubID, nil)) {
 		t.Errorf("stdout must say how the person who asked gets the value; got:\n%s", stdout)
 	}
 }
@@ -1893,7 +1893,7 @@ func TestApproveWaitWithALostAnswerDoesNotWaitForASecretRead(t *testing.T) {
 	if strings.Contains(stderr, "Waiting until it ends") || strings.Contains(stdout, "The operation is running") {
 		t.Errorf("no run to wait for; got stdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
-	if !strings.Contains(stdout, lostAnswerNote) || !strings.Contains(stdout, requesterFetchNote(stubID)) {
+	if !strings.Contains(stdout, lostAnswerNote) || !strings.Contains(stdout, requesterFetchNote(stubID, nil)) {
 		t.Errorf("stdout must say the answer was lost and how the person who asked gets the value; got:\n%s", stdout)
 	}
 }
@@ -1992,5 +1992,15 @@ func TestPrintDecisionShowsTheExitCode(t *testing.T) {
 		if tc.code == 0 && strings.Contains(out, "failed") {
 			t.Errorf("exit 0 printed a failure:\n%s", out)
 		}
+	}
+}
+
+// TestRequesterNoteForACallSentAgain — a request without reveal_secret
+// waits for the person who asked to send the call once more.
+func TestRequesterNoteForACallSentAgain(t *testing.T) {
+	no := false
+	note := requesterFetchNote(stubID, &api.ApprovalRequestView{RevealSecret: &no})
+	if !strings.Contains(note, "--approval "+stubID) || strings.Contains(note, "secret read") {
+		t.Errorf("note must say to send the call once more; got %q", note)
 	}
 }

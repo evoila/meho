@@ -49,6 +49,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditLog
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.tools._call_operation_again import APPROVED_CALL_PROPERTY_TEXT
 from meho_backplane.mcp.tools._call_operation_status import read_own_request_over_mcp
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._audit import agent_session_id_var
@@ -181,7 +182,10 @@ async def test_switch_off_lists_nothing_and_refuses_the_input(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, status=False)
-    assert "approval_request_id" not in str(_listed_call_operation(client))
+    # Listed only for a call sent again after its approval, not for a status read.
+    listed = _listed_call_operation(client)
+    text = listed["inputSchema"]["properties"]["approval_request_id"]["description"]
+    assert text == APPROVED_CALL_PROPERTY_TEXT
     request_id = await _park()
     before = await _result_rows()
 

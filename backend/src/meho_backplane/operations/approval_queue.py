@@ -198,8 +198,8 @@ from meho_backplane.operations.approval_resume_checks import (
 from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
 from meho_backplane.operations.approved_reveal import (
-    is_secret_reveal,
     result_waiting_for_requester,
+    waits_for_requester,
     without_secret_values,
 )
 from meho_backplane.operations.grant_approval import (
@@ -3469,9 +3469,11 @@ async def resume_dispatch_after_approval(
     (:func:`refuse_resume_if_preview_changed`). Either change refuses the
     run, and the requester asks again.
 
-    A secret reveal (``reveal_secret`` on the row) does not run here on an
-    approve: the answer is :func:`result_waiting_for_requester`, and nothing
-    is claimed. Only the fetch of the person who asked runs it
+    A secret reveal (``reveal_secret`` on the row), and a call whose answer
+    has a field only the caller gets, do not run here on an approve
+    (:func:`~meho_backplane.operations.approved_reveal.waits_for_requester`):
+    the answer is :func:`result_waiting_for_requester`, and nothing is
+    claimed. Only the fetch of the person who asked runs it
     (*requester_fetch*,
     :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`).
     """
@@ -3479,7 +3481,7 @@ async def resume_dispatch_after_approval(
     # nothing is used up and nothing was sent.
     if is_draining():
         return shutting_down_result(request.op_id)
-    if is_secret_reveal(request) and not requester_fetch:
+    if waits_for_requester(request) and not requester_fetch:
         return result_waiting_for_requester(request)
     # The requester's reveal choice is on the request row, outside the
     # params and the hash (``create_pending_request``). It goes on the

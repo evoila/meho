@@ -50,23 +50,31 @@ The stored request decides the way: a request stored with
 ``reveal_secret`` goes the reveal way above, also for such an operation.
 
 The audit row of a try that passes the checks is written from the result
-of the one-run claim, on both ways: the try that wins the claim writes the
-outcome ``run`` in the same transaction as the claim, a try that loses it
-writes ``already_used``. So two tries at the same time write one ``run``
-row and one refusal, and a used approval always has the row of its try.
+of the one-run claim, on both ways: the try that wins the claim writes its
+outcome in the same transaction as the claim (``run``, or the error code of
+a refusal that took the claim, for example a changed release), a try that
+loses it writes ``already_used``. So two tries at the same time write one
+``run`` row and one refusal, and a used approval always has the row of its
+try. A try that wins the claim and ends with no result stores
+``run_ended_without_outcome`` on the request, so a status read says that
+the approval was used and no outcome was recorded.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal
+
+import structlog
 
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations._secret_values import has_caller_only_fields
 from meho_backplane.operations.op_class_of import request_op_class, request_write_note_op_class
 from meho_backplane.operations.requester_run_text import approved_step
+from meho_backplane.operations.uncertain_outcome import result_ended_without_outcome
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
@@ -246,17 +254,9 @@ def result_waiting_for_requester(request: ApprovalRequest) -> OperationResult:
 
 
 def _reveal_next_step(request: ApprovalRequest, minutes: int) -> str:
-    mcp_way = (
-        f"`call_operation` with `approval_request_id: {request.id}` on MCP, "
-        if get_settings().mcp_reveal_fetch
-        else ""
-    )
     return (
         f"Approved. The operation did not run. It runs once, when the person "
-        f"who asked gets the value, within {minutes} minutes: "
-        f"`POST /api/v1/approvals/{request.id}/reveal`, "
-        f"`meho secret read --approval {request.id}`, {mcp_way}or the "
-        f"'Show value' button in the console."
+        f"who asked gets the value, within {minutes} minutes: {_reveal_ways(request)}."
     )
 
 
@@ -443,9 +443,10 @@ async def run_once_for_requester(
     ``approval_decision``: it uses up the approval, path per *way*) that
     names the request and the outcome. A refused check writes its row
     before anything runs. A try that passes the checks writes its row from
-    the result of the one-run claim. The try that won it writes ``run`` in
-    the same transaction as the claim, so a used approval always has its
-    row, also when the task is cancelled during the run. A try that lost it
+    the result of the one-run claim. The try that won it writes its outcome
+    (``run``, or the code of a refusal that took the claim) in the same
+    transaction as the claim, so a used approval always has its row, also
+    when the task is cancelled during the run. A try that lost it
     writes ``already_used``; ``run_failed`` is written when the run raised
     before the claim. On the way ``call``, an answer over the response size
     limit is not sent (:func:`_refuse_answer_over_limit`) and the try writes
@@ -495,19 +496,26 @@ async def run_once_for_requester(
 async def _run_and_write_try_row(
     operator: Operator, request: ApprovalRequest, way: RequesterRun
 ) -> OperationResult:
-    """Run *request* once; the try that wins the claim writes ``run`` with it.
+    """Run *request* once; the try that wins the claim writes its row with it.
 
-    Raises :class:`RevealFetchRefusedError` (``already_used``) when another
-    try won the claim. Every path writes one row for this try.
+    The row says ``run``, or the error code of a refusal that took the
+    claim (for example the release changed after the approval). Raises
+    :class:`RevealFetchRefusedError` (``already_used``) when another try
+    won the claim. Every path writes one row for this try.
+
+    A try that won the claim and then ends with no result (the task is
+    cancelled, or the run raised) stores :func:`result_ended_without_outcome`
+    on the request, so a later status read says that the approval was used
+    and no outcome was recorded.
     """
     from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
 
-    claimed = False
+    claimed: str | None = None
 
-    async def write_run_row(session: AsyncSession) -> None:
+    async def write_claim_row(session: AsyncSession, outcome: str) -> None:
         nonlocal claimed
-        await _add_try_row(session, operator, request, way, "run")
-        claimed = True
+        await _add_try_row(session, operator, request, way, outcome)
+        claimed = outcome
 
     try:
         result = await resume_dispatch_after_approval(
@@ -515,10 +523,13 @@ async def _run_and_write_try_row(
             request=request,
             params=None,
             requester_fetch=True,
-            on_claim=write_run_row,
+            on_claim=write_claim_row,
         )
-    except Exception:
-        if not claimed:
+    except BaseException as exc:
+        if claimed is not None:
+            ran = claimed == "run"
+            await asyncio.shield(_store_ended_without_outcome(request, ran=ran))
+        elif isinstance(exc, Exception):
             await _write_try_row(operator, request, way, "run_failed")
         raise
     if not isinstance(result, OperationResult):
@@ -527,17 +538,17 @@ async def _run_and_write_try_row(
         lost = _refusal(way, "already_used")
         await _write_try_row(operator, request, way, lost.code)
         raise lost
-    if not claimed:
+    if claimed is None:
         await _write_try_row(operator, request, way, _claim_outcome(result))
     return result
 
 
-#: The next step of a run whose answer was over the size limit.
+#: The next step of a run whose answer was over the size limit. The
+#: receipt holds it once, so the receipt itself fits the limit.
 _TOO_LARGE_STEP: Final[str] = (
-    "The operation ran, but its answer was too large to send ({size} bytes; "
-    "the limit is {limit}). No part of the answer was sent or kept, and this "
-    "approval is used. To ask again, send a new call without "
-    "`run_approved_request`; it waits for a new approval."
+    "The operation ran, but its answer was over the size limit, so MEHO sent "
+    "and kept no part of it. This approval is used. To ask again, send a new "
+    "call without `run_approved_request`."
 )
 
 
@@ -549,7 +560,8 @@ async def _refuse_answer_over_limit(
     The limit is the one of every ``call_operation`` answer, on MCP and on
     REST (``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES``). Over it, no part of
     the answer goes out: the receipt keeps ``status``, ``op_id``,
-    ``audit_id`` and ``delivery="unavailable"``, with no handle. The try
+    ``audit_id`` and ``delivery="unavailable"``, with no handle, the two
+    sizes and one ``next_step``. The try
     writes one more audit row with the outcome ``answer_too_large`` and the
     two sizes. ``None`` when the answer fits.
     """
@@ -568,7 +580,6 @@ async def _refuse_answer_over_limit(
         "answer_too_large",
         sizes={"delivered_bytes": size, "delivery_max_bytes": limit},
     )
-    text = _TOO_LARGE_STEP.format(size=size, limit=limit)
     return OperationResult(
         status=result.status,
         op_id=result.op_id,
@@ -576,8 +587,7 @@ async def _refuse_answer_over_limit(
         audit_id=result.audit_id,
         delivery="unavailable",
         extras={
-            "remediation": text,
-            "next_step": text,
+            "next_step": _TOO_LARGE_STEP,
             "delivered_bytes": size,
             "delivery_max_bytes": limit,
             "retry": False,
@@ -599,14 +609,14 @@ def _claim_outcome(result: OperationResult) -> str:
 _CLI_CONSOLE_OP: Final[str] = "vault.kv.read"
 
 
-def _is_a_reveal_text(request: ApprovalRequest) -> str:
-    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``.
+def _reveal_ways(request: ApprovalRequest) -> str:
+    """The ways that give the answer of *request*, a request stored with ``reveal_secret``.
 
-    It names only the ways that give the answer of this operation: the REST
-    route for every operation, the MCP input while ``MCP_REVEAL_FETCH`` is
-    on, and the command line and the console button for ``vault.kv.read``.
+    The REST route for every operation, the MCP input while
+    ``MCP_REVEAL_FETCH`` is on, and the command line and the console button
+    for ``vault.kv.read`` only. The answer of an approve and the refusal of
+    ``run_approved_request`` both name these ways.
     """
-    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
     ways = [f"`POST /api/v1/approvals/{request.id}/reveal`"]
     if request.op_id == _CLI_CONSOLE_OP:
         ways.append(f"`meho secret read --approval {request.id}`")
@@ -614,13 +624,53 @@ def _is_a_reveal_text(request: ApprovalRequest) -> str:
         ways.append(f"`call_operation` with `approval_request_id: {request.id}` on MCP")
     if request.op_id == _CLI_CONSOLE_OP:
         ways.append("the 'Show value' button in the console")
-    listed = ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + ", or " + ways[-1]
+    return ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + ", or " + ways[-1]
+
+
+def _is_a_reveal_text(request: ApprovalRequest) -> str:
+    """The refusal of ``run_approved_request`` on a request stored with ``reveal_secret``."""
+    minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
     return (
         "This approval is for a secret value; it is not run with "
         "`run_approved_request`. Nothing ran and the approval is still usable. "
         f"It runs once, when the person who asked gets the value, within "
-        f"{minutes} minutes: {listed}."
+        f"{minutes} minutes: {_reveal_ways(request)}."
     )
+
+
+async def _store_ended_without_outcome(request: ApprovalRequest, *, ran: bool) -> None:
+    """Store :func:`result_ended_without_outcome` on *request* when it has no result yet.
+
+    *ran* is false when a refusal took the claim: nothing ran, so the
+    result is not ``uncertain``.
+
+    A failed write is logged: the restart recovery closes such a request
+    later (:mod:`meho_backplane.operations.approval_restart_recovery`).
+    """
+    from sqlalchemy import update
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import ApprovalRequest as ApprovalRequestRow
+
+    envelope = result_ended_without_outcome(
+        request.op_id, changes_something=ran and is_write_reveal(request)
+    ).model_dump(mode="json")
+    try:
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(ApprovalRequestRow)
+                .where(ApprovalRequestRow.id == request.id)
+                .where(ApprovalRequestRow.resume_result.is_(None))
+                .values(resume_result=envelope)
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+    except Exception:
+        structlog.get_logger(__name__).warning(
+            "requester_run_no_outcome_store_failed",
+            approval_request_id=str(request.id),
+            exc_info=True,
+        )
 
 
 async def _add_try_row(

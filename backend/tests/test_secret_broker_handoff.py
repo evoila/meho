@@ -95,6 +95,7 @@ from meho_backplane.operations.approved_reveal import (
     run_once_for_requester,
     waits_for_requester,
 )
+from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.operations.meta_tools import CallOperationBody
 from meho_backplane.operations.operation_run_service import OperationRunService
 from meho_backplane.operations.requester_run_text import HOSTED_WAIT_ENDED_STEP
@@ -1210,6 +1211,66 @@ async def test_the_approver_reads_the_next_step_on_rest(
     assert instances.store_a.handoffs == {}
 
 
+async def _decide_as_signed_in_approver(request_id: UUID) -> Any:
+    """Approve *request_id* on REST as a person who just signed in for the approve."""
+    signed_in = _approver().model_copy(
+        update={
+            "auth_time": int(time.time()),
+            "sid": str(uuid4()),
+            "azp": "meho-cli-approve",
+            "acr": "1",
+        }
+    )
+    return await decide_approval_request(
+        request_id,
+        DecideRequestBody(decision="approved"),
+        Request({"type": "http", "headers": []}),
+        operator=signed_in,
+    )
+
+
+@pytest.mark.parametrize("reveal_on", [False, True])
+async def test_the_approval_of_an_export_asked_with_reveal_names_a_way_that_gives_the_token(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal_on: bool,
+) -> None:
+    _switches(monkeypatch, reveal=reveal_on)
+    instances.on_a()
+    params = {"from": _FROM, "reveal_secret": True}
+    parked = await _dispatch(_TENANT_A, "secret.handoff.export", params, approved=False)
+    request_id = UUID(parked.extras["approval_request_id"])
+
+    decided = await _decide_as_signed_in_approver(request_id)
+
+    # The step names only the ways that give this answer.
+    assert decided.dispatch_status == WAITING_FOR_REQUESTER
+    step = decided.dispatch_next_step
+    assert step is not None
+    assert f"`POST /api/v1/approvals/{request_id}/reveal`" in step
+    assert "meho secret read" not in step
+    assert "Show value" not in step
+    assert ("approval_request_id" in step) is reveal_on
+    assert instances.store_a.handoffs == {}
+
+    # Following the step gives the token.
+    asker = _operator(_TENANT_A)
+    if reveal_on:
+        answer = await _call_operation_handler(
+            asker, {**_CALL, "approval_request_id": str(request_id)}
+        )
+        assert answer["status"] == "ok", answer
+        token = answer["result"]["handoff_token"]
+    else:
+        fetched = await reveal_approved_request(request_id, Response(), operator=asker)
+        assert fetched.status == "ok", fetched.error
+        assert isinstance(fetched.result, dict)
+        token = fetched.result["handoff_token"]
+    assert token in instances.store_a.handoffs
+
+
 async def test_a_hosted_wait_that_ended_says_to_ask_again(
     instances: _Instances, _registered_ops: None
 ) -> None:
@@ -1262,6 +1323,117 @@ async def test_a_cancel_after_the_claim_keeps_the_row_of_the_try(
     assert await _outcomes(path) == ["already_used", "run"]
 
 
+@pytest.mark.parametrize(
+    ("reveal", "path"), [(False, "approval.requester_run"), (True, "approval.reveal")]
+)
+async def test_a_cancel_after_a_refused_claim_keeps_the_row_of_the_try(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+    path: str,
+) -> None:
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+    way = "reveal" if reveal else "call"
+
+    # MEHO was updated after the approval: the run is refused, and the
+    # refusal takes the one-run claim. The task is cancelled right after it.
+    monkeypatch.setattr(approval_queue, "running_release_id", lambda: "release-after-approval")
+
+    async def cancelled(_request: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "_discard_refused_handoff", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way=way)
+
+    # The approval is used, and its row names the try and the refusal.
+    assert not await _still_usable(request_id)
+    rows = await _audit_rows(path)
+    assert [(row.operator_sub, row.payload["outcome"]) for row in rows] == [
+        (asker.sub, "release_changed_while_waiting")
+    ]
+    assert rows[0].payload["approval_request_id"] == str(request_id)
+    assert instances.store_a.handoffs == {}
+    # Nothing ran, so the stored result is not "uncertain".
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        assert row.resume_result is not None
+        assert row.resume_result["extras"]["error_code"] == "run_ended_without_outcome"
+        assert "execution_outcome" not in row.resume_result["extras"]
+
+
+@pytest.mark.parametrize("reveal", [False, True])
+async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+    reveal: bool,
+) -> None:
+    _switches(monkeypatch, status=True, run=True)
+    instances.on_a()
+    request_id = await _approve_export_request(reveal=reveal)
+    asker = _operator(_TENANT_A)
+
+    async def cancelled(**_kwargs: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(approval_queue, "_dispatch_resume_with_bound_context", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await run_once_for_requester(asker, request_id, way="reveal" if reveal else "call")
+
+    status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+
+    # The status says the approval was used and no outcome was recorded.
+    # It does not say the operation is running, and names no step to run it.
+    text = json.dumps(status)
+    assert status["status"] == "error", status
+    assert status["extras"]["error_code"] == "run_ended_without_outcome"
+    assert "The approval was used" in status["error"]
+    assert "is running" not in text
+    assert "run_approved_request" not in text
+    assert "/reveal" not in text
+    assert "--approval" not in text
+    # An export changes something: MEHO does not know if it happened.
+    assert status["extras"]["result_state"] == "uncertain"
+    assert status["extras"]["remediation"].startswith("MEHO does not know")
+
+
+#: The response size limit of the size tests, and a handoff token that makes
+#: the answer of the export just over it (the answer counts the token twice
+#: on MCP: in the text block and in ``structuredContent``).
+_SIZE_LIMIT = 2048
+_JUST_OVER = 410
+
+
+def _mcp_run(operator: Operator, request_id: UUID) -> tuple[dict[str, Any], int]:
+    """Send the run on the MCP route; return the answer and the bytes of its two blocks."""
+    call = {
+        "name": "call_operation",
+        "arguments": {**_CALL, "run_approved_request": str(request_id)},
+    }
+    try:
+        with _mcp_client(operator) as client:
+            sent = post_mcp(
+                client, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call}
+            )
+    finally:
+        app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+    result = sent.json()["result"]
+    (block,) = result["content"]
+    structured = result["structuredContent"]
+    size = len(block["text"].encode()) + len(
+        json.dumps(structured, separators=(",", ":"), ensure_ascii=False).encode()
+    )
+    return structured, size
+
+
+@pytest.mark.parametrize("token_length", [_JUST_OVER, 2048])
 @pytest.mark.parametrize("over", ["rest", "mcp"])
 async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
     instances: _Instances,
@@ -1269,11 +1441,12 @@ async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
     _registered_ops: None,
     monkeypatch: pytest.MonkeyPatch,
     over: str,
+    token_length: int,
 ) -> None:
     _switches(monkeypatch, run=True)
-    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", "2048")
+    monkeypatch.setenv("RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES", str(_SIZE_LIMIT))
     get_settings.cache_clear()
-    long_token = "wrap-" + "x" * 2048
+    long_token = "wrap-" + "x" * token_length
 
     def long_wrap(self: _FakeStoreClient, payload: dict[str, Any], ttl: int) -> dict[str, Any]:
         self.store.handoffs[long_token] = dict(payload)
@@ -1287,19 +1460,24 @@ async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
     response = Response()
     if over == "rest":
         answer = await _rest_run(asker, request_id, response)
+        size = len(json.dumps(answer, separators=(",", ":"), ensure_ascii=False).encode())
     else:
-        answer = await _call_operation_handler(
-            asker, {**_CALL, "run_approved_request": str(request_id)}
-        )
+        answer, size = _mcp_run(asker, request_id)
 
+    # The receipt the caller gets fits the limit, as sent and as MEHO counts it.
+    assert size <= _SIZE_LIMIT
+    assert measure_delivered_wire_bytes(answer) <= _SIZE_LIMIT
+    if token_length == _JUST_OVER:
+        assert answer["extras"]["delivered_bytes"] <= _SIZE_LIMIT + 16
     # The caller gets the fixed receipt: no part of the answer, and the next step.
     assert answer["status"] == "ok"
     assert answer["delivery"] == "unavailable"
     assert answer["result"] is None
     assert answer["handle"] is None
-    assert answer["extras"]["delivery_max_bytes"] == 2048
-    assert answer["extras"]["delivered_bytes"] > 2048
+    assert answer["extras"]["delivery_max_bytes"] == _SIZE_LIMIT
+    assert answer["extras"]["delivered_bytes"] > _SIZE_LIMIT
     assert "send a new call without `run_approved_request`" in answer["extras"]["next_step"]
+    assert "remediation" not in answer["extras"]
     assert long_token not in json.dumps(answer)
     assert "Cache-Control" not in response.headers
     # The approval is used; the try's rows say why, with the sizes only.
@@ -1307,7 +1485,7 @@ async def test_an_answer_over_the_size_limit_is_not_sent_and_not_kept(
     rows = await _audit_rows("approval.requester_run")
     assert sorted(row.payload["outcome"] for row in rows) == ["answer_too_large", "run"]
     too_large = next(row for row in rows if row.payload["outcome"] == "answer_too_large")
-    assert too_large.payload["delivery_max_bytes"] == 2048
+    assert too_large.payload["delivery_max_bytes"] == _SIZE_LIMIT
     assert too_large.payload["delivered_bytes"] == answer["extras"]["delivered_bytes"]
     # No stored place holds the token.
     stored_rows = [*rows, *await _audit_rows("secret.handoff.export")]

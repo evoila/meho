@@ -1674,6 +1674,49 @@ func TestPostCallSendsTheApproval(t *testing.T) {
 	}
 }
 
+// TestRunCallApprovalTooLargeShowsTheServerStep — when `--approval` gets
+// the receipt of an answer that was too large to send, the normal output
+// shows the server's next step (ask again with a new call) and not the
+// "do not re-invoke it" line of other incomplete answers.
+func TestRunCallApprovalTooLargeShowsTheServerStep(t *testing.T) {
+	const id = "8a3f4c1e-2b7d-4e6a-9c1f-0d2e3b4a5c6d"
+	const step = "The operation ran, but its answer was over the size limit, so MEHO sent " +
+		"and kept no part of it. This approval is used. To ask again, send a new " +
+		"call without `run_approved_request`."
+	unavailable := "unavailable"
+	audit := "audit-1"
+	extras, _ := json.Marshal(map[string]any{
+		"approval_request_id": id, "next_step": step,
+		"delivered_bytes": 3000, "delivery_max_bytes": 2048, "retry": false,
+	})
+	cr, _ := json.Marshal(CallResult{
+		Status: "ok", OpID: "secret.handoff.export", DurationMs: 3,
+		Delivery: &unavailable, AuditID: &audit, Extras: extras,
+	})
+	f := &fakeOperationsClient{
+		callResponses: []*api.PostCallApiV1OperationsCallPostResponse{
+			{HTTPResponse: makeHTTPResp(200), Body: cr},
+		},
+	}
+	withFakeClient(t, f)
+
+	cmd := newCallCmd()
+	var out, errBuf bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errBuf)
+	cmd.SetArgs([]string{"secret-broker-1.x", "secret.handoff.export", "--approval", id, "--backplane", "https://x"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("call --approval: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "next step: "+step) {
+		t.Errorf("stdout must show the server's next step; got %q", got)
+	}
+	if strings.Contains(got, "do not re-invoke") {
+		t.Errorf("stdout must not say the opposite of the server's step; got %q", got)
+	}
+}
+
 // TestPostCallPreviewHashNilWhenOmitted — no --preview-hash leaves
 // body.PreviewHash nil.
 func TestPostCallPreviewHashNilWhenOmitted(t *testing.T) {

@@ -333,7 +333,7 @@ func printDecision(w io.Writer, idArg string, detail *api.ApprovalRequestView, d
 	// An approve runs the operation; say how the run ended (#3543).
 	printRunOutcome(w, detail)
 	if waitsForRequester(decided) {
-		fmt.Fprintln(w, requesterFetchNote(idArg, detail))
+		fmt.Fprintln(w, approvedStep(decided.DispatchNextStep, idArg, detail))
 	}
 }
 

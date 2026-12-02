@@ -419,6 +419,10 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 		if r.Delivery != nil {
 			fmt.Fprintf(w, "delivery: %s\n", *r.Delivery)
 		}
+		if step := approvedRunStep(r); step != "" {
+			fmt.Fprintf(w, "next step: %s\n", output.SafeText(step))
+			return
+		}
 		if r.Delivery != nil && (*r.Delivery == "unavailable" || *r.Delivery == "partial") {
 			fmt.Fprintln(w, "delivery incomplete: operation already executed; do not re-invoke it.")
 			if *r.Delivery == "partial" {
@@ -442,6 +446,25 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 		Status: r.Status, OpID: r.OpID, Error: r.Error,
 		Extras: r.Extras, AuditID: r.AuditID,
 	})
+}
+
+// approvedRunStep is the server's next step of the receipt that the one
+// who asked gets when the answer of their approved run was too large to
+// send: delivery "unavailable", with approval_request_id and next_step in
+// extras. The approval is used, so the step says how to ask again. It is
+// "" for every other answer.
+func approvedRunStep(r *CallResult) string {
+	if r.Delivery == nil || *r.Delivery != "unavailable" || len(r.Extras) == 0 {
+		return ""
+	}
+	var extras struct {
+		ApprovalRequestID string `json:"approval_request_id"`
+		NextStep          string `json:"next_step"`
+	}
+	if err := json.Unmarshal(r.Extras, &extras); err != nil || extras.ApprovalRequestID == "" {
+		return ""
+	}
+	return extras.NextStep
 }
 
 // prettyJSON indents the raw JSON as it is. It does not decode it into

@@ -17,7 +17,8 @@ every store shares:
 the table's key. It compares an ``md5`` of each stored column, made by the
 database, so the update statement carries no value. A row that changed in
 between keeps the newer value. A row whose field is empty or already the
-placeholder is not written, so a second run changes nothing.
+placeholder is not written, so a second run changes nothing. The counts of
+a batch are added only after its commit.
 """
 
 from __future__ import annotations
@@ -193,8 +194,11 @@ async def clear_rows(store: RowStore, changed: dict[str, int], batch_size: int) 
             if not rows:
                 return batches
             batches += 1
-            await write_batch(session, store, rows, changed)
+            batch: dict[str, int] = {}
+            await write_batch(session, store, rows, batch)
             await session.commit()
+        for op_id, n in batch.items():
+            changed[op_id] = changed.get(op_id, 0) + n
         after = tuple(rows[-1][:n_keys])
         if len(rows) < batch_size:
             return batches

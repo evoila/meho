@@ -11,8 +11,8 @@ stay.
 * ``operation_run.result`` and ``approval_request.resume_result``: the
   answer field gets the placeholder. Only rows of the connector each
   operation belongs to change.
-* ``audit_log.raw_payload`` of a ``DISPATCH`` row of one of the operations,
-  when it holds the answer field: set to SQL NULL. The append-only trigger
+* ``audit_log.raw_payload`` of a ``DISPATCH`` row of one of the operations
+  of its connector, when it holds the answer field: set to SQL NULL. The append-only trigger
   on PostgreSQL lets this one change through.
 * ``agent_session_event.data`` of a ``tool_result`` event of a hosted agent
   run: the answer field in ``content`` gets the placeholder. ``content`` is
@@ -130,10 +130,13 @@ def _raw_copy_clear(values: Sequence[Any]) -> Cleared | None:
 async def clear_audit_raw_copies(changed: dict[str, int], batch_size: int) -> int:
     """Set ``audit_log.raw_payload`` to NULL when it holds the credential field.
 
-    Only ``DISPATCH`` rows of the operations. The raw copy is the handler's
+    Only ``DISPATCH`` rows of the operations whose payload names the
+    connector each operation belongs to. The raw copy is the handler's
     answer, so the field is at its top level.
     """
     text = cast(AuditLog.raw_payload, Text)
+    impl = AuditLog.payload["connector_impl_id"].as_string()
+    version = AuditLog.payload["connector_version"].as_string()
     store = RowStore(
         keys=(AuditLog.id,),
         columns=(AuditLog.raw_payload,),
@@ -141,7 +144,11 @@ async def clear_audit_raw_copies(changed: dict[str, int], batch_size: int) -> in
             AuditLog.method == "DISPATCH",
             or_(
                 *(
-                    and_(AuditLog.path == op_id, text.contains(f'"{name}"'))
+                    and_(
+                        AuditLog.path == op_id,
+                        impl + "-" + version == CREDENTIAL_CONNECTORS[op_id],
+                        text.contains(f'"{name}"'),
+                    )
                     for op_id, name in CREDENTIAL_FIELDS.items()
                 )
             ),

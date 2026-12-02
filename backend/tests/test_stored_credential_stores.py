@@ -37,6 +37,7 @@ from meho_backplane.operations.stored_credential_values import (
     CLEAR_OPERATOR_SUB,
     CLEAR_PATH,
     CLEAR_TENANT_ID,
+    CREDENTIAL_CONNECTORS,
     ClearedCount,
     clear_stored_credential_values,
 )
@@ -99,14 +100,22 @@ def _no_change(count: ClearedCount) -> bool:
 # --- audit_log.raw_payload ---------------------------------------------------
 
 
-def _audit(op_id: str, raw: Any, method: str = "DISPATCH") -> AuditLog:
+def _audit(
+    op_id: str, raw: Any, method: str = "DISPATCH", connector: str | None = None
+) -> AuditLog:
+    impl, version = (connector or CREDENTIAL_CONNECTORS.get(op_id, "made-up-1.x")).rsplit("-", 1)
     return AuditLog(
         id=uuid.uuid4(),
         operator_sub="op-1",
         method=method,
         path=op_id,
         status_code=200,
-        payload={"op_id": op_id, "result_status": "ok"},
+        payload={
+            "op_id": op_id,
+            "result_status": "ok",
+            "connector_impl_id": impl,
+            "connector_version": version,
+        },
         raw_payload=raw,
     )
 
@@ -116,18 +125,20 @@ async def test_the_raw_copy_of_an_audit_row_with_the_field_is_emptied() -> None:
     no_field = _audit(_APPROLE, {"name": "made-up"})
     other_op = _audit("vault.kv.read", {"secret_id": _MADE_UP})
     other_method = _audit(_ROBOT, {"secret": _MADE_UP}, method="INTERNAL")
-    await _add(*rows.values(), no_field, other_op, other_method)
+    other_connector = _audit(_ROBOT, {"secret": _MADE_UP}, connector="made-up-rest-2.x")
+    await _add(*rows.values(), no_field, other_op, other_method, other_connector)
 
     count = await clear_stored_credential_values()
 
     assert count.changed["audit_log"] == {_APPROLE: 1, _ROBOT: 1, _TOKEN: 1}
-    for op_id, row in rows.items():
+    for row in rows.values():
         stored = await _get(AuditLog, row.id)
         assert stored.raw_payload is None
-        assert stored.payload == {"op_id": op_id, "result_status": "ok"}
+        assert stored.payload == row.payload
     assert (await _get(AuditLog, no_field.id)).raw_payload == {"name": "made-up"}
     assert (await _get(AuditLog, other_op.id)).raw_payload == {"secret_id": _MADE_UP}
     assert (await _get(AuditLog, other_method.id)).raw_payload == {"secret": _MADE_UP}
+    assert (await _get(AuditLog, other_connector.id)).raw_payload == {"secret": _MADE_UP}
     assert _no_change(await clear_stored_credential_values())
 
 
@@ -340,22 +351,20 @@ async def _step_rows() -> list[AuditLog]:
         return list(rows)
 
 
-async def test_each_run_writes_one_audit_row_with_counts_and_no_value() -> None:
+async def test_a_run_that_changes_a_row_writes_one_audit_row_with_counts_and_no_value() -> None:
     tenant_id = await _tenant()
     await _add(_command(tenant_id, _TOKEN, _handler_answer(_TOKEN)), _audit(_ROBOT, {"secret": 1}))
 
     await clear_stored_credential_values()
     await clear_stored_credential_values()
 
-    first, second = await _step_rows()
-    for row in (first, second):
-        assert row.method == "INTERNAL"
-        assert row.operator_sub == CLEAR_OPERATOR_SUB
-        assert row.tenant_id == CLEAR_TENANT_ID
-        assert row.status_code == 200
-        assert row.raw_payload is None
-        assert _MADE_UP not in json.dumps(row.payload)
-    assert first.payload["changed"]["gateway_command"] == {_TOKEN: 1}
-    assert first.payload["changed"]["audit_log"] == {_ROBOT: 1}
-    assert first.payload["failed"] == []
-    assert all(changed == {} for changed in second.payload["changed"].values())
+    [row] = await _step_rows()
+    assert row.method == "INTERNAL"
+    assert row.operator_sub == CLEAR_OPERATOR_SUB
+    assert row.tenant_id == CLEAR_TENANT_ID
+    assert row.status_code == 200
+    assert row.raw_payload is None
+    assert _MADE_UP not in json.dumps(row.payload)
+    assert row.payload["changed"]["gateway_command"] == {_TOKEN: 1}
+    assert row.payload["changed"]["audit_log"] == {_ROBOT: 1}
+    assert row.payload["failed"] == []

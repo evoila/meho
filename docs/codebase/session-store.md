@@ -304,7 +304,7 @@ upload after the search stays. Then it deletes the files, then the rows with an 
 (`sessions.cleanup`, `system:session-store-cleanup`) in the same commit.
 When the store fails, the rows stay and the next run tries again. One run
 removes at most 500 sessions. While the store is not configured, the job
-still runs, and it removes only old sessions that have no uploaded files,
+runs too, and it removes only expired sessions that have no uploaded files,
 such as hosted runs with their events. A session with uploaded files then
 waits until the store is configured.
 

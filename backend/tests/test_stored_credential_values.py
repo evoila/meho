@@ -302,9 +302,15 @@ async def test_a_failing_store_is_logged_without_a_value_and_the_next_store_is_c
     ]
     copy = await _approval(tenant_id, _TOKEN, _token_answer())
     async with get_sessionmaker()() as session:
+        # The write of the last row of the batch fails, after the first row
+        # was written in the same transaction.
+        last = await session.scalar(
+            select(OperationRun.op_id).order_by(OperationRun.id.desc()).limit(1)
+        )
         await session.execute(
             text(
                 "CREATE TRIGGER made_up_write_failure BEFORE UPDATE ON operation_run "
+                f"WHEN NEW.op_id = '{last}' "
                 "BEGIN SELECT RAISE(ABORT, 'made-up write failure'); END"
             )
         )
@@ -318,6 +324,7 @@ async def test_a_failing_store_is_logged_without_a_value_and_the_next_store_is_c
     log = buf.getvalue()
 
     assert count.failed == ["operation_run"]
+    assert _runs(count) == {}
     assert _copies(count) == {_TOKEN: 1}
     assert await _approval_copy(copy) == _cleared(_token_answer(), "client_token")
     event = "stored_credential_values_store_failed"
@@ -373,8 +380,11 @@ def _note_queries() -> list[str]:
     return found
 
 
-async def _audit_row(op_id: str, raw_payload: Any, method: str = "DISPATCH") -> uuid.UUID:
+async def _audit_row(
+    op_id: str, raw_payload: Any, method: str = "DISPATCH", connector: str | None = None
+) -> uuid.UUID:
     audit_id = uuid.uuid4()
+    impl, version = (connector or CREDENTIAL_CONNECTORS.get(op_id, "made-up-1.x")).rsplit("-", 1)
     async with get_sessionmaker()() as session:
         session.add(
             AuditLog(
@@ -383,7 +393,7 @@ async def _audit_row(op_id: str, raw_payload: Any, method: str = "DISPATCH") -> 
                 method=method,
                 path=op_id,
                 status_code=200,
-                payload={"op_id": op_id},
+                payload={"op_id": op_id, "connector_impl_id": impl, "connector_version": version},
                 raw_payload=raw_payload,
             )
         )
@@ -420,6 +430,7 @@ async def test_the_count_queries_of_the_upgrade_note_count_the_rows_with_a_value
     await _audit_row(_TOKEN, None)
     await _audit_row("vault.kv.read", {"secret_id": _MADE_UP})
     await _audit_row(_ROBOT, {"secret": _MADE_UP}, method="INTERNAL")
+    await _audit_row(_ROBOT, {"secret": _MADE_UP}, connector="made-up-rest-2.x")
 
     assert await _note_counts() == [
         {_APPROLE: 1, _TOKEN: 1},

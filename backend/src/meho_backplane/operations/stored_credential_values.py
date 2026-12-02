@@ -29,9 +29,9 @@ every other field stays as stored.
 * Rows are read in batches, and a row is written only when it is still
   what was read (:func:`~meho_backplane.operations._credential_rows.clear_rows`).
 * A second run changes nothing.
-* It logs the number of changed rows per store and op id, never a value,
-  and writes one ``INTERNAL`` audit row with the same counts
-  (:data:`CLEAR_PATH`).
+* It logs the number of changed rows per store and op id, never a value.
+  When a row changed or a store failed, it writes one ``INTERNAL`` audit
+  row with the same counts (:data:`CLEAR_PATH`).
 """
 
 from __future__ import annotations
@@ -128,8 +128,8 @@ async def _write_audit_row(count: ClearedCount, duration_ms: float) -> None:
 async def clear_stored_credential_values(*, batch_size: int = CLEAR_BATCH_SIZE) -> ClearedCount:
     """Replace the stored credential of the three operations in every store.
 
-    Safe to run twice. Logs and audits the number of changed rows per store
-    and op id.
+    Safe to run twice. Logs the number of changed rows per store and op id,
+    and audits it when a row changed or a store failed.
     """
     started = time.monotonic()
     count = ClearedCount()
@@ -151,5 +151,6 @@ async def clear_stored_credential_values(*, batch_size: int = CLEAR_BATCH_SIZE) 
         failed=count.failed,
         batches=count.batches,
     )
-    await _write_audit_row(count, (time.monotonic() - started) * 1000)
+    if count.failed or any(count.changed.values()):
+        await _write_audit_row(count, (time.monotonic() - started) * 1000)
     return count

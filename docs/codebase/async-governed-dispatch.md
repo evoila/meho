@@ -103,10 +103,10 @@ with `reveal_secret`). So for anyone else in the tenant
 run check answers `unknown_run`. `GET /operations/runs` lists no results
 for anyone.
 
-Three operations that make a credential keep it out of their answer:
+Three operations that made a credential keep it out of their answer:
 `vault.auth.approle.generate_secret_id` and `harbor.robot.create` store it
-in Vault and answer with the place, and `vault.token.create` answers with
-the accessor only. A row stored by an older release can hold the value in
+in Vault and answer with the place, and `vault.token.create` refuses every
+call and names `vault.token.create_and_store`. A row stored by an older release can hold the value in
 the answer field `secret_id`, `secret` or `client_token`. At each start,
 `main.py` runs `clear_stored_credential_values`
 (`operations/stored_credential_values.py`) after the approval clean-up. It
@@ -115,8 +115,10 @@ cleans each store on its own (`operations/stored_credential_stores.py`):
 - `operation_run.result` and `approval_request.resume_result`: only rows of
   the connector each operation belongs to (`vault-1.x`, `harbor-rest-2.x`);
   the field under `result` gets `[REDACTED:secret_value]`.
-- `audit_log.raw_payload` of a `DISPATCH` row of the operations that holds
-  the field: set to SQL NULL, the one change the append-only trigger allows.
+- `audit_log.raw_payload` of a `DISPATCH` row of the operations whose
+  payload names the connector of the operation (`connector_impl_id`,
+  `connector_version`) and that holds the field: set to SQL NULL, the one
+  change the append-only trigger allows.
 - `agent_session_event.data` of a `tool_result` event of a hosted agent run:
   the field in the answer under `content` (an object or JSON text) gets the
   placeholder. The event keeps its place.
@@ -128,12 +130,14 @@ cleans each store on its own (`operations/stored_credential_stores.py`):
 
 Every other field stays. The batch engine (`operations/_credential_rows.py`)
 reads 500 rows per transaction in key order. It writes a row only when the
-database's `md5` of each stored column is still the one it read, so no
-statement carries the value. A store that fails is logged with its name and
+database's `md5` of each stored column is the one it read, so no
+statement carries the value. The counts of a batch are added after its
+commit. A store that fails is logged with its name and
 the error type only (`stored_credential_values_store_failed`), and the next
 store is cleaned. The step logs the number of changed rows per store and op
-id (`stored_credential_values_cleared`) and writes one `INTERNAL` audit row
-with the same counts (`operations.stored_credentials.clear`). It is safe to
+id (`stored_credential_values_cleared`). When a row changed or a store
+failed, it writes one `INTERNAL` audit row with the same counts
+(`operations.stored_credentials.clear`). It is safe to
 run twice. A failure of the whole step is logged with the error type only
 (`stored_credential_values_clear_failed`), and the start goes on.
 

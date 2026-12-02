@@ -1670,8 +1670,8 @@ class Settings(BaseModel):
         (:mod:`meho_backplane.mcp.tools._call_operation_run_approved`). When
         off, the tool has no text about this and refuses the input; the
         answer of such a call names the command line and REST ways. The
-        measurement that must come before it goes on is tracked in
-        evoila/meho issue 7636. Env ``MCP_RUN_APPROVED_REQUEST``.
+        issue "measure the MCP input that runs an approved call, then decide
+        its default" tracks the measurement. Env ``MCP_RUN_APPROVED_REQUEST``.
     mcp_approval_exit_code:
         Off by default. When on, the ``resume_outcome`` of an approval on the
         MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has

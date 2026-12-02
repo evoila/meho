@@ -2230,8 +2230,8 @@ A ninth switch adds an input while it is on: `MCP_RUN_APPROVED_REQUEST`
 `run_approved_request` and a paragraph about it, added after the short
 text. With it off, the tool is the registered one and a call that sends
 the input is refused with `-32602`. See "Running your own approved
-request on MCP" below. The measurement before it goes on is tracked in
-evoila/meho issue 7636.
+request on MCP" below. The issue "measure the MCP input that runs an
+approved call, then decide its default" tracks the measurement.
 
 ## Running your own approved request on MCP (`MCP_RUN_APPROVED_REQUEST`, off by default)
 

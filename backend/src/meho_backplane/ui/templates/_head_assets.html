@@ -76,13 +76,16 @@
 <link rel="preload" href="/ui/static/fonts/lato-latin-400.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/ui/static/fonts/ibm-plex-mono-latin-400.woff2" as="font" type="font/woff2" crossorigin />
 {# The shared failed-update message bar's stylesheet, served out of the
-   meho-ui package by the /ui/static/shell mount. After evoila-tokens.css
+   meho-ui package by the shell stylesheet mount. The mounts are named
+   here rather than written out as paths: test_ui_static_assets scans this
+   file for static URLs and cannot tell a reference from prose, so a mount
+   prefix written in a comment becomes a test that skips itself. After evoila-tokens.css
    above, which it reads every colour, radius and focus value from. #}
 <link rel="stylesheet" href="/ui/static/shell/meho-error-bar.css" />
 {# Vendored JS — pinned SHA256 in static/src/vendor/VENDOR.md. #}
 <script src="/ui/static/src/vendor/htmx.min.js" defer></script>
 {# The shared failed-update message bar, served out of the meho-ui package
-   by the /ui/static/shell/js mount. HTMX does not swap an error response,
+   by the shell script mount. HTMX does not swap an error response,
    so without this a failed update leaves the control looking like it did
    nothing and the operator uses it again. ``defer`` after htmx, which has
    to define the events first; it needs no markup, because those events

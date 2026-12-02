@@ -13,6 +13,8 @@ the parts that do not render anything:
   target's own ``secret_ref``. The person never types it.
 * :func:`read_stored_status`: whether a credential is stored there, with its
   version and time. It runs ``vault.kv.versions``, which returns no value.
+  A long version history comes back shortened, with a link to the stored
+  result; the details of the current version are then read from there.
 * :func:`read_credential_form`: turns the submitted form into the fields of
   the chosen way. It never puts a submitted value into an error text.
 
@@ -26,6 +28,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final
+from uuid import UUID
 
 from meho_backplane.api.v1.connectors_target_form import _classes_for
 from meho_backplane.auth.operator import Operator
@@ -35,6 +38,15 @@ from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.target_form import CredentialWay
 from meho_backplane.connectors.vault.ops_kv_folder import _deleted_at
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.operations.result_query import (
+    QueryContractError,
+    ResultHandleNotFoundError,
+    ResultQueryOutputTooLargeError,
+    ResultQuerySpec,
+    ResultQueryTimeoutError,
+    ResultReadRejectedError,
+    run_result_query,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.routes.vault.routes import _DEFAULT_MOUNT, _OP_VERSIONS, _dispatch
 
@@ -203,6 +215,53 @@ def _stored_from_versions(result: Mapping[str, Any]) -> StoredStatus:
     )
 
 
+_HANDLE_READ_ERRORS: Final = (
+    QueryContractError,
+    ResultHandleNotFoundError,
+    ResultQueryOutputTooLargeError,
+    ResultQueryTimeoutError,
+    ResultReadRejectedError,
+)
+
+
+def _handle_id(envelope: Mapping[str, Any]) -> UUID | None:
+    handle = envelope.get("handle")
+    raw = handle.get("handle_id") if isinstance(handle, Mapping) else None
+    try:
+        return UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+def _whole_number(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+async def _read_path(operator: Operator, handle_id: UUID, path: str) -> Any:
+    answer = await run_result_query(operator, handle_id, ResultQuerySpec(path=path))
+    return answer.get("value")
+
+
+async def _stored_from_handle(
+    operator: Operator, handle_id: UUID, summary: Mapping[str, Any]
+) -> StoredStatus:
+    """Read the current version's details from the stored ``vault.kv.versions`` result.
+
+    Any read that fails gives "error": the card then cannot tell, and never
+    says that no credential is stored.
+    """
+    try:
+        current = _whole_number(summary.get("current_version"))
+        if current is None:
+            current = _whole_number(await _read_path(operator, handle_id, "/current_version"))
+        if current is None:
+            return StoredStatus(state="error", error="versions_unreadable")
+        meta = await _read_path(operator, handle_id, f"/versions/{current}")
+    except _HANDLE_READ_ERRORS:
+        return StoredStatus(state="error", error="versions_unreadable")
+    return _stored_from_versions({"current_version": current, "versions": {str(current): meta}})
+
+
 async def read_stored_status(
     operator: Operator, connector_id: str | None, mount: str, path: str
 ) -> StoredStatus:
@@ -215,7 +274,11 @@ async def read_stored_status(
         return StoredStatus(state="error", error="no_vault_connector")
     envelope = await _dispatch(operator, connector_id, _OP_VERSIONS, "", mount, path)
     if envelope.get("status") == "ok":
-        return _stored_from_versions(envelope.get("result") or {})
+        result = envelope.get("result") or {}
+        handle_id = _handle_id(envelope)
+        if handle_id is not None and not isinstance(result.get("versions"), dict):
+            return await _stored_from_handle(operator, handle_id, result)
+        return _stored_from_versions(result)
     extras = envelope.get("extras") or {}
     if extras.get("exception_class") == "InvalidPath":
         return StoredStatus(state="none")

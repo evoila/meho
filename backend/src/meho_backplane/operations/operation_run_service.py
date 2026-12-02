@@ -61,6 +61,7 @@ from meho_backplane.db.models import (
     OperationRunStatus,
 )
 from meho_backplane.operations import operation_run as run_lifecycle
+from meho_backplane.operations.run_answer_view import stored_view
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -128,9 +129,9 @@ def run_result_visible_to(row: OperationRun, operator: Operator) -> bool:
 
     Only the person who started the run may read its result. For an
     approval resume that is the person who approved it. Other people in the
-    tenant see the run's state but not its result. The answer of a run that
-    reads a secret or makes a credential is stored without its values
-    (:mod:`~meho_backplane.operations.run_secret_result`).
+    tenant see the run's state but not its result. The result is stored and
+    read in the default view, each secret value replaced by the placeholder
+    (:mod:`~meho_backplane.operations.run_answer_view`).
     """
     return row.identity_sub == operator.sub
 
@@ -420,24 +421,16 @@ class OperationRunService:
         but its own synchronous audit row is the durable record of what
         executed, so discarding the envelope here loses nothing auditable.
 
-        The answer of a run that reads a secret or makes a credential is
-        stored without its values (:mod:`~meho_backplane.operations.run_secret_result`).
+        The envelope is stored in the default view
+        (:func:`~meho_backplane.operations.run_answer_view.stored_view`).
         """
-        from meho_backplane.operations import run_secret_result
-
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             row = await run_lifecycle.get_run(session, run_id)
             if row is None:
                 return
-        if await run_secret_result.answer_holds_secret(row.tenant_id, row.connector_id, row.op_id):
-            result = run_secret_result.withhold(result)
-        async with sessionmaker() as session:
-            row = await run_lifecycle.get_run(session, run_id)
-            if row is None:
-                return
             try:
-                await run_lifecycle.succeed_run(session, row, result=result)
+                await run_lifecycle.succeed_run(session, row, result=stored_view(row.op_id, result))
                 await session.commit()
             except run_lifecycle.IllegalOperationRunTransitionError:
                 # The row raced to a terminal state (operator cancel) between

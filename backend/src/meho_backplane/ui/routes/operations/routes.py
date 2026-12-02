@@ -211,6 +211,7 @@ from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
+from meho_backplane.operations.run_answer_view import stored_run_answer
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
@@ -1074,7 +1075,8 @@ async def _render_run_state(
     }
     code = status.HTTP_200_OK
     if view["state"] == "finished":
-        envelope = dict(row.result or {})  # run_view says ``finished`` only for a dict
+        # run_view says ``finished`` only for a dict
+        envelope = stored_run_answer(row) or {}
         resolution_error = _target_resolution_error_message(envelope)
         if resolution_error is not None:
             context["error_message"] = resolution_error

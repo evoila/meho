@@ -41,6 +41,7 @@ from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
+from meho_backplane.operations.run_answer_view import stored_run_answer
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
 from meho_backplane.settings import get_settings
 
@@ -193,8 +194,9 @@ async def poll_call(
             raise _unknown_run(raw_run_id) from exc
 
     extras = _run_extras(row)
-    if row.status == OperationRunStatus.SUCCEEDED and isinstance(row.result, dict):
-        return _stored_result_with_run_details(row.result, extras)
+    stored = stored_run_answer(row)
+    if row.status == OperationRunStatus.SUCCEEDED and stored is not None:
+        return _stored_result_with_run_details(stored, extras)
 
     since = _aware(row.started_at) or _aware(row.created_at)
     until = _aware(row.ended_at) or datetime.now(UTC)

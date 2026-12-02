@@ -316,16 +316,15 @@ async def test_approved_run_of_a_stored_credential_mint_keeps_no_copy(
     assert trace_count == 1
     assert MADE_UP_VALUE not in request_and_audit
     assert MADE_UP_VALUE not in trace
-    # The request row keeps the answer of a plain run, and none of a mint.
-    assert (row.resume_result["result"] is not None) is kept
-    assert row.resume_result["extras"].get("secret_value_withheld", False) is not kept
+    # The request row keeps the answer in the default view: the safe fields stay.
+    assert row.resume_result["result"][0]["name"] == "client-1"
 
 
 @pytest.mark.asyncio
-async def test_stored_result_of_a_credential_mint_from_the_op_id_has_no_answer(
+async def test_stored_result_of_a_credential_mint_from_the_op_id_keeps_no_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ``credential_mint`` from the op id is stored without its answer too."""
+    """A ``credential_mint`` from the op id is stored in the default view too."""
     from meho_backplane.operations.approval_queue import persist_resume_result
 
     written: dict[str, Any] = {}
@@ -344,15 +343,19 @@ async def test_stored_result_of_a_credential_mint_from_the_op_id_has_no_answer(
             return None
 
     monkeypatch.setattr("meho_backplane.db.engine.get_sessionmaker", lambda: _Session)
-    envelope = {"status": "ok", "op_id": "x", "result": {"token": MADE_UP_VALUE}, "extras": {}}
+    envelope = {
+        "status": "ok",
+        "op_id": "x",
+        "result": {"name": "client-1", "token": MADE_UP_VALUE},
+        "extras": {"token": MADE_UP_VALUE},
+    }
 
     await persist_resume_result(
         uuid.uuid4(), envelope, parked_op_id="x", parked_op_class="credential_mint"
     )
 
     assert MADE_UP_VALUE not in json.dumps(written, default=str)
-    assert written["resume_result"]["result"] is None
-    assert written["resume_result"]["extras"]["secret_value_withheld"] is True
+    assert written["resume_result"]["result"]["name"] == "client-1"
 
 
 # -- approve in order: a reveal is a read only when both classes say so ------------------

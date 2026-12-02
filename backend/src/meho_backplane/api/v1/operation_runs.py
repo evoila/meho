@@ -57,6 +57,7 @@ from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
+from meho_backplane.operations.run_answer_view import stored_run_answer
 
 __all__ = ["router"]
 
@@ -137,7 +138,7 @@ def _status_response(row: OperationRun, operator: Operator) -> OperationRunStatu
         op_id=row.op_id,
         target_name=row.target_name,
         approval_request_id=row.approval_request_id,
-        result=row.result if run_result_visible_to(row, operator) else None,
+        result=stored_run_answer(row) if run_result_visible_to(row, operator) else None,
         error=row.error,
         created_at=row.created_at,
         started_at=row.started_at,

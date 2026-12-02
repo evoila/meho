@@ -163,10 +163,7 @@ async def test_an_approved_token_create_stores_no_token(
 async def test_an_async_approved_token_create_keeps_no_token_in_the_run(
     fake: _FakeClient, _registered: None
 ) -> None:
-    """With ``async: true`` on the approve call, the run record holds no token.
-
-    The stored answer keeps no value at all, also not the accessor.
-    """
+    """With ``async: true`` on the approve call, the run record holds no token."""
     request = await _park_token_create()
     service = OperationRunService()
 
@@ -179,8 +176,7 @@ async def test_an_async_approved_token_create_keeps_no_token_in_the_run(
         run_result = run.result
     assert isinstance(run_result, dict)
     assert run_result["status"] == "ok", run_result
-    assert run_result["result"] is None
-    assert run_result["extras"]["secret_value_withheld"] is True
+    assert run_result["result"]["accessor"] == fake.auth.token.minted_accessor
     token = fake.auth.token.minted_client_token
     assert token not in json.dumps(run_result)
     assert token not in json.dumps(await _stored_resume_result(request.id), default=str)

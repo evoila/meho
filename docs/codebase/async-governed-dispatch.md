@@ -97,30 +97,23 @@ Async submit (`POST /operations/call`, `async: true`):
 Who may read a run's result: only the person who started the run
 (`operation_run.identity_sub`; for an async approve, the person who
 approved). `run_result_visible_to` in `operation_run_service.py` is the one
-rule. A run result can hold a secret (a new credential, or a value read
-with `reveal_secret`). So for anyone else in the tenant
-`GET /operations/runs/{handle}` answers with `result: null`, and the MCP
-run check answers `unknown_run`. `GET /operations/runs` lists no results
-for anyone.
+rule. For anyone else in the tenant `GET /operations/runs/{handle}`
+answers with `result: null`, and the MCP run check answers `unknown_run`.
+`GET /operations/runs` lists no results for anyone.
 
-A run result keeps no secret value (`operations/run_secret_result.py`).
-When a run of an operation that makes a credential (`credential_mint`) or
-reads a secret (`credential_read`) ends with an `ok` answer, MEHO stores only
-`status`, `op_id`, `error`, `duration_ms` and `audit_id`; `result`, `handle`
-and `delivery` are empty, and `extras` holds only
-`secret_value_withheld: true` and the sentence "MEHO did not keep the value
-of this answer." The class comes from the op id or the stored class of any
-version the tenant can see. A read that is marked as one that returns no
-secret value (for example `vault.kv.list`, `vault.kv.compare`) keeps its
-answer, and so does an operation that writes or uses a credential. An answer
-that is not `ok` (an error, a denial, a wait for approval) is stored as it
-is. Every poll shows what is stored; the console Run dialog shows the
-sentence. At each start, `main.py` runs `withhold_stored_values` right after
-the approval clean-up: it clears the values of such answers stored earlier
-and keeps the rows. It also withholds a stored answer of an operation that
-MEHO cannot find any more (no row of it in any version the tenant can see),
-because its class is not known. A row with the mark is left as it is, so the
-step is safe to run twice.
+A run result keeps no secret value (`operations/run_answer_view.py`).
+`succeed_run` stores the answer as a direct call without `reveal_secret`
+returns it: every field, each secret value replaced by the fixed
+placeholder. This holds for every operation, also for one that makes a new
+credential, whose direct call returns the value. `extras` gets the same view
+by field name. The copy on the approval request (`resume_result`) is stored
+the same way. The REST, MCP and console reads apply the view again to the
+stored row. At each start, `main.py` runs `rewrite_stored_answers` right
+after the approval clean-up: it rewrites stored run answers and approval
+copies to the view. A row whose operation MEHO cannot find any more (no row
+of it in any version the tenant can see) keeps no answer, only the sentence
+in `extras.stored_answer_note`. The step keeps every row, is safe to run
+twice, and a failure is logged and does not stop the start.
 
 Async approve (`POST /approvals/{id}/approve`, `async: true`): the decision
 is recorded + audited synchronously (unchanged), then

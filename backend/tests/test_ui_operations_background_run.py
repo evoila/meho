@@ -27,7 +27,6 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun, OperationRunOrigin, OperationRunStatus
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
-from meho_backplane.operations.run_secret_result import withhold
 from tests._time_limits import wallclock_limit
 from tests.test_ui_operations import (
     _OP_ADMIN,
@@ -425,17 +424,16 @@ def test_only_the_person_who_started_a_run_reads_it() -> None:
             assert "made-up" not in response.text
 
 
-def test_a_run_whose_value_was_not_kept_says_so() -> None:
-    """The Run dialog says MEHO did not keep the value, not that there was no body."""
+def test_a_stored_answer_shows_no_secret_value() -> None:
+    """A row stored with a value shows the placeholder on every read; the other fields stay."""
     client, mock, _ = _seed()
-    answer = {**_OK, "result": {"token": "madeUpValue0123456789abcdef"}}
-    run_id = _seed_run(OperationRunStatus.SUCCEEDED, result=withhold(answer))
+    stored = {**_OK, "result": {"number": 7, "password": "made-up-value-one"}}
+    run_id = _seed_run(OperationRunStatus.SUCCEEDED, result=stored)
     with mock:
-        body = client.get(f"/ui/operations/runs/{run_id}").text
-    assert 'data-run-result="withheld"' in body
-    assert "MEHO did not keep the value of this answer." in body
-    assert "madeUpValue0123456789abcdef" not in body
-    assert "returned no body" not in body
+        for _ in range(2):
+            body = client.get(f"/ui/operations/runs/{run_id}").text
+            assert "made-up-value-one" not in body
+            assert "number" in body
 
 
 def test_every_page_loads_the_run_lock_script() -> None:

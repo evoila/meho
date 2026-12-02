@@ -28,25 +28,27 @@ The stub keeps only what MEHO needs to show the state of the run:
 
 - `status`, `op_id`, `duration_ms` and `audit_id`;
 - `extras.execution_outcome` and `extras.error_code`;
-- `extras.approval_request_id` when `status` is `awaiting_approval`.
+- `extras.approval_request_id` when `status` is `awaiting_approval`;
+- `result.exit_code` when `status` is `ok` and the answer has a number
+  there (a script that ended with a code other than 0 failed).
 
-It drops the data, the link to a stored result, the error text and every
+It drops the rest of the data, the link to a stored result, the error text and every
 other extra. It adds `extras.result_removed_at` (when) and
 `extras.result_removed_note`, one fixed sentence:
 
 > MEHO removed the stored answer of this operation after its keep time.
-> The audit log still shows who ran it, when, and how it ended.
+> Its status stays.
 
 So after the clean-up:
 
-- the API (`GET /api/v1/operation-runs/{id}`,
+- the API (`GET /api/v1/operations/runs/{handle}`,
   `GET /api/v1/approvals/{id}/result`), MCP `call_operation`, the command
   line and the console show that sentence instead of the data;
 - an approved request still shows `executed`, `failed` or `uncertain`;
 - a restart does not mark the request "outcome unknown";
 - the "outcome unknown" list holds the same requests;
-- a runbook check step that waits for the request reads the stub and goes
-  on;
+- a runbook check step that waits for the request reads the stub and does
+  not wait again;
 - a failed request can still be run again;
 - the approve-in-order view still names the request a step waits for.
 

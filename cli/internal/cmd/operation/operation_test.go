@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -797,6 +798,42 @@ func TestPrintCallResultOkRemovedAnswerShowsNote(t *testing.T) {
 	PrintCallResult(&buf, "vault-1.x", "vault.kv.read", r)
 	if !strings.Contains(buf.String(), note) {
 		t.Errorf("removed answer render missing the note; got:\n%s", buf.String())
+	}
+}
+
+// TestRemovedNoteEscapesControlCharacters — the note comes from the
+// server; a control character in it is printed escaped, never raw, for an
+// ok answer and for an answer that waits for approval.
+func TestRemovedNoteEscapesControlCharacters(t *testing.T) {
+	esc := string(rune(27))
+	note := "made-up" + esc + "[2Jnote"
+	extras, err := json.Marshal(map[string]string{
+		"approval_request_id": "ar-1",
+		"result_removed_note": note,
+	})
+	if err != nil {
+		t.Fatalf("marshal extras: %v", err)
+	}
+	escaped := "made-up" + strings.Trim(fmt.Sprintf("%q", esc), `"`) + "[2Jnote"
+	var okBuf bytes.Buffer
+	PrintCallResult(&okBuf, "vault-1.x", "vault.kv.read", &CallResult{
+		Status: "ok", OpID: "vault.kv.read", Result: json.RawMessage(`null`), Extras: extras,
+	})
+	cmd := newCallCmd()
+	var waitBuf bytes.Buffer
+	cmd.SetOut(&waitBuf)
+	if err := renderCallOutcome(cmd, "vault-1.x", "vault.kv.read", &CallResult{
+		Status: "awaiting_approval", OpID: "vault.kv.read", Extras: extras,
+	}, false, nil); err != nil {
+		t.Fatalf("awaiting_approval must not be an error; got %v", err)
+	}
+	for name, out := range map[string]string{"ok": okBuf.String(), "awaiting_approval": waitBuf.String()} {
+		if strings.Contains(out, esc) {
+			t.Errorf("%s: raw control character printed:\n%q", name, out)
+		}
+		if !strings.Contains(out, escaped) {
+			t.Errorf("%s: escaped note missing:\n%q", name, out)
+		}
 	}
 }
 

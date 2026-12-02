@@ -29,7 +29,7 @@
     * ``status in ("error", "denied")`` -> the structured ``extras.error_code``
       + the human ``error`` string.
     * ``extras.result_removed_note`` set -> MEHO removed the stored answer
-      after its keep time; the ``ok`` and error branches show that sentence.
+      after its keep time; every branch shows that sentence.
 
   Context:
     envelope      -- dict | None: the call_operation envelope (status / result /
@@ -77,6 +77,9 @@
             admin realm, or where MEHO could not make sure that it is not) when
             the person who asked is the only admin. -#}
         <p class="mt-1 text-xs font-semibold [overflow-wrap:anywhere]" data-run-approval-note>{{ extras.get("approval_note") }}</p>
+      {%- endif %}
+      {%- if extras.get("result_removed_note") %}
+        <p class="mt-1 text-xs" data-run-result="removed">{{ extras.get("result_removed_note") }}</p>
       {%- endif %}
       {% if approval_id %}
         <p class="mt-1 text-xs text-muted">

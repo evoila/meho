@@ -25,9 +25,11 @@ before the clean-up:
   ``audit_id`` (the audit row of the call);
 * ``extras.execution_outcome`` and ``extras.error_code``;
 * ``extras.approval_request_id`` when ``status`` is ``awaiting_approval``
-  (a step of a multi-step operation waits for its own approval).
+  (a step of a multi-step operation waits for its own approval);
+* ``result.exit_code`` when ``status`` is ``ok`` and the answer has an
+  integer exit code (a script that ended with a code other than 0 failed).
 
-It drops the data, the result handle, the error text and every other
+It drops the rest of the data, the result handle, the error text and every other
 extra. It adds :data:`REMOVED_AT_KEY` (the time of the removal) and
 :data:`REMOVED_NOTE_KEY` (the fixed sentence :data:`REMOVED_NOTE`) to
 ``extras``. The API, the command line, MCP and the console show that
@@ -136,8 +138,7 @@ REMOVED_NOTE_KEY: Final[str] = "result_removed_note"
 
 #: What every reader of a stub shows.
 REMOVED_NOTE: Final[str] = (
-    "MEHO removed the stored answer of this operation after its keep time. "
-    "The audit log still shows who ran it, when, and how it ended."
+    "MEHO removed the stored answer of this operation after its keep time. Its status stays."
 )
 
 _AWAITING_APPROVAL: Final[str] = "awaiting_approval"
@@ -162,6 +163,10 @@ def answer_stub(answer: dict[str, Any], removed_at: datetime) -> dict[str, Any]:
     extras = {name: old_extras[name] for name in _KEPT_EXTRAS if name in old_extras}
     if answer.get("status") == _AWAITING_APPROVAL and "approval_request_id" in old_extras:
         extras["approval_request_id"] = old_extras["approval_request_id"]
+    body = answer.get("result")
+    code = body.get("exit_code") if isinstance(body, dict) else None
+    if answer.get("status") == "ok" and isinstance(code, int) and not isinstance(code, bool):
+        stub["result"] = {"exit_code": code}
     extras[REMOVED_AT_KEY] = removed_at.isoformat()
     extras[REMOVED_NOTE_KEY] = REMOVED_NOTE
     stub["extras"] = extras

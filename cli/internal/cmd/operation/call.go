@@ -214,6 +214,9 @@ func renderCallOutcome(
 		w := cmd.OutOrStdout()
 		fmt.Fprintf(w, "%s %s — status=%s (%.0fms)\n",
 			connectorID, opID, result.Status, result.DurationMs)
+		if note := removedNote(result.Extras); note != "" {
+			fmt.Fprintln(w, output.SafeText(note))
+		}
 		dispatch.WriteParkedHint(w, result.Extras)
 		// A multi-step operation that stops for approval already has
 		// its own audit row; show its id like every other status (#4833).
@@ -379,7 +382,7 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 	fmt.Fprintf(w, "%s %s — status=%s (%.0fms)\n", connectorID, opID, r.Status, r.DurationMs)
 	if r.Status == "ok" {
 		if note := removedNote(r.Extras); note != "" {
-			fmt.Fprintln(w, note)
+			fmt.Fprintln(w, output.SafeText(note))
 		}
 		if len(r.Result) > 0 && string(r.Result) != "null" {
 			pretty, err := prettyJSON(r.Result)
@@ -430,7 +433,9 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 
 // removedNote returns the sentence MEHO stores in extras when it removed
 // a stored answer after its keep time, or "" when there is none. A failed
-// call prints its whole extras blob, so only an ok answer needs this line.
+// call prints its whole extras blob, so only an ok answer and an answer
+// that waits for approval need this line. The caller prints it with
+// output.SafeText: the text comes from the server.
 func removedNote(extras json.RawMessage) string {
 	var fields struct {
 		Note string `json:"result_removed_note"`

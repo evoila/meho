@@ -401,6 +401,20 @@ def test_the_stub_keeps_the_next_request_only_while_it_waits() -> None:
     assert "approval_request_id" not in ran["extras"]
 
 
+@pytest.mark.parametrize(
+    ("code", "kept"), [(3, {"exit_code": 3}), (0, {"exit_code": 0}), (True, None)]
+)
+def test_the_stub_keeps_the_exit_code_of_a_script(code: Any, kept: Any) -> None:
+    from meho_backplane.operations.approval_outcome import resume_outcome_from_envelope
+
+    answer = {**_answer(), "result": {"exit_code": code, "stdout": "made-up output"}}
+    stub = answer_stub(answer, _now())
+    assert stub.get("result") == kept
+    # The run summary of the approval card reads the same exit code from both.
+    before = resume_outcome_from_envelope(answer).exit_code
+    assert resume_outcome_from_envelope(stub).exit_code == before
+
+
 async def test_a_mcp_status_read_shows_the_note() -> None:
     from meho_backplane.mcp.tools._call_operation_status import _stored_result_answer
 
@@ -477,16 +491,18 @@ async def test_a_run_stops_after_its_time(monkeypatch: pytest.MonkeyPatch) -> No
     assert (result.runs, result.approval_copies, result.stopped_early) == (1, 0, True)
 
 
-@pytest.mark.parametrize("status", ["ok", "error"])
+@pytest.mark.parametrize("status", ["ok", "error", "awaiting_approval"])
 def test_the_console_result_view_shows_the_note(status: str) -> None:
     from meho_backplane.ui.templating import get_templates
 
-    stub = answer_stub(_answer(status, error_code="made_up"), _now())
+    stub = answer_stub(
+        _answer(status, error_code="made_up", approval_request_id=str(uuid.uuid4())), _now()
+    )
     html = (
         get_templates()
         .env.get_template("operations/_result.html")
         .render(envelope=stub, error_message=None, connector_id=_CONNECTOR, op_id=_OP, chain=None)
     )
     assert 'data-run-result="removed"' in html
-    assert "MEHO removed the stored answer of this operation after its keep time." in html
+    assert REMOVED_NOTE in html
     assert "made-up-row" not in html

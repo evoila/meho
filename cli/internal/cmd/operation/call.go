@@ -378,6 +378,9 @@ func sendCall(
 func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 	fmt.Fprintf(w, "%s %s — status=%s (%.0fms)\n", connectorID, opID, r.Status, r.DurationMs)
 	if r.Status == "ok" {
+		if note := removedNote(r.Extras); note != "" {
+			fmt.Fprintln(w, note)
+		}
 		if len(r.Result) > 0 && string(r.Result) != "null" {
 			pretty, err := prettyJSON(r.Result)
 			if err == nil {
@@ -423,6 +426,19 @@ func PrintCallResult(w io.Writer, connectorID, opID string, r *CallResult) {
 		Status: r.Status, OpID: r.OpID, Error: r.Error,
 		Extras: r.Extras, AuditID: r.AuditID,
 	})
+}
+
+// removedNote returns the sentence MEHO stores in extras when it removed
+// a stored answer after its keep time, or "" when there is none. A failed
+// call prints its whole extras blob, so only an ok answer needs this line.
+func removedNote(extras json.RawMessage) string {
+	var fields struct {
+		Note string `json:"result_removed_note"`
+	}
+	if len(extras) == 0 || json.Unmarshal(extras, &fields) != nil {
+		return ""
+	}
+	return fields.Note
 }
 
 // prettyJSON indents the raw JSON as it is. It does not decode it into

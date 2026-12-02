@@ -1217,6 +1217,15 @@ class Settings(BaseModel):
         keeps the loop running but every tick is a no-op (heartbeat proving
         the age-off surface is alive); ``enabled=False`` skips starting the
         loop entirely. Read once at lifespan startup.
+    operation_result_retention_days:
+        How many days MEHO keeps the stored answer of a run
+        (``operation_run.result``) and the copy of the answer on an approved
+        request (``approval_request.resume_result``). After that, a daily
+        clean-up (:mod:`meho_backplane.operations.stored_answer_retention`)
+        replaces the answer with a small stub that keeps only the state
+        (status and outcome) and says the answer was removed. The audit log
+        is not touched. Default 30. ``0`` keeps stored answers for ever.
+        Set via ``OPERATION_RESULT_RETENTION_DAYS``. Read once per run.
     anthropic_api_key:
         Anthropic API key the G11.1 agent runtime's bounded tool-use loop
         authenticates with. Empty (the default) is fail-closed: the seam's
@@ -2418,6 +2427,8 @@ class Settings(BaseModel):
     raw_payload_retention_days: int = Field(default=90, ge=0, le=3650)
     raw_payload_prune_interval_seconds: int = Field(default=604800, ge=60, le=604800)
     raw_payload_prune_enabled: bool = True
+    # Keep time of stored run answers and approval copies (days, 0 = for ever).
+    operation_result_retention_days: int = Field(default=30, ge=0, le=3650)
     # G11.1-T1 #808 — agent runtime LLM access. The bounded tool-use loop
     # (``meho_backplane.agent``) runs against Anthropic for the G11
     # initiative; multi-provider routing is G11.5. ``anthropic_api_key``
@@ -3900,6 +3911,9 @@ def get_settings() -> Settings:
         ),
         raw_payload_prune_enabled=parse_bool_env(
             os.environ.get("RAW_PAYLOAD_PRUNE_ENABLED", "true"),
+        ),
+        operation_result_retention_days=int(
+            os.environ.get("OPERATION_RESULT_RETENTION_DAYS", "30"),
         ),
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
         agent_default_model=os.environ.get(

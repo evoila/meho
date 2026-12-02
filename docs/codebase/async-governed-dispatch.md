@@ -120,6 +120,14 @@ statement carries the value. It logs the number of changed rows per op id
 logged with the error type only (`stored_credential_values_clear_failed`),
 and the start goes on.
 
+Once a day, `operations/stored_answer_retention.py` replaces a stored
+answer in `operation_run.result` or `approval_request.resume_result` that
+is older than `OPERATION_RESULT_RETENTION_DAYS` (default 30) with a stub.
+The stub keeps the state fields (`status`, `extras.execution_outcome`,
+`extras.error_code`, and the next request id of a step that waits again)
+and adds `extras.result_removed_note`. So every state rule reads the stub
+like the answer. Details: `docs/architecture/keep-times.md`.
+
 Async approve (`POST /approvals/{id}/approve`, `async: true`): the decision
 is recorded + audited synchronously (unchanged), then
 `submit_approval_resume` launches `resume_dispatch_after_approval` on the

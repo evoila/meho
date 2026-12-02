@@ -232,6 +232,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "openai_api_key",
         "openai_base_url",
         "openai_default_model",
+        "operation_result_retention_days",
         "operation_run_lease_ttl_seconds",
         "operation_run_reaper_enabled",
         "operation_run_reaper_max_per_tick",

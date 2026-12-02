@@ -781,3 +781,38 @@ func TestSearchNeedsQueryOrOpID(t *testing.T) {
 		t.Errorf("error should name --op-id; got %q", stderr.String())
 	}
 }
+
+// TestPrintCallResultOkRemovedAnswerShowsNote — an ok answer that MEHO
+// replaced after its keep time prints the stored sentence.
+func TestPrintCallResultOkRemovedAnswerShowsNote(t *testing.T) {
+	note := "MEHO removed the stored answer of this operation after its keep time."
+	r := &CallResult{
+		Status:     "ok",
+		OpID:       "vault.kv.read",
+		Result:     json.RawMessage(`null`),
+		Extras:     json.RawMessage(`{"result_removed_at":"2026-01-01T00:00:00+00:00","result_removed_note":"` + note + `"}`),
+		DurationMs: 3.0,
+	}
+	var buf bytes.Buffer
+	PrintCallResult(&buf, "vault-1.x", "vault.kv.read", r)
+	if !strings.Contains(buf.String(), note) {
+		t.Errorf("removed answer render missing the note; got:\n%s", buf.String())
+	}
+}
+
+// TestPrintCallResultOkWithoutRemovedNote — an ok answer with other
+// extras prints no note line.
+func TestPrintCallResultOkWithoutRemovedNote(t *testing.T) {
+	r := &CallResult{
+		Status:     "ok",
+		OpID:       "vault.kv.read",
+		Result:     json.RawMessage(`null`),
+		Extras:     json.RawMessage(`{"other":1}`),
+		DurationMs: 3.0,
+	}
+	var buf bytes.Buffer
+	PrintCallResult(&buf, "vault-1.x", "vault.kv.read", r)
+	if strings.Contains(buf.String(), "removed") {
+		t.Errorf("unexpected note line; got:\n%s", buf.String())
+	}
+}

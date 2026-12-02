@@ -548,6 +548,8 @@ backplane Python base image already follows).
     <script src="/ui/static/src/vendor/sse.min.js" defer>
     <script src="/ui/static/src/vendor/alpine.min.js" defer>
     <link href="/ui/static/shell/meho-topbar.css">  <!-- the top bar's own stylesheet, after the tokens -->
+    <link href="/ui/static/shell/meho-error-bar.css">  <!-- the failed-update bar's, also after the tokens -->
+    <script src="/ui/static/shell/js/meho-error-bar.js" defer>  <!-- says a failed update did not happen -->
   </head>
   <body data-meho-tenant="…">
     {{ top_bar("Operator Console", start=<menu button, lg:hidden>,
@@ -612,6 +614,185 @@ up the empty `start` slot is hidden; and `.meho-console-drawer` puts the
 side menu under the bar (`top` and `height` from
 `--meho-topbar-height`). Below `lg` the side menu still opens over the
 whole page, bar included.
+
+### The failed-update message bar
+
+HTMX does not swap an error response. Its default response handling is
+`{code: "[45]..", swap: false, error: true}`, so a 4xx or 5xx leaves the
+target exactly as it was — no swap, no message, nothing. The control
+looks like it did nothing, and the obvious response is to use it again,
+which is the worst thing to do to a server that is already failing.
+
+The bar says the action did not happen. It is the shared one, the same
+the other two web interfaces load; its behaviour and full contract are
+in the `meho-ui` package's `docs/components.md`. Here, three things
+matter.
+
+**It needs no markup.** `_head_assets.html` links
+`meho-error-bar.css` after `evoila-tokens.css` (it reads every colour,
+radius and focus value from those tokens) and loads
+`meho-error-bar.js` with `defer`, after `htmx.min.js`. The script
+listens for htmx's own error events, which bubble, so one copy covers
+every element on every page. Nothing in the templates listens for those
+events itself, and a test fails if one starts to.
+
+**A new mount, before the stylesheet one.** `/ui/static/shell/js` serves
+`ui.paths.shell_js_dir()`. The scripts are a sibling directory of the
+stylesheets inside the package, so the broader `/ui/static/shell` prefix
+also matches a script URL — and a Starlette mount miss does not fall
+through to a later mount. Registered the other way round, every script
+URL would be looked up inside `css/` and 404.
+
+**A timer is not a person.** The console refreshes a dozen fragments on
+a timer, and three more things poll without ever saying `every Ns`:
+`recent-ops-refresh.js` on its two cards, and the shell's single
+five-second timer in `approvals-bell.js`, which fires
+`meho:approval-badge-poll`. The approvals badge listens for that event
+directly, and `run-notices.js` listens for the same one and asks for
+`GET /ui/runs/notices` with the notices box as its source. A bar for
+each failed poll during an outage would bury an idle page in messages,
+which is worse than the dead control this fixes. All of them carry
+`data-meho-error-bar="off"` and go on reporting in place.
+
+**Where the opt-out goes matters as much as whether it is there**, because
+it reaches descendants. Two cards poll only while their run is live and
+show their links only once polling has stopped, so the opt-out sits
+*inside* the `{% if ... polling %}` branch: silent while it refreshes
+itself, loud the moment there is something to click.
+
+| Element | Polls while | Shows, once stopped |
+| ------- | ----------- | ------------------- |
+| `operations/_run_state.html` | `run.polling` | the approval links in `_result.html` |
+| `approvals/_run_state.html` | `run.polling` | the waiting-request link |
+
+**Two elements cannot have it both ways and stay loud.**
+`memory/_cards.html` polls every 60s and holds the bulk form the whole
+time; `approvals/_history_row.html` polls while its request is live and
+shows its Review/View button either way. There is no branch to hang an
+opt-out on without reaching a click, and a silenced click is the failure
+this whole thing exists to end, so both keep the bar.
+
+**The run-notices box is the same problem solved differently.** The
+notices appended to it carry their own "View request" buttons, so the
+opt-out cannot go on the box. Instead the poll asks from a hidden sibling,
+`#meho-run-notices-poll`, which carries it: htmx reports the request's
+*source* as `detail.elt`, so the timer is quiet while every click inside
+the box still speaks. `run-notices.js` passes `source` and `target`
+separately for exactly this reason.
+
+### One message per failure
+
+A page may answer a failed request itself — the memory create form does,
+with a banner that names the status, sits beside the fields and keeps what
+was typed, which is more use than the shared bar. It then has to hold the
+bar back, and **the only thing that works is `data-meho-error-bar="off"`
+on the form.**
+
+Cancelling the event does not, and the reason is worth knowing because the
+broken version looks right. htmx's `triggerEvent` dispatches an error
+twice:
+
+```js
+let o = e.dispatchEvent(r);      // camelCase htmx:responseError, FIRST
+const i = Bt(t);                 // the hyphenated name
+if (o && i !== t) {              // only if the first was not cancelled
+  const s = Xt(i, r.detail);     // a NEW event object
+  o = o && e.dispatchEvent(s);   // htmx:response-error, second
+}
+```
+
+An `hx-on::` attribute can only name the hyphenated one — HTML lowercases
+attribute names, so the camelCase spelling cannot be written as an
+attribute at all. A form cancelling its `hx-on::response-error` therefore
+cancels the *second* object, after the bar has already acted on the first,
+and the operator reads both messages. The attribute is read off the
+requesting element and needs no event, so the dispatch order cannot
+defeat it.
+
+**An opt-out is blunt, so a page that takes one owes an answer for every
+failure.** The attribute silences the bar for all of htmx's error events,
+not only the one the page happens to handle. The memory form answers
+three — `response-error`, `send-error` and `timeout` — because a kind it
+did not answer would be a kind nobody answers: the operator clicks Create
+while offline, nothing happens, and they click again. That is the dead
+control this whole change exists to end, reintroduced in one element, and
+it is invisible to every test that only reads markup. The three carry
+different text: a connection that never arrived is not a server that did
+not answer in time, and sending someone to check their network when the
+server is simply slow wastes their time.
+
+(`swapError` and `onLoadError` are not on that list: these forms post with
+`hx-swap="none"`, so there is no swap to fail.)
+
+**Two things that page then owes the operator**, and both were wrong
+before they were right:
+
+*Say who asked.* Not every request from inside a form is the form being
+submitted — the memory body textarea posts a preview on every keystroke,
+from inside the form, so its failures bubble to the same handlers. A
+handler that does not read `detail.elt` reports a failed preview as a
+failed save and tells the operator to retry a Create they have not
+clicked.
+
+*Keep the warning that matters in front of them.* The operator's text
+survives a failed Create, so they carry on typing — and every keystroke
+posts a preview from inside the form. Neither a failed preview nor the
+`before-request` that precedes a successful one may clear or replace a
+standing "the save was not confirmed" warning: that warning is the only
+thing stopping a second Create, and losing it on the next keystroke is
+quieter than any error. The form marks itself `data-create-unconfirmed`
+after an unknown outcome and clears it only on a fresh submit, or when an
+HTTP status says the server answered.
+
+*Do not claim an outcome the page cannot know.* `POST /ui/memory/create`
+persists and **then** answers — `remember` commits in
+`memory/revisions.py`, and a later audit-write failure still returns 500.
+So three failures leave the result genuinely unknown in the browser: a
+send error, a timeout, **and a 5xx**. The memory may well exist.
+"No changes were saved" is a claim the page cannot make there, and acting
+on it — a second Create with the slug left blank, which auto-generates a
+different one — writes a duplicate. Those two cases say the outcome is
+unknown and point at the list instead. A **4xx** is the one that really
+does know: the CSRF 403 is refused before the route runs and a 422 fails
+validation before the write, so those messages stay as they are.
+
+*Take a message down when it stops being true.* A recovered preview swaps
+`#memory-create-preview`, which is outside the banner, so nothing else
+clears it — the operator would read a fresh preview beside "the preview
+could not be updated". The banner records whose message it is holding, and
+a successful preview clears only its own. An unconfirmed-save warning is
+untouched: the preview knows nothing about whether the memory exists.
+
+The eight forms that swap their own 4xx body in with `hx-on::before-swap`
+are fine for a different reason: each sets `event.detail.isError = false`,
+which stops htmx firing the error event at all.
+
+`tests/test_ui_error_bar.py` holds every half of this: each plain poll
+must carry the opt-out; each conditional one must carry it inside the
+branch and nowhere else, checked by rendering both states of the real
+template; the timer-driven elements must carry it, and a third listener on
+the timer event fails rather than quietly raising bars; the two loud
+exceptions must still contain something driven by a click; a template that
+answers for itself must hold the bar back by attribute, must answer every
+kind of failure it thereby silences, and none may try to do it by
+cancelling; and a `before-swap` handler that swaps a 4xx body
+must clear `isError`.
+
+`tests/test_ui_memory_create_error_js.py` runs the create form's **own
+handler, lifted out of the template**, through those sequences: a lost
+Create, then typing, then a failed preview. Reading the real code matters
+here — a stand-in for its branching would agree with whatever the handler
+decided.
+
+`tests/test_ui_error_bar_js.py` runs the real `meho-error-bar.js` under
+node against both of htmx's dispatches, and shows the difference directly:
+with the attribute, one message; without it, two — even though the form
+cancels.
+
+**`session-expiry.js` does not collide with it.** It cancels at
+`htmx:beforeOnLoad`, which stops htmx's response processing before any
+error event fires, so a 401 or a CSRF 403 reaches its own banner and
+never this bar.
 
 The side menu keeps meho's own navigation: the surface links, the
 tenant chip, the version and the readiness pill. The logo, the user menu

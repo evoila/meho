@@ -1650,9 +1650,12 @@ app.include_router(mcp_router)
 #
 #   The shell mount serves the shared top bar's precompiled stylesheet
 #   (``meho-topbar.css``) out of the same package, and the shell JS mount
-#   its theme script (``meho-theme.js``). The JS mount is registered first:
-#   a request under ``/ui/static/shell/js`` would otherwise land in the
-#   shorter ``/ui/static/shell`` mount, which has no such file, and 404.
+#   the shared scripts beside it: the theme switch (``meho-theme.js``) and
+#   the failed-update message bar (``meho-error-bar.js``). The JS mount is
+#   registered FIRST: the scripts are a sibling directory of the
+#   stylesheets inside the package, so a request under
+#   ``/ui/static/shell/js`` would otherwise land in the shorter
+#   ``/ui/static/shell`` mount, be looked up inside ``css/``, and 404.
 #
 #   Mounted BEFORE the two routers for the same reason as ``/ui/static``:
 #   the session middleware exempts the ``/ui/static/`` prefix, so an

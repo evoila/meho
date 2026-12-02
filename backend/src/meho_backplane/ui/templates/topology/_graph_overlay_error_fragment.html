@@ -11,6 +11,7 @@
   deletion / re-creation), the next 30s tick recovers the overlay.
 -#}
 <div
+  data-meho-error-bar="off"
   id="topology-graph-data-wrapper"
   hx-get="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}"
   hx-trigger="every 30s"

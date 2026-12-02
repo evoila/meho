@@ -156,8 +156,18 @@ Save the file. Then send it, with the mount `secret` and the
 meho vault kv put secret tenants/<tenant-id>/vcenter-01 --data @"$CREDS"
 ```
 
-The write waits until a person approves it. Approve it as in Step 2,
-then delete the file:
+The write waits until a person approves it. The command prints an
+approval id. Who may approve it depends on your MEHO version:
+
+- From MEHO v0.46.0 on, a tenant admin may approve their own request.
+  Approve it with `meho approvals approve <approval id>`, as in Step 2.
+- MEHO before v0.46.0 refuses that with 403 `self_approval_forbidden`.
+  Then a second person who is a tenant admin (`MEHO-Admins`) in the same
+  tenant approves it, in the web console or with
+  `meho approvals approve <approval id>`.
+
+After the approval, MEHO writes the login. `meho approvals show
+<approval id>` shows the result. Then delete the file:
 
 ```bash
 rm -f "$CREDS"

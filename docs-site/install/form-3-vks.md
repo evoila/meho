@@ -573,8 +573,8 @@ as a server-side request forgery risk"*. You can add the list later with
 The steps use the release name `meho`. You need another name, for
 example, when a second MEHO runs in the same cluster. Then:
 
-- Give each release its own namespace. The cluster admin makes it, as
-  in Step 1 and Step 2, and you use it in place of `meho` after `-n` in
+- Give each release its own namespace. The cluster admin makes it and
+  its installer account, as in Step 1, and you use it in place of `meho` after `-n` in
   every command. Two releases must never share a namespace: the Secrets
   of the setup Job carry the same label in every release, so the
   cleanup of Step 8 would also delete the passwords and the OpenBao

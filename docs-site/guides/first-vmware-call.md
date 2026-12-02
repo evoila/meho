@@ -222,7 +222,7 @@ ladder.
 | The probe or the call times out | The network rule `networkPolicy.extraEgress` does not let the MEHO pod reach the vCenter. Step 1. |
 | `connector_tls_verify_failed` | The pin or the server name does not match the vCenter's certificate. Check `--tls-server-name` and the VMCA root CA. See [What can go wrong here](targets-and-secrets.md#what-can-go-wrong-here). |
 | `connector_auth_failed` | The vCenter refused the login. Store the right login again (Step 3). |
-| `connector_vault_forbidden` | The login is stored at another path than the target's `secret_ref`. Compare the path of Step 3 with `meho targets describe vcenter-01`. |
+| `connector_vault_forbidden` | Most often, the login is stored at another path than the target's `secret_ref`. Compare the path of Step 3 with `meho targets describe vcenter-01`. If the paths match, Vault still refused the read: see the `connector_vault_forbidden` row in [What can go wrong here](targets-and-secrets.md#what-can-go-wrong-here). |
 
 More errors and their fixes are in
 [Register targets and secrets](targets-and-secrets.md#what-can-go-wrong-here).

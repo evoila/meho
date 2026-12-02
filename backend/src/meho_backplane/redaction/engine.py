@@ -166,13 +166,15 @@ def redact(
     to short-circuit non-matching calls. All three default to ``None``
     for test convenience -- a scope-less rule fires regardless.
 
-    Rule ordering: rules apply in policy order. The payload is walked
-    one time; at each string leaf every rule runs in turn, and a later
-    rule sees the already-redacted output of earlier ones (see module
-    docstring). The manifest holds the entries of the first rule, then
-    those of the next, each in traversal order: the plain read, which is
-    the read of ``main``. Entries that only the column or time read finds
-    come after all of them (:func:`_add_other_read`).
+    Rule ordering: rules apply in policy order. The plain read walks
+    the payload first; at each string leaf every rule runs in turn, and
+    a later rule sees the already-redacted output of earlier ones (see
+    module docstring). The manifest holds the entries of the plain read:
+    those of the first rule, then those of the next, each in traversal
+    order. When the payload has a list read by column or in time order,
+    or a key rule has the ``mask`` action, a second read walks the
+    payload on its own. Entries that only the second read finds come
+    after all of them (:func:`_add_other_read`).
 
     **Shadow / detection-only mode (G11.4-T4 #1073).** When
     ``policy.mode == "shadow"`` the engine still walks the payload
@@ -259,9 +261,11 @@ def _walk_and_apply(
     With no rules the walk only makes this JSON-shaped copy (shadow
     mode, see :func:`redact`). *time_key* is where the operation keeps
     the time of a log entry (:mod:`.entry_time`), or ``None``. With
-    *plain* the walk is the read of ``main``: every list in list order,
-    with no time and no column read, and the ``mask`` of a key block keeps
-    its last characters (:func:`_replacement_for`).
+    *plain* the walk is the plain read: every list in list order, with
+    no time and no column read, and the ``mask`` of a key block keeps
+    its last characters inside the read, so a later rule sees them
+    (:func:`_replacement_for`). The answer never shows them
+    (:func:`_merge_texts`).
     """
     if isinstance(node, str):
         leaf = node
@@ -336,13 +340,15 @@ def _add_other_read(
 ) -> tuple[object, list[RedactionManifestEntry]]:
     """Run the column and time read on *payload*; hide each text that either read hides.
 
-    *plain* and *manifests* are the plain read, the read of ``main``. The
+    *plain* and *manifests* are the plain read (:func:`redact`). The
     other read walks the same *payload* on its own. A text that only one
     read changes is taken from it. A text that the two reads change in
-    two ways is hidden whole, with the key block rule. *manifests* stays
-    as it is. An entry of the other read is returned, to be added after
-    all of them, only for a rule and text that the plain read has no
-    entry for. The paths name each text by its keys (:func:`_join_path`).
+    two ways is hidden whole, with the key block rule; so is a text that
+    only the plain read changes, when a key rule has the ``mask``
+    action. *manifests* stays as it is. An entry of the other read is
+    returned, to be added after all of them, only for a rule and text
+    that the plain read has no entry for. The paths name each text by
+    its keys (:func:`_join_path`).
     """
     found: list[list[RedactionManifestEntry]] = [[] for _ in manifests]
     current = _walk_and_apply(payload, rules, found, path="", time_key=time_key)
@@ -352,7 +358,13 @@ def _add_other_read(
     )
     taken: set[str] = set()
     merged = _merge_texts(
-        payload, current, plain, path="", taken=taken, block=keys[0] if keys else None
+        payload,
+        current,
+        plain,
+        path="",
+        taken=taken,
+        block=keys[0] if keys else None,
+        masked=any(rule.action == "mask" for rule in keys),
     )
     added: list[RedactionManifestEntry] = []
     for own, other in zip(manifests, found, strict=True):
@@ -369,13 +381,19 @@ def _merge_texts(
     path: str,
     taken: set[str],
     block: RedactionRule | None,
+    masked: bool = False,
 ) -> object:
-    """Return *new*, with each text that *plain* changed in another way taken or hidden whole."""
+    """Return *new*, with each text that *plain* changed in another way taken or hidden whole.
+
+    With *masked* (a key rule has the ``mask`` action) a text that only
+    *plain* changed is hidden whole too: the mask of *plain* keeps the
+    last characters of a key line.
+    """
     if isinstance(new, str) and isinstance(original, str):
         if plain in (original, new):
             return new
         taken.add(path)
-        if new == original or block is None:
+        if block is None or (new == original and not masked):
             return plain
         return _replacement_for(block, original)
     if isinstance(new, dict) and isinstance(original, Mapping) and isinstance(plain, dict):
@@ -387,6 +405,7 @@ def _merge_texts(
                 path=_join_path(path, str(key)),
                 taken=taken,
                 block=block,
+                masked=masked,
             )
             for key, value in new.items()
         }
@@ -399,6 +418,7 @@ def _merge_texts(
                 path=_join_path(path, str(index)),
                 taken=taken,
                 block=block,
+                masked=masked,
             )
             for index, value in enumerate(new)
         ]
@@ -677,7 +697,8 @@ def _replacement_for(rule: RedactionRule, matched: str, *, plain: bool = False) 
         # back to a pure asterisk run -- exposing the whole value as
         # "suffix" defeats the masking. A key block keeps no suffix: a
         # key printed one entry per line would show 4 characters of
-        # every body line. The plain read keeps the suffix, as ``main``.
+        # every body line. The plain read keeps the suffix inside, so a
+        # later rule sees it; the answer never shows it (_merge_texts).
         key_block = rule.pattern in _KEY_BLOCK_PATTERNS and not plain
         if len(matched) <= _MASK_SUFFIX_LEN or key_block:
             return "*" * len(matched)

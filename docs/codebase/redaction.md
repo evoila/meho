@@ -103,15 +103,19 @@ once, however many rules the policy has. The engine returns:
   answer, the audit replay and the trace of the call (the flight
   recorder passes the op id to `scrub_content`) all read the entries
   in the same order.
-  The engine first reads the whole payload the plain way, as on
-  `main`: every list in list order, with no time and no column read,
-  each inner list on its own, and the `mask` of a key rule keeps the
-  last 4 characters. When the payload has a list that is read by
-  column or in time order, or a key rule has the `mask` action, the
-  engine reads the payload a second time, on its own, with the column
-  and time read. A text that either read changes is hidden. A text
-  that the two reads change in two ways is hidden whole, with the
-  `pem_private_key` mark.
+  The engine first reads the whole payload the plain way: every list
+  in list order, with no time and no column read, each inner list on
+  its own. Inside this read the `mask` of a key rule keeps the last 4
+  characters, so a later rule sees the text as with any other masked
+  rule; the answer never shows them. When the payload has a list that
+  is read by column or in time order, or a key rule has the `mask`
+  action, the engine reads the payload a second time, on its own, with
+  the column and time read. A text that either read changes is hidden.
+  A text that the two reads change in two ways is hidden whole, with
+  the replacement of the `pem_private_key` rule (of the
+  `pem_private_key_tail` rule in a policy without the first). When a
+  key rule has the `mask` action, a text that only the plain read
+  changes is hidden whole too.
   The audit record is the list of entries of the plain read, as it
   comes out. The other read adds an entry after all of them only for
   a rule and text with no plain-read entry; where both count a text, the
@@ -645,7 +649,7 @@ capture.
 | Action | Replacement |
 | --- | --- |
 | `redact` | `[REDACTED:<pattern>]` (fixed marker; default) |
-| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) a text that the second read hides (see the engine above) shows no character of the match, so a key printed one entry per line shows no character of any line that read hides. A text that only the plain read hides keeps the last 4 characters, as on `main` |
+| `mask` | `*…*<last-4-chars>` (length-preserving; shape-correlatable). For the two private key rules (`pem_private_key`, `pem_private_key_tail`) every character of the match becomes `*`, so a key printed one entry per line shows no character of any line. Where the plain read finds the match (see the engine above), the whole text is hidden: every character becomes `*`, also the words around the match, or the text becomes the `pem_private_key` mark when that rule has the `redact` action |
 | `hash` | `hmac-sha256:<first-12-hex-of-keyed-fingerprint(match)>` (stable inside one install; replay-correlatable) |
 
 Choose `redact` for raw secrets, `mask` when downstream consumers

@@ -466,6 +466,71 @@ def test_mask_on_a_key_block_leaves_no_character_of_the_key() -> None:
         assert body[-4:] not in json.dumps(scrubbed)
 
 
+def _masked_trace_policy() -> RedactionPolicy:
+    data = _CONTENT_POLICY.model_dump()
+    for rule in data["rules"]:
+        if rule["pattern"] in (_PEM, "pem_private_key_tail"):
+            rule["action"] = "mask"
+    return RedactionPolicy.model_validate(data)
+
+
+#: Key lines that only the plain read finds (the second read leaves them as
+#: they are), and the record of the plain read as (pattern, path).
+_ONLY_THE_PLAIN_READ: Final[dict[str, tuple[list[list[Any]], list[tuple[str, str]]]]] = {
+    "objects": (
+        [
+            [{"message": _key_line("BEGIN")}, {"message": _BODY[0]}, {"message": _key_line("END")}],
+            [{"message": "a"}, {"message": "b"}, {"message": "c"}],
+        ],
+        [
+            (_PEM, "0.0.message"),
+            (_PEM, "0.1.message"),
+            (_PEM, "0.2.message"),
+            ("pem_private_key_tail", "0.2.message"),
+        ],
+    ),
+    "texts": (
+        [[_key_line("BEGIN"), *_BODY], [_key_line("END"), "x", "y"]],
+        [
+            ("pem_private_key_tail", "1.0"),
+            (_PEM, "0.0"),
+            (_PEM, "0.1"),
+            (_PEM, "0.2"),
+            (_PEM, "1.0"),
+        ],
+    ),
+}
+
+
+def _leaves(node: object) -> list[str]:
+    if isinstance(node, dict):
+        return [leaf for value in node.values() for leaf in _leaves(value)]
+    if isinstance(node, list):
+        return [leaf for item in node for leaf in _leaves(item)]
+    return [str(node)]
+
+
+@pytest.mark.parametrize("case", list(_ONLY_THE_PLAIN_READ))
+@pytest.mark.parametrize(
+    "policy", [_mask_policy(), _masked_trace_policy()], ids=["answer", "trace"]
+)
+def test_mask_leaves_no_character_of_a_key_line_that_only_the_plain_read_finds(
+    case: str, policy: RedactionPolicy
+) -> None:
+    payload, record = _ONLY_THE_PLAIN_READ[case]
+    result = redact(payload, policy)
+    for original, leaf in zip(_leaves(payload), _leaves(result.redacted), strict=True):
+        if original in _BODY or "PRIVATE" in original:
+            assert leaf == "*" * len(original)
+        else:
+            assert leaf == original
+    assert [(entry.pattern, entry.path) for entry in result.manifest] == record
+    scrubbed, fired = scrub_content(payload)
+    assert fired
+    for body in _BODY:
+        assert body not in json.dumps(scrubbed)
+
+
 def test_mask_on_a_whole_key_in_one_text_leaves_no_character() -> None:
     text = "\n".join([_key_line("BEGIN"), *_BODY, _key_line("END")])
     assert redact(text, _mask_policy()).redacted == "*" * len(text)

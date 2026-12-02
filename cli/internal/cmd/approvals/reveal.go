@@ -42,9 +42,10 @@ func viewWaitsForRequester(d *api.ApprovalRequestView) bool {
 func requesterFetchNote(id string, d *api.ApprovalRequestView) string {
 	safe := output.SafeText(id)
 	if d != nil && (d.RevealSecret == nil || !*d.RevealSecret) {
-		return fmt.Sprintf("Approved. The operation did not run. The person who asked sends the same "+
-			"call once more with `--approval %s` (approval_request_id), within the time limit "+
-			"(15 minutes by default). It runs once, and only they get the answer.", safe)
+		return fmt.Sprintf("Approved. The operation did not run. When a hosted agent run asked and still "+
+			"waits, it runs in that wait. Else the person who asked runs it once, within the time limit "+
+			"(15 minutes by default): `meho operation call <connector> <operation> --approval %s`, or "+
+			"run_approved_request in POST /api/v1/operations/call. Only they get the answer.", safe)
 	}
 	return fmt.Sprintf("Approved. The operation did not run. It runs once, when the person who asked "+
 		"gets the value, within the time limit (15 minutes by default): `meho secret read --approval %s`, "+

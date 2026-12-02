@@ -1638,24 +1638,37 @@ func TestPostCallThreadsPreviewHash(t *testing.T) {
 }
 
 // TestPostCallSendsTheApproval — --approval lands on
-// body.ApprovalRequestId; a value that is not a UUID is refused before
-// anything is sent.
+// body.RunApprovedRequest; without it the sent body has neither
+// run_approved_request nor approval_request_id. A value that is not a UUID is
+// refused before anything is sent.
 func TestPostCallSendsTheApproval(t *testing.T) {
 	const id = "8a3f4c1e-2b7d-4e6a-9c1f-0d2e3b4a5c6d"
-	cr, _ := json.Marshal(CallResult{Status: "ok", OpID: "secret.handoff.export", DurationMs: 1})
-	f := &fakeOperationsClient{
-		callResponses: []*api.PostCallApiV1OperationsCallPostResponse{
-			{HTTPResponse: makeHTTPResp(200), Body: cr},
-		},
+	sent := func(approval string) string {
+		t.Helper()
+		cr, _ := json.Marshal(CallResult{Status: "ok", OpID: "secret.handoff.export", DurationMs: 1})
+		f := &fakeOperationsClient{
+			callResponses: []*api.PostCallApiV1OperationsCallPostResponse{
+				{HTTPResponse: makeHTTPResp(200), Body: cr},
+			},
+		}
+		opts := callOptions{ConnectorID: "secret-1.x", OpID: "secret.handoff.export", ApprovalID: approval}
+		if _, err := postCall(context.Background(), f, opts, nil); err != nil {
+			t.Fatalf("postCall: %v", err)
+		}
+		body, err := json.Marshal(f.lastCallBody)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		return string(body)
 	}
-	opts := callOptions{ConnectorID: "secret-1.x", OpID: "secret.handoff.export", ApprovalID: id}
-	if _, err := postCall(context.Background(), f, opts, nil); err != nil {
-		t.Fatalf("postCall: %v", err)
+	if got := sent(""); strings.Contains(got, "run_approved_request") || strings.Contains(got, "approval_request_id") {
+		t.Fatalf("a call without --approval must send neither field; got %s", got)
 	}
-	if f.lastCallBody.ApprovalRequestId == nil || f.lastCallBody.ApprovalRequestId.String() != id {
-		t.Fatalf("approval not on body.ApprovalRequestId; got %+v", f.lastCallBody.ApprovalRequestId)
+	if got := sent(id); !strings.Contains(got, `"run_approved_request":"`+id+`"`) ||
+		strings.Contains(got, "approval_request_id") {
+		t.Fatalf("--approval must send run_approved_request only; got %s", got)
 	}
-	opts.ApprovalID = "not-a-uuid"
+	opts := callOptions{ConnectorID: "secret-1.x", OpID: "secret.handoff.export", ApprovalID: "not-a-uuid"}
 	if _, err := postCall(context.Background(), &fakeOperationsClient{}, opts, nil); err == nil {
 		t.Fatal("postCall with a bad --approval must fail")
 	}

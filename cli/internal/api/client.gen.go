@@ -2306,10 +2306,15 @@ type ApproveRequestBody struct {
 }
 
 // ApproveResponseBody Response for a successful approve + re-dispatch.
+//
+// “dispatch_next_step“ is “extras.next_step“ of the run answer: what
+// happens next when the approve ran nothing (“dispatch_status“ is
+// “waiting_for_requester“). “None“ when the run answer has none.
 type ApproveResponseBody struct {
 	ApprovalRequestId openapi_types.UUID                  `json:"approval_request_id"`
 	Decision          string                              `json:"decision"`
 	DispatchError     *string                             `json:"dispatch_error"`
+	DispatchNextStep  *string                             `json:"dispatch_next_step"`
 	DispatchOpId      string                              `json:"dispatch_op_id"`
 	DispatchResult    *ApproveResponseBody_DispatchResult `json:"dispatch_result"`
 	DispatchStatus    string                              `json:"dispatch_status"`
@@ -4537,9 +4542,6 @@ type BudgetWindowKind string
 // untouched. The field stores an opaque string -- no validation, no
 // tracker API call (Goal #1651 ships the field only).
 type CallOperationBody struct {
-	// ApprovalRequestId Only after a second person approved your call of an operation whose answer only you get (the call answered `extras.approval_request_id`): send the same call once more with that id. MEHO runs the approved call once, as it was stored, and only you get the answer. A second send is refused.
-	ApprovalRequestId *openapi_types.UUID `json:"approval_request_id"`
-
 	// Async Async governed dispatch (#3079). When true, ``/call`` returns a durable run handle (HTTP 202) immediately instead of holding the connection for the op's full duration; execution proceeds server-side and the caller polls / cancels via ``/api/v1/operations/runs/{handle}``. The completed ``OperationResult`` envelope is persisted on the run, so a dropped response never loses the outcome. Default false — sync mode is byte-identical to the pre-#3079 behaviour.
 	Async       *bool  `json:"async,omitempty"`
 	ConnectorId string `json:"connector_id"`
@@ -4550,8 +4552,11 @@ type CallOperationBody struct {
 	Params         *map[string]interface{} `json:"params,omitempty"`
 
 	// PreviewHash Preview-result-hash binding for the destructive tier (#3197). The hash a prior preview_operation of the identical (connector_id, op_id, target, params) returned. REQUIRED for a safety_level='destructive' op — the dispatcher refuses to park the approval fail-closed unless it matches the server-recomputed preview hash. Ignored for every non-destructive op. None default keeps a bare call_operation byte-identical to pre-#3197.
-	PreviewHash *string                   `json:"preview_hash"`
-	Target      *CallOperationBody_Target `json:"target"`
+	PreviewHash *string `json:"preview_hash"`
+
+	// RunApprovedRequest Runs your own approved request once. Use it only when the answer of your call had `extras.requester_runs_once: true`: after a second person approved, send the same `connector_id` and `op_id` with this set to its `extras.approval_request_id`. MEHO runs the request as it was stored, once, and only you get the answer. A second send is refused.
+	RunApprovedRequest *openapi_types.UUID       `json:"run_approved_request,omitempty"`
+	Target             *CallOperationBody_Target `json:"target"`
 
 	// WorkRef Ticket id. White space at both ends is removed; it must not be blank, must not hold control or invisible characters, and is at most 256 characters after cleaning (white space removed, one Unicode form).
 	WorkRef *string `json:"work_ref"`
@@ -6101,6 +6106,10 @@ type DecideRequestBody struct {
 // again, check the target first. “None“ for any other run, so a client
 // that reads it can tell this run from a plain failure without a second
 // read. Additive.
+//
+// “dispatch_next_step“ is “extras.next_step“ of the run answer: what
+// happens next when the approve ran nothing (“dispatch_status“ is
+// “waiting_for_requester“). “None“ otherwise.
 type DecideResponseBody struct {
 	ApprovalRequestId        openapi_types.UUID                 `json:"approval_request_id"`
 	ApprovalRule             *string                            `json:"approval_rule"`
@@ -6109,6 +6118,7 @@ type DecideResponseBody struct {
 	Decision                 string                             `json:"decision"`
 	DispatchError            *string                            `json:"dispatch_error"`
 	DispatchExecutionOutcome *string                            `json:"dispatch_execution_outcome"`
+	DispatchNextStep         *string                            `json:"dispatch_next_step"`
 	DispatchOpId             *string                            `json:"dispatch_op_id"`
 	DispatchResult           *DecideResponseBody_DispatchResult `json:"dispatch_result"`
 	DispatchStatus           *string                            `json:"dispatch_status"`

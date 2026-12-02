@@ -110,11 +110,11 @@ func newCallCmd() *cobra.Command {
 			"cannot cut the answer. Read the run later, also from another " +
 			"terminal, with `meho operation run-status <run id>` (add --wait to " +
 			"wait for the end).\n\n" +
-			"--approval sends an approved call once more. Some operations " +
+			"--approval runs your own approved request once. Some operations " +
 			"answer with a field that only the caller gets; their approval runs " +
-			"nothing. After the approval, send the same call once more with " +
-			"--approval <approval_request_id>. It runs once, and only you get " +
-			"the answer.",
+			"nothing. After the approval, send the same connector and operation " +
+			"once more with --approval <approval_request_id>. It runs once, as " +
+			"it was stored, and only you get the answer.",
 		Args:          cobra.ExactArgs(2),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -147,7 +147,7 @@ func newCallCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&async, "async", false,
 		"start the operation in the background and return at once with a run id; read it with `meho operation run-status`")
 	cmd.Flags().StringVar(&approvalID, "approval", "",
-		"after its approval, send the same call once more with this approval_request_id; it runs once")
+		"after its approval, run your own approved request with this approval_request_id once")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
 	return cmd
@@ -226,7 +226,7 @@ func renderCallOutcome(
 		w := cmd.OutOrStdout()
 		fmt.Fprintf(w, "%s %s — status=%s (%.0fms)\n",
 			connectorID, opID, result.Status, result.DurationMs)
-		dispatch.WriteParkedHint(w, result.Extras)
+		dispatch.WriteParkedHintForCall(w, result.Extras, connectorID, opID)
 		// A multi-step operation that stops for approval already has
 		// its own audit row; show its id like every other status (#4833).
 		dispatch.WriteAuditReceipt(w, result.AuditID)
@@ -350,7 +350,7 @@ func sendCall(
 		if err != nil {
 			return nil, nil, fmt.Errorf("--approval: %w", err)
 		}
-		body.ApprovalRequestId = &id
+		body.RunApprovedRequest = &id
 	}
 	// Left nil without --async so a bare call keeps the old wire shape.
 	if opts.Async {

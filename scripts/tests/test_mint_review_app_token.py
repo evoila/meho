@@ -140,6 +140,19 @@ class MintReviewAppTokenTests(unittest.TestCase):
         self.assertEqual(b"", result.stdout)
         self.assertEqual(self.RETIRED_SOURCE_LINE, result.stderr)
 
+    def test_command_line_source_wins_over_retired_setting(self) -> None:
+        old_setting = {"MEHO_REVIEW_APP_CREDENTIAL_SOURCE": "governed-vault"}
+        cases = (
+            ("1password", ("--credential-source", "1password", "--op-vault", "test-vault")),
+            ("key_file", ("--client-id", "test-client-id", "--key-file", str(self.key))),
+        )
+        for name, args in cases:
+            with self.subTest(name=name):
+                result = self.run_helper(*args, **old_setting)
+                self.assertEqual(0, result.returncode, result.stderr.decode())
+                self.assertEqual(b"test-installation-token\n", result.stdout)
+                self.assert_no_secret_persisted(result)
+
     def test_explicit_1password_fallback_mints(self) -> None:
         result = self.run_helper(
             "--credential-source", "1password", "--op-vault", "test-vault",

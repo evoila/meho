@@ -46,7 +46,7 @@ API="https://api.github.com"
 REPO="evoila/meho"
 CLIENT_ID="${MEHO_REVIEW_APP_CLIENT_ID:-}"
 KEY_FILE="${MEHO_REVIEW_APP_KEY_FILE:-}"
-CREDENTIAL_SOURCE="${MEHO_REVIEW_APP_CREDENTIAL_SOURCE:-manual}"
+CLI_SOURCE=""
 OP_VAULT="${MEHO_REVIEW_APP_OP_VAULT:-}"
 OP_ITEM="${MEHO_REVIEW_APP_OP_ITEM:-meho-review-app}"
 OP_CLIENT_ID_FIELD="${MEHO_REVIEW_APP_OP_CLIENT_ID_FIELD:-client-id}"
@@ -66,34 +66,53 @@ usage_exit() {
   exit 2
 }
 
-# Stop as soon as the retired source is read: before later options are
-# checked and before the tools are looked up.
-refuse_retired_source() {
-  if [[ "$1" = "governed-vault" ]]; then
-    err "governed-vault is no longer supported; use --key-file or --credential-source 1password"
-    exit 2
-  fi
-}
-
-refuse_retired_source "$CREDENTIAL_SOURCE"
+# Read all options first. A problem with an option, or a help request, is
+# only noted here (the first one wins). It is acted on after the check of
+# the retired source below.
+FIRST_STOP=""
+note_stop() { [[ -n "$FIRST_STOP" ]] || FIRST_STOP="$1"; }
 
 while [[ $# -gt 0 ]]; do
+  if [[ "$1" = -h || "$1" = --help ]]; then
+    note_stop "help"; shift; continue
+  fi
   case "$1" in
-    --client-id) [[ $# -ge 2 ]] || usage_exit "missing value for --client-id"; CLIENT_ID="$2"; shift 2 ;;
-    --key-file)  [[ $# -ge 2 ]] || usage_exit "missing value for --key-file";  KEY_FILE="$2";  shift 2 ;;
-    --credential-source)
-      [[ $# -ge 2 ]] || usage_exit "missing value for --credential-source"
-      refuse_retired_source "$2"
-      CREDENTIAL_SOURCE="$2"; shift 2 ;;
-    --op-vault) [[ $# -ge 2 ]] || usage_exit "missing value for --op-vault"; OP_VAULT="$2"; shift 2 ;;
-    --op-item) [[ $# -ge 2 ]] || usage_exit "missing value for --op-item"; OP_ITEM="$2"; shift 2 ;;
-    --op-client-id-field) [[ $# -ge 2 ]] || usage_exit "missing value for --op-client-id-field"; OP_CLIENT_ID_FIELD="$2"; shift 2 ;;
-    --op-private-key-field) [[ $# -ge 2 ]] || usage_exit "missing value for --op-private-key-field"; OP_PRIVATE_KEY_FIELD="$2"; shift 2 ;;
-    --repo)      [[ $# -ge 2 ]] || usage_exit "missing value for --repo";      REPO="$2";      shift 2 ;;
-    -h|--help)   usage; exit 0 ;;
-    *)           usage_exit "unknown argument: $1" ;;
+    --client-id|--key-file|--credential-source|--op-vault|--op-item|--op-client-id-field|--op-private-key-field|--repo)
+      if [[ $# -lt 2 ]]; then
+        note_stop "missing value for $1"; shift; continue
+      fi
+      ;;
   esac
+  case "$1" in
+    --client-id) CLIENT_ID="$2" ;;
+    --key-file)  KEY_FILE="$2"; [[ -n "$CLI_SOURCE" ]] || CLI_SOURCE="manual" ;;
+    --credential-source) CLI_SOURCE="$2" ;;
+    --op-vault) OP_VAULT="$2" ;;
+    --op-item) OP_ITEM="$2" ;;
+    --op-client-id-field) OP_CLIENT_ID_FIELD="$2" ;;
+    --op-private-key-field) OP_PRIVATE_KEY_FIELD="$2" ;;
+    --repo)      REPO="$2" ;;
+    *)           note_stop "unknown argument: $1"; shift; continue ;;
+  esac
+  shift 2
 done
+
+# The source that counts: the one on the command line (--credential-source,
+# or --key-file for the manual way), else the setting, else manual.
+CREDENTIAL_SOURCE="${CLI_SOURCE:-${MEHO_REVIEW_APP_CREDENTIAL_SOURCE:-manual}}"
+
+# Refuse the retired source only when it is the source that counts. This
+# comes before any other option problem and before the tools are looked up.
+if [[ "$CREDENTIAL_SOURCE" = "governed-vault" ]]; then
+  err "governed-vault is no longer supported; use --key-file or --credential-source 1password"
+  exit 2
+fi
+
+case "$FIRST_STOP" in
+  "") ;;
+  help) usage; exit 0 ;;
+  *) usage_exit "$FIRST_STOP" ;;
+esac
 
 for dep in openssl curl jq; do
   command -v "$dep" >/dev/null 2>&1 || { err "missing dependency: $dep"; exit 3; }

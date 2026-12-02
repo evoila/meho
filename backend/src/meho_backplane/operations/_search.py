@@ -253,6 +253,8 @@ _BM25_CUSTOM_CANDIDATES_SQL = text(
         """
 )
 
+# An all-zero vector has no cosine distance: pgvector returns NaN, which
+# PostgreSQL sorts first under DESC. Such a row is not a meaning candidate.
 _COSINE_CANDIDATES_SQL = text(
     """
         SELECT id, 1 - (embedding <=> CAST(:emb AS vector)) AS score
@@ -283,6 +285,7 @@ _COSINE_CANDIDATES_SQL = text(
                AND concat_ws(chr(31), product, version, impl_id, op_id)
                    = ANY(CAST(:left_out_keys AS text[])))
           AND embedding IS NOT NULL
+          AND (embedding <=> CAST(:emb AS vector)) <> 'NaN'::float8
           AND (CAST(:group_id AS uuid) IS NULL OR group_id = :group_id)
           AND (NOT CAST(:typed_only AS boolean)
                OR source_kind IN ('typed', 'composite'))

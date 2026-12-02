@@ -8,6 +8,9 @@ empty table and reads 1 of its 100 lists by default. A search through it
 returns only the rows of one list, so most of the real nearest operations
 are lost. This test loads a catalogue large enough to show that, and checks
 that the search's candidates are exactly the nearest ones by cosine.
+
+One more row holds an all-zero vector, the kind the test-mode embedding
+writes. Its cosine score is not a number, so it is not a candidate.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ _QUESTION_COUNT = 5
 # No operation text holds this word, so the keyword half finds nothing and
 # the order of the hits is the meaning order alone.
 _QUERY = "zqxjv"
+_ZERO_OP_ID = "test.op.zero"
 
 
 def _unit_vector(rng: random.Random) -> list[float]:
@@ -70,11 +74,12 @@ def _fresh_caches() -> Iterator[None]:
 
 
 async def _seed(catalogue: dict[str, list[float]]) -> None:
+    rows = {**catalogue, _ZERO_OP_ID: [0.0] * EMBEDDING_DIMENSION}
     async with get_sessionmaker()() as session:
         await session.execute(
             delete(EndpointDescriptor).where(EndpointDescriptor.tenant_id == _TENANT)
         )
-        for op_id, vector in catalogue.items():
+        for op_id, vector in rows.items():
             session.add(
                 EndpointDescriptor(
                     tenant_id=_TENANT,
@@ -123,4 +128,5 @@ async def test_meaning_candidates_are_the_exact_nearest_operations(
                 limit=CANDIDATE_LIMIT,
             )
         assert all(hit.bm25_score is None for hit in hits)
+        assert _ZERO_OP_ID not in [hit.op_id for hit in hits]
         assert [hit.op_id for hit in hits] == exact[:CANDIDATE_LIMIT]

@@ -34,6 +34,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
 )
+from meho_backplane.connectors.postgres.connector import PostgresConnector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay
@@ -542,6 +543,93 @@ def test_a_refused_address_shows_the_guards_text(
         # The probe stores its "not reachable" result, as the probe route does.
         assert stored is not None
         assert stored["reachable"] is False
+
+
+class _Postgres(PostgresConnector):
+    """The real PostgreSQL connector and probe, registered for this test's product."""
+
+    product = "tcprod"
+    version = "3"
+    impl_id = "tcprod-rest"
+    supported_version_range = ">=3,<4"
+    credential_ways = ()
+    test_operation = _PING
+
+
+def test_a_refused_postgres_address_is_not_shown_as_a_refused_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
+    loopback = ipaddress.IPv4Address(socket.INADDR_LOOPBACK)
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: [loopback])
+    host = "db.example.test"
+    with pytest.raises(TargetDestinationBlockedError) as refusal:
+        assert_public_destination(host, 443)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(product="tcprod", version="3", impl_id="tcprod-rest", cls=_Postgres)
+    _seed_op(_PING)
+    _seed_target(host=host)
+    page = html.unescape(_post().text)
+    assert _states(page) == ["ok", "failed", "not_run"]
+    assert f"MEHO did not call the address. {refusal.value} Nothing was probed." in page
+    assert "refused the login" not in page
+    # The connector stores its own result: the guard's refusal as a failed login.
+    stored = _load_target().fingerprint
+    assert stored is not None
+    assert stored["extras"]["error"] == "TargetDestinationBlockedError: auth_failed"
+
+
+def test_a_refusal_in_the_probe_error_is_kept_when_a_second_lookup_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
+    loopback = ipaddress.IPv4Address(socket.INADDR_LOOPBACK)
+    answers: list[list[Any]] = [[loopback]]
+    # The first lookup (the probe's) points to the loopback address. Every
+    # later lookup gives no answer, which the guard lets through.
+    monkeypatch.setattr(
+        "meho_backplane.targets.ssrf_guard._resolve_addrs",
+        lambda name: answers.pop() if answers else [],
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_GuardPassesOn)
+    _seed_op(_PING)
+    _seed_target(host="inside.example.test")
+    page = html.unescape(_post().text)
+    assert not answers
+    assert _states(page) == ["ok", "failed", "not_run"]
+    assert "MEHO did not call the address: the address rule refused it." in page
+    assert "could not reach the system" not in page
+    assert _PING not in _audit_op_ids()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"fingerprint_error": httpx.ConnectError("made-up connect failure")},
+        {
+            "fingerprint_result": _fingerprint(reachable=False).model_copy(
+                update={"extras": {"error": "OSError: tcp_unreachable"}}
+            )
+        },
+    ],
+)
+def test_a_probe_that_failed_for_another_reason_keeps_its_own_text(
+    monkeypatch: pytest.MonkeyPatch, failure: dict[str, Any]
+) -> None:
+    monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
+    # The probe fails without the guard. A lookup after it would point the
+    # name to the loopback address, which the guard refuses.
+    loopback = ipaddress.IPv4Address(socket.INADDR_LOOPBACK)
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: [loopback])
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("_Fails", (_WithTestRead,), failure))
+    _seed_op(_PING)
+    _seed_target(host="inside.example.test")
+    page = html.unescape(_post().text)
+    assert _states(page) == ["ok", "failed", "not_run"]
+    assert "MEHO could not reach the system at this address." in page
+    assert "MEHO did not call the address" not in page
 
 
 def test_no_connector_for_the_product_stops_at_step_two(monkeypatch: pytest.MonkeyPatch) -> None:

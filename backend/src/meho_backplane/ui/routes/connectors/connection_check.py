@@ -45,13 +45,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, update_target
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses_async
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     secret_field_map_of,
 )
-from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.adapters.http import HttpConnector, SsrfBlockedError
+from meho_backplane.connectors.adapters.ssh import SshConnector
+from meho_backplane.connectors.adapters.ssh_target_form import SSH_DEFAULT_PORT
 from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.mongodb.connector import MongoDbConnector
+from meho_backplane.connectors.mssql.connector import MssqlConnector
+from meho_backplane.connectors.postgres.connector import PostgresConnector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
@@ -327,22 +333,44 @@ def _unreachable_step(extras: Mapping[str, Any]) -> Step:
     return Step(_TITLE_PRODUCT, "failed", text, todo)
 
 
-async def _guard_refusal(target: TargetORM) -> str | None:
-    """The address guard's own text when it refuses the target's host and port.
+#: The two errors of the address guard: its own, and the shared HTTP client's wrap.
+_GUARD_ERRORS: Final = (TargetDestinationBlockedError, SsrfBlockedError)
+_GUARD_ERROR_NAMES: Final = frozenset(error.__name__ for error in _GUARD_ERRORS)
+#: Connectors whose own client checks and dials the target's host.
+_OWN_CLIENT: Final = (SshConnector, PostgresConnector, MssqlConnector, MongoDbConnector)
+_REFUSED_BEFORE: Final[str] = "MEHO did not call the address: the address rule refused it."
 
-    Asked again after a failed probe, because a connector's HTTP client turns
-    the refusal into a connect error, or the connector reports "not
-    reachable". Only for a connector on the shared HTTP client, with the port
-    that client dials. No stored error text is read.
+
+def _refused_deeper(exc: HTTPException) -> bool:
+    """Whether a guard error is in the cause chain, when the direct cause is not the guard's own."""
+    cause = exc.__cause__
+    if isinstance(cause, TargetDestinationBlockedError):
+        return False  # The direct cause: its own text is shown.
+    while cause is not None:
+        if isinstance(cause, _GUARD_ERRORS):
+            return True
+        cause = cause.__cause__
+    return False
+
+
+async def _refusal_text(target: TargetORM) -> str:
+    """Step 2's text after the probe's own failure showed the guard's refusal.
+
+    The guard is asked again only for its text, for the address the connector
+    dials. When it no longer refuses, or the connector dials another address,
+    the text is a fixed sentence. No stored error text is shown.
     """
     cls, _label, _message = resolve_connector_or_label(target, for_probe=True)
-    if cls is None or not issubclass(cls, HttpConnector):
-        return None
     try:
-        await assert_public_destination_async(str(target.host), cls()._dial_port(target))
+        if cls is not None and issubclass(cls, HttpConnector):
+            await assert_public_destination_async(str(target.host), cls()._dial_port(target))
+        elif cls is not None and issubclass(cls, _OWN_CLIENT):
+            # Only the linux SSH connector has no default port; its client dials 22.
+            port = target.port or cls.default_port or SSH_DEFAULT_PORT
+            await screen_dial_addresses_async(str(target.host), port, use_embedded_port=False)
     except TargetDestinationBlockedError as exc:
         return f"MEHO did not call the address. {exc} Nothing was probed."
-    return None
+    return _REFUSED_BEFORE
 
 
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
@@ -351,14 +379,14 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
-        refused = None
-        if isinstance(exc.__cause__, httpx.TransportError | OSError):
-            refused = await _guard_refusal(target)
-        return Step(_TITLE_PRODUCT, "failed", refused or _probe_http_failure(exc, target))
+        if _refused_deeper(exc):
+            return Step(_TITLE_PRODUCT, "failed", await _refusal_text(target))
+        return Step(_TITLE_PRODUCT, "failed", _probe_http_failure(exc, target))
     if not fp.reachable:
-        refused = await _guard_refusal(target)
-        if refused is not None:
-            return Step(_TITLE_PRODUCT, "failed", refused)
+        error = (fp.extras or {}).get("error")
+        # Only the class name at the start of the stored error is read.
+        if isinstance(error, str) and error.partition(":")[0] in _GUARD_ERROR_NAMES:
+            return Step(_TITLE_PRODUCT, "failed", await _refusal_text(target))
         return _unreachable_step(fp.extras or {})
     version = f" {fp.version}" if fp.version else ""
     return Step(

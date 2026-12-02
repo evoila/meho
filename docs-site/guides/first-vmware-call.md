@@ -188,25 +188,22 @@ for this target.
 
 ## Step 5: Run a first read
 
-Find a read operation, for example the list of virtual machines:
+Take the VMware connector that matches the version of Step 4:
+`vmware-rest-9.0` for vCenter 9.x, `vmware-rest-8.0` for vCenter 8.0
+Update 1 to Update 3. This page uses `vmware-rest-9.0`.
+
+The first read is `vmware.vm.list`, the list of virtual machines. It is
+`safe`, and it needs no arguments:
 
 ```bash
-meho operation search vmware-rest-9.0 "list virtual machines"
-```
-
-The answer is a table with the columns `op_id`, `safety` and
-`summary`. Pick a hit with `safe` in the `safety` column. Then call it
-on your target:
-
-```bash
-meho operation call vmware-rest-9.0 <op_id> --target vcenter-01
+meho operation call vmware-rest-9.0 vmware.vm.list --target vcenter-01
 ```
 
 The first line of the answer names the operation and its status, for
 example:
 
 ```text
-vmware-rest-9.0 <op_id> — status=ok (412ms)
+vmware-rest-9.0 vmware.vm.list — status=ok (412ms)
 ```
 
 `status=ok` means the whole chain works: the address, the certificate,

@@ -180,8 +180,9 @@ unit and `firewall_state`. In order:
      The scan of step 6 cannot see this, because sysstat writes each day's
      new file later, on the running appliance (seen in the lab). Its
      timer collects even though `/etc/default/sysstat` says
-     `ENABLED="false"`. A file without a `UMASK` line stops the build; a
-     build VM without sysstat skips this.
+     `ENABLED="false"`. A missing file, or one without a `UMASK` line,
+     stops the build, because `sa1` would then use 0022. A build VM
+     without sysstat (no `/usr/lib/sysstat/sa1`) skips this.
 5. **The firewall blocks by default.** The form-2 file has the chains
    `input`, `forward` and `output` with `policy accept`; `harden.sh` sets
    all three to `drop` (CIS 4.3.5 to 4.3.8; ADR 0009 decision 1). Each line

@@ -81,6 +81,8 @@ readonly RELEASE_UPGRADES=/etc/update-manager/release-upgrades
 # sysstat's sa1 and sa2 read UMASK from here before they write a file under
 # /var/log/sysstat. Ubuntu ships 0022, so each new day's file gets 0644.
 readonly SYSSTAT_CONF=/etc/sysstat/sysstat
+# Without its configuration file, sa1 falls back to 0022.
+readonly SYSSTAT_SA1=/usr/lib/sysstat/sa1
 readonly FSTAB=/etc/fstab
 readonly UBUNTU_TMP_MOUNT=/usr/share/systemd/tmp.mount
 readonly TMP_MOUNT=/etc/systemd/system/tmp.mount
@@ -434,14 +436,15 @@ quiet_login_message() {
 # package update keeps the changed file (dpkg --force-confold).
 sysstat_logs_at_most_0640() {
     local settings
-    if [[ ! -f ${HOST_ROOT}${SYSSTAT_CONF} ]]; then
+    if [[ ! -e ${HOST_ROOT}${SYSSTAT_SA1} ]]; then
         note "sysstat is not installed, so no sysstat file goes to /var/log"
         return 0
     fi
-    if ! settings=$(sed 's/^UMASK=.*/UMASK=0027/' "${HOST_ROOT}${SYSSTAT_CONF}") ||
+    if [[ ! -f ${HOST_ROOT}${SYSSTAT_CONF} ]] ||
+        ! settings=$(sed 's/^UMASK=.*/UMASK=0027/' "${HOST_ROOT}${SYSSTAT_CONF}") ||
         ! grep -qx 'UMASK=0027' <<<"$settings"; then
-        fail "$SYSSTAT_CONF has no UMASK line in the form of Ubuntu 24.04." \
-            "read the file, then adapt sysstat_logs_at_most_0640 in harden.sh."
+        fail "$SYSSTAT_CONF is missing or has no UMASK line in the form of Ubuntu 24.04, so sysstat would write its files with 0644." \
+            "run 'dpkg -V sysstat' on the build VM and read the file, then adapt sysstat_logs_at_most_0640 in harden.sh."
     fi
     printf '%s\n' "$settings" | write_root_file "$SYSSTAT_CONF" 0644
     ok "sysstat writes its files in /var/log/sysstat with 0640 (CIS 6.1.4.1)"

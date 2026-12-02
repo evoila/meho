@@ -438,6 +438,57 @@ async def test_failed_vault_write_says_so_and_never_returns_the_password(
 
 
 @pytest.mark.asyncio
+async def test_failed_write_over_an_older_version_names_no_version_and_no_ready_password(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An older version at the join path never stands in for a write that failed."""
+    older_otp = "made-up-older-otp"
+    older_version = 7321
+    await register()
+    await _enable_trace_capture(session)
+    vault = install_fake_client(
+        monkeypatch,
+        kv_version=older_version,
+        secret={"otp": older_otp},
+        versions_meta={
+            str(older_version): {
+                "created_time": "2026-01-01T00:00:00Z",
+                "deletion_time": "",
+                "destroyed": False,
+            }
+        },
+        put_exc=hvac.exceptions.Forbidden("permission denied"),
+    )
+    target = Target()
+    with capture_logs() as logs:
+        result, _, _ = await _dispatch(
+            target, {"host": HOST}, {"host_add": _added()}, approved=True
+        )
+
+    assert result.status == "ok", result.error
+    assert [call["path"] for call in vault.secrets.kv.v2.put_calls] == [_vault_path(target)]
+    answer = result.result
+    assert answer == {
+        "host": HOST,
+        "created": True,
+        "otp_ref": None,
+        "vault_version": None,
+        "vault_error": "Forbidden",
+        "next_step": answer["next_step"],
+    }
+    assert "nobody knows its one-time password" in answer["next_step"]
+    assert "freeipa.host.delete" in answer["next_step"]
+    answer_text = json.dumps(answer)
+    assert _vault_path(target) not in answer_text
+    assert str(older_version) not in answer_text
+    assert older_otp not in await _everything_stored(result, logs, caplog)
+    assert OTP not in await _everything_stored(result, logs, caplog)
+
+
+@pytest.mark.asyncio
 async def test_freeipa_error_on_host_add_fails_the_call_and_writes_nothing_to_vault(
     _stub_embedding: AsyncMock, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

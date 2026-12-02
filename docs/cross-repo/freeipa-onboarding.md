@@ -313,20 +313,11 @@ it. The answer after the approval:
 names the IPA target by its id, so two targets never share a path.
 
 The answer goes to whoever runs the approved call. When another person
-approved and ran it, your own stored result has no answer: MEHO keeps no
-copy of the answer of a call that makes a credential. The simple way: ask
-that person for `otp_ref` and `vault_version` (they are not secret). Or
-find them yourself:
-
-1. Take the Vault path from the approval card (`vault_path`). `otp_ref` is
-   that path followed by `#otp`.
-2. Run `vault.kv.versions` with that `path`. Look at the version named in
-   `current_version`. This call stored it when its `created_time` is after
-   the approval and it has no `deletion_time`. Then `current_version` is
-   the `vault_version` you need in step 4.
-3. Otherwise this call's write failed. An older version can still be there,
-   for example from an earlier join with the same host name. Delete the
-   host and start again.
+approved and ran it, your own stored result has no answer: the approval
+request keeps no copy of the answer of a call that makes a credential. Ask
+that person for `otp_ref` and `vault_version` (they are not secret). Use
+only these two values from that answer. Without them, the outcome is
+unknown: delete nothing, and ask the person who ran the call.
 
 ### Step 2: make the new machine a Linux target
 
@@ -424,7 +415,7 @@ two fields:
 | --- | --- | --- | --- |
 | true | any | a machine is joined with this host | do not delete it |
 | false | true | a one-time password waits for a join, maybe from another request | delete it only when you know it is your own unused entry and you want to replace it |
-| false | false | nobody uses the entry | delete it with `freeipa.host.delete`, then run step 1 again |
+| false | false | no machine is joined and no join waits; somebody can still have prepared the entry on purpose, for example in a host group | delete it with `freeipa.host.delete` only when you know it is your own unused entry and you want to replace it, then run step 1 again; otherwise ask its owner |
 
 ## References
 

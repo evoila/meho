@@ -236,11 +236,11 @@ in `op_classes.py`.
   `linux.script.run` takes. It is never the password. It goes to whoever
   runs the approved call. The stored result of the approval request keeps no
   answer of a `credential_mint` call. A requester whose call another person
-  ran asks that person for `otp_ref` and `vault_version`, or takes the path
-  from the approval card (`vault_path`) and checks it with
-  `vault.kv.versions`: the current version must be made after the approval
-  and have no `deletion_time`, or the write failed (an older version can
-  still be there from an earlier join).
+  ran asks that person for `otp_ref` and `vault_version` and uses only
+  these. Without that answer the outcome is unknown, and nothing is
+  deleted. A time in `vault.kv.versions` cannot tell which request wrote a
+  version: with `delete_version_after` set, a good write has a
+  `deletion_time` in the future.
 - **When `host_add` fails** (for example `DuplicateEntry`: the host exists
   already, or `DNSNotARecordError`: the name is not in DNS and `force` is
   false), the call fails with FreeIPA's error, and MEHO does not log in to

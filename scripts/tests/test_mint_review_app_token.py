@@ -153,6 +153,24 @@ class MintReviewAppTokenTests(unittest.TestCase):
                 self.assertEqual(b"test-installation-token\n", result.stdout)
                 self.assert_no_secret_persisted(result)
 
+    def test_empty_credential_source_is_an_option_problem(self) -> None:
+        cases = (
+            ("setting_1password", ("--credential-source", "", "--op-vault", "test-vault"),
+             {"MEHO_REVIEW_APP_CREDENTIAL_SOURCE": "1password"}),
+            ("key_file_after", ("--credential-source", "", "--client-id", "test-client-id",
+                                "--key-file", str(self.key)), {}),
+            ("retired_setting", ("--credential-source", "", "--op-vault", "test-vault"),
+             {"MEHO_REVIEW_APP_CREDENTIAL_SOURCE": "governed-vault"}),
+        )
+        for name, args, extra in cases:
+            with self.subTest(name=name):
+                result = self.run_helper(*args, **extra)
+                self.assertEqual(2, result.returncode, result.stderr.decode())
+                self.assertEqual(b"", result.stdout)
+                self.assertTrue(result.stderr.startswith(
+                    b"mint-review-app-token: empty value for --credential-source\n"))
+                self.assertFalse((self.temp / "arguments.log").exists(), "no source or GitHub call")
+
     def test_explicit_1password_fallback_mints(self) -> None:
         result = self.run_helper(
             "--credential-source", "1password", "--op-vault", "test-vault",

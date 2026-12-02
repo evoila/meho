@@ -47,6 +47,7 @@ REPO="evoila/meho"
 CLIENT_ID="${MEHO_REVIEW_APP_CLIENT_ID:-}"
 KEY_FILE="${MEHO_REVIEW_APP_KEY_FILE:-}"
 CLI_SOURCE=""
+CLI_SOURCE_GIVEN=""
 OP_VAULT="${MEHO_REVIEW_APP_OP_VAULT:-}"
 OP_ITEM="${MEHO_REVIEW_APP_OP_ITEM:-meho-review-app}"
 OP_CLIENT_ID_FIELD="${MEHO_REVIEW_APP_OP_CLIENT_ID_FIELD:-client-id}"
@@ -85,8 +86,10 @@ while [[ $# -gt 0 ]]; do
   esac
   case "$1" in
     --client-id) CLIENT_ID="$2" ;;
-    --key-file)  KEY_FILE="$2"; [[ -n "$CLI_SOURCE" ]] || CLI_SOURCE="manual" ;;
-    --credential-source) CLI_SOURCE="$2" ;;
+    --key-file)  KEY_FILE="$2"; [[ -n "$CLI_SOURCE_GIVEN" ]] || CLI_SOURCE="manual" ;;
+    --credential-source)
+      [[ -n "$2" ]] || note_stop "empty value for --credential-source"
+      CLI_SOURCE="$2"; CLI_SOURCE_GIVEN=1 ;;
     --op-vault) OP_VAULT="$2" ;;
     --op-item) OP_ITEM="$2" ;;
     --op-client-id-field) OP_CLIENT_ID_FIELD="$2" ;;
@@ -98,8 +101,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 # The source that counts: the one on the command line (--credential-source,
-# or --key-file for the manual way), else the setting, else manual.
-CREDENTIAL_SOURCE="${CLI_SOURCE:-${MEHO_REVIEW_APP_CREDENTIAL_SOURCE:-manual}}"
+# or --key-file for the manual way), else the setting, else manual. The
+# setting is used only when no option names a source; an empty
+# --credential-source is an option problem, not a missing option.
+if [[ -n "$CLI_SOURCE_GIVEN" || -n "$CLI_SOURCE" ]]; then
+  CREDENTIAL_SOURCE="$CLI_SOURCE"
+else
+  CREDENTIAL_SOURCE="${MEHO_REVIEW_APP_CREDENTIAL_SOURCE:-manual}"
+fi
 
 # Refuse the retired source only when it is the source that counts. This
 # comes before any other option problem and before the tools are looked up.

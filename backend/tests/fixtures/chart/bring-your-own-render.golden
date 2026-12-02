@@ -1015,6 +1015,9 @@ data:
   RAW_PAYLOAD_RETENTION_DAYS: "90"
   RAW_PAYLOAD_PRUNE_INTERVAL_SECONDS: "604800"
   RAW_PAYLOAD_PRUNE_ENABLED: "true"
+  # Keep time of stored operation answers (run answers and approval copies).
+  # `0` keeps them for ever.
+  OPERATION_RESULT_RETENTION_DAYS: "30"
   # Broadcast v2 T2 (#2547) — durable-announcement retention knobs. The
   # env-var names are the backplane's contract
   # (`backend/src/meho_backplane/settings.py`). `retentionDays: 0` is the

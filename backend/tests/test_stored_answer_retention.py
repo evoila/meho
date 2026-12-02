@@ -50,7 +50,11 @@ from meho_backplane.operations.stored_answer_retention import (
     remove_stored_answers_older_than,
     run_one_cleanup,
 )
-from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, with_uncertain_outcome
+from meho_backplane.operations.uncertain_outcome import (
+    LOGIN_ENDED_ADVICE,
+    UNCERTAIN_ADVICE,
+    with_uncertain_outcome,
+)
 from meho_backplane.runbooks.check_approval import read_linked_approval
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.routes.approvals.in_order import _settle_approved_step, _Step
@@ -406,6 +410,20 @@ def test_the_stub_of_an_uncertain_answer_keeps_the_fixed_advice() -> None:
     stub = answer_stub(answer, _now())
     assert stub["extras"]["retry"] is False
     assert stub["extras"]["remediation"] == UNCERTAIN_ADVICE
+    assert "made-up" not in str(stub)
+
+
+def test_the_stub_of_an_uncertain_login_end_keeps_the_login_advice() -> None:
+    answer = _answer(
+        "error",
+        execution_outcome="uncertain",
+        error_code="connector_auth_failed",
+        retry=False,
+        remediation=f"made-up text of the answer. {LOGIN_ENDED_ADVICE}",
+    )
+    stub = answer_stub(answer, _now())
+    assert stub["extras"]["retry"] is False
+    assert stub["extras"]["remediation"] == LOGIN_ENDED_ADVICE
     assert "made-up" not in str(stub)
 
 

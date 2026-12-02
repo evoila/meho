@@ -146,7 +146,7 @@ answer in `operation_run.result` or `approval_request.resume_result` that
 is older than `OPERATION_RESULT_RETENTION_DAYS` (default 30) with a stub.
 The stub keeps the state fields (`status`, `extras.execution_outcome`,
 `extras.error_code`, and the next request id of a step that waits again)
-and, for an `uncertain` outcome, the fixed `extras.retry: false` and
+and, for an `uncertain` outcome, `extras.retry: false` and a fixed
 `extras.remediation` advice. It adds `extras.result_removed_note`. So every state rule reads the stub
 like the answer. Details: `docs/architecture/keep-times.md`.
 

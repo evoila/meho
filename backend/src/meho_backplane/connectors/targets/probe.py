@@ -255,9 +255,10 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
     another tenant is not found. MEHO's policy for ``targets.probe`` on
     the found target is checked next; a refusal is a :class:`ValueError`
     and the system is not contacted. Service exceptions (unknown target,
-    no connector, a connector that fails) are re-raised as
+    no connector, an error of MEHO's own secret store) are re-raised as
     :class:`ValueError`, like the other ``targets.*`` ops; nothing is
-    stored then. A target secret MEHO cannot read passes unchanged, so
+    stored then. An error of the target is stored as ``reachable=False``
+    and returned like any other result. A target secret MEHO cannot read passes unchanged, so
     the dispatcher answers ``target_secret_not_found`` or
     ``connector_vault_forbidden`` with its ``error_code``, as for a call.
     """

@@ -69,6 +69,8 @@ from meho_backplane.connectors.adapters.ssh import (
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import GitHubInstallationTokenMintError
 from meho_backplane.connectors.harbor.connector import HarborConnector
+from meho_backplane.connectors.keycloak.connector import KeycloakConnector
+from meho_backplane.connectors.keycloak.session import KeycloakClientCredentials
 from meho_backplane.connectors.kubernetes import wcp
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
@@ -620,3 +622,33 @@ def test_an_ssh_about_error_keeps_the_address_rules_text() -> None:
         LinuxSshConnector()._assert_reachable(result)
     assert "TargetDestinationBlockedError: address_refused" in str(raised.value)
     assert "the address rule refused it" in str(raised.value)
+
+
+@pytest.mark.parametrize(("token_status", "reason"), [(200, "access_denied"), (403, "auth_failed")])
+def test_a_keycloak_403_is_read_by_the_failed_request(
+    monkeypatch: pytest.MonkeyPatch, token_status: int, reason: str
+) -> None:
+    """A 403 on the token request refuses the login; a 403 on the realm read refuses the read."""
+
+    async def _transport(self: Any, request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/protocol/openid-connect/token"):
+            body = {"access_token": "made-up-token", "expires_in": 60}
+            return httpx.Response(token_status, json=body if token_status == 200 else {})
+        return httpx.Response(403, json={"error": "forbidden"})
+
+    async def _secret(*_a: Any, **_k: Any) -> KeycloakClientCredentials:
+        return KeycloakClientCredentials(client_id="meho", client_secret="made-up-secret")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _transport)
+    monkeypatch.setenv("MEHO_TARGET_SSRF_ALLOWLIST", "127.0.0.0/8")
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda _h: [_LOOPBACK])
+    connector = KeycloakConnector(credentials_loader=_secret)
+    target = _target(
+        id=uuid.uuid4(),
+        tenant_id=_TENANT,
+        secret_ref="tenants/x/t",
+        auth_model="shared_service_account",
+        extras={"managed_realm": "example"},
+    )
+    fp = asyncio.run(connector.fingerprint(target, _operator()))
+    assert (fp.reachable, fp.reason) == (False, reason)

@@ -385,18 +385,52 @@ async def test_an_unreachable_system_is_stored_as_unreachable() -> None:
     assert stored["reachable"] is False
 
 
-async def test_a_failing_connector_is_an_error_and_keeps_the_last_fingerprint() -> None:
+async def test_an_error_of_the_target_is_stored_as_not_reachable() -> None:
     last = _fingerprint().model_dump(mode="json")
     _use_connector(ConnectionError("connection refused"))
     row = await _seed("refuses", fingerprint=last)
 
     result = await _probe("refuses")
 
-    assert result["status"] == "error", result
-    assert "fingerprint_failed" in _error_text(result)
-    assert "connection refused" in _error_text(result)
-    assert await _stored_fingerprint(row.id) == last
+    assert result["status"] == "ok", result
+    assert result["result"]["reachable"] is False
+    stored = await _stored_fingerprint(row.id)
+    assert stored is not None
+    assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
+    assert stored["extras"] == {"error": "ConnectionError: connect_failed"}
+    assert "connection refused" not in str(result)
     assert await _audit_rows()
+
+
+@pytest.mark.parametrize("error_class", ["missing", "refused", "vault", "credentials"])
+async def test_an_error_of_meho_s_own_secret_path_keeps_the_answer_and_the_stored_result(
+    error_class: str,
+) -> None:
+    """MEHO's own secret path is not a fact about the target: as on v0.49.0."""
+    from meho_backplane.auth.vault import VaultClientError
+    from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+
+    errors: dict[str, Exception] = {
+        "missing": _secret_error("missing", name="own-path", ref="tenants/x/own-path"),
+        "refused": _secret_error("refused", name="own-path", ref="tenants/x/own-path"),
+        "vault": VaultClientError("the store refused the login"),
+        "credentials": CredentialsReadError("the store failed"),
+    }
+    last = _fingerprint().model_dump(mode="json")
+    _use_connector(errors[error_class])
+    row = await _seed("own-path", fingerprint=last)
+
+    result = await _probe("own-path")
+
+    assert result["status"] == "error", result
+    if error_class in ("vault", "credentials"):
+        assert "fingerprint_failed" in _error_text(result)
+    else:
+        assert result["extras"]["error_code"] in (
+            "target_secret_not_found",
+            "connector_vault_forbidden",
+        )
+    assert await _stored_fingerprint(row.id) == last
 
 
 # ---------------------------------------------------------------------------

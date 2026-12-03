@@ -625,8 +625,8 @@ answers:
 ```
 
 The error holds field names only. A target with no map skips this read. A
-failed secret read during the check is reported like any other probe
-failure (500, `fingerprint_failed`).
+failed secret read during the check is an error of MEHO's own secret
+path: a 500 `fingerprint_failed`, and the stored result does not change.
 
 ### SSH `private_key` alias
 
@@ -754,9 +754,13 @@ and each register path says so and names the probe:
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
   reachable, probed_at, probe_method}`. The connector's `extras` are not in
   the result. An unreachable system that the connector reports as
-  `reachable: false` is stored and returned like that; a connector that
-  raises gives an error. The stored result always holds its `reason` (see
-  "Why a probe failed" below).
+  `reachable: false` is stored and returned like that. A connector that
+  lets out an error of the target is stored and returned the same way
+  (`fingerprint_or_unreachable`). An error of MEHO's own secret path
+  (`TargetSecretNotFoundError`, `TargetSecretForbiddenError`,
+  `VaultClientError`, `CredentialsReadError`) gives an error as on
+  v0.49.0 and keeps the stored result. The stored result always holds its
+  `reason` (see "Why a probe failed" below).
 - **Switch `TARGETS_PROBE_REASON`** (off by default, listed under
   `agent_switches` of `GET /version`). Off: the answer, its response schema
   and the operation's text for the agent are those of v0.49.0, byte for
@@ -798,13 +802,30 @@ A probe that cannot detect the system stores `reachable: false` and a
   that cannot reach the API server stores `reachable: false` with a reason;
   a credential MEHO cannot read still gives an error. The Vault probe is
   left out: it checks MEHO's own Vault connection, not the target's
-  address, so it has no `reason`.
+  address. It returns no `reason` of its own; an error it lets out gets
+  one from the net below.
+- **The net under every kind.** `fingerprint_or_unreachable` runs the
+  connector's `fingerprint` for the REST probe, `targets.probe`, the
+  "Test connection" card and the console re-probe. An error the
+  connector lets out is stored as `reachable: false` with the reason of
+  its class (else `other`) and its class name; the log line holds the
+  class name and the reason only. Exempt, by class: MEHO's own secret
+  path (`TargetSecretNotFoundError`, `TargetSecretForbiddenError`,
+  `VaultClientError`, `CredentialsReadError`) and an `HTTPException`. They
+  keep their answer and the stored result. A cancel passes too.
+- **A 403.** Read from the failed request, never from a text: a 401 on
+  any request is `auth_failed`; a 403 on the login request (the shared
+  HTTP client marks each login it sends) is `auth_failed`; a 403 on any
+  other request is `access_denied`.
 - Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through
-  the real probe path and the real address rule) and
+  the real probe path and the real address rule),
+  `tests/test_probe_unusable_answers.py` (every kind of the registry
+  against eight answers MEHO cannot use) and
   `tests/test_connectors_shared_fingerprint.py`.
 - **Errors.** An unknown target, a target of another tenant, a product
-  with no connector, or a failing connector give an error that names the
-  cause (the same cause the REST route gives as 404, 501, 409 or 500).
+  with no connector, or an error of MEHO's own secret path give an error
+  that names the cause (the same cause the REST route gives as 404, 501,
+  409, 422 or 500).
 - **Role.** Like the REST route, it needs the `operator` or `tenant_admin`
   role. A `read_only` login is refused.
 - **Risk level.** `safe`, no approval: it reads the system and writes only

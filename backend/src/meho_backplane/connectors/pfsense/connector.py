@@ -132,7 +132,8 @@ def parse_pfsense_version(content: str) -> dict[str, str | None]:
 
     Returns a dict with keys ``version``, ``build``, ``kernel`` --
     all ``str | None``. ``version`` is the pfSense release string
-    (e.g. ``"2.7.2-RELEASE"``); ``build`` is the full first line;
+    (e.g. ``"2.7.2-RELEASE"``); ``build`` is the full first line when it
+    starts with a release string, else ``None``;
     ``kernel`` is the first ``FreeBSD <token>`` fragment found on any
     line (e.g. ``"FreeBSD 14.1-RELEASE-p5"``).
 
@@ -163,7 +164,8 @@ def parse_pfsense_version(content: str) -> dict[str, str | None]:
     if m_ver:
         version = m_ver.group(1)
 
-    build: str | None = first_line or None
+    # The first line only when it is a pfSense version line: never another answer.
+    build: str | None = first_line if version else None
 
     kernel: str | None = None
     m_kernel = _KERNEL_RE.search(content)

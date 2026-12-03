@@ -398,15 +398,16 @@ class _FixedFingerprintConnector(Connector):
 
 
 class _RaisingConnector(Connector):
-    """Test connector whose ``fingerprint`` always raises."""
+    """Test connector whose ``fingerprint`` always raises :attr:`error`."""
 
     product = "vault"
+    error: Exception = RuntimeError("connector simulated failure")
 
     async def probe(self, target: Any) -> ProbeResult:  # pragma: no cover
         raise NotImplementedError
 
     async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:  # type: ignore[override]
-        raise RuntimeError("connector simulated failure")
+        raise self.error
 
     async def execute(  # pragma: no cover  # type: ignore[override]
         self, target: Any, op_id: str, params: dict[str, Any]
@@ -526,8 +527,8 @@ async def test_probe_501_does_not_mutate_db(client: TestClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_probe_connector_raise_does_not_mutate_db() -> None:
-    """A connector that raises must leave ``targets.fingerprint`` untouched.
+async def test_probe_connector_raise_does_not_mutate_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error of MEHO's own secret store must leave ``targets.fingerprint`` untouched.
 
     The outer ``async with session.begin()`` in
     :func:`~meho_backplane.db.engine.get_session` rolls back on the
@@ -539,6 +540,9 @@ async def test_probe_connector_raise_does_not_mutate_db() -> None:
     test's contract is "the DB row is untouched", not "the framework
     converts RuntimeError to 500".
     """
+    from meho_backplane.auth.vault import VaultClientError
+
+    monkeypatch.setattr(_RaisingConnector, "error", VaultClientError("the store failed"))
     register_connector("vault", _RaisingConnector)
 
     tenant_id = uuid.UUID(DEFAULT_TENANT_ID)
@@ -567,6 +571,33 @@ async def test_probe_connector_raise_does_not_mutate_db() -> None:
     fetched = await _fetch_target_by_name(tenant_id, "flaky-vault")
     assert fetched is not None
     assert fetched.fingerprint is None
+
+
+@pytest.mark.asyncio
+async def test_probe_an_error_of_the_target_is_stored(client: TestClient) -> None:
+    """A connector that lets out an error of the target gets a stored "not reachable"."""
+    register_connector("vault", _RaisingConnector)
+    tenant_id = uuid.UUID(DEFAULT_TENANT_ID)
+    await _insert_target(
+        tenant_id=tenant_id,
+        name="flaky-system",
+        product="vault",
+        host="vault.corp.internal",
+    )
+    key = make_rsa_keypair("kid-A")
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = client.post(
+            "/api/v1/targets/flaky-system/probe",
+            headers={"Authorization": f"Bearer {_operator_token(key, str(tenant_id))}"},
+        )
+    assert response.status_code == 200
+    assert (response.json()["reachable"], response.json()["reason"]) == (False, "other")
+    assert "simulated failure" not in response.text
+    fetched = await _fetch_target_by_name(tenant_id, "flaky-system")
+    assert fetched is not None
+    assert fetched.fingerprint is not None
+    assert fetched.fingerprint["extras"] == {"error": "RuntimeError: other"}
 
 
 @pytest.mark.asyncio

@@ -128,6 +128,10 @@ def _build_sudo_bash_remote_cmd(script_byte_len: int) -> str:
 _NAMED_V_VERSION_RE: re.Pattern[str] = re.compile(r"BIND\s+(\d+\.\d+\.\d+)")
 
 
+#: The content of ``/etc/debian_version``: one version word.
+_DEBIAN_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._/+~-]{0,31}")
+
+
 def parse_named_version(banner: str) -> str | None:
     """Return the ``<X.Y.Z>`` triple from a ``named -v`` banner, or ``None``.
 
@@ -499,7 +503,9 @@ class Bind9Connector(SshConnector):
                 )
                 debian_raw = (debian_proc.stdout or "") if hasattr(debian_proc, "stdout") else ""
                 debian_content = debian_raw.strip() if isinstance(debian_raw, str) else ""
-                if debian_proc.exit_status == 0 and debian_content:
+                # Only a version word (``12.5``, ``bookworm/sid``): never
+                # another answer of the system.
+                if debian_proc.exit_status == 0 and _DEBIAN_VERSION_RE.fullmatch(debian_content):
                     os_identifier = f"debian {debian_content}"
         except (
             OSError,
@@ -534,7 +540,8 @@ class Bind9Connector(SshConnector):
             vendor="isc",
             product="bind9",
             version=version_triple,
-            build=banner or None,
+            # The banner only when it is a BIND banner: never another answer.
+            build=banner if version_triple else None,
             reachable=True,
             probed_at=probed_at,
             probe_method="ssh: named -v",

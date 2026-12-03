@@ -566,7 +566,7 @@ async def test_fingerprint_falls_back_to_debian_version_when_os_release_missing(
 
 
 async def test_fingerprint_returns_none_version_on_unparseable_banner() -> None:
-    """No matchable banner -> version is ``None``, build carries the raw text."""
+    """No matchable banner -> version and build are ``None``: no other answer is stored."""
     banner = "(unrecognised output from named -v)"
     connector = Bind9Connector()
     run_mock = AsyncMock(
@@ -579,7 +579,7 @@ async def test_fingerprint_returns_none_version_on_unparseable_banner() -> None:
         result = await connector.fingerprint(_TARGET)
 
     assert result.version is None
-    assert result.build == banner
+    assert result.build is None
 
 
 # ---------------------------------------------------------------------------

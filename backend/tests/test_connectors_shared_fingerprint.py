@@ -26,6 +26,7 @@ from meho_backplane.connectors._shared.fingerprint import (
     redact_fingerprint_error,
     unreachable_fingerprint,
 )
+from meho_backplane.connectors._shared.login_mark import mark_as_login
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import SsrfBlockedError
 from meho_backplane.connectors.schemas import ProbeFailureReason
@@ -49,8 +50,10 @@ def _wrapped(outer: BaseException, inner: BaseException) -> BaseException:
         return caught
 
 
-def _status_error(code: int) -> httpx.HTTPStatusError:
+def _status_error(code: int, *, login: bool = False) -> httpx.HTTPStatusError:
     request = httpx.Request("GET", "https://system.invalid/api/version")
+    if login:
+        mark_as_login(request)  # As the shared HTTP client marks each login it sends.
     return httpx.HTTPStatusError(
         "client error for url https://system.invalid/api/version",
         request=request,
@@ -100,7 +103,10 @@ def test_never_embeds_the_raw_message(reason: ProbeFailureReason) -> None:
         # The system took the login but refused the read.
         (RuntimeError("forbidden"), {"access_denied": True}, "access_denied"),
         (_status_error(401), {}, "auth_failed"),
-        (_status_error(403), {}, "auth_failed"),
+        # 403: by the failed request. A read is refused; the login request is not.
+        (_status_error(403), {}, "access_denied"),
+        (_status_error(403, login=True), {}, "auth_failed"),
+        (_status_error(401, login=True), {}, "auth_failed"),
         (_status_error(404), {}, "other"),
         (
             ConnectorAuthError("login refused", status_code=401, cause="refused"),

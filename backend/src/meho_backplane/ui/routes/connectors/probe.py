@@ -62,6 +62,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.fingerprint import fingerprint_or_unreachable
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
@@ -154,7 +155,8 @@ async def _do_probe(
     # the connectors whose fingerprint authenticates via Vault
     # (for example k8s-1.x).
     try:
-        fp = await cls().fingerprint(target, operator=operator)
+        # The same net as the REST probe: an error of the target is stored.
+        fp = await fingerprint_or_unreachable(cls(), target, operator)
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.

@@ -19,6 +19,10 @@ every connector kind:
 
 The address rule's error is found also when a driver or the shared HTTP
 client wraps it (:func:`address_refusal` follows the error chain).
+
+:func:`fingerprint_or_unreachable` is the net under every kind's own catch:
+an error of the target that a connector lets out also ends as a stored
+``reachable=False`` result.
 """
 
 from __future__ import annotations
@@ -26,22 +30,34 @@ from __future__ import annotations
 import ssl
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import httpx
+import structlog
+from fastapi import HTTPException
 
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors._shared.dial_guard import DialHostUnresolvedError
+from meho_backplane.connectors._shared.login_mark import is_login
+from meho_backplane.connectors._shared.vault_creds import (
+    TargetSecretForbiddenError,
+    TargetSecretNotFoundError,
+)
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
+
+if TYPE_CHECKING:
+    from meho_backplane.auth.operator import Operator
+    from meho_backplane.connectors.base import Connector
 
 __all__ = [
     "FingerprintFailureReason",
     "address_refusal",
     "failure_reason",
+    "fingerprint_or_unreachable",
     "redact_fingerprint_error",
     "unreachable_fingerprint",
 ]
@@ -97,10 +113,24 @@ def address_refusal(exc: BaseException | None) -> TargetDestinationBlockedError 
 
 
 def _login_refused(error: BaseException) -> bool:
-    """A login refusal that every kind shares: HTTP 401 or 403, or MEHO's login error."""
+    """A login refusal that every kind shares, read from the failed request.
+
+    HTTP 401 on any request, HTTP 403 on the login request itself (the
+    shared HTTP client marks each login it sends), or MEHO's login error.
+    """
     if isinstance(error, httpx.HTTPStatusError):
-        return error.response.status_code in (401, 403)
+        status = error.response.status_code
+        return status == 401 or (status == 403 and is_login(error.request))
     return isinstance(error, ConnectorAuthError)
+
+
+def _read_refused(error: BaseException) -> bool:
+    """HTTP 403 on a request that is not a login: the system refused the read."""
+    return (
+        isinstance(error, httpx.HTTPStatusError)
+        and error.response.status_code == 403
+        and not is_login(error.request)
+    )
 
 
 def failure_reason(
@@ -116,10 +146,11 @@ def failure_reason(
     of the credential (``other``), a certificate MEHO does not trust or that
     does not match the host name (a verify error in the chain), a refused login
     (*login_refused*, which the connector sets from its driver's login
-    errors, an HTTP 401 or 403, or a
-    :class:`~meho_backplane.connectors._shared.vcf_auth.ConnectorAuthError`),
-    a read the system refused after the login (*access_denied*, which the
-    connector sets from its driver's own code), another TLS error
+    errors, an HTTP 401 on any request, an HTTP 403 on the login request,
+    or a :class:`~meho_backplane.connectors._shared.vcf_auth.ConnectorAuthError`),
+    a read the system refused after the login (an HTTP 403 on any other
+    request, or *access_denied*, which the connector sets from its driver's
+    own code), another TLS error
     (``other``), then an error of the connection (*connect_errors* adds a
     driver's own classes). Anything else is ``other``.
     """
@@ -135,7 +166,7 @@ def failure_reason(
         return "tls_failed"
     if login_refused or any(_login_refused(error) for error in chain):
         return "auth_failed"
-    if access_denied:
+    if access_denied or any(_read_refused(error) for error in chain):
         return "access_denied"
     if any(isinstance(error, (ssl.SSLError, aiohttp.ClientSSLError)) for error in chain):
         return "other"  # A TLS error that is not about the certificate.
@@ -180,3 +211,56 @@ def unreachable_fingerprint(
         refusal=str(refusal) if refusal is not None else None,
         extras={**(extras or {}), "error": redact_fingerprint_error(exc, why)},
     )
+
+
+_log = structlog.get_logger(__name__)
+
+#: Errors that are not a fact about the target: MEHO's own secret path, and
+#: an HTTP answer MEHO itself chose. They keep their own answer and never
+#: replace the target's stored result.
+_NOT_THE_TARGETS_ERRORS: tuple[type[BaseException], ...] = (
+    TargetSecretNotFoundError,
+    TargetSecretForbiddenError,
+    VaultClientError,
+    CredentialsReadError,
+    HTTPException,
+)
+
+
+async def fingerprint_or_unreachable(
+    connector: Connector, target: Any, operator: Operator | None
+) -> FingerprintResult:
+    """The connector's fingerprint of *target*; an error of the target is stored, not raised.
+
+    The net under each kind's own catch, for every caller that stores a
+    probe result. An error that a connector lets out ends as a
+    ``reachable=False`` result: the reason from :func:`failure_reason` (so
+    the address rule's error, a refused login and a certificate error keep
+    their reasons through the error chain), else ``other``, and the error's
+    class name. The log line holds the class name and the reason only.
+
+    Exempt, by class and its subclasses: :class:`TargetSecretNotFoundError`,
+    :class:`TargetSecretForbiddenError`, :class:`VaultClientError` and
+    :class:`CredentialsReadError` come from MEHO's own secret path, and an
+    :class:`~fastapi.HTTPException` is an answer MEHO chose; none is a fact
+    about the target. They pass to the caller, which answers them as on
+    v0.49.0 and keeps the target's stored result. A cancel passes too (it is
+    not an :class:`Exception`).
+    """
+    try:
+        return await connector.fingerprint(target, operator=operator)
+    except _NOT_THE_TARGETS_ERRORS:
+        raise
+    except Exception as exc:
+        product = str(getattr(connector, "product", "") or getattr(target, "product", ""))
+        result = unreachable_fingerprint(
+            exc, vendor=product, product=product, probe_method="fingerprint"
+        )
+        _log.warning(
+            "probe_fingerprint_unreachable",
+            target=getattr(target, "name", None),
+            connector=type(connector).__name__,
+            exception_class=type(exc).__name__,
+            reason=result.reason,
+        )
+        return result

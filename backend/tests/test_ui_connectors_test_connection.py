@@ -546,13 +546,16 @@ def test_a_refused_address_shows_the_guards_text(
     assert "could not reach the system" not in page
     assert _PING not in _audit_op_ids()
     stored = _load_target().fingerprint
-    # Both store their "not reachable" result with the reason and the rule's
-    # text: the connector's own catch, or the net under it.
-    assert stored is not None
-    assert stored["reachable"] is False
-    assert stored["reason"] == "address_refused"
-    assert stored["refusal"] == str(refusal.value)
-    assert stored["extras"]["error"] == "SsrfBlockedError: address_refused"
+    if cls is _GuardPassesOn:
+        # The connector lets the error out: the card stores nothing, as before.
+        assert stored is None
+    else:
+        # The connector's own catch: its "not reachable" result is stored.
+        assert stored is not None
+        assert stored["reachable"] is False
+        assert stored["reason"] == "address_refused"
+        assert stored["refusal"] == str(refusal.value)
+        assert stored["extras"]["error"] == "SsrfBlockedError: address_refused"
 
 
 class _Postgres(PostgresConnector):

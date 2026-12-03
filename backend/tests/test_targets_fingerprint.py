@@ -575,10 +575,10 @@ async def test_probe_connector_raise_does_not_mutate_db(monkeypatch: pytest.Monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("switch", [False, True])
-async def test_probe_an_error_of_the_target_is_stored(
+async def test_probe_an_error_of_the_target_is_stored_only_with_the_switch(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, switch: bool
 ) -> None:
-    """An error of the target is stored; with the switch off the answer is v0.49.0's 500."""
+    """With the switch off: v0.49.0's 500 and nothing stored. On: stored, 200."""
     monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
     register_connector("vault", _RaisingConnector)
     # Not the Vault kind's own probe of MEHO's Vault: a made-up kind under the net.
@@ -606,8 +606,11 @@ async def test_probe_an_error_of_the_target_is_stored(
         assert response.json()["detail"]["error"] == "fingerprint_failed"
     fetched = await _fetch_target_by_name(tenant_id, "flaky-system")
     assert fetched is not None
-    assert fetched.fingerprint is not None
-    assert fetched.fingerprint["extras"] == {"error": "RuntimeError: other"}
+    if switch:
+        assert fetched.fingerprint is not None
+        assert fetched.fingerprint["extras"] == {"error": "RuntimeError: other"}
+    else:
+        assert fetched.fingerprint is None  # As on v0.49.0: nothing stored.
 
 
 @pytest.mark.asyncio

@@ -5,10 +5,13 @@
 
 The kinds come from the core registry, so a new kind is covered without a
 new row. Each runs through the shared probe path
-(``probe_and_store_fingerprint``) against a stand-in system on the loopback
-address that answers every request with one unusable answer: an empty list,
-an empty object, a text, an HTML page, a number, an object with wrong
-types, an answer with no body, or cut-off JSON.
+(``probe_and_store_fingerprint``, as with the switch ``TARGETS_PROBE_REASON``
+on, so a failed probe is stored) against a stand-in system on the loopback
+address that answers every request with one of twelve unusable answers: an
+empty list, an empty object, a text, an HTML page, a number, an object with
+wrong types, an answer with no body, cut-off JSON, a version inside a
+sentence, a version followed by other text, and two version lines with
+other text in brackets.
 
 * HTTP kinds on the shared ``httpx`` client: the stand-in is the client's
   transport, so a kind that calls a fixed vendor address (a cloud login)
@@ -34,7 +37,7 @@ import ssl
 import tempfile
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -46,6 +49,7 @@ import hvac.exceptions
 import pytest
 from aiohttp import web
 from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 from structlog.testing import capture_logs
 
 from meho_backplane.api.v1 import targets as targets_api
@@ -266,8 +270,10 @@ class _FakeStore:
         return self._systems.secret()
 
 
-class _Session:
-    async def flush(self) -> None:
+class _Session(AsyncSession):
+    """A session of the right type that stores nothing; the probe only calls ``flush``."""
+
+    async def flush(self, objects: Sequence[Any] | None = None) -> None:
         return None
 
 
@@ -373,7 +379,10 @@ def test_an_unusable_answer_is_stored_with_a_reason(
     target, operator = _prepare(monkeypatch, stand_ins, product, answer, _FakeStore(stand_ins))
 
     async def _probe() -> None:
-        await targets_api.probe_and_store_fingerprint(_Session(), target, operator=operator)  # type: ignore[arg-type]
+        # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
+        await targets_api.probe_and_store_fingerprint(
+            _Session(), target, operator=operator, store_target_errors=True
+        )
 
     with capture_logs() as logs:
         try:

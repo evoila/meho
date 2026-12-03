@@ -800,17 +800,18 @@ A probe that cannot detect the system stores `reachable: false` and a
   of the probe.
 - **Which kinds.** The shared HTTP client and the HTTP connectors, the SSH
   connectors, PostgreSQL, MSSQL, MongoDB and Kubernetes. A Kubernetes probe
-  that cannot reach the API server stores `reachable: false` with a reason;
-  a credential MEHO cannot read still gives an error. The Vault probe is
+  that cannot reach the API server gets `reachable: false` with a reason
+  (stored only with the switch `TARGETS_PROBE_REASON` on, see below); a
+  credential MEHO cannot read still gives an error. The Vault probe is
   left out: it checks MEHO's own Vault connection, not the target's
-  address. It returns no `reason` of its own; an error it lets out gets
-  one from the net below.
+  address, and it is not under the net below.
 - **The net under every kind.** `fingerprint_or_unreachable` runs the
   connector's `fingerprint` for the REST probe, `targets.probe`, the
   "Test connection" card and the console re-probe. An error the
-  connector lets out is stored as `reachable: false` with the reason of
-  its class (else `other`) and its class name; the log line holds the
-  class name and the reason only.
+  connector lets out becomes a `reachable: false` result with the reason
+  of its class (else `other`) and its class name; the log line holds the
+  class name and the reason only. Whether it is stored is the caller's
+  choice (see "The answer with the switch off").
   - **Who failed is decided at the place.** Every error that leaves
     MEHO's read of the target's secret (`vault_creds._resolve_and_load`,
     which notes it for the probe) is MEHO's own, whatever its class: it
@@ -823,11 +824,18 @@ A probe that cannot detect the system stores `reachable: false` and a
     connector's own result, is stored, as in v0.49.0. A cancel passes too.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
-    added, such as the Kubernetes fingerprint's) is stored all the same,
-    and the REST probe and `targets.probe` answer the `fingerprint_failed`
-    error of v0.49.0. With the switch off no REST or operation answer
-    holds `reason` or `refusal`. With the switch on, both answer the
-    stored result with its `reason`.
+    added, such as the Kubernetes fingerprint's) is that error again: the
+    REST probe and `targets.probe` answer the `fingerprint_failed` error of
+    v0.49.0, nothing is stored, and the stored result stays. With the
+    switch off no REST or operation answer holds `reason` or `refusal`.
+    With the switch on, both store such a result with its `reason` and
+    answer it. A result that a connector's own catch of v0.49.0 returns is
+    stored in both states, as on the release (with `reason` and the short
+    `extras.error`). The "Test connection" card and the console re-probe
+    store no such error in either state, as before this change; the card
+    shows its reason from the unstored result.
+  - The rule for a catch this change added and a noted secret read error
+    (above) matters when the result would be stored: with the switch on.
   - The Vault and OpenBao kinds (`probes_meho_secret_store`) probe MEHO's
     own Vault connection, so they are not under the net: their answer
     and stored result are those of v0.49.0.
@@ -841,10 +849,20 @@ A probe that cannot detect the system stores `reachable: false` and a
   other request is `access_denied`. Azure's `AzureForbiddenError` and
   Entra's `EntraPermissionError` (a 403 on the probe's read) are
   `access_denied` too. `other` is never wrong; it is less exact.
+- **Stored values that change** against v0.49.0:
+
+  | Case | v0.49.0 | This version |
+  |---|---|---|
+  | A connector's own catch returns "not reachable" | the error text of the system | `reason`, and `extras.error` as class name and reason (both switch states) |
+  | Kubernetes: a failure of the connection, the login or the read | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
+  | Any other error of the target that v0.49.0 answered as an error | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
+  | A probe that worked | no `reason`, no `refusal` | the same |
+
 - Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through
   the real probe path and the real address rule),
   `tests/test_probe_unusable_answers.py` (every kind of the registry
-  against eight answers MEHO cannot use) and
+  against twelve answers MEHO cannot use, through the stored path of the
+  switch on) and
   `tests/test_connectors_shared_fingerprint.py`.
 - **Errors.** An unknown target, a target of another tenant, a product
   with no connector, or an error of MEHO's own secret path give an error

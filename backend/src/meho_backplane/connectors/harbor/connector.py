@@ -411,8 +411,12 @@ class HarborConnector(HttpConnector):
                 product="harbor",
                 probe_method=f"GET {_SYSTEMINFO_PATH}",
                 probed_at=probed_at,
-                # v0.49.0 let a ValueError out: its caller answered an error.
-                released_as_error=isinstance(exc, ValueError),
+                # v0.49.0 let a ValueError out (an answer that is not JSON): its
+                # caller answered an error. A ValueError that is also of a class
+                # v0.49.0 caught here (a raw certificate error is an OSError too)
+                # stays as on the release.
+                released_as_error=isinstance(exc, ValueError)
+                and not isinstance(exc, (httpx.HTTPError, OSError, RuntimeError)),
             )
         harbor_version = payload.get("harbor_version") or ""
         version_str, build_str = _parse_harbor_version(harbor_version)

@@ -708,8 +708,12 @@ class ProfiledRestConnector(HttpConnector):
                 product=product,
                 probe_method=f"GET {spec.path}",
                 probed_at=probed_at,
-                # v0.49.0 let a ValueError out: its caller answered an error.
-                released_as_error=isinstance(exc, ValueError),
+                # v0.49.0 let a ValueError out (an answer that is not JSON): its
+                # caller answered an error. A ValueError that is also of a class
+                # v0.49.0 caught here (a raw certificate error is an OSError too)
+                # stays as on the release.
+                released_as_error=isinstance(exc, ValueError)
+                and not isinstance(exc, (httpx.HTTPError, OSError, RuntimeError)),
             )
         raw_version = payload.get(spec.version_key)
         version_str, build_str = split_version(

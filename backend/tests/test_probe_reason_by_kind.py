@@ -42,7 +42,7 @@ import struct
 import tempfile
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -58,6 +58,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from pymongo.errors import OperationFailure
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1 import targets as targets_api
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -247,8 +248,10 @@ def systems() -> Iterator[_RefusingSystems]:
     fakes.close()
 
 
-class _Session:
-    async def flush(self) -> None:
+class _Session(AsyncSession):
+    """A session of the right type that stores nothing; the probe only calls ``flush``."""
+
+    async def flush(self, objects: Sequence[Any] | None = None) -> None:
         return None
 
 
@@ -463,6 +466,18 @@ def test_a_failed_probe_stores_and_shows_its_reason(
         return await connection_check._check_product(_Session(), _operator(), target)
 
     step = asyncio.run(asyncio.wait_for(_run(), 60))
+    if kind == "kubernetes":
+        # Kubernetes let these errors out on v0.49.0: the card stores nothing,
+        # as before this change, and shows the reason. The stored result is
+        # the one of the switch ``TARGETS_PROBE_REASON`` on.
+        assert target.fingerprint is None
+
+        async def _store() -> Any:
+            return await targets_api.probe_and_store_fingerprint(
+                _Session(), target, operator=_operator(), store_target_errors=True
+            )
+
+        asyncio.run(asyncio.wait_for(_store(), 60))
 
     stored = target.fingerprint
     assert stored is not None, "the probe stores a result, it does not raise"
@@ -510,7 +525,9 @@ def test_the_probe_route_and_the_operation_share_the_reason(
         extras={},
     )
     fp = asyncio.run(
-        targets_api.probe_and_store_fingerprint(_Session(), target, operator=_operator())  # type: ignore[arg-type]
+        targets_api.probe_and_store_fingerprint(
+            _Session(), target, operator=_operator(), store_target_errors=False
+        )
     )
     assert fp.reason == "name_unresolved"
     assert fp.model_dump(mode="json")["reason"] == target.fingerprint["reason"]
@@ -683,3 +700,42 @@ def test_a_cloud_403_on_the_read_is_access_denied(
     fp = asyncio.run(cls().fingerprint(_target(), _operator()))
     assert (fp.reachable, fp.reason) == (False, "access_denied")
     assert fp.extras["error"] == f"{error.__name__}: access_denied"
+
+
+@pytest.mark.parametrize("store", [False, True])
+def test_a_raw_certificate_error_in_harbor_is_stored_as_on_the_release(
+    monkeypatch: pytest.MonkeyPatch, store: bool
+) -> None:
+    """A raw certificate error is a ValueError and an OSError: v0.49.0 caught it.
+
+    So it is not marked as an error v0.49.0 answered as an error: it is stored
+    as on the release, also with the switch off.
+    """
+
+    async def _bad(*_a: Any, **_k: Any) -> Any:
+        raise ssl.SSLCertVerificationError(1, "certificate verify failed")
+
+    monkeypatch.setattr(HarborConnector, "_get_json", _bad)
+    target = TargetORM(
+        id=uuid.uuid4(),
+        tenant_id=_TENANT,
+        name="t-harbor-cert",
+        aliases=[],
+        product="harbor",
+        version=None,
+        host="203.0.113.7",
+        port=None,
+        secret_ref=None,
+        auth_model="shared_service_account",
+        vpn_required=False,
+        verify_tls=True,
+        extras={},
+    )
+    asyncio.run(
+        targets_api.probe_and_store_fingerprint(
+            _Session(), target, operator=_operator(), store_target_errors=store
+        )
+    )
+    stored = target.fingerprint
+    assert stored is not None
+    assert (stored["reachable"], stored["reason"]) == (False, "tls_failed")

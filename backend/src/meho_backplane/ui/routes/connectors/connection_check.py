@@ -44,7 +44,11 @@ from fastapi import HTTPException
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.api.v1.targets import probe_and_store_fingerprint, update_target
+from meho_backplane.api.v1.targets import (
+    FingerprintFailed,
+    probe_and_store_fingerprint,
+    update_target,
+)
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.fingerprint import address_refusal, failure_reason
 from meho_backplane.connectors._shared.vault_creds import (
@@ -328,13 +332,20 @@ def _reason_step(reason: ProbeFailureReason | None, refusal: str | None) -> Step
 
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
     try:
-        fp = await probe_and_store_fingerprint(session, target, operator=operator)
+        # As before this change, an error of the target that v0.49.0 answered
+        # as an error stores nothing here; the card shows its reason.
+        fp = await probe_and_store_fingerprint(
+            session, target, operator=operator, store_target_errors=False
+        )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
         cause = exc.__cause__
+        if isinstance(exc, FingerprintFailed) and exc.probe_result is not None:
+            # An error of the target, not stored: the reason the probe found.
+            return _reason_step(exc.probe_result.reason, exc.probe_result.refusal)
         if exc.status_code == 500 and cause is not None:
-            # The connector let its error out: the same reason, from the error's class.
+            # MEHO's own failure: the reason from the error's class.
             refusal = address_refusal(cause)
             return _reason_step(failure_reason(cause), str(refusal) if refusal else None)
         return Step(_TITLE_PRODUCT, "failed", _probe_http_failure(exc, target))

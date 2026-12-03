@@ -386,10 +386,10 @@ async def test_an_unreachable_system_is_stored_as_unreachable() -> None:
 
 
 @pytest.mark.parametrize("switch", [False, True])
-async def test_an_error_of_the_target_is_stored_and_answered_as_released(
+async def test_an_error_of_the_target_is_answered_as_released_and_stored_only_with_the_switch(
     monkeypatch: pytest.MonkeyPatch, switch: bool
 ) -> None:
-    """Stored in both switch states; with the switch off the agent gets v0.49.0's error."""
+    """Switch off: v0.49.0's error, and the stored result stays. On: stored and returned."""
     monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
     last = _fingerprint().model_dump(mode="json")
     _use_connector(ConnectionError("connection refused"))
@@ -398,9 +398,12 @@ async def test_an_error_of_the_target_is_stored_and_answered_as_released(
     result = await _probe("refuses")
 
     stored = await _stored_fingerprint(row.id)
-    assert stored is not None
-    assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
-    assert stored["extras"] == {"error": "ConnectionError: connect_failed"}
+    if switch:
+        assert stored is not None
+        assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
+        assert stored["extras"] == {"error": "ConnectionError: connect_failed"}
+    else:
+        assert stored == last
     if switch:
         assert result["status"] == "ok", result
         assert (result["result"]["reachable"], result["result"]["reason"]) == (
@@ -447,12 +450,8 @@ async def test_with_the_switch_off_every_kind_that_raises_gets_the_released_answ
     assert result["status"] == "error", result
     assert "fingerprint_failed" in _error_text(result)
     assert "made-up connection failure" in _error_text(result)
-    stored = await _stored_fingerprint(row.id)
-    if getattr(cls, "probes_meho_secret_store", False):
-        assert stored is None  # The Vault kinds: nothing stored, as on v0.49.0.
-    else:
-        assert stored is not None
-        assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
+    # Nothing stored, as on v0.49.0 (the row held no result before).
+    assert await _stored_fingerprint(row.id) is None
 
 
 @pytest.mark.parametrize("error_class", ["missing", "refused", "vault", "credentials"])
@@ -830,3 +829,27 @@ async def test_a_failed_store_read_in_a_probe_shows_no_store_text(
     assert [e.get("exc_info") for e in failed] == [None]
     assert asked == []
     assert await _stored_fingerprint(row.id) is None
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_the_agents_sentence_about_an_error_is_true(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """The text for the agent says an error stores nothing: true in both switch states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    get_settings.cache_clear()
+    await _registered_op_again()
+    next_step = (await _descriptor()).llm_instructions["next_step"]
+    assert "An error means nothing was stored." in next_step
+    last = _fingerprint().model_dump(mode="json")
+    _use_connector(ConnectionError("connection refused"))
+    row = await _seed("sentence", fingerprint=last)
+
+    result = await _probe("sentence")
+
+    stored = await _stored_fingerprint(row.id)
+    if result["status"] == "error":
+        assert stored == last  # An error: nothing was stored.
+    else:
+        assert switch  # Only with the switch on is the error an answer, and stored.
+        assert stored is not None and stored["reachable"] is False

@@ -97,11 +97,12 @@ Resolver outcomes map to HTTP status as follows:
   them).
 
 Neither error branch touches the DB row; any previously-cached
-fingerprint survives. A connector that raises an error of the target
-gets a stored ``reachable=False`` result with a ``reason``
-(:func:`~meho_backplane.connectors._shared.fingerprint.fingerprint_or_unreachable`).
-A secret store error of MEHO's own is converted to a structured **500**
-with the ``fingerprint_failed`` envelope (G0.15-T1 #1210); the outer
+fingerprint survives. A connector that raises is caught at the route
+boundary and converted to a structured **500** with the
+``fingerprint_failed`` envelope (G0.15-T1 #1210); with the switch
+``TARGETS_PROBE_REASON`` on, an error of the target gets a stored
+``reachable=False`` result with a ``reason`` in place of the 500
+(:func:`~meho_backplane.connectors._shared.fingerprint.fingerprint_or_unreachable`). The outer
 ``session.begin()`` in :func:`~meho_backplane.db.engine.get_session`
 still rolls back on the structured raise (nothing has been flushed —
 the ``t.fingerprint`` / ``t.updated_at`` writes only happen on the
@@ -1480,15 +1481,33 @@ async def describe_target(
     return _to_full(t)
 
 
-def _raise_fingerprint_failed(
-    exc: Exception, *, cls: type[Connector], t: TargetORM, operator: Operator
-) -> NoReturn:
-    """Turn an error of MEHO's own secret path into the structured ``fingerprint_failed`` 500.
+class FingerprintFailed(HTTPException):
+    """The ``fingerprint_failed`` 500. ``probe_result`` is the unstored result, if any."""
 
-    Only a secret store error reaches it (:class:`VaultClientError`,
-    :class:`CredentialsReadError`): an error of the target is stored as a
-    ``reachable=False`` result by
-    :func:`~meho_backplane.connectors._shared.fingerprint.fingerprint_or_unreachable`.
+    def __init__(self, detail: dict[str, str], *, probe_result: FingerprintResult | None) -> None:
+        super().__init__(status_code=500, detail=detail)
+        self.probe_result = probe_result
+
+
+def _raise_fingerprint_failed(
+    exc: Exception,
+    *,
+    cls: type[Connector],
+    t: TargetORM,
+    operator: Operator,
+    result: FingerprintResult | None = None,
+) -> NoReturn:
+    """Turn a probe error into the structured ``fingerprint_failed`` 500; nothing is stored.
+
+    Two kinds of error reach it. MEHO's own failure, which
+    :func:`~meho_backplane.connectors._shared.fingerprint.fingerprint_or_unreachable`
+    raises again: an error that left MEHO's read of the target's secret
+    (also when a catch this change added had turned it into a result), a
+    class of ``SECRET_READ_PATH_ERRORS``, or an error of the secret field map
+    check. And, when the caller stores no target error (the switch
+    ``TARGETS_PROBE_REASON`` off, or the "Test connection" card), an error of
+    the target that v0.49.0 answered as an error; *result* is then the
+    unstored result, kept on the error as ``probe_result``.
 
     G0.15-T1 #1210: a connector that raises mid-fingerprint used to bubble
     past the route and surface as FastAPI's bare 500 with a ``text/plain``
@@ -1510,7 +1529,7 @@ def _raise_fingerprint_failed(
         connector_id=detail["connector_id"],
         exception_class=detail["exception_class"],
     )
-    raise HTTPException(status_code=500, detail=detail) from exc
+    raise FingerprintFailed(detail, probe_result=result) from exc
 
 
 def _raise_target_secret_error(
@@ -1541,7 +1560,7 @@ async def probe_target(
     name: str,
     operator: Operator = _require_operator,
     session: AsyncSession = Depends(get_session),
-) -> FingerprintResult | JSONResponse:
+) -> FingerprintResult:
     """Invoke the registered connector's ``fingerprint`` method for a target.
 
     The probe verb returns the connector's
@@ -1560,16 +1579,14 @@ async def probe_target(
       ``detail`` carries the resolver's exception message naming the
       candidate set and the remediation step (set
       ``target.preferred_impl_id`` to one of them).
-    * **200** with ``reachable: false`` and a ``reason`` when the
-      connector's :meth:`fingerprint` raises an error of the target and the
-      switch ``TARGETS_PROBE_REASON`` is on. With the switch off the answer
-      is the ``fingerprint_failed`` 500 of v0.49.0. The result is stored in
-      both cases, like a ``reachable: false`` the connector returns. With
-      the switch off no answer holds ``reason`` or ``refusal``.
     * **500** with the structured ``fingerprint_failed`` envelope from
-      :func:`_build_fingerprint_failed_detail` when MEHO's own secret
-      store fails (a secret store error the connector lets out). The
-      stored result does not change.
+      :func:`_build_fingerprint_failed_detail` when the resolved
+      connector's :meth:`fingerprint` raises (as in v0.49.0), or when MEHO's
+      own read of the target's secret fails. Nothing is stored.
+    * **200** with ``reachable: false`` and a ``reason`` in place of that
+      500 for an error of the target, only when the switch
+      ``TARGETS_PROBE_REASON`` is on; the result is then stored. With the
+      switch off no answer holds ``reason`` or ``refusal``.
     * **422** when MEHO cannot read the target's secret.
       ``detail.error`` is ``target_secret_not_found`` when Vault has no
       secret at the target's ``secret_ref``, and
@@ -1602,23 +1619,20 @@ async def probe_target(
                     "message": f"{refusal}. Nothing was probed or stored.",
                 },
             )
-    target_errors: list[HTTPException] = []
-    try:
-        fp = await probe_and_store_fingerprint(
-            session, t, operator=operator, target_errors=target_errors
-        )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
-        _raise_target_secret_error(secret_exc, operator=operator)
     # Imported here: the targets connector package imports this module.
     from meho_backplane.connectors.targets.probe import probe_reason_on
 
-    if probe_reason_on():
+    switch_on = probe_reason_on()
+    try:
+        # With the switch off, an error of the target that v0.49.0 answered as
+        # an error raises the ``fingerprint_failed`` 500 and stores nothing.
+        fp = await probe_and_store_fingerprint(
+            session, t, operator=operator, store_target_errors=switch_on
+        )
+    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+        _raise_target_secret_error(secret_exc, operator=operator)
+    if switch_on:
         return fp
-    if target_errors:
-        # Stored above (the session commits on this return); with the switch
-        # off the answer is the ``fingerprint_failed`` 500 of v0.49.0.
-        failed = target_errors[0]
-        return JSONResponse(status_code=failed.status_code, content={"detail": failed.detail})
     # With the switch off the answer holds no ``reason`` and no ``refusal``.
     return fp.model_copy(update={"reason": None, "refusal": None})
 
@@ -1628,7 +1642,7 @@ async def probe_and_store_fingerprint(
     t: TargetORM,
     *,
     operator: Operator,
-    target_errors: list[HTTPException] | None = None,
+    store_target_errors: bool,
 ) -> FingerprintResult:
     """Detect a target's product and version and store it on the target row.
 
@@ -1645,11 +1659,16 @@ async def probe_and_store_fingerprint(
     the dispatcher turn them into the result a call gets. The caller owns
     the transaction: this function only ``flush``-es.
 
-    An error of the target that a connector lets out is stored as
-    ``reachable=False`` (:func:`fingerprint_or_unreachable`). For each
-    such error, *target_errors* gets the ``fingerprint_failed`` 500 that
-    v0.49.0 answered, so ``targets.probe`` can still answer it as an error
-    with its switch off.
+    An error of the target that v0.49.0 answered as an error (one a
+    connector lets out, or one of a catch this change added; see
+    :func:`fingerprint_or_unreachable`): with *store_target_errors* it is
+    stored as ``reachable=False`` with its reason and returned; without it,
+    nothing is stored and the ``fingerprint_failed`` 500 of v0.49.0 is
+    raised. The REST probe and ``targets.probe`` pass the switch
+    ``TARGETS_PROBE_REASON``; the "Test connection" card passes ``False``,
+    as it stored nothing for such an error before this change. The raised
+    500 carries the unstored result as ``probe_result``, so the card can
+    show its reason.
     """
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
@@ -1676,8 +1695,8 @@ async def probe_and_store_fingerprint(
         # #3711: a mis-mapped secret_field_map fails here with a 422 naming
         # the missing source fields, not later in the middle of a dispatch.
         await check_secret_field_map_sources(t, operator)
-        # An error of the target ends as a stored ``reachable=False`` result.
-        # Only MEHO's own secret path raises here (see the helper).
+        # An error of the target ends as a ``reachable=False`` result.
+        # Only MEHO's own failure raises here (see the helper).
         caught: list[Exception] = []
         fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
     except HTTPException:
@@ -1686,6 +1705,9 @@ async def probe_and_store_fingerprint(
         raise
     except Exception as exc:
         _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
+    if caught and not store_target_errors:
+        # The answer of v0.49.0: the error, and the stored result stays.
+        _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)
     # ``model_dump(mode='json')`` produces a JSONB-safe dict (datetime
     # → ISO string, enum → value, UUID → str). Plain ``model_dump()``
     # would leak Python-native types into the JSON column, breaking
@@ -1704,14 +1726,6 @@ async def probe_and_store_fingerprint(
     # follow-up SELECT in this request without forcing an explicit
     # commit (which would close the outer transaction mid-handler).
     await session.flush()
-    if target_errors is not None:
-        for target_exc in caught:
-            # The answer v0.49.0 gave for this error, for a caller that still
-            # answers it as an error. The result above is stored all the same.
-            detail = _build_fingerprint_failed_detail(exc=target_exc, cls=cls, target_name=t.name)
-            failed = HTTPException(status_code=500, detail=detail)
-            failed.__cause__ = target_exc
-            target_errors.append(failed)
     return fp
 
 

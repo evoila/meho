@@ -183,10 +183,6 @@ _ALLOWED: dict[str, str] = {
     "extras.error": (
         "the stored error is the class name and the reason, not the system's text (rule 7)"
     ),
-    "stored-on-error": (
-        "an error the release answered as an error, and stored nothing for, is "
-        "stored as not reachable (planning: keep storing the failed probe)"
-    ),
     "address-rule-text": (
         "the address rule's own refusal text gained a sentence on main after "
         "0.49.0, not in this change: its text is compared by its first words"
@@ -771,9 +767,9 @@ def _assert_stored(key: str, ours: dict[str, Any] | None, release: dict[str, Any
         return
     assert ours is not None and release is not None, key
     if release.get("reachable") is True and release.get("probe_method") == "an earlier probe":
-        # The release kept the good record and answered an error.
-        assert ours["reachable"] is False, (key, "stored-on-error", _ALLOWED["stored-on-error"])
-        assert set(ours["keys"]) <= {*_GOOD, "reason", "refusal"}, key
+        # The release kept the good record and answered an error: so does this
+        # tree with the switch off, exactly.
+        assert ours == release, key
         return
     extra = set(ours["keys"]) - set(release["keys"])
     assert extra <= {"reason", "refusal"}, (key, extra)

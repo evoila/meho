@@ -155,8 +155,13 @@ async def _do_probe(
     # the connectors whose fingerprint authenticates via Vault
     # (for example k8s-1.x).
     try:
-        # The same net as the REST probe: an error of the target is stored.
-        fp = await fingerprint_or_unreachable(cls(), target, operator)
+        # As before this change: an error of the target that v0.49.0 let out
+        # is raised again here and nothing is stored (the net only tells it
+        # from MEHO's own failure, which it raises unchanged).
+        target_errors: list[Exception] = []
+        fp = await fingerprint_or_unreachable(cls(), target, operator, target_errors=target_errors)
+        if target_errors:
+            raise target_errors[0]
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.

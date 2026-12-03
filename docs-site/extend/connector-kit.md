@@ -157,8 +157,10 @@ operations you register, not `execute`.
   `extras["error"]`, never the text of the system. The "Test connection"
   card shows the reason. The answer of `targets.probe` holds it only when
   the switch `TARGETS_PROBE_REASON` is on. A result with no `reason` shows
-  as "could not reach the system". An error your `fingerprint` lets out is
-  stored too, as `reachable=False` with a reason from its class. An error
+  as "could not reach the system". An error your `fingerprint` lets out
+  gets a reason from its class; MEHO stores it as `reachable=False` only
+  when the switch `TARGETS_PROBE_REASON` is on, else it answers the error
+  and keeps the stored result. An error
   that leaves `kit.load_vault_secret_data` is MEHO's own: when your
   `fingerprint` lets it out, MEHO keeps the stored result. When you catch
   it and return your own result, MEHO stores your result.

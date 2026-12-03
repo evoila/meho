@@ -2292,11 +2292,11 @@ removes one through `DELETE /api/v1/targets/{name}`.
   registered for the target's product yet) the CLI appends a pointer
   to Goal G3 (per-product connectors) so operators know where the
   work tracks; the DB row is **not** touched and any previously-
-  cached fingerprint survives. A connector that raises an error of the
-  target gives a stored "not reachable" result with a reason; with the
-  switch `TARGETS_PROBE_REASON` off the answer is the 500 of v0.49.0,
-  with it on a 200. An error of MEHO's own secret read propagates as a
-  500 and stores nothing; per the #477 accepted
+  cached fingerprint survives. A connector that raises propagates as
+  a 500 and stores nothing; with the switch `TARGETS_PROBE_REASON` on,
+  an error of the target is a 200 with a stored "not reachable" result
+  and its reason instead. An error of MEHO's own secret read is a 500
+  in both states; per the #477 accepted
   trade-off the CLI surfaces the underlying detail rather than masking
   it as a graceful failure.
 - `meho targets outside-folder [--tenant <id>]` — calls

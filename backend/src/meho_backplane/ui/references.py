@@ -76,6 +76,7 @@ from meho_backplane.db.models import (
     Target,
 )
 from meho_backplane.operations._audit import payload_session_from_client
+from meho_backplane.operations._lookup import parse_connector_id, visible_scope_clause
 
 __all__ = [
     "AuditReferences",
@@ -98,7 +99,7 @@ __all__ = [
 #: ``work_ref`` shorthand for a GitHub issue / PR, e.g. ``gh:evoila/meho#9``.
 #: The single external-reference shape the backplane's own runbook + work_ref
 #: tooling emits; anything else stays raw (never guessed into a URL).
-_GH_WORK_REF = re.compile(r"^gh:(?P<owner>[^/]+)/(?P<repo>[^#]+)#(?P<number>\d+)$")
+_GH_WORK_REF = re.compile(r"^gh:(?P<owner>[^/#]+)/(?P<repo>[^/#]+)#(?P<number>\d+)$")
 
 #: The stored ``principal_kind`` values of a machine login (#3885).
 _MACHINE_KIND_VALUES: frozenset[str] = frozenset(kind.value for kind in MACHINE_PRINCIPAL_KINDS)
@@ -449,70 +450,128 @@ async def _resolve_target(db_session: AsyncSession, row: AuditLog) -> TargetRef:
 async def _resolve_operation(
     db_session: AsyncSession, row: AuditLog, *, op_id: str, op_class: str
 ) -> OperationRef:
-    """Resolve ``op_id`` -> its human summary + operation-group name."""
-    resolved = await resolve_operations(db_session, tenant_id=row.tenant_id, op_ids=[op_id])
-    named = resolved.get(op_id)
-    return OperationRef(
-        op_id=op_id,
-        op_class=op_class,
-        summary=named.summary if named else None,
-        group_name=named.group_name if named else None,
+    """Resolve ``op_id`` -> its human summary + operation-group name.
+
+    Matches an ``endpoint_descriptor`` row by ``op_id`` (tenant-scoped or
+    global), preferring one that carries a description, and joins its
+    operation group for the group name. Chassis HTTP op ids
+    (``http.get:/...``) and ``ui.view.*`` ops have no descriptor row and
+    degrade to the bare op id -- the honest state, not a fabricated summary.
+    """
+    stmt = (
+        sa.select(
+            EndpointDescriptor.summary,
+            EndpointDescriptor.custom_description,
+            OperationGroup.name.label("group_name"),
+        )
+        .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
+        .where(EndpointDescriptor.op_id == op_id)
+        .where(
+            sa.or_(
+                EndpointDescriptor.tenant_id == row.tenant_id,
+                EndpointDescriptor.tenant_id.is_(None),
+            )
+        )
+        # Prefer a row that actually carries prose: ``is_(None)`` sorts
+        # False (0, non-null) before True (1) on both PG and SQLite.
+        .order_by(
+            EndpointDescriptor.custom_description.is_(None),
+            EndpointDescriptor.summary.is_(None),
+        )
+        .limit(1)
     )
+    match = (await db_session.execute(stmt)).first()
+    summary: str | None = None
+    group_name: str | None = None
+    if match is not None:
+        summary = match.custom_description or match.summary
+        group_name = match.group_name
+    return OperationRef(op_id=op_id, op_class=op_class, summary=summary, group_name=group_name)
 
 
 async def resolve_operations(
     db_session: AsyncSession,
     *,
     tenant_id: uuid.UUID | None,
-    op_ids: Sequence[str],
-) -> dict[str, OperationRef]:
-    """Resolve many ``op_id`` values to their summary + operation group.
+    operations: Sequence[tuple[str, str]],
+) -> dict[tuple[str, str], OperationRef]:
+    """Resolve ``(connector_id, op_id)`` pairs to a summary + group name.
 
-    Matches ``endpoint_descriptor`` rows by ``op_id`` (tenant-scoped or
-    global), preferring one that carries a description, and joins the
-    operation group for its name. Chassis HTTP op ids (``http.get:/...``)
-    and ``ui.view.*`` ops have no descriptor row: they are simply absent
-    from the answer, and a caller renders the bare op id -- the honest
-    state, not a fabricated summary.
+    A different question from :func:`_resolve_operation`, which the audit
+    drawer asks: an audit row carries no connector, so it can only match on
+    the op id. A caller that *does* know the connector must say so --
+    ``op_id`` is unique per connector, not globally, so two connectors can
+    both define ``POST:/reset`` with different meanings and matching on the
+    id alone would put one connector's words on the other's request.
 
-    One statement for the whole page. The audit drawer resolves a single
-    row and calls this with one id; the approvals list resolves every row
-    it is about to render, which is why this is not a per-row await.
+    Scoped with :func:`visible_scope_clause`, the same predicate dispatch,
+    preview and search use: where a tenant has its own rows for a connector,
+    the built-in rows are not used at all. Resolving any other way would let
+    the page describe an operation the dispatcher would not run.
+
+    The name is ``custom_description`` first (what the operator wrote), then
+    ``summary``, then ``description`` -- an imported OpenAPI entry can carry
+    prose in the last of those and nothing in the first two, and reading
+    only two of the three would report an explanation that exists as absent.
+
+    One statement for a whole page. A pair with no visible row is absent
+    from the answer, and the caller says the catalogue has no description --
+    the honest state, not a fabricated summary.
     """
-    wanted = {op_id for op_id in op_ids if op_id}
+    wanted = {(connector_id, op_id) for connector_id, op_id in operations if connector_id and op_id}
     if not wanted:
         return {}
+    by_connector: dict[str, set[str]] = {}
+    for connector_id, op_id in wanted:
+        by_connector.setdefault(connector_id, set()).add(op_id)
+
+    clauses = []
+    triples: dict[tuple[str, str, str], str] = {}
+    for connector_id, op_ids in by_connector.items():
+        product, version, impl_id = parse_connector_id(connector_id)
+        triples[(product, version, impl_id)] = connector_id
+        clauses.append(
+            sa.and_(
+                EndpointDescriptor.product == product,
+                EndpointDescriptor.version == version,
+                EndpointDescriptor.impl_id == impl_id,
+                EndpointDescriptor.op_id.in_(op_ids),
+                visible_scope_clause(
+                    EndpointDescriptor,
+                    tenant_id=tenant_id,
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
+                ),
+            )
+        )
+
     stmt = (
         sa.select(
+            EndpointDescriptor.product,
+            EndpointDescriptor.version,
+            EndpointDescriptor.impl_id,
             EndpointDescriptor.op_id,
             EndpointDescriptor.summary,
+            EndpointDescriptor.description,
             EndpointDescriptor.custom_description,
             OperationGroup.name.label("group_name"),
         )
         .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
-        .where(EndpointDescriptor.op_id.in_(wanted))
-        .where(
-            sa.or_(
-                EndpointDescriptor.tenant_id == tenant_id,
-                EndpointDescriptor.tenant_id.is_(None),
-            )
-        )
-        # Prefer a row that actually carries prose: ``is_(None)`` sorts
-        # False (0, non-null) before True (1) on both PG and SQLite. The
-        # first row seen per op id therefore wins.
-        .order_by(
-            EndpointDescriptor.custom_description.is_(None),
-            EndpointDescriptor.summary.is_(None),
-        )
+        .where(sa.or_(*clauses))
     )
-    resolved: dict[str, OperationRef] = {}
+    resolved: dict[tuple[str, str], OperationRef] = {}
     for match in (await db_session.execute(stmt)).all():
-        if match.op_id in resolved:
+        matched = triples.get((match.product, match.version, match.impl_id))
+        if matched is None:
             continue
-        summary = match.custom_description or match.summary
+        key = (matched, match.op_id)
+        if key in resolved:
+            continue
+        summary = match.custom_description or match.summary or match.description
         if summary is None and match.group_name is None:
             continue
-        resolved[match.op_id] = OperationRef(
+        resolved[key] = OperationRef(
             op_id=match.op_id,
             op_class="",
             summary=summary,

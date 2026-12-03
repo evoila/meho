@@ -63,6 +63,8 @@ from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
     console_result_state,
+    operation_of,
+    operations_for,
     project_outcome,
     project_request_to_view,
     project_run_envelope,
@@ -297,8 +299,11 @@ def build_run_watch_router() -> APIRouter:
     ) -> HTMLResponse:
         """The run part of the outcome card, as it is now."""
         row, live = await _live_for(session.tenant_id, request_id)
+        operations = await operations_for(
+            get_sessionmaker(), tenant_id=session.tenant_id, rows=[row]
+        )
         context: dict[str, object] = {
-            "request": project_request_to_view(row),
+            "request": project_request_to_view(row, operation=operation_of(operations, row)),
             "run": live,
             "poll_seconds": POLL_SECONDS,
         }
@@ -312,7 +317,10 @@ def build_run_watch_router() -> APIRouter:
     ) -> HTMLResponse:
         """One row of the approvals list, as it is now."""
         row, live = await _live_for(session.tenant_id, request_id)
-        req = project_request_to_view(row)
+        operations = await operations_for(
+            get_sessionmaker(), tenant_id=session.tenant_id, rows=[row]
+        )
+        req = project_request_to_view(row, operation=operation_of(operations, row))
         req["live"] = live
         context: dict[str, object] = {
             "req": req,

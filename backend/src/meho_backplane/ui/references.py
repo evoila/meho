@@ -52,6 +52,8 @@ person.
 from __future__ import annotations
 
 import re
+import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -74,6 +76,7 @@ from meho_backplane.db.models import (
     Target,
 )
 from meho_backplane.operations._audit import payload_session_from_client
+from meho_backplane.operations._lookup import parse_connector_id, visible_scope_clause
 
 __all__ = [
     "AuditReferences",
@@ -96,7 +99,7 @@ __all__ = [
 #: ``work_ref`` shorthand for a GitHub issue / PR, e.g. ``gh:evoila/meho#9``.
 #: The single external-reference shape the backplane's own runbook + work_ref
 #: tooling emits; anything else stays raw (never guessed into a URL).
-_GH_WORK_REF = re.compile(r"^gh:(?P<owner>[^/]+)/(?P<repo>[^#]+)#(?P<number>\d+)$")
+_GH_WORK_REF = re.compile(r"^gh:(?P<owner>[^/#]+)/(?P<repo>[^/#]+)#(?P<number>\d+)$")
 
 #: The stored ``principal_kind`` values of a machine login (#3885).
 _MACHINE_KIND_VALUES: frozenset[str] = frozenset(kind.value for kind in MACHINE_PRINCIPAL_KINDS)
@@ -486,13 +489,112 @@ async def _resolve_operation(
     return OperationRef(op_id=op_id, op_class=op_class, summary=summary, group_name=group_name)
 
 
+async def resolve_operations(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID | None,
+    operations: Sequence[tuple[str, str]],
+) -> dict[tuple[str, str], OperationRef]:
+    """Resolve ``(connector_id, op_id)`` pairs to a summary + group name.
+
+    A different question from :func:`_resolve_operation`, which the audit
+    drawer asks: an audit row carries no connector, so it can only match on
+    the op id. A caller that *does* know the connector must say so --
+    ``op_id`` is unique per connector, not globally, so two connectors can
+    both define ``POST:/reset`` with different meanings and matching on the
+    id alone would put one connector's words on the other's request.
+
+    Scoped with :func:`visible_scope_clause`, the same predicate dispatch,
+    preview and search use: where a tenant has its own rows for a connector,
+    the built-in rows are not used at all. Resolving any other way would let
+    the page describe an operation the dispatcher would not run.
+
+    The name is ``custom_description`` first (what the operator wrote), then
+    ``summary``, then ``description`` -- an imported OpenAPI entry can carry
+    prose in the last of those and nothing in the first two, and reading
+    only two of the three would report an explanation that exists as absent.
+
+    One statement for a whole page. A pair with no visible row is absent
+    from the answer, and the caller says the catalogue has no description --
+    the honest state, not a fabricated summary.
+    """
+    wanted = {(connector_id, op_id) for connector_id, op_id in operations if connector_id and op_id}
+    if not wanted:
+        return {}
+    by_connector: dict[str, set[str]] = {}
+    for connector_id, op_id in wanted:
+        by_connector.setdefault(connector_id, set()).add(op_id)
+
+    clauses = []
+    triples: dict[tuple[str, str, str], str] = {}
+    for connector_id, op_ids in by_connector.items():
+        product, version, impl_id = parse_connector_id(connector_id)
+        triples[(product, version, impl_id)] = connector_id
+        clauses.append(
+            sa.and_(
+                EndpointDescriptor.product == product,
+                EndpointDescriptor.version == version,
+                EndpointDescriptor.impl_id == impl_id,
+                EndpointDescriptor.op_id.in_(op_ids),
+                visible_scope_clause(
+                    EndpointDescriptor,
+                    tenant_id=tenant_id,
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
+                ),
+            )
+        )
+
+    stmt = (
+        sa.select(
+            EndpointDescriptor.product,
+            EndpointDescriptor.version,
+            EndpointDescriptor.impl_id,
+            EndpointDescriptor.op_id,
+            EndpointDescriptor.summary,
+            EndpointDescriptor.description,
+            EndpointDescriptor.custom_description,
+            OperationGroup.name.label("group_name"),
+        )
+        .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
+        .where(sa.or_(*clauses))
+    )
+    resolved: dict[tuple[str, str], OperationRef] = {}
+    for match in (await db_session.execute(stmt)).all():
+        matched = triples.get((match.product, match.version, match.impl_id))
+        if matched is None:
+            continue
+        key = (matched, match.op_id)
+        if key in resolved:
+            continue
+        summary = match.custom_description or match.summary or match.description
+        if summary is None and match.group_name is None:
+            continue
+        resolved[key] = OperationRef(
+            op_id=match.op_id,
+            op_class="",
+            summary=summary,
+            group_name=match.group_name,
+        )
+    return resolved
+
+
 def _resolve_work_ref(row: AuditLog) -> WorkRef:
-    """Resolve the external change-ticket reference to a label + link.
+    """Resolve the external change-ticket reference to a label + link."""
+    return work_ref_of(row.work_ref)
+
+
+def work_ref_of(raw: str | None) -> WorkRef:
+    """Resolve a change-ticket reference to a label + link.
 
     Only the backplane's own ``gh:owner/repo#N`` shorthand is linked out;
     any other opaque ref renders raw (never guessed into a URL).
+
+    Takes the string rather than a row, so a surface that holds a
+    ``work_ref`` without an audit row -- the approvals page -- resolves it
+    the same way the audit drawer does instead of growing its own rule.
     """
-    raw = row.work_ref
     if raw is None:
         return WorkRef(raw=None, href=None, label=None)
     gh = _GH_WORK_REF.match(raw)

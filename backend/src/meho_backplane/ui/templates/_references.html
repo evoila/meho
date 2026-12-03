@@ -121,7 +121,11 @@
 
 {%- macro work_ref_ref(work_ref) -%}
   {% if work_ref.resolved %}
-    <a class="link link-primary break-all" href="{{ work_ref.href }}" target="_blank" rel="noopener" title="{{ work_ref.raw }}">{{ work_ref.label }}</a>
+    {#- ``noreferrer`` as well as ``noopener``: with no referrer policy set
+        anywhere, the browser default sends this console's origin to the
+        other site on every click. The link needs to carry nothing about
+        where it was clicked from. -#}
+    <a class="link link-primary break-all" href="{{ work_ref.href }}" target="_blank" rel="noopener noreferrer" title="{{ work_ref.raw }}">{{ work_ref.label }}</a>
   {% elif work_ref.present %}
     <span class="font-mono text-xs break-all">{{ work_ref.raw }}</span>
   {% else %}

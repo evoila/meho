@@ -132,10 +132,13 @@ from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERT
 from meho_backplane.policy.routing_floor import InstallFloor, load_install_floor
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.references import OperationRef
 from meho_backplane.ui.routes.approvals import routes as _routes
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
+    operation_of,
+    operations_for,
     project_request_to_view,
     set_csrf_cookie,
 )
@@ -650,18 +653,22 @@ async def _render(
         async with get_sessionmaker()() as db_session:
             waiting_context = await resolve_reviewer_context(db_session, run.waiting.row)
     csrf_token = mint_csrf_token(str(session.session_id))
+    # Every step of the group shows its operation, the same as a list row.
+    operations = await operations_for(
+        get_sessionmaker(), tenant_id=session.tenant_id, rows=[s.row for s in run.steps]
+    )
     pending = sum(1 for s in run.steps if s.row.status == ApprovalRequestStatus.PENDING.value)
     context: dict[str, object] = {
         "work_ref": work_ref,
-        "steps": [_project_step(s) for s in run.steps],
+        "steps": [_project_step(s, operations) for s in run.steps],
         "total": len(run.steps),
         "pending": pending,
         "started": started,
         "warnings": run.warnings,
-        "waiting": _project_step(run.waiting) if run.waiting else None,
+        "waiting": _project_step(run.waiting, operations) if run.waiting else None,
         "waiting_context": waiting_context,
-        "stopped": _project_step(run.stopped) if run.stopped else None,
-        "unseen": [_project_step(s) for s in run.unseen],
+        "stopped": _project_step(run.stopped, operations) if run.stopped else None,
+        "unseen": [_project_step(s, operations) for s in run.unseen],
         "sign_in_url": (
             sign_in_url(_ticket_page(work_ref), await web_sign_in_level())
             if run.sign_in_needed
@@ -669,7 +676,9 @@ async def _render(
         ),
         "approved_now": run.approved_now,
         "self_approved_now": run.self_approved_now,
-        "next_refused": _project_step(refused) if (refused := _next_refused(run)) else None,
+        "next_refused": _project_step(refused, operations)
+        if (refused := _next_refused(run))
+        else None,
         "reason": reason,
         "csrf_token": csrf_token,
         "status_pill_class": STATUS_PILL_CLASS,
@@ -685,10 +694,10 @@ def _ticket_page(work_ref: str) -> str:
     return f"/ui/approvals?tab=pending&work_ref={quote(work_ref, safe='')}"
 
 
-def _project_step(step: _Step) -> dict[str, Any]:
+def _project_step(step: _Step, operations: dict[tuple[str, str], OperationRef]) -> dict[str, Any]:
     return {
         "step": step.step,
-        "request": project_request_to_view(step.row),
+        "request": project_request_to_view(step.row, operation=operation_of(operations, step.row)),
         "safety_level": step.safety_level,
         "outcome": step.outcome,
         "detail": step.detail,

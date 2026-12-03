@@ -69,6 +69,7 @@ from meho_backplane.db.models import (
     ApprovalRequest,
     ApprovalRequestStatus,
     AuditLog,
+    EndpointDescriptor,
     Target,
     Tenant,
 )
@@ -76,6 +77,7 @@ from meho_backplane.operations._errors import (
     result_already_resumed,
     result_target_gone_since_approval,
 )
+from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.operations.approval_context import ReviewerContext, resolve_reviewer_context
 from meho_backplane.operations.approval_queue import claim_resume, persist_resume_result
 from meho_backplane.settings import get_settings
@@ -4312,3 +4314,294 @@ def test_bell_script_shows_the_line_from_the_polled_count_only() -> None:
     assert re.search(r"dataset\.baseline\s*=[^=]", script) is None
     for request_marker in ("fetch(", "XMLHttpRequest", "htmx.ajax", "hx-get"):
         assert request_marker not in script.split("// Show the new-requests line", 1)[1]
+
+
+# ---------------------------------------------------------------------------
+# What a request is, not only what it is called (P5.1)
+# ---------------------------------------------------------------------------
+
+
+def _seed_descriptor(
+    *,
+    tenant_id: uuid.UUID | None,
+    op_id: str,
+    connector_id: str = "vsphere-1.x",
+    summary: str | None = None,
+    description: str | None = None,
+    custom_description: str | None = None,
+) -> None:
+    """Insert the catalogue row a resolved operation name comes from.
+
+    The triple is derived from ``connector_id`` rather than written out, so
+    a seed cannot drift from the parse the lookup actually performs.
+    """
+    product, version, impl_id = parse_connector_id(connector_id)
+
+    async def _do() -> None:
+        sessionmaker = get_sessionmaker()
+        async with sessionmaker() as session, session.begin():
+            session.add(
+                EndpointDescriptor(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
+                    op_id=op_id,
+                    source_kind="typed",
+                    summary=summary,
+                    description=description,
+                    custom_description=custom_description,
+                    tags=[],
+                    parameter_schema={},
+                    safety_level="caution",
+                    requires_approval=True,
+                    is_enabled=True,
+                    needs_reingest=False,
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def _history_body(tenant_id: uuid.UUID) -> str:
+    session_id = _seed_session_sync(tenant_id=tenant_id)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/approvals/list", headers=_HX_HEADERS)
+    assert response.status_code == 200, response.text
+    return str(response.text)
+
+
+def test_a_row_says_what_the_operation_does() -> None:
+    """The summary is the headline; the id stays, below it."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A, op_id="vsphere.vm.create", summary="Create a virtual machine"
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Create a virtual machine" in body
+    # The id is still reachable -- it is what a person quotes in a ticket.
+    assert "vsphere.vm.create" in body
+    assert "data-approval-op-summary>" in body
+
+
+def test_a_row_with_no_catalogue_entry_says_so() -> None:
+    """The case a later change breaks silently.
+
+    With no descriptor row there is no name. The row has to say that,
+    rather than showing the id in the name's place and leaving an approver
+    to read it as one.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, op_id="http.get:/unknown")
+
+    body = _history_body(_TENANT_A)
+
+    assert 'data-approval-op-summary="unnamed"' in body
+    assert "has no description in the catalogue" in body
+    assert "http.get:/unknown" in body
+
+
+def test_a_name_from_another_tenant_is_not_used() -> None:
+    """Resolution is tenant-scoped, so a name cannot cross a tenant."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_descriptor(
+        tenant_id=_TENANT_B, op_id="vsphere.vm.create", summary="Words from the other tenant"
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Words from the other tenant" not in body
+    assert 'data-approval-op-summary="unnamed"' in body
+
+
+def test_an_operator_written_description_wins_over_the_shipped_summary() -> None:
+    """The same preference the audit drawer applies."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        op_id="vsphere.vm.create",
+        summary="Shipped words",
+        custom_description="What we call it here",
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "What we call it here" in body
+    assert "Shipped words" not in body
+
+
+def test_a_change_ticket_with_a_known_shape_becomes_a_link() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, work_ref="gh:evoila/meho#123")
+
+    body = _history_body(_TENANT_A)
+
+    assert "https://github.com/evoila/meho/issues/123" in body
+    assert "evoila/meho#123" in body
+    # The link carries nothing about where it was clicked from: no referrer
+    # policy is set anywhere, so without this the browser default sends
+    # this console's origin to the other site on every click.
+    link = re.search(r'<a[^>]*href="https://github\.com/evoila/meho/issues/123"[^>]*>', body)
+    assert link, "the change-ticket link is gone"
+    rel = re.search(r'rel="([^"]*)"', link.group(0))
+    assert rel, "the link carries no rel"
+    assert set(rel.group(1).split()) >= {"noopener", "noreferrer"}, rel.group(1)
+
+
+def test_an_opaque_change_ticket_is_shown_as_written() -> None:
+    """Never guessed into a URL."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, work_ref="CHG0001234")
+
+    body = _history_body(_TENANT_A)
+
+    region = re.search(r"<span data-approval-work-ref>.*?</span>\s*</span>", body, re.DOTALL)
+    assert region, "the change-ticket region is gone"
+    assert "CHG0001234" in region.group(0)
+    assert "<a" not in region.group(0), "an opaque reference was turned into a link"
+    assert "https://github.com/" not in body
+
+
+def test_another_connectors_words_do_not_describe_this_request() -> None:
+    """An op id is unique per connector, not globally.
+
+    Only the registry connector has a ``reset``. The request is the virtual
+    machine connector's, so nothing names it -- and the row must say that
+    rather than borrow the registry's sentence, which an approver would
+    then decide on.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        connector_id="harbor-rest-2.x",
+        op_id="reset",
+        summary="Reset a registry robot account",
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="reset", connector_id="vsphere-1.x")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Reset a registry robot account" not in body
+    assert 'data-approval-op-summary="unnamed"' in body
+
+
+def test_two_connectors_with_the_same_op_id_keep_their_own_words() -> None:
+    """The positive half: each row carries its own connector's sentence."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        connector_id="vsphere-1.x",
+        op_id="reset",
+        summary="Reset a virtual machine",
+    )
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        connector_id="harbor-rest-2.x",
+        op_id="reset",
+        summary="Reset a registry robot account",
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="reset", connector_id="vsphere-1.x")
+    _seed_request(tenant_id=_TENANT_A, op_id="reset", connector_id="harbor-rest-2.x")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Reset a virtual machine" in body
+    assert "Reset a registry robot account" in body
+
+
+def test_the_tenants_own_row_wins_over_the_built_in_one() -> None:
+    """The same rule dispatch applies, so the page cannot describe an
+    operation the dispatcher would not run.
+
+    Where a tenant has its own rows for a connector, the built-in rows are
+    not used at all -- even one carrying an operator-written description.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=None,
+        connector_id="vsphere-1.x",
+        op_id="vsphere.vm.create",
+        custom_description="Built-in words",
+    )
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        connector_id="vsphere-1.x",
+        op_id="vsphere.vm.create",
+        summary="Words the tenant wrote",
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Words the tenant wrote" in body
+    assert "Built-in words" not in body
+
+
+def test_an_entry_with_only_a_description_is_still_read() -> None:
+    """An imported entry can carry its prose in ``description`` alone.
+
+    Reading only two of the three columns would report an explanation that
+    exists as absent.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        op_id="vsphere.vm.create",
+        description="Creates a virtual machine from a template",
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Creates a virtual machine from a template" in body
+    assert 'data-approval-op-summary="unnamed"' not in body
+
+
+def test_a_refreshed_row_keeps_its_headline() -> None:
+    """The list and the row refresh must say the same thing.
+
+    ``/ui/approvals/{id}/row`` re-renders one row on a timer. Resolving the
+    operation only on the list path would make a running request lose its
+    description on the first refresh.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A, op_id="vsphere.vm.create", summary="Create a virtual machine"
+    )
+    request_id = _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        listed = client.get("/ui/approvals/list", headers=_HX_HEADERS)
+        refreshed = client.get(f"/ui/approvals/{request_id}/row", headers=_HX_HEADERS)
+
+    assert listed.status_code == 200, listed.text
+    assert refreshed.status_code == 200, refreshed.text
+    assert "Create a virtual machine" in listed.text
+    assert "Create a virtual machine" in refreshed.text, "the row lost its description on refresh"
+
+
+def test_a_ticket_with_an_extra_path_segment_stays_plain_text() -> None:
+    """``gh:`` names one owner and one repository, nothing deeper.
+
+    A deeper path is not that shape, so it is shown as written rather than
+    linked to an address built by guessing where the repository ends.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, work_ref="gh:team/project/subgroup#12")
+
+    body = _history_body(_TENANT_A)
+
+    region = re.search(r"<span data-approval-work-ref>.*?</span>\s*</span>", body, re.DOTALL)
+    assert region, "the change-ticket region is gone"
+    assert "<a" not in region.group(0), "a reference outside the known shape was linked"
+    assert "gh:team/project/subgroup#12" in region.group(0)

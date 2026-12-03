@@ -14,9 +14,11 @@ under the chassis ~600-line cap.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from fastapi.responses import HTMLResponse
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from meho_backplane.auth.caller_record import CALLER_KIND_KEY, caller_record_on
 from meho_backplane.db.engine import get_sessionmaker
@@ -50,7 +52,12 @@ from meho_backplane.operations.people_behind import entries_of, people_behind_li
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.policy.routing import routing_enabled, who_can_approve
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
-from meho_backplane.ui.references import subject_ref
+from meho_backplane.ui.references import (
+    OperationRef,
+    resolve_operations,
+    subject_ref,
+    work_ref_of,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -203,6 +210,7 @@ def project_request_to_view(
     delegation: Delegation | None = None,
     chain: ChainPosition | None = None,
     target_name: str | None = None,
+    operation: OperationRef | None = None,
     *,
     reader: Operator | None = None,
 ) -> dict[str, Any]:
@@ -217,10 +225,8 @@ def project_request_to_view(
     strings here so the templates never touch the ORM row (which carries
     lazy-load + secret-bearing fields).
 
-    ``requester`` / ``reviewer`` are :class:`~meho_backplane.ui.references.SubjectRef`
-    values: the name **alongside** the ``sub``, or the ``sub``
-    alone. ``reviewer`` is ``None`` for an undecided request.
-    ``people_behind`` / ``people_behind_line``: see
+    Everything the row carries that something can put a name to is in
+    :func:`_project_references`; ``people_behind`` in
     :func:`_project_people_behind`.
 
     The internal ``params`` / ``params_hash`` columns are **never**
@@ -273,19 +279,17 @@ def project_request_to_view(
     return {
         "id": str(row.id),
         "op_id": row.op_id,
+        **_project_references(row, operation),
         "connector_id": row.connector_id,
         "principal_sub": row.principal_sub,
         "principal_act": row.principal_act,
-        "requester": subject_ref(row.principal_sub, row.principal_name, row.principal_kind),
         **_project_people_behind(row),
-        "reviewer": subject_ref(row.reviewed_by, row.reviewed_by_name),
         "proposed_effect": card_for_reader(
             row.op_id, row.proposed_effect, reader=reader, whole=True
         ),
         "reveal_secret": bool(row.reveal_secret),
         "status": row.status,
         "reviewed_by": row.reviewed_by,
-        "work_ref": row.work_ref,
         **_project_times(row),
         "withdraw_reason": row.withdraw_reason,
         "delegation": delegation.to_payload() if delegation is not None else None,
@@ -449,6 +453,62 @@ def _project_run(row: ApprovalRequest) -> dict[str, Any]:
     outcome = project_outcome(resume_outcome(row))
     state = result_state.value if result_state is not None else None
     return {"result_state": console_result_state(state, outcome), "outcome": outcome}
+
+
+async def operations_for(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    *,
+    tenant_id: uuid.UUID,
+    rows: Sequence[ApprovalRequest],
+) -> dict[tuple[str, str], OperationRef]:
+    """What each row's operation does, for every surface that renders one.
+
+    Every approvals surface projects its rows through
+    :func:`project_request_to_view`, so every one of them needs this or the
+    row says the catalogue has no description. One statement per render,
+    keyed by ``(connector_id, op_id)`` -- the pair the resolver needs,
+    because an op id is unique per connector and not globally.
+    """
+    if not rows:
+        return {}
+    async with sessionmaker() as db_session:
+        return await resolve_operations(
+            db_session,
+            tenant_id=tenant_id,
+            operations=[(row.connector_id, row.op_id) for row in rows],
+        )
+
+
+def operation_of(
+    operations: dict[tuple[str, str], OperationRef], row: ApprovalRequest
+) -> OperationRef | None:
+    """The resolved operation for one row, or ``None`` when none resolved."""
+    return operations.get((row.connector_id, row.op_id))
+
+
+def _project_references(row: ApprovalRequest, operation: OperationRef | None) -> dict[str, Any]:
+    """What the request's identifiers mean, where anything knows.
+
+    Every identifier the row carries that something can put a name to, in
+    one place: the operation, the two principals, and the change ticket.
+
+    ``op_summary`` / ``op_group`` come from the operation catalogue, and
+    ``None`` is the honest answer for an op with no descriptor row: the
+    template says the name is not known rather than showing the id in its
+    place. ``requester`` / ``reviewer`` are :class:`SubjectRef` values --
+    the display name alongside the ``sub``, or the ``sub`` alone.
+    ``work_ref_ref`` is the same label and link the audit drawer renders,
+    so one change ticket reads the same on both surfaces; ``work_ref``
+    keeps the raw string beside it.
+    """
+    return {
+        "op_summary": operation.summary if operation else None,
+        "op_group": operation.group_name if operation else None,
+        "requester": subject_ref(row.principal_sub, row.principal_name, row.principal_kind),
+        "reviewer": subject_ref(row.reviewed_by, row.reviewed_by_name),
+        "work_ref": row.work_ref,
+        "work_ref_ref": work_ref_of(row.work_ref),
+    }
 
 
 def _project_people_behind(row: ApprovalRequest) -> dict[str, Any]:

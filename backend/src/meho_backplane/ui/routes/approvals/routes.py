@@ -204,6 +204,8 @@ from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
+    operation_of,
+    operations_for,
     project_request_to_view,
     set_csrf_cookie,
 )
@@ -754,8 +756,14 @@ async def _list_baseline(session: UISessionContext, tab: str) -> int | None:
 async def _render_panel(request: Request, session: UISessionContext) -> HTMLResponse:
     """Render the pending-requests panel (the modal body listing the queue)."""
     pending, positions = await _list_panel_for_session(session)
+    operations = await operations_for(get_sessionmaker(), tenant_id=session.tenant_id, rows=pending)
     context: dict[str, object] = {
-        "requests": [project_request_to_view(row, chain=positions.get(row.id)) for row in pending],
+        "requests": [
+            project_request_to_view(
+                row, chain=positions.get(row.id), operation=operation_of(operations, row)
+            )
+            for row in pending
+        ],
     }
     return get_templates().TemplateResponse(request, "approvals/_panel.html", context)
 
@@ -869,6 +877,10 @@ async def _build_history_context(
             target_names = await resolve_target_names(
                 db_session, tenant_id=session.tenant_id, requests=rows
             )
+    # What each operation does, for the whole page in one statement. An op
+    # with no descriptor row is simply absent: the row then says the name is
+    # not known rather than showing the id as if it were one.
+    operations = await operations_for(sessionmaker, tenant_id=session.tenant_id, rows=rows)
     # Where each approved run is now; a running row asks again (#5110).
     live = await live_runs_for(session.tenant_id, rows)
     return _history_view(
@@ -882,6 +894,7 @@ async def _build_history_context(
                     row,
                     chain=positions.get(row.id),
                     target_name=target_names.get(row.target_id) if row.target_id else None,
+                    operation=operation_of(operations, row),
                 ),
                 "live": live.get(row.id),
                 "waiting_for_me": row.id in waiting,
@@ -1095,8 +1108,17 @@ async def _render_detail_modal(
         operator, session.session_id, _APPROVALS_PATH
     )
     csrf_token = mint_csrf_token(str(session.session_id))
+    operations = await operations_for(
+        get_sessionmaker(), tenant_id=session.tenant_id, rows=[approval]
+    )
     context: dict[str, object] = {
-        "request": project_request_to_view(approval, delegation, chain, reader=operator),
+        "request": project_request_to_view(
+            approval,
+            delegation,
+            chain,
+            operation=operation_of(operations, approval),
+            reader=operator,
+        ),
         # Redacted reviewer context (#3353), resolved from the shared
         # resolver so the modal renders the same substance ``meho approvals
         # show`` does. Always present in this context (StrictUndefined-safe)
@@ -1199,10 +1221,18 @@ async def _decide(
     if decision == "approved":
         run = await start_approved_run(operator, approval)
 
+    operations = await operations_for(
+        get_sessionmaker(), tenant_id=session.tenant_id, rows=[approval]
+    )
     context: dict[str, object] = {
         # The reason already passed validation in the service, so this
         # re-parse cannot raise; it shows the delegation on the outcome card.
-        "request": project_request_to_view(approval, parse_delegation(reason), reader=operator),
+        "request": project_request_to_view(
+            approval,
+            parse_delegation(reason),
+            operation=operation_of(operations, approval),
+            reader=operator,
+        ),
         "decision": decision,
         "run": run,
         # A self-approval says so on the outcome card (#3329), with the rule

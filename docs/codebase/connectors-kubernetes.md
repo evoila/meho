@@ -622,7 +622,10 @@ rule's errors, aiohttp and socket errors (a certificate MEHO does not trust
 is `tls_failed`), an error answer of the API (`ApiException`; 401 is
 `auth_failed`, 403 is `access_denied`), and a failed vSphere Supervisor
 login (`WcpLoginError`; an answer 401 or 403 of `/wcp/login` is
-`auth_failed`). A credential MEHO cannot read still raises.
+`auth_failed`). A credential MEHO cannot read still raises. Such a failed
+probe is stored only with the switch `TARGETS_PROBE_REASON` on; with it off
+the probe answers the error of v0.49.0 and stores nothing (see
+`docs/codebase/targets.md`, "The answer with the switch off").
 
 ## Module layout: where an op lives
 

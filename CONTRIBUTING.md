@@ -293,9 +293,9 @@ landing on `main`.
 
 See [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
 
-## Reporting bugs
+## Opening an issue
 
-Every issue starts from a form. There is no blank issue.
+On the website, every issue starts from a form. There is no blank issue.
 
 - A bug or a feature request from the team names its parent Initiative.
 - Not on the team? Use the form "Report a problem". It needs no parent.

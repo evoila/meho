@@ -74,6 +74,7 @@ from meho_backplane.operations.ingest import (
     run_llm_grouping,
     safety_floors,
 )
+from meho_backplane.operations.ingest._upsert import with_source_marker, without_source_marker
 from meho_backplane.operations.ingest.exceptions import (
     InvalidOpClassError,
     ReadsByVerbRetiredError,
@@ -3045,6 +3046,11 @@ paths:
     delete:
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses: {'204': {description: gone}}
+  /v1/by-tag/{id}:
+    delete:
+      tags: [spec:users.yaml]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
   /v1/two-classes/{id}:
     delete:
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
@@ -3058,11 +3064,15 @@ paths:
 
 
 def _table_floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
-    """A floor that reads the op id, the answer schema and the parameters."""
+    """A floor that reads the op id, a tag, the answer schema and the parameters."""
     answer = proto.response_schema or {}
     answer_fields = cast(dict[str, Any], answer.get("properties") or {})
     parameters = cast(dict[str, Any], proto.parameter_schema.get("properties") or {})
-    if proto.op_id == "DELETE:/v1/by-op-id/{id}" or "token" in parameters:
+    if (
+        proto.op_id == "DELETE:/v1/by-op-id/{id}"
+        or "token" in parameters
+        or "spec:users.yaml" in proto.tags
+    ):
         return proto.model_copy(update={"safety_level": "destructive"})
     if "password" in answer_fields:
         return proto.model_copy(
@@ -3114,3 +3124,16 @@ async def test_review_says_what_a_new_import_gives_or_that_it_stops(
                 imported.requires_approval,
             ), proto.op_id
             assert "must agree" not in row.reason, proto.op_id
+
+
+@pytest.mark.parametrize(
+    "parser_tags",
+    [[], ["users"], ["spec:users.yaml"], ["users", "users"], ["spec:t.yaml"]],
+)
+def test_the_review_takes_away_exactly_the_marker_the_row_write_adds(
+    parser_tags: list[str],
+) -> None:
+    stored = with_source_marker(parser_tags, "t.yaml")
+
+    assert stored[:-1] == parser_tags
+    assert without_source_marker(stored) == parser_tags

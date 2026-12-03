@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from meho_backplane.delete_names import destructive_action_name_in_op_id
+from meho_backplane.operations.ingest._upsert import without_source_marker
 from meho_backplane.operations.ingest.openapi import default_safety_posture
 from meho_backplane.operations.ingest.payload import ConnectorReviewDeleteOp
 from meho_backplane.operations.ingest.safety_floors import (
@@ -51,7 +52,7 @@ def _expected_posture(
     """What a fresh ingest of ``(method, path)`` would store today.
 
     The floor gets the same inputs as in the ingest: the row's stored
-    texts, tags (without the ``spec:`` source tags the ingest adds) and
+    texts, tags (without the source marker the row write adds) and
     schemas. The third value names the floor's and the package's secret
     classes when they differ: then a fresh ingest stops instead.
     """
@@ -62,7 +63,7 @@ def _expected_posture(
         path=path,
         summary=row.summary or None,
         description=row.description or None,
-        tags=[tag for tag in row.tags or [] if not tag.startswith("spec:")],
+        tags=without_source_marker(row.tags or []),
         parameter_schema=row.parameter_schema or {},
         response_schema=row.response_schema,
         safety_level=safety_level,

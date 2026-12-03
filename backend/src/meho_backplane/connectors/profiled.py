@@ -121,6 +121,7 @@ from meho_backplane.connectors._shared.rejected_token import drop_rejected_token
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
+    _require_secret_ref,
     load_basic_credentials,
 )
 from meho_backplane.connectors._shared.vcf_auth import (
@@ -393,6 +394,8 @@ class ProfiledRestConnector(HttpConnector):
         the TTL.
         """
         if not operator.raw_jwt:
+            # No secret reference is a setup error, not a sign-in that needs a person.
+            _require_secret_ref(target)
             raise OperatorTokenRequiredError(
                 "operator-context credential read requires an authenticated operator; "
                 f"target={getattr(target, 'name', '?')!r} has no operator JWT "

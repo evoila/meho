@@ -23,7 +23,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -284,6 +284,21 @@ async def test_credentials_cache_refuses_call_without_person_token() -> None:
 
     with pytest.raises(OperatorTokenRequiredError, match="vrops-a"):
         await cache.get(_TARGET_A, _make_operator(raw_jwt=""))
+
+
+@pytest.mark.asyncio
+async def test_credentials_cache_without_secret_ref_is_config_error() -> None:
+    """A target with no secret reference stays a configuration error, also without a token.
+
+    The reference check runs before the token check, so the scheduler does
+    not count such a target as one whose sign-in needs a person.
+    """
+    cache = CredentialsCache(_stub_loader, product_label="vrops")
+    target = replace(_TARGET_A, secret_ref=None)
+
+    with pytest.raises(VaultCredentialsReadError, match="no secret_ref") as excinfo:
+        await cache.get(target, _make_operator(raw_jwt=""))
+    assert not isinstance(excinfo.value, OperatorTokenRequiredError)
 
 
 @pytest.mark.asyncio

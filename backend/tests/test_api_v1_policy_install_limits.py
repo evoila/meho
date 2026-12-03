@@ -13,7 +13,9 @@
   install's file; a tenant file with ``limits`` is refused. Each refusal
   writes one audit row with the caller and the refused status.
 * The audit rows of the import name the platform admins who asked and approved.
-* Who may approve a waiting install import: only a platform admin.
+* Who may approve a waiting install import: only a platform admin. Any
+  other click is refused before an approval is stored, and the request
+  keeps waiting.
 * A wrong ``limits`` part gets one sentence with its place.
 * A stored value that MEHO cannot read gives the strictest limit and one
   warning, and changes no call's answer.
@@ -42,8 +44,8 @@ from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors.policy.apply import (
     IMPORT_NEEDS_PERSON,
+    INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
-    INSTALL_NEEDS_PLATFORM_ADMIN,
     POLICY_APPLY_OP_ID,
 )
 from meho_backplane.connectors.policy.op_edit import (
@@ -52,6 +54,7 @@ from meho_backplane.connectors.policy.op_edit import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
+from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.limits import install_personal_agent_limit
@@ -284,10 +287,44 @@ async def test_only_a_platform_admin_can_approve_a_waiting_install_import(
     assert asked.status == "awaiting_approval", asked
     (request,) = await h.requests()
 
-    result = await h.approve(request.id, h.person("tenant-b", platform_admin=False))
-    assert result.status != "ok", result
-    assert INSTALL_NEEDS_PLATFORM_ADMIN in str(result.error) + str(result.extras)
+    with pytest.raises(RightsChangeApprovalError) as refused:
+        await h.approve(request.id, h.person("tenant-b", platform_admin=False))
+    assert refused.value.reason_text == INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN
+    assert [r.id for r in await h.pending_requests()] == [request.id]
     assert await h.stored_install() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_a_tenant_admin_click_on_an_install_import_is_refused_and_the_request_waits(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    """The click is refused before MEHO stores an approval; a platform admin's click runs it."""
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-inslim-tenant-click")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        refused = await h.console_approve(
+            client, key, request_id, sub="tenant-b", platform_admin=False
+        )
+        assert INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN.replace("'", "&#39;") in refused.text
+        (pending,) = await h.pending_requests()
+        assert (pending.id, pending.reviewed_by, pending.decided_at) == (request_id, None, None)
+        assert await h.audit_rows("APPROVAL", "approval.decision") == []
+        assert await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID) == []
+        (click_row,) = await h.audit_rows("POST", f"/ui/approvals/{request_id}/approve")
+        assert click_row.operator_sub == "tenant-b"
+        assert await h.stored_install() is None
+
+        clicked = await h.console_approve(client, key, request_id, sub="platform-b")
+    assert clicked.status_code == 200, clicked.text
+    assert await h.pending_requests() == []
+    (decision_row,) = await h.audit_rows("APPROVAL", "approval.decision")
+    assert decision_row.operator_sub == "platform-b"
+    assert (await h.stored_install() or {})["limits"] == {"personal_agent_up_to": "dangerous"}
 
 
 @pytest.mark.asyncio

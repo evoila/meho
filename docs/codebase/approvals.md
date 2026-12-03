@@ -1777,7 +1777,15 @@ platform admin, with that reason. `policy.op_edit` and
 `policy.op_remove_override` use it: a request that ends approval
 (`ends_approval` on the card) or changes the whole install needs a
 platform admin ("This edit turns approval off or changes the whole
-install. Only a platform admin may approve it.").
+install. Only a platform admin may approve it."). `policy.apply` uses it
+too: a card with `scope: install` needs a platform admin, because the
+run of an install import refuses anyone else.
+
+A click on Approve for a policy change is refused when the person who
+clicks may not run that change, for example an Admin who is not a
+platform admin on an import for the whole install. MEHO stores no
+approval, the request keeps waiting as it was, and a platform admin can
+still approve it; the audit row of the click records the refusal.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run

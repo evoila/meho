@@ -19,6 +19,9 @@ An import is a change of rights:
 * every request carries the rights-change mark, so only an admin approves
   it, and only with a click in the web console; the admin may be the
   person who asked;
+* only a platform admin approves an import for the whole install
+  (:func:`install_import_approver_refusal`). Any other click is refused
+  before the approval is stored, and the request keeps waiting;
 * a person needs the ``tenant_admin`` role to ask;
 * only a person asks (no agent, service login or hosted agent run), and
   only a platform admin asks for ``scope: install``
@@ -86,6 +89,7 @@ __all__ = [
     "POLICY_APPLY_OP_ID",
     "SWITCH_OFF_IMPORT",
     "build_policy_apply_preview",
+    "install_import_approver_refusal",
     "policy_apply",
     "policy_apply_requester_refusal",
     "record_policy_apply_requester",
@@ -106,6 +110,14 @@ SWITCH_OFF_IMPORT: Final[str] = (
 #: Why an install-wide import did not run.
 INSTALL_NEEDS_PLATFORM_ADMIN: Final[str] = (
     "The install's policy changes only when a platform admin approves it."
+)
+
+#: Why a click on Approve was refused: an install-wide import, and the
+#: person who clicked is not a platform admin.
+INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN: Final[str] = (
+    "This import changes the policy of the whole install. Only a platform admin may "
+    "approve it. MEHO stored no approval, and the request still waits: ask a platform "
+    "admin to approve it."
 )
 
 #: Why an import was refused: an agent, a service login or a hosted agent run asked.
@@ -227,6 +239,20 @@ def policy_apply_requester_refusal(operator: Operator, params: dict[str, Any]) -
         return IMPORT_NEEDS_PERSON
     if params.get("scope") == "install" and not operator.platform_admin:
         return INSTALL_ASK_NEEDS_PLATFORM_ADMIN
+    return None
+
+
+def install_import_approver_refusal(card: dict[str, Any]) -> str | None:
+    """Why only a platform admin approves the request of *card*, or ``None``.
+
+    The run of an install-wide import needs a platform admin as the person
+    who clicked, so a click by anyone else is refused before the approval is
+    stored (``register_platform_admin_approves``). The card holds the scope
+    the import was planned for. The run checks the person who clicked again
+    (:func:`policy_apply`).
+    """
+    if card.get("scope") == "install":
+        return INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN
     return None
 
 

@@ -64,11 +64,11 @@ If your site has its own CA:
     openssl x509 -in internal-ca.pem -noout -subject -fingerprint -sha256
     ```
 
-    On Windows, PowerShell prints the same fingerprint, without the
-    colons:
+    On Windows, PowerShell prints the same fingerprint:
 
     ```powershell
-    (New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$PWD\internal-ca.pem").GetCertHashString('SHA256')
+    $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$PWD\internal-ca.pem"
+    [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-', ':'
     ```
 
     If the fingerprints differ, stop and ask your admin.

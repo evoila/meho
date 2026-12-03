@@ -46,8 +46,12 @@ Run the command for your shell. Use your backplane host in place of
     option, the check fails with `CRYPT_E_NO_REVOCATION_CHECK`, also
     after you trust the CA.
 
-- It prints `trusted`: your machine already trusts the deployment. Skip
-  to the [next section](#the-one-command-path-the-meho-plugin).
+- It prints `trusted`: your machine already trusts the deployment. If
+  the deployment uses a public CA, skip to the
+  [next section](#the-one-command-path-the-meho-plugin). If it uses its
+  own CA (ask your deployer), the plugin still needs the file, because
+  it does not read your machine's trust store. Do step 2, skip the OS
+  trust store in step 3, and give the file to the plugin there.
 - It fails with `SSL certificate problem` (for example `unable to get
   local issuer certificate`), or on Windows with `SEC_E_UNTRUSTED_ROOT`:
   the deployment uses an internal CA. Go on.
@@ -82,11 +86,11 @@ one:
 openssl x509 -in internal-ca.pem -noout -subject -fingerprint -sha256
 ```
 
-On Windows without Git Bash, PowerShell prints the same fingerprint,
-without the colons:
+On Windows without Git Bash, PowerShell prints the same fingerprint:
 
 ```powershell
-(New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$PWD\internal-ca.pem").GetCertHashString('SHA256')
+$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$PWD\internal-ca.pem"
+[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-', ':'
 ```
 
 If the fingerprints do not match, stop and ask your deployer. Do not go

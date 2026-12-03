@@ -15,6 +15,10 @@ and a name that only your laptop knows. For a real install, see
 
 ## What you need
 
+- **An authenticator app on your phone**, for example Google
+  Authenticator, Microsoft Authenticator or FreeOTP. The first login
+  asks you to set it up. MEHO then asks for a code from it at every
+  login.
 - **macOS or Linux**, on x86-64 or ARM (for example Apple silicon).
 - **Docker**, running. Give it at least 4 CPUs, 8 GB of memory and
   25 GB of free disk. On Docker Desktop, set this under Settings,
@@ -205,11 +209,17 @@ TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
 curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}"
 curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"
 grep " ${TARBALL}\$" SHA256SUMS > meho.sha256
-sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256
-tar xzf "$TARBALL" meho
-sudo install -m 0755 meho /usr/local/bin/meho
-meho --version
+if sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
+  tar xzf "$TARBALL" meho
+  sudo install -m 0755 meho /usr/local/bin/meho
+  meho --version
+else
+  echo "The checksum does not match. Do not install this file." >&2
+fi
 ```
+
+The CLI is installed only when the checksum matches. If it does not
+match, download the file again.
 
 ## Step 8: Log in
 
@@ -234,6 +244,11 @@ The CLI prints an address and a short code.
 3. Keycloak asks for a new password, a name and an email. Use an email
    on a normal domain, such as `you@example.com`. MEHO refuses an email
    that ends in `.local` or `.test`.
+4. Keycloak asks you to set up your authenticator app: scan the QR code
+   with the app and enter the code it shows.
+5. Keycloak shows twelve recovery codes once. Save them: each works one
+   time, instead of the code from the app.
+6. If the page asks you to grant access, click **Yes**.
 
 The CLI then says that you are logged in.
 
@@ -243,20 +258,25 @@ The CLI then says that you are logged in.
 meho status
 ```
 
-`meho status` shows who you are, and checks the database and the
-password safe. It ends with exit code 0 when all is well:
+`meho status` shows who you are, and checks the password safe, the
+database and MEHO's own readiness. Check these lines of its output:
 
-```bash
-echo $?
-```
+- `Logged in as ...` names you.
+- `Vault: reachable, read OK` (the password safe).
+- `DB:    migrated, revision ...` (the database).
+- `Readiness: ready ...` (MEHO itself).
+
+Read the lines, not only the exit code: `meho status` also ends with
+exit code 0 when one of these lines says that a check failed.
 
 The web console is at <https://meho.localhost/ui/>. Log in there with
 the same `admin` login.
 
-!!! note "Two red lines in `meho status --first-start` are normal here"
+!!! note "The lines `dns` and `certificate` of `meho status --first-start` are not green here"
 
     `meho status --first-start` lists more checks for a real install.
-    On a laptop, the lines `dns` and `certificate` are red: the name
+    On a laptop, the line `dns` is red and the line `certificate` is red
+    or skipped: the name
     `meho.localhost` is only in the hosts file of your laptop, and the
     certificate is self-signed. This does not stop your test.
 

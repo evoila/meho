@@ -49,7 +49,7 @@ Then use the row of your controller:
 
 | Your controller | What to set |
 |---|---|
-| ingress-nginx in the namespace `ingress-nginx` | Nothing. The values of Step 3 fit. |
+| ingress-nginx in the namespace `ingress-nginx` | The class and namespace of Step 3 fit. So that MEHO can check its own certificate, also set `networkPolicy.ingressControllerEgress.podLabels` to the labels of the controller pods (with the ingress-nginx Helm chart: `app.kubernetes.io/name: ingress-nginx` and `app.kubernetes.io/component: controller`) and `networkPolicy.ingressControllerEgress.port` to `443`. |
 | Traefik on k3s | Use the example file of [k3s](#k3s). |
 | Traefik on VKS | Use the example file of [VKS](#vks-vsphere-kubernetes-service). |
 | The router of OpenShift | Use [Install MEHO on OpenShift by hand](form-3-openshift.md). |

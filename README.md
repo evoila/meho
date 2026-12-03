@@ -261,7 +261,8 @@ Start here. Follow
 [Try MEHO on your laptop](docs-site/install/try-on-laptop.md) (also on
 the [docs site](https://evoila.github.io/meho/latest/install/try-on-laptop/)
 from the next release). You need Docker, kind,
-kubectl and Helm on macOS or Linux. No DNS name and no server. The page
+kubectl and Helm on macOS or Linux, and an authenticator app on your
+phone for the first login. No DNS name and no server. The page
 has every command: a kind cluster, the ingress controller ingress-nginx,
 a name in your hosts file, the install with the chart's own PostgreSQL,
 Keycloak and OpenBao, the first login and `meho status`. Its values file

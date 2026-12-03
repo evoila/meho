@@ -3,7 +3,7 @@
 #
 # Helm values for MEHO on a kind cluster on your laptop.
 #
-# The page "Try MEHO on your laptop" (docs-site/install/laptop-kind.md)
+# The page "Try MEHO on your laptop" (docs-site/install/try-on-laptop.md)
 # uses this file, with every command. In short:
 #
 # - The chart brings its own PostgreSQL (with pgvector), Keycloak and

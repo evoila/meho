@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+name: Report a problem
+description: Not on the MEHO team? Tell us about a problem or an idea here.
+title: "[Report]: "
+labels: ["report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for your report. You do not need to know how we plan our work.
+        The team reads each report and sorts it into the plan within one working day.
+
+        **Security problems**: do NOT file a public report. See [SECURITY.md](https://github.com/evoila/meho/blob/main/SECURITY.md).
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Tell us what you saw, and what you expected to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again
+      description: The steps that show the problem, if you know them.
+      placeholder: |
+        1. Run `...`
+        2. See `...`
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: How do you run MEHO, and which version?
+      placeholder: |
+        - MEHO version: <tag or git SHA>
+        - Deployment: docker-compose / kubernetes / other
+        - MCP client: Claude Code / Cursor / Cline / other
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste log lines that help, if you have them. They are shown as a code block.
+      render: shell
+    validations:
+      required: false

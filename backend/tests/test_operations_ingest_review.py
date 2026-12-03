@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -68,11 +68,16 @@ from meho_backplane.operations.ingest import (
     ReviewService,
     ensure_connector_class_registered,
     parse_connector_id,
+    parse_openapi,
+    register_ingested,
     register_ingested_operations,
     run_llm_grouping,
     safety_floors,
 )
-from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
+from meho_backplane.operations.ingest.exceptions import (
+    InvalidOpClassError,
+    ReadsByVerbRetiredError,
+)
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
 from tests._op_class_state import kept_op_class_state
@@ -3011,3 +3016,101 @@ async def test_breaking_change_new_version_identity_same_key_other_spec_collides
     rows = await _load_pet_rows(tenant_id)
     assert rows["GET:/pets"].parameter_schema == original_schema
     assert rows["GET:/pets"].summary == "List pets"
+
+
+_TABLE_SPEC = """
+openapi: 3.0.3
+info: {title: t, version: '1.0'}
+paths:
+  /v1/by-op-id/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
+  /v1/by-answer/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200':
+          description: gone
+          content:
+            application/json:
+              schema: {type: object, properties: {password: {type: string}}}
+  /v1/by-parameter/{id}:
+    delete:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: token, in: query, schema: {type: string}}
+      responses: {'204': {description: gone}}
+  /v1/no-floor/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
+  /v1/two-classes/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200':
+          description: gone
+          content:
+            application/json:
+              schema: {type: object, properties: {password: {type: string}}}
+"""
+
+
+def _table_floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+    """A floor that reads the op id, the answer schema and the parameters."""
+    answer = proto.response_schema or {}
+    answer_fields = cast(dict[str, Any], answer.get("properties") or {})
+    parameters = cast(dict[str, Any], proto.parameter_schema.get("properties") or {})
+    if proto.op_id == "DELETE:/v1/by-op-id/{id}" or "token" in parameters:
+        return proto.model_copy(update={"safety_level": "destructive"})
+    if "password" in answer_fields:
+        return proto.model_copy(
+            update={"op_class": "credential_read", "safety_level": "destructive"}
+        )
+    return proto
+
+
+@pytest.mark.asyncio
+async def test_review_says_what_a_new_import_gives_or_that_it_stops(
+    monkeypatch: pytest.MonkeyPatch, _stub_embedding_service: AsyncMock
+) -> None:
+    """For each stored row, the review's answer equals the import's own floor step."""
+    tenant_id = uuid.uuid4()
+    operations = parse_openapi("file:///t.yaml", content=_TABLE_SPEC)
+    await register_ingested_operations(
+        product="reviewtable",
+        version="1.0",
+        impl_id="reviewtable-rest",
+        spec_source="t.yaml",
+        operations=operations,
+        tenant_id=tenant_id,
+        embedding_service=_stub_embedding_service,
+    )
+    monkeypatch.setitem(safety_floors._FLOORS, ("reviewtable", "reviewtable-rest"), _table_floor)
+
+    with kept_op_class_state():
+        declare_op_classes(
+            credential_write=("DELETE:/v1/two-classes/{id}",),
+            product="reviewtable",
+            impl_id="reviewtable-rest",
+        )
+        payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+            "reviewtable-rest-1.0", tenant_id
+        )
+        review = {row.op_id: row for row in payload.delete_ops_below_destructive}
+        assert sorted(review) == sorted(proto.op_id for proto in operations)
+        for proto in operations:
+            row = review[proto.op_id]
+            try:
+                [imported] = register_ingested._prepare_ingested_operations(
+                    [proto], product="reviewtable", version="1.0", impl_id="reviewtable-rest"
+                )
+            except InvalidOpClassError:
+                assert "must agree before a new ingest" in row.reason, proto.op_id
+                continue
+            assert (row.expected_safety_level, row.expected_requires_approval) == (
+                imported.safety_level,
+                imported.requires_approval,
+            ), proto.op_id
+            assert "must agree" not in row.reason, proto.op_id

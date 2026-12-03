@@ -50,15 +50,21 @@ def _expected_posture(
 ) -> tuple[SafetyLevel, bool, tuple[str, str] | None]:
     """What a fresh ingest of ``(method, path)`` would store today.
 
-    The third value names the floor's and the package's secret classes when
-    they differ: then a fresh ingest stops instead.
+    The floor gets the same inputs as in the ingest: the row's stored
+    texts, tags (without the ``spec:`` source tags the ingest adds) and
+    schemas. The third value names the floor's and the package's secret
+    classes when they differ: then a fresh ingest stops instead.
     """
     safety_level, requires_approval = default_safety_posture(method, path=path)
     proto = EndpointDescriptorProto(
         op_id=row.op_id,
         method=method,
         path=path,
-        parameter_schema={"type": "object", "properties": {}},
+        summary=row.summary or None,
+        description=row.description or None,
+        tags=[tag for tag in row.tags or [] if not tag.startswith("spec:")],
+        parameter_schema=row.parameter_schema or {},
+        response_schema=row.response_schema,
         safety_level=safety_level,
         requires_approval=requires_approval,
     )

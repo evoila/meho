@@ -591,9 +591,12 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   names the operation, the connector and both classes. Only the ingest
   that stores the class stops. A read of a stored row, such as the
   connector review (`GET /api/v1/connectors/{id}/review`), takes the
-  row's stored class and answers. For a stored delete with two secret
-  classes, the review's `reason` says that the floor and the mark must
-  agree before a new ingest can run. At start,
+  row's stored class and answers. The review gives the connector floor
+  the same inputs as the ingest: the row's stored texts, tags and
+  schemas. So it says what a new ingest gives, or, for a stored delete
+  with two secret classes, its `reason` says that the floor and the mark
+  must agree before a new ingest can run. `meho connector review` prints
+  each listed row's `reason` and adds no advice of its own. At start,
   `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
   wrote, so no new ingest is needed. It runs in the start-up transaction
   of the operation rows (`operation_catalog_write`), so a start that fails
@@ -3265,9 +3268,11 @@ review payload therefore carries a report:
 `operations/ingest/delete_review.py` builds the report from
 `load_ingested_writes_in_scope` (full descriptor universe, group or not).
 `meho connector review` prints the count line and a WARNING table of the
-rows that need correction; `--json` and the MCP `meho_connector_review`
-tool carry the full list. The fix is the same as for `needs_reingest`:
-ingest the connector again, or correct single rows with `edit-op`.
+rows that need correction, each with its `reason` under it; `--json` and
+the MCP `meho_connector_review` tool carry the full list. The `reason`
+says what to do: in most cases ingest the connector again, or correct
+single rows with `edit-op`; for a row whose floor and mark give two
+secret classes, make the two agree first.
 `test_operations_ingest_review.py` seeds stored unsafe rows (the issue's
 `caution` category delete, a `caution` detach, a `dangerous` delete without
 approval) and checks the report and the count.

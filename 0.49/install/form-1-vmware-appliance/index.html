@@ -3914,8 +3914,15 @@ and clear the screen afterwards.</p>
    of the CA:</p>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>openssl<span class="w"> </span>x509<span class="w"> </span>-in<span class="w"> </span>/var/lib/meho/console-ca.crt<span class="w"> </span>-noout<span class="w"> </span>-fingerprint<span class="w"> </span>-sha256
 </code></pre></div>
-<p>Copy the file <code>/var/lib/meho/console-ca.crt</code> to your computer, and
-save it as <code>internal-ca.pem</code>. The file is not secret. Then follow
+<p>Copy the file to your computer as <code>internal-ca.pem</code>. The file is not
+secret, but only root can open its folder, so <code>admin</code> cannot copy it
+from there. First put a copy in the home folder of <code>admin</code>:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0644</span><span class="w"> </span>-o<span class="w"> </span>admin<span class="w"> </span>/var/lib/meho/console-ca.crt<span class="w"> </span>~/internal-ca.pem
+</code></pre></div>
+<p>Then copy it from your computer, in the admin network:</p>
+<div class="highlight"><pre><span></span><code>scp<span class="w"> </span>admin@meho.example.com:internal-ca.pem<span class="w"> </span>.
+</code></pre></div>
+<p>Then follow
 items 2 to 4 of
 <a href="../laptop-tools/#step-1-trust-the-sites-own-certificate-authority">Tools for your laptop, step 1</a>:
 compare the fingerprint with the one of the VM console, and add the
@@ -4165,11 +4172,19 @@ password. A disabled account, or an account past its expiry date, refuses
 SSH keys too. The way back in is the boot menu, with the bootloader
 password from your key store.</p>
 <ol>
-<li>Restart the VM from vCenter or the ESXi Host Client, and open the VM
-   console. The boot menu shows for 5 seconds. Press an arrow key to
-   stop the countdown.</li>
+<li>Shut the VM down from vCenter or the ESXi Host Client, and wait
+   until it is off. A restart is harder: the screen stays black for
+   about a minute and a half while MEHO stops, and then the boot menu
+   shows for only 5 seconds.</li>
+<li>Power the VM on, and open the VM console at once. When the boot menu
+   shows, press an arrow key to stop the countdown. If the console opens
+   too late, set a boot delay in the VM settings (<strong>VM Options</strong> →
+   <strong>Boot Options</strong> → <strong>Boot Delay</strong>, for example 10000 ms), and try
+   again. Set it back to 0 afterwards.</li>
 <li>Select the first entry and press <code>e</code>. Log in as <code>root</code> with the
-   bootloader password. The boot menu uses a US keyboard layout.</li>
+   bootloader password. Type it by hand: the VM console has no paste.
+   The boot menu uses a US keyboard layout. In the vSphere web console,
+   turn on <strong>Enforce US Keyboard Layout</strong> in its menu.</li>
 <li>Find the line that starts with <code>linux</code>. Change <code>console=ttyS0</code> to
    <code>console=tty1</code>, and add <code>init=/bin/bash</code> at the end of the line.
    Press Ctrl+X to start.</li>

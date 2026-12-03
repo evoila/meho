@@ -3545,11 +3545,16 @@ it yet, so logins fail until you add it.</p>
 </li>
 <li>
 <p><strong>Windows</strong> (PowerShell; type <code>curl.exe</code>, not <code>curl</code>):</p>
-<div class="highlight"><pre><span></span><code><span class="n">curl</span><span class="p">.</span><span class="n">exe</span> <span class="n">-sS</span> <span class="n">-o</span> <span class="n">NUL</span> <span class="n">https</span><span class="p">://</span><span class="n">meho</span><span class="p">.</span><span class="n">example</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">healthz</span><span class="p">;</span> <span class="k">if</span> <span class="p">(</span><span class="nv">$LASTEXITCODE</span> <span class="o">-eq</span> <span class="n">0</span><span class="p">)</span> <span class="p">{</span> <span class="s2">"trusted"</span> <span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="n">curl</span><span class="p">.</span><span class="n">exe</span> <span class="n">-sS</span> <span class="p">-</span><span class="n">-ssl-revoke-best-effort</span> <span class="n">-o</span> <span class="n">NUL</span> <span class="n">https</span><span class="p">://</span><span class="n">meho</span><span class="p">.</span><span class="n">example</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">healthz</span><span class="p">;</span> <span class="k">if</span> <span class="p">(</span><span class="nv">$LASTEXITCODE</span> <span class="o">-eq</span> <span class="n">0</span><span class="p">)</span> <span class="p">{</span> <span class="s2">"trusted"</span> <span class="p">}</span>
 </code></pre></div>
+<p>Keep <code>--ssl-revoke-best-effort</code>. Windows checks if a certificate was
+revoked, and a site's own CA often has no list for that. Without the
+option, the check fails with <code>CRYPT_E_NO_REVOCATION_CHECK</code>, also
+after you trust the CA.</p>
 </li>
 </ul>
-<p>If it fails with <code>SSL certificate problem</code>, your site has its own CA.</p>
+<p>If it fails with <code>SSL certificate problem</code> (on Windows:
+<code>SEC_E_UNTRUSTED_ROOT</code>), your site has its own CA.</p>
 <p>If it prints <code>trusted</code>, your system already trusts the server. Ask your
 admin if your site uses its own CA anyway. Company laptops often trust
 it already. Then get <code>internal-ca.pem</code> (items 1 and 2 below) and skip
@@ -3563,8 +3568,11 @@ uses a public CA, go to <a href="#step-2-install-the-meho-command-line">step 2</
    your admin gave you in a place you already trust:</p>
 <div class="highlight"><pre><span></span><code>openssl<span class="w"> </span>x509<span class="w"> </span>-in<span class="w"> </span>internal-ca.pem<span class="w"> </span>-noout<span class="w"> </span>-subject<span class="w"> </span>-fingerprint<span class="w"> </span>-sha256
 </code></pre></div>
-<p>On Windows, run this in Git Bash. If the fingerprints differ, stop and
-ask your admin.</p>
+<p>On Windows, PowerShell prints the same fingerprint:</p>
+<div class="highlight"><pre><span></span><code><span class="nv">$c</span> <span class="p">=</span> <span class="nb">New-Object</span> <span class="n">Security</span><span class="p">.</span><span class="n">Cryptography</span><span class="p">.</span><span class="n">X509Certificates</span><span class="p">.</span><span class="n">X509Certificate2</span> <span class="s2">"$PWD\internal-ca.pem"</span>
+<span class="no">[BitConverter]</span><span class="p">::</span><span class="n">ToString</span><span class="p">(</span><span class="no">[Security.Cryptography.SHA256]</span><span class="p">::</span><span class="n">Create</span><span class="p">().</span><span class="n">ComputeHash</span><span class="p">(</span><span class="nv">$c</span><span class="p">.</span><span class="n">RawData</span><span class="p">))</span> <span class="o">-replace</span> <span class="s1">'-'</span><span class="p">,</span> <span class="s1">':'</span>
+</code></pre></div>
+<p>If the fingerprints differ, stop and ask your admin.</p>
 </li>
 <li>
 <p>Add the file to your system. Then open a new terminal.</p>

@@ -102,4 +102,6 @@ async def test_probe_answer_for_no_login_is_unchanged() -> None:
     with patch.object(SshConnector, "_run_command", boom):
         result = await LinuxSshConnector().fingerprint(_Target())
     assert result.reachable is False
-    assert "no operator JWT" in result.extras["error"]
+    # The stored error is the class name and the reason, never the error's text.
+    assert result.extras["error"] == "OperatorTokenRequiredError: other"
+    assert result.reason == "other"

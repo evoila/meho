@@ -43,6 +43,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import is_system_operator
@@ -416,13 +417,12 @@ class PhpipamConnector(HttpConnector):
             )
             body: Any = response.json()
         except (httpx.HTTPError, OSError, ValueError, RuntimeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="phpipam",
                 product="phpipam",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         if not (isinstance(body, dict) and "code" in body and "success" in body):
             return FingerprintResult(
@@ -431,6 +431,7 @@ class PhpipamConnector(HttpConnector):
                 reachable=False,
                 probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
+                reason="other",
                 extras={"error": "the answer is not a phpIPAM API answer"},
             )
         return FingerprintResult(

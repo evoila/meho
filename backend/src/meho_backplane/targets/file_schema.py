@@ -31,7 +31,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from meho_backplane.connectors.schemas import AuthModel
+from meho_backplane.connectors.schemas import AuthModel, ProbeFailureReason
 from meho_backplane.targets.schemas import SECRET_FIELD_MAP_MAX_ENTRIES, SecretFieldName
 
 #: The number in the schema file name.
@@ -68,7 +68,8 @@ class FingerprintRecord(BaseModel):
     """The detected product and version of a system.
 
     MEHO fills this in when it probes the target. A file may carry it, but
-    the import skips it with a warning and never writes it.
+    the import skips it with a warning and never writes it. ``reason`` and
+    ``refusal`` are optional: a record without them is valid, as before.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -81,6 +82,8 @@ class FingerprintRecord(BaseModel):
     reachable: bool
     probed_at: datetime
     probe_method: str
+    reason: ProbeFailureReason | None = None
+    refusal: str | None = None
     extras: dict[str, Any] = Field(default_factory=dict)
 
 

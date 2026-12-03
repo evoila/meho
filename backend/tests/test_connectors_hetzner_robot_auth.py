@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import respx
 
@@ -567,7 +568,7 @@ async def test_fingerprint_empty_server_list_returns_none_account_id() -> None:
 
 @pytest.mark.asyncio
 async def test_fingerprint_unreachable_returns_reachable_false_with_structured_error() -> None:
-    """Transport failure returns reachable=False with extras['error']."""
+    """A 401 returns reachable=False with the reason auth_failed."""
     connector = _make_connector()
 
     async with respx.mock(base_url="https://robot.your-server.de") as mock:
@@ -578,8 +579,23 @@ async def test_fingerprint_unreachable_returns_reachable_false_with_structured_e
     assert fp.product == "robot-webservice"
     assert fp.reachable is False
     assert fp.probe_method == "GET /server"
-    error = fp.extras["error"]
-    assert "auth_failed" in error or "401" in error
+    assert fp.reason == "auth_failed"
+    assert fp.extras["error"] == "RobotLoginRefusedError: auth_failed"
+    await connector.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fingerprint_of_a_system_that_does_not_answer_is_connect_failed() -> None:
+    """No connection gives connect_failed, not a refused login."""
+    connector = _make_connector()
+
+    async with respx.mock(base_url="https://robot.your-server.de") as mock:
+        mock.get("/server").mock(side_effect=httpx.ConnectError("refused"))
+        fp = await connector.fingerprint(_TARGET_A)
+
+    assert fp.reachable is False
+    assert fp.reason == "connect_failed"
+    assert fp.extras["error"] == "ConnectError: connect_failed"
     await connector.aclose()
 
 

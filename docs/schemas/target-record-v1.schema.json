@@ -12,7 +12,7 @@
     },
     "FingerprintRecord": {
       "additionalProperties": false,
-      "description": "The detected product and version of a system.\n\nMEHO fills this in when it probes the target. A file may carry it, but\nthe import skips it with a warning and never writes it.",
+      "description": "The detected product and version of a system.\n\nMEHO fills this in when it probes the target. A file may carry it, but\nthe import skips it with a warning and never writes it. ``reason`` and\n``refusal`` are optional: a record without them is valid, as before.",
       "properties": {
         "build": {
           "anyOf": [
@@ -59,6 +59,39 @@
         "reachable": {
           "title": "Reachable",
           "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "address_refused",
+                "name_unresolved",
+                "connect_failed",
+                "auth_failed",
+                "access_denied",
+                "tls_failed",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "refusal": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refusal"
         },
         "vendor": {
           "title": "Vendor",

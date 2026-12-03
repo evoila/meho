@@ -16,7 +16,11 @@ Risk level ``safe``: the op reads the system and writes only the detected
 fields of MEHO's own target row. Role: like the REST route, it needs the
 ``operator`` or ``tenant_admin`` role; a ``read_only`` login is refused
 before the target is looked up. The result holds the detected fields only,
-not the connector's ``extras``.
+not the connector's ``extras``. With the switch ``TARGETS_PROBE_REASON`` on,
+it also holds ``reason`` (why a detection failed, one fixed list for every
+connector kind), and the operation's text for the agent says what to do for
+each reason. With the switch off, the result, its schema and that text are
+those of v0.49.0. The stored probe result holds ``reason`` in both cases.
 
 Policy for the named target: the op is targetless, so the dispatcher's
 policy gate runs with no target and a grant that names one target does not
@@ -37,12 +41,14 @@ added while the request waited still stops it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final
+import os
+from typing import TYPE_CHECKING, Any, Final, get_args
 
 from fastapi import HTTPException
 
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, resolve_route_target
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
     _GROUP_WHEN_TO_USE,
@@ -55,6 +61,7 @@ from meho_backplane.operations.secondary_target_policy import (
     secondary_target_refusal,
 )
 from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.settings import parse_bool_env
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -65,7 +72,9 @@ __all__ = [
     "TARGETS_PROBE_OP_ID",
     "TARGETS_PROBE_PARAMETER_SCHEMA",
     "TARGETS_PROBE_RESPONSE_SCHEMA",
+    "TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON",
     "probe_policy_refusal",
+    "probe_reason_on",
     "register_targets_probe_operation",
     "targets_probe",
     "targets_probe_preflight",
@@ -83,6 +92,9 @@ _PROBE_ON_TARGET: Final[SecondaryTargetWrite] = SecondaryTargetWrite(
 )
 
 _NULLABLE_STRING: Final[list[str]] = ["string", "null"]
+
+#: The reasons of a failed detection, as ``reason`` lists them.
+PROBE_FAILURE_REASONS: Final[tuple[str, ...]] = get_args(ProbeFailureReason)
 
 TARGETS_PROBE_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -139,6 +151,29 @@ TARGETS_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
     ],
 }
 
+#: The response schema with the switch ``TARGETS_PROBE_REASON`` on.
+TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON: dict[str, Any] = {
+    **TARGETS_PROBE_RESPONSE_SCHEMA,
+    "properties": {
+        **TARGETS_PROBE_RESPONSE_SCHEMA["properties"],
+        "reason": {
+            "type": _NULLABLE_STRING,
+            "enum": [*PROBE_FAILURE_REASONS, None],
+            "description": (
+                "Null when the detection worked. Else why it failed: "
+                "`address_refused` (MEHO's address rule refused the address; "
+                "nothing was called), `name_unresolved` (the host name has no "
+                "address), `connect_failed` (no connection to the system), "
+                "`auth_failed` (the system refused the login), `access_denied` "
+                "(the login works, but the account may not read the version), "
+                "`tls_failed` (MEHO did not trust the system's certificate, or "
+                "it does not match the host name), or `other`."
+            ),
+        },
+    },
+    "required": [*TARGETS_PROBE_RESPONSE_SCHEMA["required"], "reason"],
+}
+
 _DESCRIPTION = (
     "Detect the product and version of one target of your tenant and store "
     "them on the target. Runs the same code as REST "
@@ -171,6 +206,35 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     ),
 }
 
+#: The text for the agent with the switch ``TARGETS_PROBE_REASON`` on.
+_LLM_INSTRUCTIONS_WITH_REASON: dict[str, Any] = {
+    **_LLM_INSTRUCTIONS,
+    "output_shape": (
+        "{'target_id', 'name', 'vendor', 'product', 'version', 'build', "
+        "'edition', 'reachable', 'probed_at', 'probe_method', 'reason'}"
+    ),
+    "next_step": (
+        "If `reachable` is false, `reason` says why: for `address_refused` or "
+        "`name_unresolved` check the target's host; for `connect_failed` "
+        "check the host, the port and the network; for `auth_failed` fix the "
+        "target's credential; for `access_denied` the account needs the right "
+        "to read the product and version; for `tls_failed` fix the target's "
+        "certificate settings. Then call again. Otherwise call operations "
+        "against the target: MEHO now uses the detected version. An error "
+        "means nothing was stored."
+    ),
+}
+
+
+def probe_reason_on() -> bool:
+    """Return the state of the ``TARGETS_PROBE_REASON`` switch.
+
+    Read from the environment like
+    :attr:`~meho_backplane.settings.Settings.targets_probe_reason`, so the
+    operation registers also where the full settings cannot load.
+    """
+    return parse_bool_env(os.environ.get("TARGETS_PROBE_REASON"))
+
 
 async def probe_policy_refusal(operator: Operator, row: Any) -> str | None:
     """MEHO's policy for ``targets.probe`` on the found target *row*; ``None`` = allowed.
@@ -193,7 +257,9 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
     and the system is not contacted. Service exceptions (unknown target,
     no connector, a connector that fails) are re-raised as
     :class:`ValueError`, like the other ``targets.*`` ops; nothing is
-    stored then. A target secret MEHO cannot read passes unchanged, so
+    stored then. Only with ``TARGETS_PROBE_REASON`` on, an error of the
+    target is stored as ``reachable=False`` and returned like any other
+    result. A target secret MEHO cannot read passes unchanged, so
     the dispatcher answers ``target_secret_not_found`` or
     ``connector_vault_forbidden`` with its ``error_code``, as for a call.
     """
@@ -209,7 +275,11 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             refusal = await probe_policy_refusal(operator, row)
             if refusal is not None:
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
-            fp = await probe_and_store_fingerprint(session, row, operator=operator)
+            # With the switch off, an error of the target that v0.49.0
+            # answered as an error is that error, and nothing is stored.
+            fp = await probe_and_store_fingerprint(
+                session, row, operator=operator, store_target_errors=probe_reason_on()
+            )
             target_id, name = str(row.id), row.name
     except HTTPException as exc:
         detail = exc.detail
@@ -232,6 +302,9 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                 "probe_method",
             },
         ),
+        # With the switch on the answer always holds ``reason`` (null when the
+        # probe worked); with it off it holds no ``reason``, as in v0.49.0.
+        **({"reason": fp.reason} if probe_reason_on() else {}),
     }
 
 
@@ -283,10 +356,14 @@ async def register_targets_probe_operation(
         summary="Detect a target's product and version and store them on the target.",
         description=_DESCRIPTION,
         parameter_schema=TARGETS_PROBE_PARAMETER_SCHEMA,
-        response_schema=TARGETS_PROBE_RESPONSE_SCHEMA,
+        response_schema=(
+            TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON
+            if probe_reason_on()
+            else TARGETS_PROBE_RESPONSE_SCHEMA
+        ),
         tags=["targets", "registry", "fingerprint"],
         safety_level="safe",
         requires_approval=False,
-        llm_instructions=_LLM_INSTRUCTIONS,
+        llm_instructions=_LLM_INSTRUCTIONS_WITH_REASON if probe_reason_on() else _LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

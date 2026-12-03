@@ -625,8 +625,8 @@ answers:
 ```
 
 The error holds field names only. A target with no map skips this read. A
-failed secret read during the check is reported like any other probe
-failure (500, `fingerprint_failed`).
+failed secret read during the check is an error of MEHO's own secret
+path: a 500 `fingerprint_failed`, and the stored result does not change.
 
 ### SSH `private_key` alias
 
@@ -754,11 +754,131 @@ and each register path says so and names the probe:
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
   reachable, probed_at, probe_method}`. The connector's `extras` are not in
   the result. An unreachable system that the connector reports as
-  `reachable: false` is stored and returned like that; a connector that
-  raises gives an error.
+  `reachable: false` is stored and returned like that. A connector that
+  lets out an error of the target is stored the same way
+  (`fingerprint_or_unreachable`); with the switch below off the call
+  then answers the `fingerprint_failed` error of v0.49.0, with it on the
+  call returns the stored result. An error of MEHO's own read of the
+  target's secret gives an error as on v0.49.0 and keeps the stored
+  result. A failed record holds its `reason` (see "Why a probe failed"
+  below); a success record holds neither `reason` nor `refusal`.
+- **Switch `TARGETS_PROBE_REASON`** (off by default, listed under
+  `agent_switches` of `GET /version`). Off: the answer, its response schema
+  and the operation's text for the agent are those of v0.49.0, byte for
+  byte (`test_with_the_switch_off_the_agent_reads_what_v0_49_gave`). On:
+  the answer also holds `reason`, and the text says what to do for each
+  reason. MEHO reads the switch when it registers the operation, so a
+  change needs a restart.
+
+### Why a probe failed (`reason`)
+
+A probe that cannot detect the system stores `reachable: false` and a
+`reason`. The list is the same for every connector kind
+(`ProbeFailureReason` in `connectors/schemas.py`):
+
+| `reason` | What happened |
+|---|---|
+| `address_refused` | MEHO's address rule refused the address. Nothing was called. |
+| `name_unresolved` | The host name has no address, so the rule could not check it. Nothing was called. |
+| `connect_failed` | MEHO got no connection: refused, timed out, no route. |
+| `auth_failed` | The system refused the login. |
+| `access_denied` | The system took the login, but the account may not read what the probe reads (MongoDB code 13, a Kubernetes 403). |
+| `tls_failed` | MEHO did not trust the certificate of the system, or it does not match the host name (a certificate verify error). Any other TLS error, for example HTTPS to a plain HTTP port, is `other`. |
+| `other` | Any other failure, for example a credential MEHO could not read. |
+
+- **Set where the failure happens, from the class of the error.** Never
+  from the text of the error. The shared helpers are in
+  `connectors/_shared/fingerprint.py`: `failure_reason` picks the reason,
+  `unreachable_fingerprint` builds the result. The address rule's error is
+  found also when a driver or the shared HTTP client wraps it.
+- **`refusal`.** For `address_refused` and `name_unresolved` the result
+  also keeps the address rule's own fixed text from the failed try. The
+  "Test connection" card shows it and never asks the rule again.
+- **`extras.error`** is the error's class name and the reason, for example
+  `InvalidPasswordError: auth_failed`. It never holds the text of the
+  system (a URL, a user name, an address), and neither does the log line
+  of the probe.
+- **Which kinds.** The shared HTTP client and the HTTP connectors, the SSH
+  connectors, PostgreSQL, MSSQL, MongoDB and Kubernetes. A Kubernetes probe
+  that cannot reach the API server gets `reachable: false` with a reason
+  (stored only with the switch `TARGETS_PROBE_REASON` on, see below); a
+  credential MEHO cannot read still gives an error. The Vault probe is
+  left out: it checks MEHO's own Vault connection, not the target's
+  address, and it is not under the net below.
+- **The net under every kind.** `fingerprint_or_unreachable` runs the
+  connector's `fingerprint` for the REST probe, `targets.probe`, the
+  "Test connection" card and the console re-probe. An error the
+  connector lets out becomes a `reachable: false` result with the reason
+  of its class (else `other`) and its class name; the log line holds the
+  class name and the reason only. Whether it is stored is the caller's
+  choice (see "The answer with the switch off").
+  - **Who failed is decided at the place.** Every error that leaves
+    MEHO's read of the target's secret (`vault_creds._resolve_and_load`,
+    which notes it for the probe) is MEHO's own, whatever its class: it
+    is raised again unchanged, nothing is stored, and the stored result
+    stays. As a second line, the classes of `SECRET_READ_PATH_ERRORS` and
+    an `HTTPException` are raised again too. When a catch this change
+    added (`released_as_error`, for example the Kubernetes fingerprint's)
+    turned such an error into a result, the noted error is raised again
+    unchanged as well. A catch that v0.49.0 already had, which returns the
+    connector's own result, is stored, as in v0.49.0. A cancel passes too.
+  - **The answer with the switch off.** An error that v0.49.0 answered as
+    an error (one the connector lets out, and one of a catch this change
+    added, such as the Kubernetes fingerprint's) is that error again: the
+    REST probe and `targets.probe` answer the `fingerprint_failed` error of
+    v0.49.0, nothing is stored, and the stored result stays. With the
+    switch off no REST or operation answer holds `reason` or `refusal`.
+    With the switch on, both store such a result with its `reason` and
+    answer it. A result that a connector's own catch of v0.49.0 returns is
+    stored in both states, as on the release (with `reason` and the short
+    `extras.error`). The "Test connection" card and the console re-probe
+    store no such error in either state, as before this change; the card
+    shows its reason from the unstored result. The console re-probe
+    answers HTTP 500 as on v0.49.0, but the error it lets out
+    (`TargetProbeFailedError`) holds only the class name and the reason,
+    with no cause, so the request log gets none of the system's text.
+  - **No text of the system in a log.** For an error of the target, no
+    log record holds the error's message, headers or body: not the net's
+    own line (`probe_fingerprint_unreachable`, class name and reason), not
+    the request log, and not the server's log of an error that leaves the
+    app. A test checks each record as it is logged for the REST probe,
+    `targets.probe`, the card and the console re-probe, in both switch
+    states. With the switch off, the `fingerprint_failed` answer of the
+    REST probe and `targets.probe` holds the error's text, as on v0.49.0.
+  - The rule for a catch this change added and a noted secret read error
+    (above) matters when the result would be stored: with the switch on.
+  - The Vault and OpenBao kinds (`probes_meho_secret_store`) probe MEHO's
+    own Vault connection, so they are not under the net: their answer
+    and stored result are those of v0.49.0.
+  - The proof: `tests/test_probe_release_compare.py` runs one case table
+    over every kind on release 0.49.0 (its answers are in
+    `tests/fixtures/probe_release_v0_49_0.json`) and on this code, and
+    names each allowed difference of the stored record.
+- **A 403.** Read from the failed request, never from a text: a 401 on
+  any request is `auth_failed`; a 403 on the login request (the shared
+  HTTP client marks each login it sends) is `auth_failed`; a 403 on any
+  other request is `access_denied`. Azure's `AzureForbiddenError` and
+  Entra's `EntraPermissionError` (a 403 on the probe's read) are
+  `access_denied` too. `other` is never wrong; it is less exact.
+- **Stored values that change** against v0.49.0:
+
+  | Case | v0.49.0 | This version |
+  |---|---|---|
+  | A connector's own catch returns "not reachable" | the error text of the system | `reason`, and `extras.error` as class name and reason (both switch states) |
+  | Kubernetes: a failure of the connection, the login or the read | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
+  | Any other error of the target that v0.49.0 answered as an error | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
+  | A probe that worked | no `reason`, no `refusal` | the same |
+
+- Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through
+  the real probe path and the real address rule),
+  `tests/test_probe_unusable_answers.py` (every kind of the registry
+  against twelve answers MEHO cannot use, through the stored path of the
+  switch on) and
+  `tests/test_connectors_shared_fingerprint.py`.
 - **Errors.** An unknown target, a target of another tenant, a product
-  with no connector, or a failing connector give an error that names the
-  cause (the same cause the REST route gives as 404, 501, 409 or 500).
+  with no connector, or an error of MEHO's own secret path give an error
+  that names the cause (the same cause the REST route gives as 404, 501,
+  409, 422 or 500).
 - **Role.** Like the REST route, it needs the `operator` or `tenant_admin`
   role. A `read_only` login is refused.
 - **Risk level.** `safe`, no approval: it reads the system and writes only
@@ -973,7 +1093,9 @@ empty follow-up page. The REST route avoids this by over-fetching
   `TargetRecord` in `backend/src/meho_backplane/targets/file_schema.py`.
   It covers the product, the version and the `fingerprint` fields
   (vendor, product, version, build, edition, reachable, probed_at,
-  probe_method, extras).
+  probe_method, extras, and the optional reason and refusal of a failed
+  probe). The two optional fields came without a new schema number: a
+  record without them is valid as before.
 - The schema carries the limits of `TargetCreate`: the length limits, the
   name rule (no whitespace, control character or `/`, also for aliases),
   at most 50 entries in `secret_field_map`, and no `tls_ca_pin` together

@@ -331,6 +331,22 @@ def test_parse_pfsense_version_no_kernel_line() -> None:
     assert result["kernel"] is None
 
 
+@pytest.mark.parametrize("arch", ["amd64", "arm64", "aarch64", "armv7", "i386"])
+def test_parse_pfsense_version_takes_each_architecture(arch: str) -> None:
+    """Each architecture of the closed list keeps the version line."""
+    result = parse_pfsense_version(f"2.7.2-RELEASE ({arch})")
+    assert (result["version"], result["build"]) == ("2.7.2-RELEASE", f"2.7.2-RELEASE ({arch})")
+
+
+def test_parse_pfsense_version_keeps_only_a_whole_version_line() -> None:
+    """A line that starts with a version but holds other text is not a version line."""
+    result = parse_pfsense_version("2.7.2 is unavailable")
+    assert (result["version"], result["build"]) == (None, None)
+    # Bracket text is kept only on the closed list of architectures.
+    result = parse_pfsense_version("2.7.2 (update failed)")
+    assert (result["version"], result["build"]) == (None, None)
+
+
 def test_parse_pfsense_version_older_release_format() -> None:
     """pfSense 2.6.x style line (two-digit minor) parses correctly."""
     content = "2.6.0-RELEASE (amd64)\nbuilt on Wed Jan 26 09:21:49 UTC 2022\nFreeBSD 12.3-STABLE"
@@ -390,8 +406,9 @@ async def test_fingerprint_unreachable_on_os_error() -> None:
     assert result.reachable is False
     assert result.vendor == "netgate"
     assert result.product == "pfsense"
-    assert "error" in result.extras
-    assert "Connection refused" in result.extras["error"]
+    assert result.reason == "connect_failed"
+    # The class name and the reason; never the text of the error.
+    assert result.extras["error"] == "OSError: connect_failed"
 
 
 async def test_fingerprint_unreachable_on_ssh_error() -> None:
@@ -578,7 +595,7 @@ async def test_about_raises_connector_unreachable_on_unreachable_target() -> Non
             "_run_command",
             AsyncMock(side_effect=OSError("Connection refused")),
         ),
-        pytest.raises(ConnectorUnreachableError, match="Connection refused"),
+        pytest.raises(ConnectorUnreachableError, match="OSError: connect_failed"),
     ):
         await connector.about(_NO_CREDS_TARGET, {})
 

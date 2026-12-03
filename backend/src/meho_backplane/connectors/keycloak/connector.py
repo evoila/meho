@@ -97,6 +97,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
@@ -600,7 +601,7 @@ class KeycloakConnector(HttpConnector):
         ``extras["error"]`` rather than an unhandled exception.
 
         Transport / auth failure → ``reachable=False`` with
-        ``extras["error"]`` carrying ``"<ExcType>: <message>"``, with the
+        ``extras["error"]`` carrying ``"<ExcType>: <reason>"``, with the
         configured ``admin_realm`` and ``managed_realm`` next to it.
         """
         from meho_backplane.connectors._shared.system_operator import (
@@ -611,13 +612,12 @@ class KeycloakConnector(HttpConnector):
         try:
             realms = resolve_realm_config(target)
         except KeycloakManagedRealmMissingError as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="keycloak",
                 product="keycloak",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method="check managed realm",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
         realm_path = fill_path(_ADMIN_REALM_PATH, {"realm": realms.managed_realm})
         probe_method = f"GET {realm_path}"
@@ -636,13 +636,13 @@ class KeycloakConnector(HttpConnector):
             KeycloakAdminTokenError,
             CredentialsReadError,
         ) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="keycloak",
                 product="keycloak",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=probe_method,
-                extras={"error": f"{type(exc).__name__}: {exc}", **_realm_names(realms)},
+                probed_at=probed_at,
+                extras=_realm_names(realms),
             )
 
         server_version = await self._server_version(target, effective_operator)
@@ -694,6 +694,12 @@ class KeycloakConnector(HttpConnector):
         authenticated, ``ok=True`` implies the admin credential is valid,
         not merely that the socket is open.
         """
+        try:
+            resolve_realm_config(target)
+        except KeycloakManagedRealmMissingError as exc:
+            # MEHO's own check of the target, before any call: its text says
+            # what to set. The stored probe result holds only the class name.
+            return ProbeResult(ok=False, reason=str(exc), probed_at=datetime.now(UTC))
         fp = await self.fingerprint(target)
         if fp.reachable:
             return ProbeResult(ok=True, probed_at=fp.probed_at)

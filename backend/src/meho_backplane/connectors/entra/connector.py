@@ -46,6 +46,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.fingerprint import failure_reason, unreachable_fingerprint
 from meho_backplane.connectors._shared.microsoft_login import (
     MicrosoftAccessToken,
     MicrosoftLoginError,
@@ -62,7 +63,11 @@ from meho_backplane.connectors._shared.vcf_auth import (
 )
 from meho_backplane.connectors.adapters.http import HttpConnector, json_payload_or_empty
 from meho_backplane.connectors.entra._credentials import scrub_credentials
-from meho_backplane.connectors.entra._errors import EntraApiError, EntraUrlRefusedError
+from meho_backplane.connectors.entra._errors import (
+    EntraApiError,
+    EntraPermissionError,
+    EntraUrlRefusedError,
+)
 from meho_backplane.connectors.entra._http import NoRedirectClient, send
 from meho_backplane.connectors.entra._paths import ORGANIZATION_PATH, ORGANIZATION_PERMISSION
 from meho_backplane.connectors.entra.session import (
@@ -459,13 +464,14 @@ class EntraConnector(HttpConnector):
         try:
             config, organization = await self.read_organization(target, effective_operator)
         except _UNREACHABLE_ERRORS as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="microsoft",
                 product="entra",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
+                # Graph answered 403 on the read: the login may not make it.
+                reason=failure_reason(exc, access_denied=isinstance(exc, EntraPermissionError)),
             )
         from meho_backplane.connectors.entra.typed_reads import default_domain
 

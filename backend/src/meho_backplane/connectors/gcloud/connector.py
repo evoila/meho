@@ -99,6 +99,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.log_host import host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors.adapters.http import HttpConnector, last_send_of_a_change
@@ -652,7 +653,8 @@ class GcloudConnector(
 
         On any transport, auth, or status failure (including the SA-JSON-key
         refusal), returns a non-reachable :class:`FingerprintResult` whose
-        ``extras["error"]`` carries the exception class + message.
+        ``extras["error"]`` carries the error's class name and the
+        ``reason`` (never the text of the system).
 
         ``operator`` exists for ABC parity with the G0.16-T4 (#1306)
         widening; the route operator is forwarded into the SA-token
@@ -666,13 +668,12 @@ class GcloudConnector(
         try:
             payload = await self._get_json_abs(target, url, operator=eff_operator)
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="google",
                 product="gcp-project",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method="GET cloudresourcemanager.googleapis.com/v1/projects",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
 
         organization: str | None = None

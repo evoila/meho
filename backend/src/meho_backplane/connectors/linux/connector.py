@@ -55,7 +55,7 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.ssh import SshConnector, fingerprint_error_extras
+from meho_backplane.connectors.adapters.ssh import SshConnector, ssh_unreachable_fingerprint
 from meho_backplane.connectors.linux.ops import (
     LINUX_OPS,
     LINUX_WHEN_TO_USE_BY_GROUP,
@@ -333,19 +333,19 @@ class LinuxSshConnector(SshConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="linux",
+                product="linux",
+                probe_method="ssh: cat /etc/os-release",
+                probed_at=probed_at,
+            )
             _log.warning(
                 "linux_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="linux",
-                product="linux",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="ssh: cat /etc/os-release",
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         raw = (proc.stdout or "") if hasattr(proc, "stdout") else ""
         stdout = raw if isinstance(raw, str) else ""

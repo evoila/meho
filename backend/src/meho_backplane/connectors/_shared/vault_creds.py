@@ -106,6 +106,7 @@ from meho_backplane.auth.vault import VaultClientError, vault_client_for_operato
 from meho_backplane.connectors._shared.credential_backend import (
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
+    note_secret_read_failure,
     parse_credential_scheme,
     register_credential_backend,
     resolve_credential_backend,
@@ -675,6 +676,22 @@ async def _resolve_and_load(
     Returns ``(store_ref, secret_data)`` — the scheme-stripped store ref
     is handed back so the caller can name it in a missing-field error.
     """
+    try:
+        return await _read_target_secret(target, operator, mount=mount)
+    except BaseException as exc:
+        # The place decides: every error that leaves this read is MEHO's own,
+        # whatever its class (a probe does not store it as the target's).
+        note_secret_read_failure(exc)
+        raise
+
+
+async def _read_target_secret(
+    target: BasicCredentialsTargetLike,
+    operator: Operator,
+    *,
+    mount: str,
+) -> tuple[str, dict[str, object]]:
+    """The body of :func:`_resolve_and_load`."""
     ref = _require_secret_ref(target)
     # Resolve the deployment-default backend lazily: an explicit ``<kind>:``
     # ref (notably the satellite runner's single-use ``wrapped:`` token) never

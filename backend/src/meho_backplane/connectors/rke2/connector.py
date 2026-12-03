@@ -67,7 +67,7 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.ssh import SshConnector, fingerprint_error_extras
+from meho_backplane.connectors.adapters.ssh import SshConnector, ssh_unreachable_fingerprint
 from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
     ssh_credential_ways,
@@ -218,19 +218,19 @@ class Rke2SshConnector(SshConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="rancher",
+                product="rke2",
+                probe_method="ssh: rke2 --version",
+                probed_at=probed_at,
+            )
             _log.warning(
                 "rke2_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="rancher",
-                product="rke2",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="ssh: rke2 --version",
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         os_raw = (os_proc.stdout or "") if hasattr(os_proc, "stdout") else ""
         os_content = os_raw if isinstance(os_raw, str) else ""

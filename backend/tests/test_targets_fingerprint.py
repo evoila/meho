@@ -51,6 +51,7 @@ from alembic import command
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.api.v1.targets import router as targets_router
 from meho_backplane.audit import AuditMiddleware
@@ -69,7 +70,9 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate
+from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
 
+from ._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
@@ -398,15 +401,16 @@ class _FixedFingerprintConnector(Connector):
 
 
 class _RaisingConnector(Connector):
-    """Test connector whose ``fingerprint`` always raises."""
+    """Test connector whose ``fingerprint`` always raises :attr:`error`."""
 
     product = "vault"
+    error: Exception = RuntimeError("connector simulated failure")
 
     async def probe(self, target: Any) -> ProbeResult:  # pragma: no cover
         raise NotImplementedError
 
     async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:  # type: ignore[override]
-        raise RuntimeError("connector simulated failure")
+        raise self.error
 
     async def execute(  # pragma: no cover  # type: ignore[override]
         self, target: Any, op_id: str, params: dict[str, Any]
@@ -526,8 +530,8 @@ async def test_probe_501_does_not_mutate_db(client: TestClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_probe_connector_raise_does_not_mutate_db() -> None:
-    """A connector that raises must leave ``targets.fingerprint`` untouched.
+async def test_probe_connector_raise_does_not_mutate_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error of MEHO's own secret store must leave ``targets.fingerprint`` untouched.
 
     The outer ``async with session.begin()`` in
     :func:`~meho_backplane.db.engine.get_session` rolls back on the
@@ -539,6 +543,9 @@ async def test_probe_connector_raise_does_not_mutate_db() -> None:
     test's contract is "the DB row is untouched", not "the framework
     converts RuntimeError to 500".
     """
+    from meho_backplane.auth.vault import VaultClientError
+
+    monkeypatch.setattr(_RaisingConnector, "error", VaultClientError("the store failed"))
     register_connector("vault", _RaisingConnector)
 
     tenant_id = uuid.UUID(DEFAULT_TENANT_ID)
@@ -567,6 +574,91 @@ async def test_probe_connector_raise_does_not_mutate_db() -> None:
     fetched = await _fetch_target_by_name(tenant_id, "flaky-vault")
     assert fetched is not None
     assert fetched.fingerprint is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [False, True])
+async def test_probe_an_error_of_the_target_is_stored_only_with_the_switch(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """With the switch off: v0.49.0's 500 and nothing stored. On: stored, 200."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    register_connector("vault", _RaisingConnector)
+    # Not the Vault kind's own probe of MEHO's Vault: a made-up kind under the net.
+    monkeypatch.setattr(_RaisingConnector, "probes_meho_secret_store", False, raising=False)
+    tenant_id = uuid.UUID(DEFAULT_TENANT_ID)
+    await _insert_target(
+        tenant_id=tenant_id,
+        name="flaky-system",
+        product="vault",
+        host="vault.corp.internal",
+    )
+    key = make_rsa_keypair("kid-A")
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = client.post(
+            "/api/v1/targets/flaky-system/probe",
+            headers={"Authorization": f"Bearer {_operator_token(key, str(tenant_id))}"},
+        )
+    if switch:
+        assert response.status_code == 200
+        assert (response.json()["reachable"], response.json()["reason"]) == (False, "other")
+        assert "simulated failure" not in response.text
+    else:
+        assert response.status_code == 500
+        assert response.json()["detail"]["error"] == "fingerprint_failed"
+    fetched = await _fetch_target_by_name(tenant_id, "flaky-system")
+    assert fetched is not None
+    if switch:
+        assert fetched.fingerprint is not None
+        assert fetched.fingerprint["extras"] == {"error": "RuntimeError: other"}
+    else:
+        assert fetched.fingerprint is None  # As on v0.49.0: nothing stored.
+
+
+def _app_as_served() -> Any:
+    """The probe route with the request log and the error handlers of ``main``."""
+    app = FastAPI()
+    app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(targets_router)
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    app.add_exception_handler(Exception, web_server_error_handler)
+    return as_uvicorn_serves(run_writes_at_once(app))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+async def test_probe_an_error_of_the_target_logs_no_system_text(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """The REST probe: the system's text of an error is in no log record, in both states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    register_connector("vault", _RaisingConnector)
+    monkeypatch.setattr(_RaisingConnector, "probes_meho_secret_store", False, raising=False)
+    monkeypatch.setattr(_RaisingConnector, "error", system_text_error())
+    tenant_id = uuid.UUID(DEFAULT_TENANT_ID)
+    await _insert_target(
+        tenant_id=tenant_id, name="text-system", product="vault", host="vault.corp.internal"
+    )
+    key = make_rsa_keypair("kid-A")
+    served = TestClient(_app_as_served(), raise_server_exceptions=False)
+    with respx.mock as mock_router, marker_check(SYSTEM_TEXT) as hits:
+        mock_discovery_and_jwks(mock_router, public_jwks(key))
+        response = served.post(
+            "/api/v1/targets/text-system/probe",
+            headers={"Authorization": f"Bearer {_operator_token(key, str(tenant_id))}"},
+        )
+    assert response.status_code == (200 if switch else 500), response.text
+    if switch:
+        assert SYSTEM_TEXT not in response.text
+    # With the switch off the answer is the ``fingerprint_failed`` 500 of v0.49.0,
+    # byte for byte; this test is about the log.
+    fetched = await _fetch_target_by_name(tenant_id, "text-system")
+    assert fetched is not None
+    assert (fetched.fingerprint is not None) is switch
+    assert SYSTEM_TEXT not in str(fetched.fingerprint)
+    assert not hits, [hit[:40] for hit in hits]
 
 
 @pytest.mark.asyncio

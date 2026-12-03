@@ -462,6 +462,17 @@ const (
 	FilterPredicateOpLessThanEqual    FilterPredicateOp = "<="
 )
 
+// Defines values for FingerprintResultReason.
+const (
+	FingerprintResultReasonAccessDenied   FingerprintResultReason = "access_denied"
+	FingerprintResultReasonAddressRefused FingerprintResultReason = "address_refused"
+	FingerprintResultReasonAuthFailed     FingerprintResultReason = "auth_failed"
+	FingerprintResultReasonConnectFailed  FingerprintResultReason = "connect_failed"
+	FingerprintResultReasonNameUnresolved FingerprintResultReason = "name_unresolved"
+	FingerprintResultReasonOther          FingerprintResultReason = "other"
+	FingerprintResultReasonTlsFailed      FingerprintResultReason = "tls_failed"
+)
+
 // Defines values for FirstStartLineStatus.
 const (
 	FirstStartLineStatusFail    FirstStartLineStatus = "fail"
@@ -7173,17 +7184,29 @@ type FilterPredicate struct {
 type FilterPredicateOp string
 
 // FingerprintResult Connector fingerprint per consumer-needs L95.
+//
+// “reason“ is empty when the probe worked. When it did not, it says why:
+// “address_refused“, “name_unresolved“, “connect_failed“,
+// “auth_failed“, “access_denied“, “tls_failed“ or “other“. “refusal“ is the address
+// rule's own fixed text when the rule refused the address (“reason“ is
+// “address_refused“ or “name_unresolved“), so a reader shows it without
+// asking the rule again. Neither holds a text of the system.
 type FingerprintResult struct {
-	Build       *string                 `json:"build"`
-	Edition     *string                 `json:"edition"`
-	Extras      *map[string]interface{} `json:"extras,omitempty"`
-	ProbeMethod string                  `json:"probe_method"`
-	ProbedAt    time.Time               `json:"probed_at"`
-	Product     string                  `json:"product"`
-	Reachable   bool                    `json:"reachable"`
-	Vendor      string                  `json:"vendor"`
-	Version     *string                 `json:"version"`
+	Build       *string                  `json:"build"`
+	Edition     *string                  `json:"edition"`
+	Extras      *map[string]interface{}  `json:"extras,omitempty"`
+	ProbeMethod string                   `json:"probe_method"`
+	ProbedAt    time.Time                `json:"probed_at"`
+	Product     string                   `json:"product"`
+	Reachable   bool                     `json:"reachable"`
+	Reason      *FingerprintResultReason `json:"reason"`
+	Refusal     *string                  `json:"refusal"`
+	Vendor      string                   `json:"vendor"`
+	Version     *string                  `json:"version"`
 }
+
+// FingerprintResultReason defines model for FingerprintResult.Reason.
+type FingerprintResultReason string
 
 // FirstStartLine One line of the first-start list.
 type FirstStartLine struct {

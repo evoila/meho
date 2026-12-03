@@ -53,8 +53,8 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.fingerprint import (
-    FingerprintFailureReason,
-    redact_fingerprint_error,
+    failure_reason,
+    unreachable_fingerprint,
 )
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.base import Connector
@@ -73,6 +73,7 @@ from meho_backplane.connectors.postgres.session import (
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
+    ProbeFailureReason,
     ProbeResult,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
@@ -101,28 +102,20 @@ type Target = Any
 _DEFAULT_MAX_ROWS = 1000
 
 
-def _classify_fingerprint_error(exc: Exception) -> FingerprintFailureReason:
-    """Map a fingerprint failure exception to a classified reason (#3297).
+def _classify_fingerprint_error(exc: Exception) -> ProbeFailureReason:
+    """The reason of a failed fingerprint, from the class of *exc*.
 
-    Mirrors the :meth:`PostgresConnector.probe` taxonomy so a target degrades
-    the same way whether the failure surfaces on ``fingerprint`` or ``probe``:
-    a rejected / unresolvable credential is ``auth_failed`` (never the raw
-    driver auth message, which echoes the connecting username), a TCP-level
-    failure is ``tcp_unreachable``, and any other server-side startup failure
-    is ``connect_failed``. Only ever called for an exception the fingerprint
-    arm catches, so :exc:`asyncpg.PostgresError` is the residual.
+    Only a login error of the server is ``auth_failed``. The address rule's
+    errors (a :class:`ValueError`) and MEHO's own credential read are not a
+    refused login (:func:`failure_reason`).
     """
-    if isinstance(
+    return failure_reason(
         exc,
-        asyncpg.InvalidPasswordError
-        | asyncpg.InvalidAuthorizationSpecificationError
-        | CredentialsReadError
-        | ValueError,
-    ):
-        return "auth_failed"
-    if isinstance(exc, OSError):
-        return "tcp_unreachable"
-    return "connect_failed"
+        login_refused=isinstance(
+            exc,
+            asyncpg.InvalidPasswordError | asyncpg.InvalidAuthorizationSpecificationError,
+        ),
+    )
 
 
 def _check_statement_text(sql: str) -> None:
@@ -324,20 +317,20 @@ class PostgresConnector(Connector):
             CredentialsReadError,
             ValueError,
         ) as exc:
-            error = redact_fingerprint_error(exc, _classify_fingerprint_error(exc))
+            result = unreachable_fingerprint(
+                exc,
+                vendor="postgresql",
+                product="postgres",
+                probe_method="asyncpg: server_version",
+                probed_at=probed_at,
+                reason=_classify_fingerprint_error(exc),
+            )
             _log().warning(
                 "postgres_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=error,
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="postgresql",
-                product="postgres",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="asyncpg: server_version",
-                extras={"error": error},
-            )
+            return result
 
         version = identity.pop("server_version", None)
         build = identity.pop("version_full", None)

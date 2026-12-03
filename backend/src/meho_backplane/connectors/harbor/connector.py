@@ -71,6 +71,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
@@ -384,9 +385,8 @@ class HarborConnector(HttpConnector):
         carries the Harbor auth mode (``"db_auth"``, ``"ldap_auth"``, etc.).
 
         On transport or status failure, returns a non-reachable
-        :class:`FingerprintResult` whose ``extras["error"]`` carries the
-        exception class + message — same pattern the SDDC Manager and NSX
-        connectors established.
+        :class:`FingerprintResult` whose ``extras["error"]`` carries
+        the error's class name and the ``reason`` (never the text of the system).
 
         ``operator`` exists for ABC parity with the G0.16-T4 (#1306)
         widening of the K8s/vmware/sddc/NSX fingerprint surface. Harbor
@@ -402,14 +402,21 @@ class HarborConnector(HttpConnector):
             payload = await self._get_json(
                 target, _SYSTEMINFO_PATH, operator=synthesise_system_operator()
             )
-        except (httpx.HTTPError, OSError, RuntimeError) as exc:
-            return FingerprintResult(
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+            # ValueError: an answer that is not JSON (``other``), or the
+            # address rule's own error (``address_refused``).
+            return unreachable_fingerprint(
+                exc,
                 vendor="vmware",
                 product="harbor",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=f"GET {_SYSTEMINFO_PATH}",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
+                # v0.49.0 let a ValueError out (an answer that is not JSON): its
+                # caller answered an error. A ValueError that is also of a class
+                # v0.49.0 caught here (a raw certificate error is an OSError too)
+                # stays as on the release.
+                released_as_error=isinstance(exc, ValueError)
+                and not isinstance(exc, (httpx.HTTPError, OSError, RuntimeError)),
             )
         harbor_version = payload.get("harbor_version") or ""
         version_str, build_str = _parse_harbor_version(harbor_version)

@@ -72,7 +72,7 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.adapters.ssh import (
     SshConnector,
     _known_hosts_from_secret,
-    fingerprint_error_extras,
+    ssh_unreachable_fingerprint,
 )
 from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
@@ -96,14 +96,18 @@ _log = structlog.get_logger(__name__)
 # and the Bind9Connector sibling.
 type Target = Any
 
-# pfSense /etc/version line 1 shape:
-#   "2.7.2-RELEASE (amd64)"
-# The version triple is the leading digit.digit.digit sequence; the
-# parenthesised arch token follows. Anything after the version and
-# arch is treated as trailing context and is ignored.
-_VERSION_RE: re.Pattern[str] = re.compile(
-    r"^(\d+\.\d+(?:\.\d+)?(?:-\S+)?)\s*(?:\(([^)]+)\))?",
-    re.MULTILINE,
+# pfSense /etc/version line 1 shape, as a whole line:
+#   "2.7.2-RELEASE (amd64)" or "2.7.2-RELEASE"
+# The version (digit.digit[.digit] with an optional suffix such as
+# ``-RELEASE``), then an optional parenthesised arch token. A line with any
+# other text (``2.7.2 is unavailable``) is not a version line.
+#: The architecture names of FreeBSD that the line may name in brackets: a
+#: closed list. Any other text in brackets (``(update failed)``) means the
+#: line is not a version line.
+_ARCHITECTURES: tuple[str, ...] = ("amd64", "arm64", "aarch64", "armv7", "i386")
+_VERSION_LINE_RE: re.Pattern[str] = re.compile(
+    r"(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.+_-]+)?)"
+    r"(?:[ \t]+\((" + "|".join(re.escape(arch) for arch in _ARCHITECTURES) + r")\))?"
 )
 
 # pfSense /etc/version line 3+ shape:
@@ -132,7 +136,9 @@ def parse_pfsense_version(content: str) -> dict[str, str | None]:
 
     Returns a dict with keys ``version``, ``build``, ``kernel`` --
     all ``str | None``. ``version`` is the pfSense release string
-    (e.g. ``"2.7.2-RELEASE"``); ``build`` is the full first line;
+    (e.g. ``"2.7.2-RELEASE"``); ``build`` is the full first line when the
+    whole line is a version line (``2.7.2-RELEASE (amd64)``), else ``None``
+    and ``version`` is ``None`` too;
     ``kernel`` is the first ``FreeBSD <token>`` fragment found on any
     line (e.g. ``"FreeBSD 14.1-RELEASE-p5"``).
 
@@ -159,11 +165,12 @@ def parse_pfsense_version(content: str) -> dict[str, str | None]:
     first_line = lines[0].strip() if lines else ""
 
     version: str | None = None
-    m_ver = _VERSION_RE.match(first_line)
+    # The whole first line must be a version line: never another answer.
+    m_ver = _VERSION_LINE_RE.fullmatch(first_line)
     if m_ver:
         version = m_ver.group(1)
 
-    build: str | None = first_line or None
+    build: str | None = first_line if version else None
 
     kernel: str | None = None
     m_kernel = _KERNEL_RE.search(content)
@@ -497,19 +504,19 @@ class PfSenseConnector(SshConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="netgate",
+                product="pfsense",
+                probe_method="ssh: cat /etc/version",
+                probed_at=probed_at,
+            )
             _log.warning(
                 "pfsense_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="netgate",
-                product="pfsense",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="ssh: cat /etc/version",
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         stdout = (proc.stdout or "") if hasattr(proc, "stdout") else ""
         content = stdout if isinstance(stdout, str) else ""

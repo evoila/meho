@@ -106,6 +106,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.profile_auth import (
     SESSION_SCHEME_SPECS,
@@ -675,8 +676,8 @@ class ProfiledRestConnector(HttpConnector):
         :func:`~meho_backplane.connectors.profile.split_version` splitter
         (harbor's ``-`` split, vRLI's 5-part dot split). On transport or
         status failure, returns a non-reachable result whose
-        ``extras["error"]`` carries the exception class + message — the same
-        shape the hand-coded harbor / SDDC / NSX connectors established.
+        ``extras["error"]`` carries the error's class name and the
+        ``reason`` (never the text of the system).
 
         ``operator`` is threaded through to the auth-bearing GET when the
         recipe is ``authenticated``; an unauthenticated fingerprint endpoint
@@ -698,14 +699,21 @@ class ProfiledRestConnector(HttpConnector):
                 payload = await self._get_json(target, spec.path, operator=operator)
             else:
                 payload = await self._get_unauthenticated_json(target, spec.path)
-        except (httpx.HTTPError, OSError, RuntimeError) as exc:
-            return FingerprintResult(
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+            # ValueError: an answer that is not JSON (``other``), or the
+            # address rule's own error (``address_refused``).
+            return unreachable_fingerprint(
+                exc,
                 vendor=product,
                 product=product,
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=f"GET {spec.path}",
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
+                # v0.49.0 let a ValueError out (an answer that is not JSON): its
+                # caller answered an error. A ValueError that is also of a class
+                # v0.49.0 caught here (a raw certificate error is an OSError too)
+                # stays as on the release.
+                released_as_error=isinstance(exc, ValueError)
+                and not isinstance(exc, (httpx.HTTPError, OSError, RuntimeError)),
             )
         raw_version = payload.get(spec.version_key)
         version_str, build_str = split_version(

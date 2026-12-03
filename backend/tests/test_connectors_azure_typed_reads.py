@@ -401,7 +401,8 @@ async def test_probe_uses_the_fingerprint_read() -> None:
     probe = await connector.probe(target)
 
     assert probe.ok is False
-    assert probe.reason is not None and "host must be" in probe.reason
+    # The probe gives the stored error: the class name and the reason, no text.
+    assert probe.reason == "AzureTargetConfigError: other"
 
 
 @pytest.mark.asyncio

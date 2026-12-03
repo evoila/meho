@@ -38,6 +38,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.fingerprint import failure_reason, unreachable_fingerprint
 from meho_backplane.connectors._shared.microsoft_login import (
     MicrosoftAccessToken,
     MicrosoftLoginError,
@@ -54,7 +55,11 @@ from meho_backplane.connectors._shared.vcf_auth import (
 )
 from meho_backplane.connectors.adapters.http import HttpConnector, json_payload_or_empty
 from meho_backplane.connectors.azure import trace_mask
-from meho_backplane.connectors.azure._errors import AzureApiError, AzureNotFoundError
+from meho_backplane.connectors.azure._errors import (
+    AzureApiError,
+    AzureForbiddenError,
+    AzureNotFoundError,
+)
 from meho_backplane.connectors.azure._http import NoRedirectClient, send
 from meho_backplane.connectors.azure._paths import SUBSCRIPTIONS_API_VERSION, subscription_path
 from meho_backplane.connectors.azure.session import (
@@ -542,13 +547,14 @@ class AzureConnector(
         try:
             config, payload = await self.read_subscription(target, effective_operator)
         except _UNREACHABLE_ERRORS as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="microsoft",
                 product="azure",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
+                # Azure answered 403 on the read: the login has no role for it.
+                reason=failure_reason(exc, access_denied=isinstance(exc, AzureForbiddenError)),
             )
         return FingerprintResult(
             vendor="microsoft",

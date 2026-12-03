@@ -234,11 +234,26 @@ def test_parse_named_version_recovers_triple(banner: str, expected: str) -> None
     assert parse_named_version(banner) == expected
 
 
+@pytest.mark.parametrize(
+    "label", ["Extended Support Version", "Stable Release", "Development Release", "release"]
+)
+def test_parse_named_version_takes_each_release_label(label: str) -> None:
+    """Each release label of the closed list keeps the banner."""
+    assert parse_named_version(f"BIND 9.20.4-1-Debian ({label}) <id:>") == "9.20.4"
+
+
 def test_parse_named_version_returns_none_on_garbage() -> None:
     assert parse_named_version("") is None
     assert parse_named_version("unrelated text") is None
     # Two-component version with no patch -- the regex demands all three.
     assert parse_named_version("BIND 9.18") is None
+    # A version inside other text is not a banner: the whole line must match.
+    assert parse_named_version("Could not start BIND 9.18.24") is None
+    assert parse_named_version("Could not start BIND 9.18.24\nsecond line") is None
+    # Bracket text is kept only on the closed list of release labels.
+    assert parse_named_version("BIND 9.18.24 (service failed to start)") is None
+    # A build id is kept only with nothing or hex digits in it.
+    assert parse_named_version("BIND 9.18.24 <id:service failed to start>") is None
 
 
 def test_parse_os_release_identifies_debian_12() -> None:
@@ -566,7 +581,7 @@ async def test_fingerprint_falls_back_to_debian_version_when_os_release_missing(
 
 
 async def test_fingerprint_returns_none_version_on_unparseable_banner() -> None:
-    """No matchable banner -> version is ``None``, build carries the raw text."""
+    """No matchable banner -> version and build are ``None``: no other answer is stored."""
     banner = "(unrecognised output from named -v)"
     connector = Bind9Connector()
     run_mock = AsyncMock(
@@ -579,7 +594,7 @@ async def test_fingerprint_returns_none_version_on_unparseable_banner() -> None:
         result = await connector.fingerprint(_TARGET)
 
     assert result.version is None
-    assert result.build == banner
+    assert result.build is None
 
 
 # ---------------------------------------------------------------------------
@@ -750,7 +765,7 @@ async def test_about_raises_connector_unreachable_on_unreachable_target() -> Non
             "_run_command",
             AsyncMock(side_effect=OSError("Connection refused")),
         ),
-        pytest.raises(ConnectorUnreachableError, match="Connection refused"),
+        pytest.raises(ConnectorUnreachableError, match="OSError: connect_failed"),
     ):
         await connector.about(_TARGET, {})
 

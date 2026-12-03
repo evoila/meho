@@ -21,10 +21,16 @@
   waits, still stops the approved run.
 * **No extras** -- the connector's ``extras`` never reach the result.
 * **Audit** -- every call writes a row with op id ``targets.probe``.
+* **Why a probe failed** -- with ``TARGETS_PROBE_REASON`` off, the answer,
+  the response schema and the text for the agent are those of v0.49.0;
+  with it on, the answer holds ``reason``. The stored result holds it in
+  both cases.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -65,6 +71,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
 
+from ._log_marker import SYSTEM_TEXT, marker_check, system_text_error
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
@@ -87,6 +94,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
     monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.delenv("TARGETS_PROBE_REASON", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
     reset_dispatcher_caches()
@@ -254,6 +262,71 @@ async def test_an_agent_probes_a_target_and_the_version_is_stored() -> None:
     assert await _audit_rows()
 
 
+#: SHA-256 of the sorted JSON of what v0.49.0 registers for ``targets.probe``.
+_V0_49_RESPONSE_SCHEMA = "5635174552da83fb555f8f6fe158bee51b901a2b05025b55c8829301d85feaba"
+_V0_49_LLM_INSTRUCTIONS = "17bef3678818cb684b5351c653e7f1cfc38e899a6cb97fcf2d123618e00e27b3"
+_V0_49_DESCRIPTION = "b727528ceb9d0dbdbcbcdc6ccfa8c4d6b8ee7d251c00cfd899ee48d16fb73c91"
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+async def _descriptor() -> EndpointDescriptor:
+    async with get_sessionmaker()() as session:
+        return (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == TARGETS_PROBE_OP_ID)
+            )
+        ).scalar_one()
+
+
+async def test_with_the_switch_off_the_agent_reads_what_v0_49_gave() -> None:
+    row = await _descriptor()
+    assert _sha(row.response_schema) == _V0_49_RESPONSE_SCHEMA
+    assert _sha(row.llm_instructions) == _V0_49_LLM_INSTRUCTIONS
+    assert _sha(row.description) == _V0_49_DESCRIPTION
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_a_failed_probe_stores_its_reason_and_returns_it_only_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    get_settings.cache_clear()
+    await _registered_op_again()
+    down = _fingerprint(reachable=False).model_copy(
+        update={"version": None, "build": None, "reason": "name_unresolved", "refusal": "fixed"}
+    )
+    _use_connector(down)
+    row = await _seed("no-address")
+
+    result = await _probe("no-address")
+
+    assert result["status"] == "ok", result
+    assert result["result"]["reachable"] is False
+    stored = await _stored_fingerprint(row.id)
+    assert stored is not None
+    assert stored["reason"] == "name_unresolved"
+    descriptor = await _descriptor()
+    if switch:
+        assert result["result"]["reason"] == "name_unresolved"
+        assert "reason" in descriptor.response_schema["required"]
+        assert "access_denied" in descriptor.llm_instructions["next_step"]
+    else:
+        assert "reason" not in result["result"]
+        assert _sha(descriptor.response_schema) == _V0_49_RESPONSE_SCHEMA
+        assert _sha(descriptor.llm_instructions) == _V0_49_LLM_INSTRUCTIONS
+
+
+async def _registered_op_again() -> None:
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    await register_targets_probe_operation(embedding_service=service)
+
+
 async def test_the_target_is_found_by_id_too() -> None:
     _use_connector(_fingerprint())
     row = await _seed("by-id")
@@ -313,18 +386,121 @@ async def test_an_unreachable_system_is_stored_as_unreachable() -> None:
     assert stored["reachable"] is False
 
 
-async def test_a_failing_connector_is_an_error_and_keeps_the_last_fingerprint() -> None:
+@pytest.mark.parametrize("switch", [False, True])
+async def test_an_error_of_the_target_is_answered_as_released_and_stored_only_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """Switch off: v0.49.0's error, and the stored result stays. On: stored and returned."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
     last = _fingerprint().model_dump(mode="json")
     _use_connector(ConnectionError("connection refused"))
     row = await _seed("refuses", fingerprint=last)
 
     result = await _probe("refuses")
 
+    stored = await _stored_fingerprint(row.id)
+    if switch:
+        assert stored is not None
+        assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
+        assert stored["extras"] == {"error": "ConnectionError: connect_failed"}
+    else:
+        assert stored == last
+    if switch:
+        assert result["status"] == "ok", result
+        assert (result["result"]["reachable"], result["result"]["reason"]) == (
+            False,
+            "connect_failed",
+        )
+        assert "connection refused" not in str(result)
+    else:
+        # The answer of v0.49.0 for a connector that raises.
+        assert result["status"] == "error", result
+        assert "fingerprint_failed" in _error_text(result)
+        assert "connection refused" in _error_text(result)
+    assert await _audit_rows()
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_an_error_of_the_target_logs_no_system_text(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """``targets.probe``: the system's text of an error is in no log record, in both states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    _use_connector(system_text_error())
+    await _seed("text-system")
+
+    with marker_check(SYSTEM_TEXT) as hits:
+        result = await _probe("text-system")
+
+    assert result["status"] == ("ok" if switch else "error"), result
+    # With the switch off the answer is v0.49.0's error; this test is about the log.
+    assert not hits, [hit[:40] for hit in hits]
+
+
+def _registry_kinds() -> dict[str, type[Connector]]:
+    """One connector class per kind of the core registry."""
+    from meho_backplane.connectors import registry
+
+    registry._eager_import_connectors()
+    kinds: dict[str, type[Connector]] = {}
+    for (product, _version, _impl), cls in sorted(registry.all_connectors_v2().items()):
+        if product and cls not in kinds.values():
+            kinds.setdefault(product, cls)
+    return kinds
+
+
+@pytest.mark.parametrize("product", sorted(_registry_kinds()))
+async def test_with_the_switch_off_every_kind_that_raises_gets_the_released_answer(
+    monkeypatch: pytest.MonkeyPatch, product: str
+) -> None:
+    """Every kind of the registry: a fingerprint that raises gives v0.49.0's answer."""
+    cls = _registry_kinds()[product]
+
+    async def _raises(self: Any, target: Any, operator: Any = None) -> FingerprintResult:
+        raise ConnectionError("made-up connection failure")
+
+    monkeypatch.setattr(cls, "fingerprint", _raises)
+    name = f"raises-{product}"
+    row = await _insert_target(tenant_id=_TENANT_ID, name=name, product=product, host="203.0.113.7")
+
+    result = await _probe(name)
+
     assert result["status"] == "error", result
     assert "fingerprint_failed" in _error_text(result)
-    assert "connection refused" in _error_text(result)
+    assert "made-up connection failure" in _error_text(result)
+    # Nothing stored, as on v0.49.0 (the row held no result before).
+    assert await _stored_fingerprint(row.id) is None
+
+
+@pytest.mark.parametrize("error_class", ["missing", "refused", "vault", "credentials"])
+async def test_an_error_of_meho_s_own_secret_path_keeps_the_answer_and_the_stored_result(
+    error_class: str,
+) -> None:
+    """MEHO's own secret path is not a fact about the target: as on v0.49.0."""
+    from meho_backplane.auth.vault import VaultClientError
+    from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+
+    errors: dict[str, Exception] = {
+        "missing": _secret_error("missing", name="own-path", ref="tenants/x/own-path"),
+        "refused": _secret_error("refused", name="own-path", ref="tenants/x/own-path"),
+        "vault": VaultClientError("the store refused the login"),
+        "credentials": CredentialsReadError("the store failed"),
+    }
+    last = _fingerprint().model_dump(mode="json")
+    _use_connector(errors[error_class])
+    row = await _seed("own-path", fingerprint=last)
+
+    result = await _probe("own-path")
+
+    assert result["status"] == "error", result
+    if error_class in ("vault", "credentials"):
+        assert "fingerprint_failed" in _error_text(result)
+    else:
+        assert result["extras"]["error_code"] in (
+            "target_secret_not_found",
+            "connector_vault_forbidden",
+        )
     assert await _stored_fingerprint(row.id) == last
-    assert await _audit_rows()
 
 
 # ---------------------------------------------------------------------------
@@ -671,3 +847,27 @@ async def test_a_failed_store_read_in_a_probe_shows_no_store_text(
     assert [e.get("exc_info") for e in failed] == [None]
     assert asked == []
     assert await _stored_fingerprint(row.id) is None
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_the_agents_sentence_about_an_error_is_true(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """The text for the agent says an error stores nothing: true in both switch states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    get_settings.cache_clear()
+    await _registered_op_again()
+    next_step = (await _descriptor()).llm_instructions["next_step"]
+    assert "An error means nothing was stored." in next_step
+    last = _fingerprint().model_dump(mode="json")
+    _use_connector(ConnectionError("connection refused"))
+    row = await _seed("sentence", fingerprint=last)
+
+    result = await _probe("sentence")
+
+    stored = await _stored_fingerprint(row.id)
+    if result["status"] == "error":
+        assert stored == last  # An error: nothing was stored.
+    else:
+        assert switch  # Only with the switch on is the error an answer, and stored.
+        assert stored is not None and stored["reachable"] is False

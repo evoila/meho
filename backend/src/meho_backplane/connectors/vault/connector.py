@@ -138,6 +138,10 @@ class VaultConnector(Connector):
     version still resolves here.
     """
 
+    #: The probe checks MEHO's own Vault connection, not the target: it is
+    #: MEHO's own secret path, so the shared probe net leaves it out.
+    probes_meho_secret_store = True
+
     product = "vault"
     version = "1.x"
     impl_id = "vault"

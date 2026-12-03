@@ -147,13 +147,19 @@ both share one connection):
    `BIND 9.18.24-1+deb12u2-Debian (Extended Support Version) <id:>`.
    The `<X.Y.Z>` triple parsed via `parse_named_version` lands in
    `FingerprintResult.version`; the full banner lands in
-   `FingerprintResult.build`.
+   `FingerprintResult.build`. Only a whole banner line counts
+   (`BIND <X.Y.Z><suffix>`, an optional release label in brackets from a
+   closed list of the labels BIND uses in that line, `Extended Support Version`,
+   `Stable Release`, `Development Release` or `release`,
+   and an optional `<id:...>` with nothing or only hex digits in it); any other answer, also one that holds a version inside a
+   sentence, stores neither, so no other text of the system is stored.
 2. `cat /etc/os-release` -- key=value file parsed via
    `parse_os_release` and surfaced under `extras["os"]`. Falls back
    to `cat /etc/debian_version` when `/etc/os-release` is missing
    (older Debian releases); the bare version string from
    `/etc/debian_version` is prefixed with `"debian "` (note the
-   trailing space) for consistency with the os-release shape.
+   trailing space) for consistency with the os-release shape. Only one
+   version word is kept (for example `12.5` or `bookworm/sid`).
 
 `probe_method` is the fixed string `"ssh: named -v"`.
 `extras["named_conf_path"]` carries the Debian-family default

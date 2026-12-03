@@ -900,8 +900,8 @@ async def test_fingerprint_refuses_sa_json_key_returns_unreachable() -> None:
         fp = await connector.fingerprint(_TARGET_A)
     assert fp.reachable is False
     assert "error" in fp.extras
-    assert "ValueError" in fp.extras["error"]
-    assert "private_key" in fp.extras["error"]
+    assert fp.extras["error"] == "ValueError: other"
+    assert fp.reason == "other"
     assert target_cache_key(_TARGET_A) not in connector._token_cache
     await connector.aclose()
 

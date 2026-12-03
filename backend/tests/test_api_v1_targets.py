@@ -31,6 +31,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors.schemas import ProbeResult
 from meho_backplane.settings import get_settings
 
@@ -642,7 +643,10 @@ async def test_probe_fingerprint_exception_returns_structured_500(
             raise NotImplementedError
 
         async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:  # type: ignore[override]
-            raise RuntimeError("kubeconfig credential load failed: secret/meho/k8s not found")
+            # MEHO's own secret path: keeps the HTTP 500 of v0.49.0.
+            raise CredentialsReadError(
+                "kubeconfig credential load failed: secret/meho/k8s not found"
+            )
 
         async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> OperationResult:  # type: ignore[override]
             raise NotImplementedError
@@ -681,7 +685,7 @@ async def test_probe_fingerprint_exception_returns_structured_500(
     assert detail["error"] == "fingerprint_failed"
     assert detail["connector_id"] == "k8sfail-1.x"
     assert detail["target_name"] == "example-rke2-k8s"
-    assert detail["exception_class"] == "RuntimeError"
+    assert detail["exception_class"] == "CredentialsReadError"
     assert "kubeconfig credential load failed" in detail["exception_message"]
     assert detail["docs"] == "docs/codebase/error-message-shape.md"
 
@@ -716,7 +720,7 @@ async def test_probe_fingerprint_exception_caps_message_length(
             raise NotImplementedError
 
         async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:  # type: ignore[override]
-            raise RuntimeError(huge_message)
+            raise CredentialsReadError(huge_message)
 
         async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> OperationResult:  # type: ignore[override]
             raise NotImplementedError

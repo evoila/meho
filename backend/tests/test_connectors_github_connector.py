@@ -494,7 +494,7 @@ async def test_fingerprint_surfaces_app_not_installed_envelope(
     fp = await connector_with_app_loader.fingerprint(target)
     assert fp.reachable is False
     assert fp.extras["error_code"] == "github_app_not_installed"
-    assert "github_app_not_installed" in fp.extras["error"]
+    assert fp.extras["error"] == "GitHubAppNotInstalledError: other"
 
 
 @respx.mock

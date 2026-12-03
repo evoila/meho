@@ -61,6 +61,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+import aiohttp
 import httpx
 import structlog
 from kubernetes_asyncio import client
@@ -72,6 +73,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_secret_cache_key,
 )
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.fingerprint import failure_reason, unreachable_fingerprint
 from meho_backplane.connectors._shared.pinned_transport import build_pinned_async_transport
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -108,7 +110,11 @@ from meho_backplane.connectors.kubernetes.ops_core import (
     namespace_row,
     node_row,
 )
-from meho_backplane.connectors.kubernetes.wcp import _wcp_tls, build_wcp_api_configuration
+from meho_backplane.connectors.kubernetes.wcp import (
+    WcpLoginError,
+    _wcp_tls,
+    build_wcp_api_configuration,
+)
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
@@ -126,6 +132,17 @@ _log = structlog.get_logger(__name__)
 _DEFAULT_K8S_PORT = 6443
 _PROBE_TIMEOUT_SECONDS = 5.0
 _PROBE_OK_STATUSES = frozenset({200, 401})
+
+#: Errors that end a fingerprint with ``reachable=False``: the address rule, the
+#: network or TLS (aiohttp, ``OSError``), an error answer of the API server,
+#: and a failed vSphere Supervisor login (:class:`WcpLoginError`).
+_FINGERPRINT_FAILURES: tuple[type[Exception], ...] = (
+    TargetDestinationBlockedError,
+    aiohttp.ClientError,
+    OSError,
+    client.ApiException,
+    WcpLoginError,
+)
 
 
 #: Curated agent-actionable group selectors. Surfaced verbatim by
@@ -604,11 +621,43 @@ class KubernetesConnector(Connector):
         — both now flow the operator through the same
         :func:`~meho_backplane.connectors.kubernetes.kubeconfig.load_kubernetes_credential`
         helper. See :doc:`docs/codebase/connectors-kubernetes.md`.
+
+        A failure to reach the API server (the address rule, the network,
+        TLS, a refused login, a refused read, a failed vSphere Supervisor
+        login or another answer of the API) returns
+        ``reachable=False`` with a ``reason``, like the other connector
+        kinds. A credential MEHO cannot read still raises.
         """
         eff_operator = operator if operator is not None else synthesise_system_operator()
-        api_client = await self._get_api_client(target, eff_operator)
-        version_api = client.VersionApi(api_client)
-        version = await version_api.get_code()
+        try:
+            api_client = await self._get_api_client(target, eff_operator)
+            version = await client.VersionApi(api_client).get_code()
+        except _FINGERPRINT_FAILURES as exc:
+            # The status of the answer: 401 refuses the login; 403 refuses
+            # the read for an account that signed in. The Supervisor's login
+            # endpoint refuses a login with either.
+            status = getattr(exc, "status", None)
+            if isinstance(exc, WcpLoginError):
+                status = 401 if exc.status_code in (401, 403) else None
+            result = unreachable_fingerprint(
+                exc,
+                vendor="kubernetes",
+                product="kubernetes",
+                probe_method="GET /version",
+                reason=failure_reason(
+                    exc,
+                    login_refused=status == 401,
+                    access_denied=isinstance(exc, client.ApiException) and status == 403,
+                ),
+                # v0.49.0 let every one of these out: its caller answered an error.
+                released_as_error=True,
+            )
+            _log.warning(
+                "kubernetes_fingerprint_unreachable",
+                target=getattr(target, "name", None),
+                error=result.extras["error"],
+            )
+            return result
         return FingerprintResult(
             vendor="kubernetes",
             product=product_from_git_version(version.git_version),

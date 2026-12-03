@@ -758,7 +758,8 @@ async def test_fingerprint_unreachable_maps_to_not_reachable(
     fp = await MongoDbConnector().fingerprint(_MongoTarget(), _make_operator())
     assert fp.reachable is False
     # type name + classified reason only -- never the raw driver message (#3297).
-    assert fp.extras["error"] == "ServerSelectionTimeoutError: tcp_unreachable"
+    assert fp.extras["error"] == "ServerSelectionTimeoutError: connect_failed"
+    assert fp.reason == "connect_failed"
     assert "no server" not in fp.extras["error"]
 
 
@@ -794,15 +795,16 @@ async def test_fingerprint_auth_failure_never_leaks_username(
 @pytest.mark.parametrize(
     ("exc", "reason"),
     [
-        (CredentialsReadError("no operator jwt"), "auth_failed"),
-        (ValueError("operator-less"), "auth_failed"),
+        (CredentialsReadError("no operator jwt"), "other"),
+        (ValueError("operator-less"), "other"),
         (OperationFailure("auth", code=18), "auth_failed"),
-        (OperationFailure("unauthorized", code=13), "auth_failed"),
-        (OperationFailure("boom", code=999), "connect_failed"),
-        (OSError("no route to host"), "tcp_unreachable"),
-        (ServerSelectionTimeoutError("no route"), "tcp_unreachable"),
-        (ConnectionFailure("reset"), "tcp_unreachable"),
-        (PyMongoError("other server-side failure"), "connect_failed"),
+        # The login worked; the account may not run the command.
+        (OperationFailure("unauthorized", code=13), "access_denied"),
+        (OperationFailure("boom", code=999), "other"),
+        (OSError("no route to host"), "connect_failed"),
+        (ServerSelectionTimeoutError("no route"), "connect_failed"),
+        (ConnectionFailure("reset"), "connect_failed"),
+        (PyMongoError("other server-side failure"), "other"),
     ],
 )
 def test_classify_fingerprint_error_mirrors_probe(exc: Exception, reason: str) -> None:

@@ -215,13 +215,17 @@ adapter's `_resolve_secret` (operator-context Vault read, #2155), then:
 - Line 3: FreeBSD kernel, e.g. `FreeBSD 14.1-RELEASE-p5 #1 releng/14.1`.
 
 `parse_pfsense_version()` extracts `version` (e.g. `"2.7.2-RELEASE"`), `build`
-(the full first line), and `kernel` (the first `FreeBSD <token>` fragment).
+(the full first line, only when the whole line is a version line such as
+`2.7.2-RELEASE (amd64)`, with an architecture in brackets only from a
+closed list of FreeBSD architecture names, `amd64`, `arm64`, `aarch64`,
+`armv7` or `i386`; else neither `version` nor `build`, so no other
+text of the system is stored), and `kernel` (the first `FreeBSD <token>` fragment).
 `fingerprint()` stores the version without the `-RELEASE` suffix (`2.7.2`),
 because the resolver compares it with the range as a PEP 440 version. The
 full first line stays in `build`.
 Unreachable targets (`OSError` or `asyncssh.Error` from `_run_command`), and
 credential failures (`ValueError`, `VaultClientError`, `CredentialsReadError`), return
-`reachable=False` with `extras["error"]` holding the exception message.
+`reachable=False` with a `reason` and `extras["error"]` holding the exception's class name and the reason (see `docs/codebase/targets.md`, "Why a probe failed").
 
 ### Probe (shell-access assertion)
 

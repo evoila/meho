@@ -631,7 +631,8 @@ async def test_fingerprint_unreachable_on_error(monkeypatch: pytest.MonkeyPatch)
     fp = await MssqlConnector().fingerprint(_MssqlTarget(), _make_operator())
     assert fp.reachable is False
     # type name + classified reason only -- never the raw driver message (#3297).
-    assert fp.extras["error"] == "OperationalError: connect_failed"
+    assert fp.extras["error"] == "OperationalError: other"
+    assert fp.reason == "other"
     assert "connection reset" not in fp.extras["error"]
 
 
@@ -666,12 +667,12 @@ async def test_fingerprint_auth_failure_never_leaks_username(
     ("exc", "reason"),
     [
         (pytds.LoginError("Login failed for user 'sa'."), "auth_failed"),
-        (VaultCredentialsReadError("no operator jwt"), "auth_failed"),
-        (VaultClientError("vault down"), "auth_failed"),
-        (ValueError("operator-less"), "auth_failed"),
-        (TimeoutError("connect timed out"), "tcp_unreachable"),
-        (ConnectionRefusedError("refused"), "tcp_unreachable"),
-        (pytds.OperationalError("encryption required by server"), "connect_failed"),
+        (VaultCredentialsReadError("no operator jwt"), "other"),
+        (VaultClientError("vault down"), "other"),
+        (ValueError("operator-less"), "other"),
+        (TimeoutError("connect timed out"), "connect_failed"),
+        (ConnectionRefusedError("refused"), "connect_failed"),
+        (pytds.OperationalError("encryption required by server"), "other"),
     ],
 )
 def test_classify_fingerprint_error_mirrors_probe(exc: Exception, reason: str) -> None:

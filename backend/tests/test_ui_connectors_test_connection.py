@@ -22,19 +22,24 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
+import asyncssh
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import select, update
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from structlog.testing import capture_logs
 
 from meho_backplane import op_classes
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors._shared import dial_guard
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
 )
+from meho_backplane.connectors.linux.connector import LinuxSshConnector
 from meho_backplane.connectors.postgres.connector import PostgresConnector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult
@@ -53,6 +58,8 @@ from meho_backplane.targets.ssrf_guard import (
     TargetDestinationBlockedError,
     assert_public_destination,
 )
+from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
+from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests.test_ui_operations import (  # noqa: F401  (_bff_env is an autouse fixture)
     _OP_ADMIN,
     _OP_OPERATOR,
@@ -403,12 +410,12 @@ def test_an_unreadable_secret_store_is_not_shown_as_no_credential(
         ),
         (
             RuntimeError("raw system text " + _PASSWORD),
-            "The probe of the system failed (RuntimeError)",
+            "The probe of the system failed.",
         ),
         (HTTPException(503, detail="vendor text " + _PASSWORD), "HTTP status 503"),
         (
             HTTPException(500, detail={"exception_class": "vendor " + _PASSWORD}),
-            "The probe of the system failed (unknown error)",
+            "The probe failed (HTTP status 500).",
         ),
     ],
 )
@@ -429,6 +436,37 @@ def test_step_two_failures_say_why_and_stop(error: BaseException, expected: str)
     assert logs
     assert not [e for e in logs if _PASSWORD in repr(e)]
     assert _PING not in _audit_op_ids()
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+def test_an_error_of_the_target_logs_no_system_text(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """The card: the system's text of an error is in no log record, in both states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("failing_cls", (_WithTestRead,), {"fingerprint_error": system_text_error()}))
+    _seed_op(_PING)
+    _seed_target()
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    # The request log and the error handlers of ``main``, served as uvicorn serves it.
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    app.add_exception_handler(Exception, web_server_error_handler)
+    served = TestClient(as_uvicorn_serves(app), raise_server_exceptions=False)
+    served.cookies = client.cookies
+    with mock, marker_check(SYSTEM_TEXT) as hits:
+        response = served.post(
+            "/ui/connectors/tc-1/test-connection", headers=_csrf_headers(csrf), data={}
+        )
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert SYSTEM_TEXT not in response.text
+    assert _load_target().fingerprint is None  # The card stores no error of the target.
+    assert not hits, [hit[:40] for hit in hits]
 
 
 #: A made-up text that looks like a secret, in the list of a field-map error.
@@ -470,21 +508,25 @@ def test_a_field_map_error_shows_only_the_targets_own_field_names(
 
 
 @pytest.mark.parametrize(
-    ("error", "expected", "not_expected"),
+    ("reason", "expected", "not_expected"),
     [
         (None, "could not reach the system", "refused the login"),
-        ("OSError: tcp_unreachable", "could not reach the system", "refused the login"),
-        ("InvalidPasswordError: auth_failed", "refused the login", "Check the host"),
-        ("PostgresError: connect_failed", "did not accept the connection", "Check the host"),
+        ("connect_failed", "could not reach the system", "refused the login"),
+        ("auth_failed", "refused the login", "Check the host"),
+        ("tls_failed", "could not trust the certificate", "Check the host"),
+        ("other", "The probe of the system failed.", "Check the host"),
     ],
 )
 def test_a_system_that_is_not_reachable_stops_at_step_two(
-    error: str | None, expected: str, not_expected: str
+    reason: str | None, expected: str, not_expected: str
 ) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     down = _fingerprint(reachable=False)
-    if error is not None:
-        down = down.model_copy(update={"extras": {"error": error}})
+    if reason is not None:
+        # The card reads the stored reason, never the stored error text.
+        down = down.model_copy(
+            update={"reason": reason, "extras": {"error": "SomeError: auth_failed"}}
+        )
     _register(type("_Down", (_WithTestRead,), {"fingerprint_result": down}))
     _seed_target()
     response = _post()
@@ -512,8 +554,7 @@ class _GuardReportsDown(_WithTestRead):
         try:
             await self._http_client(target)
         except httpx.HTTPError as exc:
-            down = _fingerprint(reachable=False)
-            return down.model_copy(update={"extras": {"error": f"{type(exc).__name__}: {exc}"}})
+            return unreachable_fingerprint(exc, vendor="Acme", product="tcprod", probe_method="t")
         return _fingerprint()
 
 
@@ -541,11 +582,15 @@ def test_a_refused_address_shows_the_guards_text(
     assert _PING not in _audit_op_ids()
     stored = _load_target().fingerprint
     if cls is _GuardPassesOn:
+        # The connector lets the error out: the card stores nothing, as before.
         assert stored is None
     else:
-        # The probe stores its "not reachable" result, as the probe route does.
+        # The connector's own catch: its "not reachable" result is stored.
         assert stored is not None
         assert stored["reachable"] is False
+        assert stored["reason"] == "address_refused"
+        assert stored["refusal"] == str(refusal.value)
+        assert stored["extras"]["error"] == "SsrfBlockedError: address_refused"
 
 
 class _Postgres(PostgresConnector):
@@ -559,49 +604,98 @@ class _Postgres(PostgresConnector):
     test_operation = _PING
 
 
-def test_a_refused_postgres_address_is_not_shown_as_a_refused_login(
+class _Linux(LinuxSshConnector):
+    """The real Linux SSH connector and probe, registered for this test's product."""
+
+    product = "tcprod"
+    version = "3"
+    impl_id = "tcprod-rest"
+    supported_version_range = ">=3,<4"
+    credential_ways = ()
+    test_operation = _PING
+
+
+async def _ssh_secret(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+    key = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode().strip()
+    return {"username": "u", "password": _PASSWORD, "known_hosts": f"[db.example.test]:443 {key}"}
+
+
+@pytest.mark.parametrize("cls", [_Postgres, _Linux])
+@pytest.mark.parametrize(
+    ("answer", "error_class", "reason"),
+    [
+        (
+            [ipaddress.IPv4Address(socket.INADDR_LOOPBACK)],
+            "TargetDestinationBlockedError",
+            "address_refused",
+        ),
+        ([], "DialHostUnresolvedError", "name_unresolved"),
+    ],
+)
+def test_a_refused_address_of_an_own_client_kind_shows_the_rules_text(
     monkeypatch: pytest.MonkeyPatch,
+    cls: type[Any],
+    answer: list[Any],
+    error_class: str,
+    reason: str,
 ) -> None:
+    """PostgreSQL and SSH: a refused address or a name with no address is never a refused login."""
     monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
-    loopback = ipaddress.IPv4Address(socket.INADDR_LOOPBACK)
-    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: [loopback])
+    # The real connect-time refusal of a name with no address is on.
+    monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: answer)
+    monkeypatch.setattr(
+        "meho_backplane.connectors.adapters.ssh.load_vault_secret_data", _ssh_secret
+    )
     host = "db.example.test"
     with pytest.raises(TargetDestinationBlockedError) as refusal:
-        assert_public_destination(host, 443)
+        dial_guard.screen_dial_addresses(host, 22, use_embedded_port=False)
     _seed_tenant(_TENANT_A, "tenant-a")
-    register_connector_v2(product="tcprod", version="3", impl_id="tcprod-rest", cls=_Postgres)
+    register_connector_v2(product="tcprod", version="3", impl_id="tcprod-rest", cls=cls)
     _seed_op(_PING)
-    _seed_target(host=host)
+    _seed_target(host=host, secret_ref=f"tenants/{_TENANT_A}/tc-1" if cls is _Linux else None)
     page = html.unescape(_post().text)
     assert _states(page) == ["ok", "failed", "not_run"]
     assert f"MEHO did not call the address. {refusal.value} Nothing was probed." in page
     assert "refused the login" not in page
-    # The connector stores its own result: the guard's refusal as a failed login.
+    assert "could not reach the system" not in page
+    assert _PASSWORD not in page
+    # The connector stores the rule's refusal as its own reason, never as a failed login.
     stored = _load_target().fingerprint
     assert stored is not None
-    assert stored["extras"]["error"] == "TargetDestinationBlockedError: auth_failed"
+    assert stored["extras"]["error"] == f"{error_class}: {reason}"
+    assert stored["reason"] == reason
+    assert stored["refusal"] == str(refusal.value)
 
 
-def test_a_refusal_in_the_probe_error_is_kept_when_a_second_lookup_passes(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("cls", [_GuardPassesOn, _GuardReportsDown])
+def test_the_card_shows_the_probes_refusal_when_a_later_lookup_differs(
+    monkeypatch: pytest.MonkeyPatch, cls: type[_Base]
 ) -> None:
     monkeypatch.delenv("MEHO_TARGET_SSRF_ALLOWLIST", raising=False)
+    # The real connect-time refusal of a name with no address is on.
+    monkeypatch.setattr(dial_guard, "_unresolved", _REAL_UNRESOLVED)
     loopback = ipaddress.IPv4Address(socket.INADDR_LOOPBACK)
+    monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda name: [loopback])
+    with pytest.raises(TargetDestinationBlockedError) as refusal:
+        assert_public_destination("inside.example.test", 443)
     answers: list[list[Any]] = [[loopback]]
     # The first lookup (the probe's) points to the loopback address. Every
-    # later lookup gives no answer, which the guard lets through.
+    # later lookup gives no address, which the connect-time check refuses
+    # with another text.
     monkeypatch.setattr(
         "meho_backplane.targets.ssrf_guard._resolve_addrs",
         lambda name: answers.pop() if answers else [],
     )
     _seed_tenant(_TENANT_A, "tenant-a")
-    _register(_GuardPassesOn)
+    _register(cls)
     _seed_op(_PING)
     _seed_target(host="inside.example.test")
     page = html.unescape(_post().text)
     assert not answers
     assert _states(page) == ["ok", "failed", "not_run"]
-    assert "MEHO did not call the address: the address rule refused it." in page
+    assert f"MEHO did not call the address. {refusal.value} Nothing was probed." in page
+    assert "does not resolve" not in page
     assert "could not reach the system" not in page
     assert _PING not in _audit_op_ids()
 
@@ -612,7 +706,7 @@ def test_a_refusal_in_the_probe_error_is_kept_when_a_second_lookup_passes(
         {"fingerprint_error": httpx.ConnectError("made-up connect failure")},
         {
             "fingerprint_result": _fingerprint(reachable=False).model_copy(
-                update={"extras": {"error": "OSError: tcp_unreachable"}}
+                update={"reason": "connect_failed", "extras": {"error": "OSError: connect_failed"}}
             )
         },
     ],
@@ -656,8 +750,7 @@ class _SendsRequestReportsDown(_WithTestRead):
             client = await self._http_client(target)
             await client.get("/")
         except httpx.HTTPError as exc:
-            down = _fingerprint(reachable=False)
-            return down.model_copy(update={"extras": {"error": f"{type(exc).__name__}: {exc}"}})
+            return unreachable_fingerprint(exc, vendor="Acme", product="tcprod", probe_method="t")
         return _fingerprint()
 
 

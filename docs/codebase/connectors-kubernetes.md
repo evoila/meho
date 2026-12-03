@@ -615,6 +615,15 @@ locked Option A decision's system-call carve-out — *system-initiated
 calls cannot perform an operator-context Vault read*. So probe and
 dispatch both pass the same real operator through the same loader.
 
+A fingerprint that cannot reach the API server returns `reachable=False`
+with a `reason`, like the other connector kinds (see
+`docs/codebase/targets.md`, "Why a probe failed"). It covers the address
+rule's errors, aiohttp and socket errors (a certificate MEHO does not trust
+is `tls_failed`), an error answer of the API (`ApiException`; 401 is
+`auth_failed`, 403 is `access_denied`), and a failed vSphere Supervisor
+login (`WcpLoginError`; an answer 401 or 403 of `/wcp/login` is
+`auth_failed`). A credential MEHO cannot read still raises.
+
 ## Module layout: where an op lives
 
 This page does not list the ops. Get the list from `list_operation_groups`

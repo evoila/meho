@@ -152,7 +152,16 @@ class SsrfBlockedError(httpx.ConnectError):
     dispatcher plumbing. Explicitly excluded from :func:`_retryable`:
     the rejection is deterministic policy, not a transient network
     failure, so retrying would only re-run the DNS lookup.
+
+    ``refusal`` is the address rule's own error, so a reader finds it also
+    when a layer between drops the chain of the error.
     """
+
+    def __init__(
+        self, message: str, *, refusal: TargetDestinationBlockedError | None = None
+    ) -> None:
+        super().__init__(message)
+        self.refusal = refusal
 
 
 class ResponseTooLargeError(Exception):
@@ -300,7 +309,7 @@ def _pin_target_addresses(host: str, port: int | None = None) -> list[str] | Non
     try:
         return screen_dial_addresses(host, port)
     except TargetDestinationBlockedError as exc:
-        raise SsrfBlockedError(str(exc)) from exc
+        raise SsrfBlockedError(str(exc), refusal=exc) from exc
 
 
 def _retryable(exc: BaseException) -> bool:
@@ -1340,7 +1349,7 @@ class HttpConnector(Connector):
         try:
             await assert_public_destination_async(str(target.host), self._dial_port(target))
         except TargetDestinationBlockedError as exc:
-            raise SsrfBlockedError(str(exc)) from exc
+            raise SsrfBlockedError(str(exc), refusal=exc) from exc
         cache_key = self._client_cache_key(target)
         async with self._lock:
             if cache_key not in self._clients:
@@ -1458,7 +1467,7 @@ class HttpConnector(Connector):
         try:
             await assert_public_destination_async(str(target.host), self._dial_port(target))
         except TargetDestinationBlockedError as exc:
-            raise SsrfBlockedError(str(exc)) from exc
+            raise SsrfBlockedError(str(exc), refusal=exc) from exc
         return self._build_http_client(target)
 
     async def mount_op_path(self, target: Target, path: str, operator: Operator) -> str:

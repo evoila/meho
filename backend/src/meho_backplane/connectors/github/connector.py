@@ -104,6 +104,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
@@ -489,25 +490,24 @@ class GitHubRestConnector(HttpConnector):
         try:
             payload = await self._get_json(target, path, operator=eff_operator)
         except GitHubCredentialError as exc:
-            return FingerprintResult(
+            # GitHub refused the app's login: the token request answered 401.
+            refused = isinstance(exc, GitHubInstallationTokenMintError) and exc.status_code == 401
+            return unreachable_fingerprint(
+                exc,
                 vendor="github",
                 product="gh",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=probe_method,
-                extras={
-                    "error": f"{type(exc).__name__}: {exc}",
-                    "error_code": exc.code,
-                },
+                probed_at=probed_at,
+                reason="auth_failed" if refused else None,
+                extras={"error_code": exc.code},
             )
         except (httpx.HTTPError, OSError, CredentialsReadError, RuntimeError) as exc:
-            return FingerprintResult(
+            return unreachable_fingerprint(
+                exc,
                 vendor="github",
                 product="gh",
-                reachable=False,
-                probed_at=probed_at,
                 probe_method=probe_method,
-                extras={"error": f"{type(exc).__name__}: {exc}"},
+                probed_at=probed_at,
             )
 
         if repo_path is None:
@@ -736,6 +736,7 @@ def _fingerprint_from_repo(
             reachable=False,
             probed_at=probed_at,
             probe_method=probe_method,
+            reason="other",
             extras={"error": f"unexpected response shape: {type(payload).__name__}"},
         )
     owner = payload.get("owner") if isinstance(payload.get("owner"), dict) else None

@@ -49,8 +49,8 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.fingerprint import (
-    FingerprintFailureReason,
-    redact_fingerprint_error,
+    failure_reason,
+    unreachable_fingerprint,
 )
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.base import Connector
@@ -60,6 +60,7 @@ from meho_backplane.connectors.mssql.session import DEFAULT_PORT
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
+    ProbeFailureReason,
     ProbeResult,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay
@@ -73,22 +74,26 @@ _log = structlog.get_logger(__name__)
 type Target = Any
 
 
-def _classify_fingerprint_error(exc: Exception) -> FingerprintFailureReason:
-    """Map a fingerprint failure exception to a classified reason (#3297).
+#: SQL Server's message numbers of a refused login: login failed, account
+#: locked, password expired, password must change, untrusted domain. The
+#: driver raises them as :exc:`pytds.OperationalError` with ``msg_no``.
+_LOGIN_REFUSED_MSG_NOS = frozenset({18456, 18486, 18487, 18488, 18452})
 
-    Mirrors the :meth:`MssqlConnector.probe` taxonomy so a target degrades
-    the same way whether the failure surfaces on ``fingerprint`` or ``probe``:
-    a rejected / unresolvable credential is ``auth_failed`` (never the raw
-    ``LoginError: Login failed for user '<u>'`` message), a TCP-level failure
-    is ``tcp_unreachable``, and any other TDS-handshake failure is
-    ``connect_failed``. Only ever called for an exception the fingerprint arm
-    catches, so :exc:`pytds.Error` is the residual.
+
+def _classify_fingerprint_error(exc: Exception) -> ProbeFailureReason:
+    """The reason of a failed fingerprint, from the class of *exc*.
+
+    ``auth_failed`` is :exc:`pytds.LoginError`, or a
+    :exc:`pytds.OperationalError` whose message number (``msg_no``) is a
+    refused login. Never from the text of the error. The address rule's
+    errors (a :class:`ValueError`) and MEHO's own credential read are not a
+    refused login (:func:`failure_reason`).
     """
-    if isinstance(exc, CredentialsReadError | VaultClientError | ValueError | pytds.LoginError):
-        return "auth_failed"
-    if isinstance(exc, OSError):
-        return "tcp_unreachable"
-    return "connect_failed"
+    refused = isinstance(exc, pytds.LoginError) or (
+        isinstance(exc, pytds.OperationalError)
+        and getattr(exc, "msg_no", None) in _LOGIN_REFUSED_MSG_NOS
+    )
+    return failure_reason(exc, login_refused=refused)
 
 
 class MssqlConnector(Connector):
@@ -267,20 +272,20 @@ class MssqlConnector(Connector):
         try:
             identity = await queries.fetch_server_identity(target, operator)
         except (OSError, pytds.Error, CredentialsReadError, VaultClientError, ValueError) as exc:
-            error = redact_fingerprint_error(exc, _classify_fingerprint_error(exc))
+            result = unreachable_fingerprint(
+                exc,
+                vendor="microsoft",
+                product="mssql",
+                probe_method=method,
+                probed_at=probed_at,
+                reason=_classify_fingerprint_error(exc),
+            )
             _log.warning(
                 "mssql_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=error,
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="microsoft",
-                product="mssql",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method=method,
-                extras={"error": error},
-            )
+            return result
 
         return FingerprintResult(
             vendor="microsoft",

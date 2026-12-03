@@ -75,8 +75,8 @@ from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.ssh import (
     SshConnector,
-    fingerprint_error_extras,
     run_capped,
+    ssh_unreachable_fingerprint,
 )
 from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
@@ -118,14 +118,32 @@ def _build_sudo_bash_remote_cmd(script_byte_len: int) -> str:
     )
 
 
-# Regex that recovers the ``<X.Y.Z>`` version triple from a
-# ``named -v`` banner. ISC ships the banner as
-# ``BIND <X.Y.Z>-<distro-suffix>`` (e.g.
-# ``BIND 9.18.24-1+deb12u2-Debian``) on every supported distribution;
-# the version triple is always the first three dot-separated digit
-# groups after the leading ``BIND ``. Anything past the triple goes
-# into the ``build`` field verbatim.
-_NAMED_V_VERSION_RE: re.Pattern[str] = re.compile(r"BIND\s+(\d+\.\d+\.\d+)")
+# The whole ``named -v`` banner, one line: ``BIND <X.Y.Z><suffix>``, then
+# an optional ``(<release kind>)`` and an optional ``<id:...>`` with only hex
+# digits (or nothing) in it, for example
+# ``BIND 9.18.24-1+deb12u2-Debian (Extended Support Version) <id:>``. The
+# banner must match as a whole: a line that only holds a version (``Could
+# not start BIND 9.18.24``) is not a banner, and nothing of it is kept.
+#: The release labels BIND uses in the ``named -v`` line, in brackets: a
+#: closed list. ``release`` (lower case) is kept because a banner test of this
+#: repo uses it (``test_parse_named_version_recovers_triple``). Any other text
+#: in brackets (``(service failed to start)``) means the line is not a banner.
+_NAMED_V_RELEASE_LABELS: tuple[str, ...] = (
+    "Extended Support Version",
+    "Stable Release",
+    "Development Release",
+    "release",
+)
+_NAMED_V_BANNER_RE: re.Pattern[str] = re.compile(
+    r"BIND[ \t]+(\d+\.\d+\.\d+)[^\s()<>]*"
+    r"(?:[ \t]+\((?:" + "|".join(re.escape(label) for label in _NAMED_V_RELEASE_LABELS) + r")\))?"
+    # A build id only as ``<id:>`` with nothing or hex digits in it.
+    r"(?:[ \t]+<id:[0-9a-fA-F]*>)?"
+)
+
+
+#: The content of ``/etc/debian_version``: one version word.
+_DEBIAN_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z._/+~-]{0,31}")
 
 
 def parse_named_version(banner: str) -> str | None:
@@ -140,8 +158,10 @@ def parse_named_version(banner: str) -> str | None:
     '9.16.50'
     >>> parse_named_version("") is None
     True
+    >>> parse_named_version("Could not start BIND 9.18.24") is None
+    True
     """
-    match = _NAMED_V_VERSION_RE.search(banner)
+    match = _NAMED_V_BANNER_RE.fullmatch(banner.strip())
     return match.group(1) if match else None
 
 
@@ -499,7 +519,9 @@ class Bind9Connector(SshConnector):
                 )
                 debian_raw = (debian_proc.stdout or "") if hasattr(debian_proc, "stdout") else ""
                 debian_content = debian_raw.strip() if isinstance(debian_raw, str) else ""
-                if debian_proc.exit_status == 0 and debian_content:
+                # Only a version word (``12.5``, ``bookworm/sid``): never
+                # another answer of the system.
+                if debian_proc.exit_status == 0 and _DEBIAN_VERSION_RE.fullmatch(debian_content):
                     os_identifier = f"debian {debian_content}"
         except (
             OSError,
@@ -508,19 +530,19 @@ class Bind9Connector(SshConnector):
             VaultClientError,
             CredentialsReadError,
         ) as exc:
+            result = ssh_unreachable_fingerprint(
+                exc,
+                vendor="isc",
+                product="bind9",
+                probe_method="ssh: named -v",
+                probed_at=probed_at,
+            )
             _log.warning(
                 "bind9_fingerprint_unreachable",
                 target=getattr(target, "name", None),
-                error=str(exc),
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="isc",
-                product="bind9",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method="ssh: named -v",
-                extras=fingerprint_error_extras(exc),
-            )
+            return result
 
         # ``named.conf`` lives at ``/etc/bind/named.conf`` on every
         # Debian-family distro and at ``/etc/named.conf`` on
@@ -534,7 +556,8 @@ class Bind9Connector(SshConnector):
             vendor="isc",
             product="bind9",
             version=version_triple,
-            build=banner or None,
+            # The banner only when it is a BIND banner: never another answer.
+            build=banner if version_triple else None,
             reachable=True,
             probed_at=probed_at,
             probe_method="ssh: named -v",

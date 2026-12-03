@@ -70,6 +70,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -448,20 +449,21 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
             CredentialsReadError,
             PrometheusReadOnlyError,
         ) as exc:
+            result = unreachable_fingerprint(
+                exc,
+                vendor="prometheus",
+                product="prometheus",
+                probe_method=f"GET {_BUILDINFO_PATH}",
+                probed_at=probed_at,
+                extras={"flavour": flavour},
+            )
             _log.warning(
                 "prometheus_fingerprint_unreachable",
                 target=getattr(target, "name", None),
                 flavour=flavour,
-                error=f"{type(exc).__name__}: {exc}",
+                error=result.extras["error"],
             )
-            return FingerprintResult(
-                vendor="prometheus",
-                product="prometheus",
-                reachable=False,
-                probed_at=probed_at,
-                probe_method=f"GET {_BUILDINFO_PATH}",
-                extras={"error": f"{type(exc).__name__}: {exc}", "flavour": flavour},
-            )
+            return result
 
         return await self._reachable_fingerprint(
             target, eff_operator, buildinfo, flavour, probed_at

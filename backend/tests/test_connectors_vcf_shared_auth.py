@@ -23,7 +23,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -33,7 +33,10 @@ import respx
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.cache_key import target_cache_key
-from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
+from meho_backplane.connectors._shared.vault_creds import (
+    OperatorTokenRequiredError,
+    VaultCredentialsReadError,
+)
 from meho_backplane.connectors._shared.vcf_auth import (
     ConnectorAuthError,
     CredentialsCache,
@@ -271,6 +274,37 @@ async def test_credentials_cache_reuses_value_across_calls() -> None:
     b = await cache.get(_TARGET_A, _make_operator())
     assert a == b
     assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_credentials_cache_refuses_call_without_person_token() -> None:
+    """A call without a person's token is refused before the cache, as a needs-a-person error."""
+    cache = CredentialsCache(_stub_loader, product_label="vrops")
+    await cache.get(_TARGET_A, _make_operator())
+
+    with pytest.raises(OperatorTokenRequiredError, match="vrops-a"):
+        await cache.get(_TARGET_A, _make_operator(raw_jwt=""))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "secret_ref",
+    [None, "", "   ", chr(9), chr(10), " " + chr(9) + chr(10) + " "],
+    ids=["none", "empty", "spaces", "tab", "newline", "mixed_whitespace"],
+)
+async def test_credentials_cache_without_secret_ref_is_config_error(secret_ref: str | None) -> None:
+    """A target with no secret reference stays a configuration error, also without a token.
+
+    A reference of only whitespace counts as no reference. The reference
+    check runs before the token check, so the scheduler does not count
+    such a target as one whose sign-in needs a person.
+    """
+    cache = CredentialsCache(_stub_loader, product_label="vrops")
+    target = replace(_TARGET_A, secret_ref=secret_ref)
+
+    with pytest.raises(VaultCredentialsReadError, match="no secret_ref") as excinfo:
+        await cache.get(target, _make_operator(raw_jwt=""))
+    assert not isinstance(excinfo.value, OperatorTokenRequiredError)
 
 
 @pytest.mark.asyncio

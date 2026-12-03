@@ -22,11 +22,14 @@ Coverage matrix (Task #450 acceptance criteria):
   ``TOPOLOGY_REFRESH_INTERVAL_SECONDS`` between sweeps.
 * **start/stop lifecycle** — the lifespan helpers create and cleanly
   cancel the background task.
-* **Expected refusals (#4952)** — Vault's no-token refusal or a
-  missing connector logs one warning without a stack trace, counts under
-  its own metric outcome, and stays quiet on repeats (also when the two
-  kinds alternate); any other error, including another credential-store
-  failure, still logs with the stack trace every time.
+* **Expected refusals (#4952, #7435)** — the no-token refusal
+  (``OperatorTokenRequiredError``) or a missing connector logs one
+  warning without a stack trace on every refused refresh and counts
+  under its own metric outcome; a sweep that only waits for the retry
+  delay logs nothing. The parent ``VaultCredentialsReadError`` is a skip
+  only for a secret in Vault, as before. Any other error, including
+  another credential-store failure, still logs with the stack trace
+  every time.
 """
 
 from __future__ import annotations
@@ -40,12 +43,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from prometheus_client import REGISTRY
 
+from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultUnreachableError
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
 )
+from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.resolver import NoMatchingConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target, Tenant
@@ -323,28 +328,41 @@ async def _refresh_twice(target: Target, exc: Exception) -> tuple[Mock, Mock]:
     ],
     ids=["no_credentials", "no_connector"],
 )
-async def test_expected_refusal_warns_once_without_traceback(exc: Exception, outcome: str) -> None:
+async def test_expected_refusal_warns_each_attempt_without_traceback(
+    exc: Exception, outcome: str
+) -> None:
+    """Each refused refresh writes one warning; a sweep inside the retry delay writes nothing."""
     _, target = await _seed_target("tenant-a", "k8s-a")
     before = _refresh_count(outcome)
     errors_before = _refresh_count("error")
 
     first, second = await _refresh_twice(target, exc)
 
-    assert first.warning.call_count == 1
-    assert first.exception.call_count == 0
-    args, kwargs = first.warning.call_args
-    assert args == ("topology_refresh_target_skipped",)
-    assert "exc_info" not in kwargs
-    assert kwargs["target_id"] == str(target.id)
-    assert kwargs["target_name"] == "k8s-a"
-    assert kwargs["product"] == "faketopo"
-    assert kwargs["outcome"] == outcome
-    assert kwargs["reason"]
-
-    # The repeat is counted but writes no log line at all.
-    assert second.method_calls == []
+    for log in (first, second):
+        assert log.warning.call_count == 1
+        assert log.exception.call_count == 0
+        args, kwargs = log.warning.call_args
+        assert args == ("topology_refresh_target_skipped",)
+        assert "exc_info" not in kwargs
+        assert kwargs["target_id"] == str(target.id)
+        assert kwargs["target_name"] == "k8s-a"
+        assert kwargs["product"] == "faketopo"
+        assert kwargs["outcome"] == outcome
+        assert kwargs["reason"]
     assert _refresh_count(outcome) == before + 2
     assert _refresh_count("error") == errors_before
+
+    # The target still waits for its retry delay: no refresh, no log line.
+    state = _SchedulerState()
+    refresh = AsyncMock(side_effect=exc)
+    with patch(_REFRESH, new=refresh):
+        with patch(_LOG):
+            await _refresh_one_target(target, state)
+        with patch(_LOG) as waiting:
+            await _refresh_one_target(target, state)
+    assert refresh.await_count == 1
+    assert waiting.method_calls == []
+    assert _refresh_count(outcome) == before + 3
 
 
 @pytest.mark.asyncio
@@ -358,7 +376,7 @@ async def test_expected_refusal_warns_once_without_traceback(exc: Exception, out
     ids=["runtime_error", "gsm_store_failure", "vault_read_failure"],
 )
 async def test_unexpected_error_logs_traceback_every_time(exc: Exception) -> None:
-    """Only Vault's no-token refusal is expected; other store failures stay errors."""
+    """Only the no-token refusal is expected; other store failures stay errors."""
     _, target = await _seed_target("tenant-a", "vc-a")
     errors_before = _refresh_count("error")
     skipped_before = _refresh_count("skipped_no_credentials")
@@ -377,8 +395,49 @@ async def test_unexpected_error_logs_traceback_every_time(exc: Exception) -> Non
 
 
 def _system_call_refusal(target_name: str) -> VaultCredentialsReadError:
-    """The parent error type a connector's own guard raises for a call without a person."""
+    """The older parent error type a connector package may raise for a call without a person."""
     return VaultCredentialsReadError(f"target={target_name!r} has no operator JWT")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "secret_ref",
+    ["targets/vc-a", "gsm:proj/secret#pw"],
+    ids=["vault_secret", "gsm_secret"],
+)
+async def test_needs_a_person_skips_and_sweep_goes_on(secret_ref: str) -> None:
+    """A no-token refusal is skipped for any secret store (#7435).
+
+    One warning, no stack trace, and the next target still refreshes.
+    """
+    _, blocked = await _seed_target("tenant-a", "vc-a", secret_ref=secret_ref)
+    _, good = await _seed_target("tenant-b", "vc-b", secret_ref="targets/vc-b")
+    skipped_before = _refresh_count("skipped_no_credentials")
+    errors_before = _refresh_count("error")
+    refreshed: list[uuid.UUID] = []
+
+    async def _fake_refresh(target: Target, operator: object) -> object:
+        refreshed.append(target.id)
+        if target.id == blocked.id:
+            raise OperatorTokenRequiredError(f"target={target.name!r} has no operator JWT")
+        return object()
+
+    state = _SchedulerState()
+    with patch(_REFRESH, new=AsyncMock(side_effect=_fake_refresh)), patch(_LOG) as log:
+        await _run_one_sweep(state)
+
+    assert sorted(refreshed) == sorted([blocked.id, good.id])
+    assert log.exception.call_count == 0
+    assert log.warning.call_count == 1
+    args, kwargs = log.warning.call_args
+    assert args == ("topology_refresh_target_skipped",)
+    assert "exc_info" not in kwargs
+    assert kwargs["target_name"] == "vc-a"
+    assert kwargs["outcome"] == "skipped_no_credentials"
+    assert blocked.id in state.backoff
+    assert good.id not in state.backoff
+    assert _refresh_count("skipped_no_credentials") == skipped_before + 1
+    assert _refresh_count("error") == errors_before
 
 
 @pytest.mark.asyncio
@@ -467,8 +526,58 @@ async def test_parent_error_without_vault_secret_stays_error(secret_ref: str | N
 
 
 @pytest.mark.asyncio
-async def test_alternating_refusals_warn_once_per_kind() -> None:
-    """Each refusal kind warns once per target, even when the kinds alternate."""
+@pytest.mark.parametrize(
+    ("secret_ref", "outcome"),
+    [("gsm:proj/secret#token", "skipped_no_credentials"), (None, "error"), ("   ", "error")],
+    ids=["gsm_secret_skips", "no_secret_ref_stays_error", "spaces_only_secret_ref_stays_error"],
+)
+async def test_connector_guard_with_system_operator(secret_ref: str | None, outcome: str) -> None:
+    """A connector's own guard, called with the scheduler's system operator (#7435).
+
+    What this covers: the scheduler and one real connector guard together.
+    The stand-in refresh calls the GitHub connector's ``auth_headers`` with
+    the operator the scheduler passes, so the error comes from the real
+    guard. It is not a normal GitHub topology refresh: GitHub's own
+    topology discovery does not sign in. A secret outside Vault is a skip,
+    because the guard refuses the call without a person's token. A target
+    with no secret reference stays an error, because the guard checks the
+    reference first.
+    """
+    await _seed_target("tenant-a", "gh-a", secret_ref=secret_ref)
+    counts_before = {o: _refresh_count(o) for o in ("skipped_no_credentials", "error")}
+
+    async def _loader(target: object, operator: object) -> object:
+        raise AssertionError("the guard must refuse before the loader runs")
+
+    async def _fake_refresh(target: Target, operator: Operator) -> object:
+        connector = GitHubRestConnector(credentials_loader=_loader)
+        try:
+            await connector.auth_headers(target, operator)
+        finally:
+            await connector.aclose()
+        return object()
+
+    with patch(_REFRESH, new=AsyncMock(side_effect=_fake_refresh)), patch(_LOG) as log:
+        await _run_one_sweep(_SchedulerState())
+
+    if outcome == "error":
+        assert log.warning.call_count == 0
+        assert log.exception.call_count == 1
+        assert log.exception.call_args.kwargs["target_name"] == "gh-a"
+    else:
+        assert log.exception.call_count == 0
+        assert log.warning.call_count == 1
+        args, kwargs = log.warning.call_args
+        assert args == ("topology_refresh_target_skipped",)
+        assert kwargs["target_name"] == "gh-a"
+        assert kwargs["outcome"] == outcome
+    for name, before in counts_before.items():
+        assert _refresh_count(name) == before + (1 if name == outcome else 0)
+
+
+@pytest.mark.asyncio
+async def test_alternating_refusals_warn_each_time() -> None:
+    """Each refused refresh warns, also when the refusal kinds alternate."""
     _, target = await _seed_target("tenant-a", "k8s-a")
     state = _SchedulerState()
     sequence = [
@@ -485,10 +594,12 @@ async def test_alternating_refusals_warn_once_per_kind() -> None:
         state.backoff[target.id].skip_until = 0.0
         logs.append(log)
 
-    assert [log.warning.call_count for log in logs] == [1, 1, 0, 0]
+    assert [log.warning.call_count for log in logs] == [1, 1, 1, 1]
     assert all(log.exception.call_count == 0 for log in logs)
     assert logs[0].warning.call_args.kwargs["outcome"] == "skipped_no_credentials"
     assert logs[1].warning.call_args.kwargs["outcome"] == "no_connector"
+    assert logs[2].warning.call_args.kwargs["outcome"] == "skipped_no_credentials"
+    assert logs[3].warning.call_args.kwargs["outcome"] == "no_connector"
     assert state.backoff[target.id].consecutive_failures == 4
 
 

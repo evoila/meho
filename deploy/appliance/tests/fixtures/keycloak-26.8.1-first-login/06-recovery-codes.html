@@ -12,72 +12,13 @@
         <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly.min.css" rel="stylesheet" />
         <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly-addons.css" rel="stylesheet" />
         <link href="/auth/resources/kwtst/login/keycloak.v2/css/styles.css" rel="stylesheet" />
-    <script type="importmap">
-        {
-            "imports": {
-                "rfc4648": "/auth/resources/kwtst/common/keycloak/vendor/rfc4648/rfc4648.js"
-            }
-        }
-    </script>
-      <script type="module" async blocking="render">
-          const DARK_MODE_CLASS = "pf-v5-theme-dark";
-          const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
-
-          updateDarkMode(mediaQuery.matches);
-          mediaQuery.addEventListener("change", (event) => updateDarkMode(event.matches));
-
-          function updateDarkMode(isEnabled) {
-            const { classList } = document.documentElement;
-
-            if (isEnabled) {
-              classList.add(DARK_MODE_CLASS);
-            } else {
-              classList.remove(DARK_MODE_CLASS);
-            }
-          }
-      </script>
+    <script type="importmap"></script>
+      <script type="module" async blocking="render"></script>
     <script type="module" src="/auth/resources/kwtst/login/keycloak.v2/js/passwordVisibility.js"></script>
-    <script type="module">
-        import { startSessionPolling } from "/auth/resources/kwtst/login/keycloak.v2/js/authChecker.js";
-
-        startSessionPolling(
-            "/auth/realms/meho/login-actions/restart?client_id=meho-web&tab_id=qfzKcFduKiw&client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9&skip_logout=true"
-        );
-    </script>
-    <script type="module">
-        document.addEventListener("click", (event) => {
-            const link = event.target.closest("a[data-once-link]");
-
-            if (!link) {
-                return;
-            }
-
-            if (link.getAttribute("aria-disabled") === "true") {
-                event.preventDefault();
-                return;
-            }
-
-            const { disabledClass } = link.dataset;
-
-            if (disabledClass) {
-                link.classList.add(...disabledClass.trim().split(/\s+/));
-            }
-
-            link.setAttribute("role", "link");
-            link.setAttribute("aria-disabled", "true");
-        });
-    </script>
-        <script type="module">
-            import { checkAuthSession } from "/auth/resources/kwtst/login/keycloak.v2/js/authChecker.js";
-
-            checkAuthSession(
-                "bNK7MewTdBxyOS+2YYfJdx7rdEwdKe3VAi/lwUZ7eWSuHXjsRNysWFFSp3073LnV"
-            );
-        </script>
-    <script>
-      // Workaround for https://bugzilla.mozilla.org/show_bug.cgi?id=1404468
-      const isFirefox = true;
-    </script>
+    <script type="module"></script>
+    <script type="module"></script>
+        <script type="module"></script>
+    <script></script>
 <SCRIPT> if (typeof history.replaceState === 'function') {  history.replaceState({}, "some title", "https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?execution=CONFIGURE_RECOVERY_AUTHN_CODES&client_id=meho-web&tab_id=qfzKcFduKiw&client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9"); }</SCRIPT></head>
 
 <body id="keycloak-bg" class="" data-page-id="login-login-recovery-authn-code-config">
@@ -190,103 +131,7 @@
             />
     </form>
 
-    <script>
-        /* copy recovery codes  */
-        function copyRecoveryCodes() {
-            const tmpTextarea = document.createElement("textarea");
-            tmpTextarea.innerHTML = parseRecoveryCodeList();
-            document.body.appendChild(tmpTextarea);
-            tmpTextarea.select();
-            document.execCommand("copy");
-            document.body.removeChild(tmpTextarea);
-        }
-
-        /* download recovery codes  */
-        function formatCurrentDateTime() {
-            const dt = new Date();
-            const options = {
-                month: 'long',
-                day: 'numeric',
-                year: 'numeric',
-                hour: 'numeric',
-                minute: 'numeric',
-                timeZoneName: 'short'
-            };
-
-            return dt.toLocaleString('en-US', options);
-        }
-
-        function parseRecoveryCodeList() {
-            const recoveryCodes = document.getElementById("kc-recovery-codes-list").getElementsByTagName("li");
-            let recoveryCodeList = "";
-
-            for (let i = 0; i < recoveryCodes.length; i++) {
-                const recoveryCodeLiElement = recoveryCodes[i].innerText;
-                recoveryCodeList += `${i+1}: ${recoveryCodeLiElement}\r\n`;
-            }
-
-            return recoveryCodeList;
-        }
-
-        function buildDownloadContent() {
-            const recoveryCodeList = parseRecoveryCodeList();
-            const dt = new Date();
-            const options = {
-                month: 'long',
-                day: 'numeric',
-                year: 'numeric',
-                hour: 'numeric',
-                minute: 'numeric',
-                timeZoneName: 'short'
-            };
-
-            return fileBodyContent =
-                "Keep these recovery codes somewhere safe." + "\n\n" +
-                recoveryCodeList + "\n" +
-                "Recovery codes are single-use passcodes that allow you to sign in to your account if you do not have access to your authenticator." + "\n\n" +
-                "These codes were generated on" + " " + formatCurrentDateTime();
-        }
-
-        function setUpDownloadLinkAndDownload(filename, text) {
-            const el = document.createElement('a');
-            el.setAttribute('href', 'data:text/plain;charset=utf-8,' + encodeURIComponent(text));
-            el.setAttribute('download', filename);
-            el.style.display = 'none';
-            document.body.appendChild(el);
-            el.click();
-            document.body.removeChild(el);
-        }
-
-        function downloadRecoveryCodes() {
-            setUpDownloadLinkAndDownload('kc-download-recovery-codes.txt', buildDownloadContent());
-        }
-
-        /* print recovery codes */
-        function buildPrintContent() {
-            const recoveryCodeListHTML = document.getElementById('kc-recovery-codes-list').parentNode.innerHTML;
-            const styles =
-                `@page { size: auto;  margin-top: 0; }
-                body { width: 480px; }
-                div { font-family: monospace }
-                p:first-of-type { margin-top: 48px }`;
-
-            return printFileContent =
-                "<html><style>" + styles + "</style><body>" +
-                "<title>kc-download-recovery-codes</title>" +
-                "<p>" + "Keep these recovery codes somewhere safe." + "</p>" +
-                "<div>" + recoveryCodeListHTML + "</div>" +
-                "<p>" + "Recovery codes are single-use passcodes that allow you to sign in to your account if you do not have access to your authenticator." + "</p>" +
-                "<p>" + "These codes were generated on" + " " + formatCurrentDateTime() + "</p>" +
-                "</body></html>";
-        }
-
-        function printRecoveryCodes() {
-            const w = window.open();
-            w.document.write(buildPrintContent());
-            w.print();
-            w.close();
-        }
-    </script>
+    <script></script>
 
 
 

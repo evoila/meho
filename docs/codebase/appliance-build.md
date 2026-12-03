@@ -301,7 +301,9 @@ them. The script fills in made-up values.
 
 The tests are in `deploy/appliance/tests/test_release_test.py`: the
 Keycloak script against real pages of Keycloak 26.8.1 with MEHO's realm
-file (`tests/fixtures/keycloak-26.8.1-first-login/`), `wizard.py`
+file (`tests/fixtures/keycloak-26.8.1-first-login/`; the code inside the
+pages' `<script>` tags is removed, because the script never runs it and
+code scanning would check it as our code), `wizard.py`
 against the real output of `govc import.spec`
 (`tests/fixtures/govc-import-spec.json`), and the shell and `expect`
 scripts against stand-in programs. The update part of #4816 (the previous

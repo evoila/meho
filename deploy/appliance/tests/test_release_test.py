@@ -312,7 +312,10 @@ class ReleaseTestScriptTests(unittest.TestCase):
         key = self.tmp / "key"
         key.write_text("private\n")
         (self.tmp / "key.pub").write_text(VALUES["admin.ssh_key"] + "\n")
-        self.env = {
+        # Start from the real environment (python3 may need LD_LIBRARY_PATH),
+        # without the lab settings of a real run.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("MEHO_", "GOVC_"))}
+        self.env |= {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "HOME": str(self.tmp),
             "LOG": str(self.log),

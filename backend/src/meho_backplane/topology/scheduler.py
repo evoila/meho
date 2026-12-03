@@ -55,22 +55,19 @@ Two failures are expected outcomes, not crashes, and are not logged with
 a stack trace:
 
 * The target's sign-in needs a person. The scheduled run carries
-  ``raw_jwt=""``, and MEHO does not read a target's credentials from
-  Vault without a person's token. Every connector that reads
-  credentials to fill the map fails this way on every scheduled run
-  when the target's credentials live in Vault. MEHO's own Vault reader
-  raises
-  :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`.
-  A connector's own guard may raise the parent type
+  ``raw_jwt=""``. MEHO does not read a target's credentials from Vault
+  without a person's token, and the connectors' own guards in front of
+  their credential caches refuse such a call for any credential store.
+  Both raise
+  :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`
+  (#7435). A connector package may raise the parent type
   :class:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialsReadError`
-  for the same case (#7435). The scheduler counts that parent type as
-  this case only when the target's ``secret_ref`` points at Vault: a
-  call without a person's token can never read such a secret, so the
-  refusal is the real reason. The error text is never read. A
+  for the same case. The scheduler counts that parent type as this case
+  only when the target's ``secret_ref`` points at Vault: a call without
+  a person's token can never read such a secret, so the refusal is the
+  real reason. The error text is never read. A
   ``VaultCredentialsReadError`` for a target with no ``secret_ref``, or
-  with a secret in another store, stays an error. A deployment whose
-  credential store is GCP Secret Manager reads with its own service
-  identity instead, so its scheduled refreshes are not affected.
+  with a secret in another store, stays an error.
 * No connector supports the target's product
   (:class:`~meho_backplane.connectors.resolver.NoMatchingConnector`).
   That is a problem in the target record, not in the code.
@@ -133,9 +130,9 @@ _MAX_BACKOFF_SECONDS = 4 * 3600
 #: plain reason the one-time warning carries.
 _NEEDS_A_PERSON: tuple[str, str] = (
     "skipped_no_credentials",
-    "the target's credentials are in Vault and the scheduled refresh runs "
-    "without a person's token; MEHO reads them only for a logged-in person, "
-    "so run 'meho topology refresh <target>' as a logged-in operator",
+    "the scheduled refresh runs without a person's token, and MEHO reads the "
+    "target's credentials only for a logged-in person, so run "
+    "'meho topology refresh <target>' as a logged-in operator",
 )
 _NO_CONNECTOR: tuple[str, str] = (
     "no_connector",
@@ -182,14 +179,14 @@ def _system_operator(tenant_id: uuid.UUID) -> Operator:
     token to forward. MEHO reads a target's credentials from Vault only
     under a person's token (the guard in
     :meth:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialBackend.load_secret_data`),
-    so a connector that needs the target's credentials to fill the map
-    refuses the scheduled run when the target's credentials live in
-    Vault: with an
+    and the connectors' own guards in front of their credential caches
+    refuse a call without one for any credential store. So a connector
+    that needs the target's credentials to fill the map refuses the
+    scheduled run with an
     :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`,
-    or with its parent type from the connector's own guard. The scheduler
-    reports that as an expected outcome (#4952, #7435); an operator updates such targets
-    with ``meho topology refresh <target>``. A GCP Secret Manager store
-    reads with the service's own identity and is not affected.
+    or with its parent type from a connector package's own guard. The
+    scheduler reports that as an expected outcome (#4952, #7435); an
+    operator updates such targets with ``meho topology refresh <target>``.
     ``OPERATOR`` role satisfies the model's required field; the refresh
     path does not gate on role.
     """
@@ -282,8 +279,9 @@ def _secret_is_in_vault(target: Target) -> bool:
 def _needs_a_person(exc: Exception, target: Target) -> bool:
     """Return ``True`` when *exc* means the target's sign-in needs a person (#7435).
 
-    MEHO's Vault reader raises :class:`OperatorTokenRequiredError`. A
-    connector's own guard may raise the parent
+    MEHO's Vault reader and the connectors' own guards raise
+    :class:`OperatorTokenRequiredError`. A connector package's own guard
+    may raise the parent
     :class:`VaultCredentialsReadError` for the same case. The parent type
     alone also covers other read faults (no ``secret_ref``, a missing
     field), so it counts only when the target's secret is in Vault. The

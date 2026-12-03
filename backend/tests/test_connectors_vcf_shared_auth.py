@@ -33,7 +33,10 @@ import respx
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.cache_key import target_cache_key
-from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
+from meho_backplane.connectors._shared.vault_creds import (
+    OperatorTokenRequiredError,
+    VaultCredentialsReadError,
+)
 from meho_backplane.connectors._shared.vcf_auth import (
     ConnectorAuthError,
     CredentialsCache,
@@ -271,6 +274,16 @@ async def test_credentials_cache_reuses_value_across_calls() -> None:
     b = await cache.get(_TARGET_A, _make_operator())
     assert a == b
     assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_credentials_cache_refuses_call_without_person_token() -> None:
+    """A call without a person's token is refused before the cache, as a needs-a-person error."""
+    cache = CredentialsCache(_stub_loader, product_label="vrops")
+    await cache.get(_TARGET_A, _make_operator())
+
+    with pytest.raises(OperatorTokenRequiredError, match="vrops-a"):
+        await cache.get(_TARGET_A, _make_operator(raw_jwt=""))
 
 
 @pytest.mark.asyncio

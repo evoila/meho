@@ -102,7 +102,7 @@ from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
-    VaultCredentialsReadError,
+    OperatorTokenRequiredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import is_acceptable_auth_model
 from meho_backplane.connectors.adapters.http import HttpConnector, _retryable
@@ -488,7 +488,7 @@ class KeycloakConnector(HttpConnector):
         concurrent callers don't both pay it.
         """
         if not operator.raw_jwt:
-            raise VaultCredentialsReadError(
+            raise OperatorTokenRequiredError(
                 "operator-context credential read requires an authenticated operator; "
                 f"target={target.name!r} has no operator JWT (system-initiated calls "
                 "cannot read the Keycloak admin credential)"

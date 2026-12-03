@@ -42,7 +42,7 @@ import respx
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.cache_key import target_secret_cache_key
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
-from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
+from meho_backplane.connectors._shared.vault_creds import OperatorTokenRequiredError
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakAdminTokenError
@@ -612,7 +612,7 @@ async def test_auth_headers_rejects_unsupported_auth_model() -> None:
 async def test_admin_token_fails_closed_without_operator_jwt() -> None:
     """An empty operator.raw_jwt is rejected before the cache lookup."""
     connector = _make_connector()
-    with pytest.raises(VaultCredentialsReadError, match="keycloak-a"):
+    with pytest.raises(OperatorTokenRequiredError, match="keycloak-a"):
         await connector.auth_headers(_TARGET, operator=_make_operator(raw_jwt=""))
 
     await connector.aclose()

@@ -765,19 +765,22 @@ credentials from Vault without one (the guard in
 the target's kubeconfig, and the pfSense connector needs the target's
 SSH key, so every scheduled refresh of such a target fails with
 `OperatorTokenRequiredError` (or its parent type, see below). Their map entries are updated only when a
-logged-in operator runs `meho topology refresh <target>`. A deployment
-that stores credentials in GCP Secret Manager reads with its own
-service identity, so its scheduled refreshes work. Giving the scheduler
-a login of its own is out of scope until that is decided (see #4952 and
-the parent #4124).
+logged-in operator runs `meho topology refresh <target>`. The same holds
+for a target whose credentials are in GCP Secret Manager when its
+connector guards its credential cache (the profiled, VCF, Keycloak and
+GitHub connectors): the guard refuses a call without a person's token
+before any store is read. Giving the scheduler a login of its own is
+out of scope until that is decided (see #4952 and the parent #4124).
 
 Two failures are **expected outcomes**, not crashes (`_record_failure`):
 
 - The target's sign-in needs a person → metric outcome
-  `skipped_no_credentials`. This is `OperatorTokenRequiredError` (MEHO's
-  Vault reader refused the read because the run has no person's token).
+  `skipped_no_credentials`. This is `OperatorTokenRequiredError`: MEHO's
+  Vault reader, or a connector's own guard in front of its credential
+  cache, refused the read because the run has no person's token. The
+  guards raise it for any credential store (#7435).
   It is also the parent type `VaultCredentialsReadError`, which a
-  connector's own guard may raise for the same case, but only when the
+  connector package's own guard may raise for the same case, but only when the
   target's `secret_ref` points at Vault (an explicit `vault:` prefix, or
   no prefix on a deployment whose default store is Vault). A run without
   a person's token can never read a Vault secret, so that refusal is the

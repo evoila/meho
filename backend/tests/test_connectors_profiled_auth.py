@@ -37,7 +37,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
 from meho_backplane.connectors._shared.login_redirect import SessionLoginRedirectError
 from meho_backplane.connectors._shared.profile_auth import ProfileAuthError
-from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
+from meho_backplane.connectors._shared.vault_creds import OperatorTokenRequiredError
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.profile import (
     AuthSpec,
@@ -1419,7 +1419,7 @@ async def test_empty_jwt_fails_closed_before_session_cache_lookup() -> None:
     assert credential_cache_key(target) in connector._session_tokens
 
     # An empty-JWT caller must NOT be served the warm token.
-    with pytest.raises(VaultCredentialsReadError, match=r"vrli"):
+    with pytest.raises(OperatorTokenRequiredError, match=r"vrli"):
         await connector.auth_headers(target, operator=_operator(raw_jwt=""))
     await connector.aclose()
 
@@ -1430,7 +1430,7 @@ async def test_empty_jwt_does_not_leak_token_to_unauthenticated_caller() -> None
     connector = _connector("oauth2_mint", {"client_id": "c", "client_secret": "s"})
     target = _StubTarget(name="kc", host="kc.invalid")
 
-    with pytest.raises(VaultCredentialsReadError):
+    with pytest.raises(OperatorTokenRequiredError):
         await connector.auth_headers(target, operator=_operator(raw_jwt=""))
     # No mint happened, no token cached.
     assert connector._session_tokens == {}

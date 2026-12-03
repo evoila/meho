@@ -40,12 +40,14 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from prometheus_client import REGISTRY
 
+from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultUnreachableError
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
 )
+from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.resolver import NoMatchingConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target, Tenant
@@ -464,6 +466,42 @@ async def test_parent_error_without_vault_secret_stays_error(secret_ref: str | N
         assert log.exception.call_count == 1
         assert log.warning.call_count == 0
     assert _refresh_count("error") == errors_before + 2
+
+
+@pytest.mark.asyncio
+async def test_connector_guard_for_secret_outside_vault_skips() -> None:
+    """A connector's own no-token guard is a skip for any secret store (#7435).
+
+    The refresh calls the GitHub connector's real guard with the scheduler's
+    system operator. The target's secret is in GCP Secret Manager, so the
+    skip comes from the error type, not from the store of the secret.
+    """
+    await _seed_target("tenant-a", "gh-a", secret_ref="gsm:proj/secret#token")
+    skipped_before = _refresh_count("skipped_no_credentials")
+    errors_before = _refresh_count("error")
+
+    async def _loader(target: object, operator: object) -> object:
+        raise AssertionError("the guard must refuse before the loader runs")
+
+    async def _fake_refresh(target: Target, operator: Operator) -> object:
+        connector = GitHubRestConnector(credentials_loader=_loader)
+        try:
+            await connector.auth_headers(target, operator)
+        finally:
+            await connector.aclose()
+        return object()
+
+    with patch(_REFRESH, new=AsyncMock(side_effect=_fake_refresh)), patch(_LOG) as log:
+        await _run_one_sweep(_SchedulerState())
+
+    assert log.exception.call_count == 0
+    assert log.warning.call_count == 1
+    args, kwargs = log.warning.call_args
+    assert args == ("topology_refresh_target_skipped",)
+    assert kwargs["target_name"] == "gh-a"
+    assert kwargs["outcome"] == "skipped_no_credentials"
+    assert _refresh_count("skipped_no_credentials") == skipped_before + 1
+    assert _refresh_count("error") == errors_before
 
 
 @pytest.mark.asyncio

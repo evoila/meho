@@ -8,8 +8,10 @@ connector (:func:`~meho_backplane.op_classes.declare_op_classes` with
 ``product=`` and ``impl_id=``). An ingest stores the class on the new rows
 (:mod:`~meho_backplane.operations.ingest.safety_floors`). This step stores
 it at start on the rows an earlier ingest wrote, so no new ingest is
-needed. It changes only the rows of the connector the package named, and it
-never replaces a stored secret class. No package code runs here.
+needed. It runs in the start-up transaction of the operation rows, so a
+start that fails changes no row. It changes only the rows of the connector
+the package named, and it never replaces a stored secret class. No package
+code runs here.
 
 The step also writes one warning line for each generic op id that a
 package marked without naming its connector: such a mark holds for every
@@ -18,11 +20,13 @@ connector that has an operation with that id.
 
 from __future__ import annotations
 
-import structlog
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+import uuid
+from typing import Any, cast
 
-from meho_backplane.db.engine import get_sessionmaker
+import structlog
+from sqlalchemy import CursorResult, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.op_classes import (
     CREDENTIAL_OP_CLASSES,
@@ -49,41 +53,46 @@ def _warn_unscoped_marks() -> None:
         )
 
 
-async def apply_connector_op_classes(
-    sessionmaker: async_sessionmaker[AsyncSession] | None = None,
-) -> int:
+async def apply_connector_op_classes(session: AsyncSession) -> int:
     """Store each class declared for one connector on that connector's stored rows.
 
-    Returns how many rows changed. A failure stops the start: a row without
-    its declared class would keep less of a call secret.
+    Runs in *session*, the start-up transaction of the operation rows, so a
+    start that fails changes no row. Each write checks the stored class in
+    the database itself: a row that has a secret class at that moment, also
+    one an ingest saved after this step read the rows, keeps it. Returns
+    how many rows changed.
     """
     _warn_unscoped_marks()
-    marks = connector_op_class_marks()
-    if not marks:
-        return 0
     changed = 0
-    maker = sessionmaker if sessionmaker is not None else get_sessionmaker()
-    async with maker() as session, session.begin():
-        for (product, impl_id), classes in sorted(marks.items()):
-            rows = (
-                await session.scalars(
-                    select(EndpointDescriptor).where(
-                        EndpointDescriptor.product == product,
-                        EndpointDescriptor.impl_id == impl_id,
-                        EndpointDescriptor.source_kind == "ingested",
-                    )
+    for (product, impl_id), classes in sorted(connector_op_class_marks().items()):
+        rows = (
+            await session.execute(
+                select(EndpointDescriptor.id, EndpointDescriptor.op_id).where(
+                    EndpointDescriptor.product == product,
+                    EndpointDescriptor.impl_id == impl_id,
+                    EndpointDescriptor.source_kind == "ingested",
                 )
-            ).all()
-            for row in rows:
-                declared = classes.get(generic_op_key(row.op_id))
-                if (
-                    declared is None
-                    or row.op_class == declared
-                    or row.op_class in CREDENTIAL_OP_CLASSES
-                ):
-                    continue
-                row.op_class = declared
-                changed += 1
+            )
+        ).all()
+        ids_by_class: dict[str, list[uuid.UUID]] = {}
+        for row_id, op_id in rows:
+            declared = classes.get(generic_op_key(op_id))
+            if declared is not None:
+                ids_by_class.setdefault(declared, []).append(row_id)
+        for declared, ids in sorted(ids_by_class.items()):
+            result = await session.execute(
+                update(EndpointDescriptor)
+                .where(
+                    EndpointDescriptor.id.in_(ids),
+                    or_(
+                        EndpointDescriptor.op_class.is_(None),
+                        EndpointDescriptor.op_class.not_in((*CREDENTIAL_OP_CLASSES, declared)),
+                    ),
+                )
+                .values(op_class=declared)
+                .execution_options(synchronize_session=False)
+            )
+            changed += cast(CursorResult[Any], result).rowcount
     if changed:
         _log.info("connector_op_classes_stored", rows=changed)
     return changed

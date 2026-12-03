@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import structlog
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.adapters.http import HttpConnector, _SameOriginRedirectClient
@@ -30,12 +31,14 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.op_classes import (
+    GENERIC_OP_METHODS,
     declare_op_classes,
     declare_per_call_approval,
     needs_per_call_approval,
+    unscoped_generic_marks,
 )
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
-from meho_backplane.operations.ingest import parse_openapi, register_ingested_operations
+from meho_backplane.operations.ingest import openapi, parse_openapi, register_ingested_operations
 from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
 from meho_backplane.operations.run_approvals import (
@@ -92,19 +95,19 @@ class _Base(HttpConnector):
     accepts_ingested_operations = True
     sent: ClassVar[list[str]] = []
 
-    async def auth_headers(self, target: Any, operator: Any) -> dict[str, str]:  # type: ignore[override]
+    async def auth_headers(self, target: Any, operator: Any) -> dict[str, str]:
         return {}
 
-    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:  # type: ignore[override]
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
         raise NotImplementedError
 
-    async def probe(self, target: Any) -> ProbeResult:  # type: ignore[override]
+    async def probe(self, target: Any) -> ProbeResult:
         raise NotImplementedError
 
-    async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> OperationResult:  # type: ignore[override]
+    async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> OperationResult:
         raise AssertionError("an ingested operation runs through the HTTP client")
 
-    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:
         def handler(request: httpx.Request) -> httpx.Response:
             _Base.sent.append(request.url.path)
             return httpx.Response(200, json={"ok": True})
@@ -189,6 +192,22 @@ async def _ingest() -> None:
             row.is_enabled = True
 
 
+async def _start_step() -> int:
+    async with get_sessionmaker()() as session, session.begin():
+        return await apply_connector_op_classes(session)
+
+
+async def _store_class(product: str, op_id: str, op_class: str) -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        row = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == op_id
+            )
+        )
+        assert row is not None
+        row.op_class = op_class
+
+
 async def _stored_class(product: str, op_id: str) -> str | None:
     async with get_sessionmaker()() as session:
         return await session.scalar(
@@ -256,31 +275,52 @@ async def test_start_stores_the_class_on_rows_ingested_before_the_mark() -> None
     assert await _stored_class("alpha", _CLUSTER) is None
 
     _declare_alpha_classes()
-    changed = await apply_connector_op_classes()
+    changed = await _start_step()
 
     assert changed == 2
     assert await _stored_class("alpha", _CLUSTER) == "credential_write"
     assert await _stored_class("beta", _CLUSTER) is None
     assert await _call("alpha", _CLUSTER) == "awaiting_approval"
     assert await _call("beta", _CLUSTER) == "ok"
-    assert await apply_connector_op_classes() == 0
+    assert await _start_step() == 0
 
 
 @pytest.mark.asyncio
 async def test_start_keeps_a_stored_secret_class() -> None:
     await _ingest()
-    async with get_sessionmaker()() as session, session.begin():
-        row = await session.scalar(
-            select(EndpointDescriptor).where(
-                EndpointDescriptor.product == "alpha", EndpointDescriptor.op_id == _USERS
-            )
-        )
-        assert row is not None
-        row.op_class = "credential_read"
+    await _store_class("alpha", _USERS, "credential_read")
 
     declare_op_classes(write=(_USERS,), product="alpha", impl_id="alpha-rest")
-    await apply_connector_op_classes()
+    await _start_step()
 
+    assert await _stored_class("alpha", _USERS) == "credential_read"
+
+
+class _IngestSavesBeforeTheWrite:
+    """A session in which an ingest saves a secret class after the step read the rows."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._calls = 0
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        self._calls += 1
+        if self._calls == 2:
+            await _store_class("alpha", _USERS, "credential_read")
+        return await self._session.execute(statement, *args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_start_keeps_a_secret_class_an_ingest_saved_after_the_read() -> None:
+    await _ingest()
+    declare_op_classes(write=(_USERS,), product="alpha", impl_id="alpha-rest")
+
+    async with get_sessionmaker()() as session, session.begin():
+        changed = await apply_connector_op_classes(
+            cast(AsyncSession, _IngestSavesBeforeTheWrite(session))
+        )
+
+    assert changed == 0
     assert await _stored_class("alpha", _USERS) == "credential_read"
 
 
@@ -333,7 +373,7 @@ async def test_mark_without_connector_holds_for_every_connector_and_logs_a_warni
     await _ingest()
 
     with structlog.testing.capture_logs() as logs:
-        await apply_connector_op_classes()
+        await _start_step()
 
     warned = {
         entry["op_id"]
@@ -354,6 +394,7 @@ async def test_mark_without_connector_holds_for_every_connector_and_logs_a_warni
     [
         ({"write": ("example.cache.flush",)}, "not a generic operation"),
         ({"credential_use": (_USERS,)}, "cannot be declared for one connector"),
+        ({"credential_write": ("POTS:/v1/users",)}, "not an HTTP method MEHO imports"),
     ],
 )
 def test_mark_for_one_connector_refuses_what_it_cannot_store(
@@ -374,3 +415,32 @@ def test_two_spellings_of_one_path_cannot_disagree() -> None:
     declare_op_classes(write=("PATCH:/v1/clusters/{id}",), product="alpha", impl_id="alpha-rest")
     with pytest.raises(ValueError, match="already declared"):
         declare_op_classes(credential_write=(_CLUSTER,), product="alpha", impl_id="alpha-rest")
+
+
+def test_a_per_call_mark_for_one_connector_needs_a_known_method() -> None:
+    with pytest.raises(ValueError, match="not an HTTP method MEHO imports"):
+        declare_per_call_approval(
+            ("PTACH:/v1/clusters/{id}",), product="alpha", impl_id="alpha-rest"
+        )
+
+
+def test_the_methods_are_the_ones_the_importer_reads() -> None:
+    assert {verb.upper() for verb in openapi._VERBS} == GENERIC_OP_METHODS
+
+
+def test_a_mark_without_connector_and_an_unknown_method_still_marks_and_warns() -> None:
+    declare_op_classes(credential_write=("POTS:/v1/users",))
+    declare_per_call_approval(("POTS:/v1/clusters",))
+
+    assert needs_per_call_approval("POTS:/v1/clusters")
+    assert {"POTS:/v1/users", "POTS:/v1/clusters"} <= set(unscoped_generic_marks())
+
+
+def test_an_operator_before_a_path_parameter_is_part_of_the_key() -> None:
+    declare_per_call_approval(("GET:/files/{path}",), product="alpha", impl_id="alpha-rest")
+    declare_per_call_approval(("GET:/blobs/{+name}",), product="alpha", impl_id="alpha-rest")
+
+    assert needs_per_call_approval("GET:/files/{name}", "alpha", "alpha-rest")
+    assert not needs_per_call_approval("GET:/files/{+path}", "alpha", "alpha-rest")
+    assert needs_per_call_approval("GET:/blobs/{+path}", "alpha", "alpha-rest")
+    assert not needs_per_call_approval("GET:/blobs/{path}", "alpha", "alpha-rest")

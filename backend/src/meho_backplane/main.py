@@ -251,7 +251,6 @@ from meho_backplane.operations.ingest import (
     validate_catalog_registry_coverage,
     validate_shipped_artifacts,
 )
-from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.operation_run_reaper import (
     start_operation_run_reaper,
@@ -699,9 +698,6 @@ async def _run_lifespan_startup() -> None:
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()
-    # A class a package declared for one connector's generic operation goes
-    # on that connector's stored rows. A failure stops the start.
-    await apply_connector_op_classes()
     # The typed-op registration (G0.6-T-Refactor-Vault #390) does not run
     # here. The lifespan runs it after this function, around the start of
     # the background loops, so the operation rows commit only when the

@@ -37,11 +37,13 @@ from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationCatalogState
+from meho_backplane.op_classes import declare_op_classes
 from meho_backplane.operations import typed_register
 from meho_backplane.operations.catalog_release import catalog_release_status
 from meho_backplane.operations.dead_handler_sweep import RETIRED_OPS
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._op_class_state import kept_op_class_state
 
 _PRODUCT = "catalogtest"
 _VERSION = "1"
@@ -166,6 +168,49 @@ async def _stored_release() -> tuple[str, datetime] | None:
     async with get_sessionmaker()() as session:
         row = await session.get(OperationCatalogState, 1)
     return None if row is None else (row.written_by_release, row.written_at)
+
+
+_INGESTED_IMPL_ID = "catalogtest-rest"
+_INGESTED_OP_ID = "POST:/v1/users"
+
+
+async def _seed_ingested_row() -> uuid.UUID:
+    """Seed a row an earlier ingest wrote, with no stored op class."""
+    row_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            EndpointDescriptor(
+                id=row_id,
+                tenant_id=None,
+                product=_PRODUCT,
+                version=_VERSION,
+                impl_id=_INGESTED_IMPL_ID,
+                op_id=_INGESTED_OP_ID,
+                source_kind="ingested",
+                method="POST",
+                path="/v1/users",
+                handler_ref=None,
+                summary="ingested row",
+                description="ingested row",
+                tags=[],
+                parameter_schema={"type": "object"},
+                safety_level="caution",
+                requires_approval=False,
+                is_enabled=True,
+                embedding=[0.1] * 384,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    return row_id
+
+
+async def _stored_op_class(row_id: uuid.UUID) -> str | None:
+    async with get_sessionmaker()() as session:
+        row = await session.get(EndpointDescriptor, row_id)
+    assert row is not None
+    return row.op_class
 
 
 async def _seed_retired_row() -> str:
@@ -349,19 +394,31 @@ def test_start_that_fails_on_purpose_after_registration_changes_no_row(
     stored_before = asyncio.run(_stored_release())
     assert before[_OP_ID]["is_enabled"] is True
     assert stored_before is not None
+    ingested_id = asyncio.run(_seed_ingested_row())
 
     monkeypatch.setenv("GIT_SHA", "new0000000000000000000000000000000000000")
     monkeypatch.setenv("MEHO_TEST_FAIL_START_AFTER_REGISTRATION", "1")
     get_settings.cache_clear()
     _set_new_release()
-    with (
-        pytest.raises(RuntimeError, match="failed on purpose after registration"),
-        TestClient(app),
-    ):
-        pass
+    with kept_op_class_state():
+        declare_op_classes(
+            credential_write=(_INGESTED_OP_ID,), product=_PRODUCT, impl_id=_INGESTED_IMPL_ID
+        )
+        with (
+            pytest.raises(RuntimeError, match="failed on purpose after registration"),
+            TestClient(app),
+        ):
+            pass
 
-    assert asyncio.run(_built_in_rows()) == before
-    assert asyncio.run(_stored_release()) == stored_before
+        assert asyncio.run(_built_in_rows()) == before
+        assert asyncio.run(_stored_release()) == stored_before
+        assert asyncio.run(_stored_op_class(ingested_id)) is None
+
+        monkeypatch.delenv("MEHO_TEST_FAIL_START_AFTER_REGISTRATION")
+        get_settings.cache_clear()
+        with TestClient(app):
+            pass
+        assert asyncio.run(_stored_op_class(ingested_id)) == "credential_write"
 
 
 def test_start_that_fails_while_starting_background_loops_changes_no_row(

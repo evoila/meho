@@ -553,7 +553,10 @@ promotion. The dry-run path applies the same floor before reporting its result.
 
 A connector package can mark a generic operation (an op id such as
 `POST:/v1/users`) without a floor, and the mark holds for its own connector
-only. It names the connector with `product=` and `impl_id=`:
+only. It names the connector with `product=` and `impl_id=`. The two
+functions are in `meho_backplane.op_classes`. They are not in the connector
+kit, so today only a package that imports `meho_backplane` directly can
+use them; a package made from the public template cannot:
 
 ```python
 from meho_backplane.op_classes import declare_op_classes, declare_per_call_approval
@@ -571,18 +574,24 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   class, and its calls can still be covered by a standing grant or a run
   approval.
 - **Path parameter names do not matter.** The key takes the names out of
-  path parameters, so `{id}` matches `{clusterId}`. Two marks of one
-  connector that give one path two classes stop the import with
-  `ValueError`.
-- **Allowed classes.** The ones a floor may set: `credential_read`,
-  `credential_write`, `credential_mint` and `write`. Another class, or an
-  op id that is not generic, stops the import with `ValueError`.
+  path parameters, so `{id}` matches `{clusterId}`. An operator before the
+  name stays in the key, because it changes how MEHO sends the value:
+  `{+path}` does not match `{path}`. Two marks of one connector that give
+  one path two classes stop the import with `ValueError`.
+- **Allowed classes and methods.** The classes a floor may set:
+  `credential_read`, `credential_write`, `credential_mint` and `write`.
+  The op id must start with an HTTP method the importer reads
+  (`GENERIC_OP_METHODS`). Another class, an op id that is not generic, or
+  an unknown method (`POTS:/v1/users`) stops the import with `ValueError`.
 - **Stored on the rows.** An ingest stores the class after the connector
   floor (`_apply_declared_class` in `ingest/safety_floors.py`), unless the
   floor already set a secret class. At start,
   `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
-  wrote, so no new ingest is needed. It never replaces a stored secret
-  class, runs no package code, and a failure stops the start.
+  wrote, so no new ingest is needed. It runs in the start-up transaction
+  of the operation rows (`operation_catalog_write`), so a start that fails
+  changes no row. Each write checks the stored class in the database, so
+  it never replaces a secret class, also not one an ingest saved at the
+  same time. It runs no package code.
 - **Per-call marks.** `needs_per_call_approval(op_id, product, impl_id)`
   checks the connector of the call. The grant, run approval, approval
   edit and policy readers pass the connector of the row. A reader that
@@ -591,7 +600,8 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
 - **The form without a connector.** A generic op id marked without
   `product=` and `impl_id=` holds for every connector with that exact op
   id. MEHO logs one warning line at start for each such op id
-  (`generic_op_marked_without_connector`). Hand-written op ids
+  (`generic_op_marked_without_connector`). This form works as before,
+  also with a method the importer does not read. Hand-written op ids
   (`example.user.set_password`) take no connector.
 
 #### A floor sees the answer and sets the op class

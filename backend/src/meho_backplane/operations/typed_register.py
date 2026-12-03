@@ -175,6 +175,7 @@ from meho_backplane.operations.embed import (
     compute_embedding_text_hash,
     encode_endpoint_text,
 )
+from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
 from meho_backplane.operations.switch_registration import check_switch_names
 from meho_backplane.retrieval.embedding import EmbeddingService
 from meho_backplane.settings import get_settings
@@ -568,6 +569,10 @@ async def operation_catalog_write(
                     left_out=left_out_now,
                     allow_missing_rows=get_settings().test_amortize_typed_op_registrars,
                 )
+                # A class a package declared for one connector's generic
+                # operation goes on that connector's stored rows, in this
+                # same transaction.
+                await apply_connector_op_classes(session)
                 await record_catalog_release(session)
                 await _fail_start_for_test(session)
             # Before the yield: the block runs the background loops, so no

@@ -52,6 +52,7 @@ __all__ = [
     "CREDENTIAL_CHANGE_OP_CLASSES",
     "CREDENTIAL_OP_CLASSES",
     "DECLARABLE_OP_CLASSES",
+    "GENERIC_OP_METHODS",
     "SECRET_REQUEST_OP_CLASSES",
     "UNREADABLE_DELETE_REASON",
     "call_always_waits",
@@ -132,7 +133,15 @@ CONNECTOR_OP_CLASSES: Final[frozenset[str]] = CREDENTIAL_CHANGE_OP_CLASSES | {
 #: An op id that starts with an HTTP method and ``:`` names a generic
 #: (ingested) operation, for example ``POST:/v1/users``.
 _GENERIC_OP_ID: Final[re.Pattern[str]] = re.compile(r"^[A-Z]+:/")
-_PATH_PARAM: Final[re.Pattern[str]] = re.compile(r"\{[^{}]*\}")
+#: The HTTP methods the OpenAPI importer makes operations for. A mark for
+#: one connector must start with one of them.
+GENERIC_OP_METHODS: Final[frozenset[str]] = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
+)
+#: A path parameter: an optional leading operator (the same ones as
+#: :mod:`meho_backplane.operations._rfc6570`, kept only when a name follows
+#: it) and the name.
+_PATH_PARAM: Final[re.Pattern[str]] = re.compile(r"\{([+#./;?&](?=[^{}]))?[^{}]*\}")
 
 _DECLARED: dict[str, str] = {}
 _SAFE_WRITES: set[str] = set()
@@ -166,9 +175,11 @@ def generic_op_key(op_id: str) -> str:
     """Return *op_id* with the names of its path parameters taken out.
 
     ``PATCH:/v1/clusters/{clusterId}`` and ``PATCH:/v1/clusters/{id}`` both
-    give ``PATCH:/v1/clusters/{}``.
+    give ``PATCH:/v1/clusters/{}``. An operator before the name stays,
+    because it changes how MEHO sends the value: ``GET:/files/{+path}``
+    gives ``GET:/files/{+}``, not ``GET:/files/{}``.
     """
-    return _PATH_PARAM.sub("{}", op_id)
+    return _PATH_PARAM.sub(lambda match: "{" + (match.group(1) or "") + "}", op_id)
 
 
 def _connector_key(product: str | None, impl_id: str | None) -> tuple[str, str] | None:
@@ -187,6 +198,12 @@ def _check_generic(op_ids: Iterable[str]) -> tuple[str, ...]:
             raise ValueError(
                 f"op id {op_id!r} is not a generic operation; a mark for one connector "
                 "takes only ids such as 'POST:/v1/users'"
+            )
+        method = op_id.split(":", 1)[0]
+        if method not in GENERIC_OP_METHODS:
+            raise ValueError(
+                f"op id {op_id!r} starts with {method!r}, which is not an HTTP method "
+                f"MEHO imports; use one of: {', '.join(sorted(GENERIC_OP_METHODS))}"
             )
     return op_ids
 

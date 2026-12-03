@@ -114,7 +114,11 @@ from meho_backplane.auth.secret_read_as import (
 )
 from meho_backplane.connectors._shared.cache_key import target_cache_key, target_secret_cache_key
 from meho_backplane.connectors._shared.dial_guard import connect_checked
-from meho_backplane.connectors._shared.fingerprint import failure_reason, unreachable_fingerprint
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    redact_fingerprint_error,
+    unreachable_fingerprint,
+)
 from meho_backplane.connectors._shared.system_operator import (
     SYSTEM_OPERATOR_SUB,
     is_system_operator,
@@ -126,7 +130,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     strip_credential_value,
 )
 from meho_backplane.connectors.base import Connector
-from meho_backplane.connectors.schemas import FingerprintResult
+from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
 from meho_backplane.flight_recorder import typed as flight_recorder_typed
 
 logger = structlog.get_logger()
@@ -445,6 +449,24 @@ class ConnectorLoginRequiredError(RuntimeError):
 _NO_LOGIN_KEY: Final = "no_login"
 
 
+def _ssh_failure_reason(exc: BaseException) -> ProbeFailureReason:
+    """The reason of an SSH failure: a login the server refused is ``auth_failed``."""
+    return failure_reason(exc, login_refused=isinstance(exc, asyncssh.PermissionDenied))
+
+
+def fingerprint_error_extras(exc: BaseException) -> dict[str, Any]:
+    """The ``extras`` of an SSH connector's failed fingerprint, with no ``reason`` field.
+
+    Kept for a connector package built against an older MEHO. New code uses
+    :func:`ssh_unreachable_fingerprint`, which also sets ``reason``. The
+    error is the class name and the reason, never the text of the error.
+    """
+    extras: dict[str, Any] = {"error": redact_fingerprint_error(exc, _ssh_failure_reason(exc))}
+    if isinstance(exc, OperatorTokenRequiredError):
+        extras[_NO_LOGIN_KEY] = True
+    return extras
+
+
 def ssh_unreachable_fingerprint(
     exc: BaseException,
     *,
@@ -467,7 +489,7 @@ def ssh_unreachable_fingerprint(
         product=product,
         probe_method=probe_method,
         probed_at=probed_at,
-        reason=failure_reason(exc, login_refused=isinstance(exc, asyncssh.PermissionDenied)),
+        reason=_ssh_failure_reason(exc),
         extras={_NO_LOGIN_KEY: True} if isinstance(exc, OperatorTokenRequiredError) else None,
     )
 
@@ -813,12 +835,15 @@ class SshConnector(Connector):
         successful (``status="ok"``) :class:`~meho_backplane.connectors.schemas.OperationResult`,
         masking the failure. Calling this immediately after ``fingerprint``
         re-raises the failure as a connector error the dispatcher maps to
-        a non-ok result (#986). The original error message, when present,
-        is included so the operator sees the underlying cause.
+        a non-ok result (#986). The stored error (the class name and the
+        reason) is included, and for a refused address the address rule's
+        own text, so the caller sees the cause. No text of the system is.
         """
         if result.reachable:
             return
         cause = result.extras.get("error")
+        if result.refusal:
+            cause = f"{cause}: {result.refusal}" if cause else result.refusal
         detail = f": {cause}" if cause else ""
         if result.extras.get(_NO_LOGIN_KEY):
             raise ConnectorLoginRequiredError(

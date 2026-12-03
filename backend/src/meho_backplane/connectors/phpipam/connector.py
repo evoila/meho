@@ -431,6 +431,7 @@ class PhpipamConnector(HttpConnector):
                 reachable=False,
                 probed_at=probed_at,
                 probe_method=_PROBE_METHOD,
+                reason="other",
                 extras={"error": "the answer is not a phpIPAM API answer"},
             )
         return FingerprintResult(

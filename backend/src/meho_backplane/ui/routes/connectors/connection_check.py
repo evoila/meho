@@ -288,6 +288,11 @@ _REASON_TEXTS: Final[dict[str, tuple[str, str]]] = {
         "The system refused the login.",
         "Check the credential in the Credential card, then test again.",
     ),
+    "access_denied": (
+        "The login works, but this account may not read what the probe reads.",
+        "Give the account the right to read the product and version, or use another "
+        "account, then test again.",
+    ),
     "tls_failed": (
         "MEHO could not trust the certificate of the system.",
         "Check the certificate settings of the target (its CA pin and TLS server name), "

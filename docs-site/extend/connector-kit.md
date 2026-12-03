@@ -152,7 +152,7 @@ operations you register, not `execute`.
 - **A failed `fingerprint`.** When it cannot detect the system, return a
   `FingerprintResult` with `reachable=False` and set `reason` to one of
   `address_refused`, `name_unresolved`, `connect_failed`, `auth_failed`,
-  `tls_failed` or `other`. Pick it from the class of the error, never from
+  `access_denied`, `tls_failed` or `other`. Pick it from the class of the error, never from
   its text. Put only the error's class name and the reason into
   `extras["error"]`, never the text of the system. The "Test connection"
   card and `targets.probe` show the reason. A result with no `reason` shows

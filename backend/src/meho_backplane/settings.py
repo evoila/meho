@@ -2866,6 +2866,13 @@ class Settings(BaseModel):
     #: Only the outcome changes, never the hits or their order. Set via
     #: ``SEARCH_CLEAR_LEAD``.
     search_clear_lead: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    #: Why a probe failed, in the answer of ``targets.probe``. ``False``
+    #: (default): the answer, its response schema and the operation's text
+    #: for the agent are those of v0.49.0. ``True``: the answer holds
+    #: ``reason``, and the operation's text says what to do for each reason.
+    #: The stored probe result and the "Test connection" card hold the
+    #: reason in both cases. Set via ``TARGETS_PROBE_REASON``.
+    targets_probe_reason: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Typed and multi-step operations first in ``search_operations`` and
     #: ``list_operation_groups`` (#4712), behind a switch that is off by
     #: default. When on, both show only ``source_kind`` ``typed`` and
@@ -4132,6 +4139,9 @@ def get_settings() -> Settings:
         ),
         search_clear_lead=parse_bool_env(
             os.environ.get("SEARCH_CLEAR_LEAD"),
+        ),
+        targets_probe_reason=parse_bool_env(
+            os.environ.get("TARGETS_PROBE_REASON"),
         ),
         search_typed_first=parse_bool_env(
             os.environ.get("SEARCH_TYPED_FIRST"),

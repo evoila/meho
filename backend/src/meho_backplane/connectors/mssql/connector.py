@@ -74,14 +74,26 @@ _log = structlog.get_logger(__name__)
 type Target = Any
 
 
+#: SQL Server's message numbers of a refused login: login failed, account
+#: locked, password expired, password must change, untrusted domain. The
+#: driver raises them as :exc:`pytds.OperationalError` with ``msg_no``.
+_LOGIN_REFUSED_MSG_NOS = frozenset({18456, 18486, 18487, 18488, 18452})
+
+
 def _classify_fingerprint_error(exc: Exception) -> ProbeFailureReason:
     """The reason of a failed fingerprint, from the class of *exc*.
 
-    Only :exc:`pytds.LoginError` is ``auth_failed``. The address rule's
+    ``auth_failed`` is :exc:`pytds.LoginError`, or a
+    :exc:`pytds.OperationalError` whose message number (``msg_no``) is a
+    refused login. Never from the text of the error. The address rule's
     errors (a :class:`ValueError`) and MEHO's own credential read are not a
     refused login (:func:`failure_reason`).
     """
-    return failure_reason(exc, login_refused=isinstance(exc, pytds.LoginError))
+    refused = isinstance(exc, pytds.LoginError) or (
+        isinstance(exc, pytds.OperationalError)
+        and getattr(exc, "msg_no", None) in _LOGIN_REFUSED_MSG_NOS
+    )
+    return failure_reason(exc, login_refused=refused)
 
 
 class MssqlConnector(Connector):

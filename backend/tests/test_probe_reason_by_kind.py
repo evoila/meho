@@ -16,10 +16,16 @@ The cases:
 * ``c`` -- nothing listens on the port (``connect_failed``);
 * ``d`` -- the system refuses the login (``auth_failed``);
 * ``e`` -- the certificate of the system is not trusted (``tls_failed``),
-  for the kinds that use TLS.
+  for the kinds that use TLS;
+* ``f`` -- HTTPS to a plain HTTP port: a TLS error that is not about the
+  certificate (``other``);
+* ``g`` -- the system takes the login but refuses the read
+  (``access_denied``): MongoDB code 13 and a Kubernetes 403.
 
-MSSQL and MongoDB have no fake server: for ``d`` the driver's own login
-error is raised in place of the connect. Each test also checks that the
+MSSQL and MongoDB have no fake server: for ``d`` and ``g`` the driver's own
+error is raised in place of the connect (for MSSQL the
+``OperationalError`` with message number 18456 that the driver raises for a
+refused password). Each test also checks that the
 stored result holds no URL and no text of the system.
 """
 
@@ -43,6 +49,7 @@ from typing import Any
 from uuid import UUID
 
 import asyncssh
+import httpx
 import pytds
 import pytest
 from aiohttp import web
@@ -55,10 +62,21 @@ from pymongo.errors import OperationFailure
 from meho_backplane.api.v1 import targets as targets_api
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared import dial_guard
+from meho_backplane.connectors.adapters.ssh import (
+    ConnectorUnreachableError,
+    ssh_unreachable_fingerprint,
+)
+from meho_backplane.connectors.github.connector import GitHubRestConnector
+from meho_backplane.connectors.github.session import GitHubInstallationTokenMintError
 from meho_backplane.connectors.harbor.connector import HarborConnector
+from meho_backplane.connectors.kubernetes import wcp
+from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
+from meho_backplane.connectors.linux.connector import LinuxSshConnector
 from meho_backplane.connectors.mongodb import session as mongo_session
 from meho_backplane.connectors.mssql import session as mssql_session
+from meho_backplane.connectors.phpipam.connector import PhpipamConnector
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 from meho_backplane.ui.routes.connectors import connection_check
 
 _TENANT = UUID("00000000-0000-0000-0000-00000000aaaa")
@@ -77,11 +95,16 @@ _CASES = {
     "c": ("down.test", "connect_failed"),
     "d": ("up.test", "auth_failed"),
     "e": ("up.test", "tls_failed"),
+    "f": ("up.test", "other"),
+    "g": ("up.test", "access_denied"),
 }
+#: The cases that only some kinds have.
+_OPTIONAL_CASES = ("e", "f", "g")
 #: Words of the systems' own error texts and of the dialed URL: never stored.
 _SYSTEM_TEXT = re.compile(
     r"://|127\.0\.0\.1|10\.20\.30\.40|unauthorized|permission denied|"
-    r"password authentication|login failed|authentication failed|certificate verify",
+    r"password authentication|login failed|authentication failed|certificate verify|"
+    r"not authorized|forbidden|wrong.version",
     re.IGNORECASE,
 )
 
@@ -126,6 +149,7 @@ class _RefusingSystems:
         self.loop = asyncio.new_event_loop()
         self.http = _free_port()
         self.https = _free_port()
+        self.https_forbidden = _free_port()
         self.ssh = _free_port()
         self.pg = _free_port()
         self._folder = tempfile.TemporaryDirectory(prefix="probe-reason-")
@@ -138,6 +162,9 @@ class _RefusingSystems:
         async def deny(_request: web.Request) -> web.Response:
             return web.json_response({"message": "unauthorized"}, status=401)
 
+        async def forbid(_request: web.Request) -> web.Response:
+            return web.json_response({"message": "forbidden"}, status=403)
+
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", deny)
         self._runner = web.AppRunner(app)
@@ -147,6 +174,13 @@ class _RefusingSystems:
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(cert, key)
         await web.TCPSite(self._runner, "127.0.0.1", self.https, ssl_context=context).start()
+        forbidden = web.Application()
+        forbidden.router.add_route("*", "/{tail:.*}", forbid)
+        self._forbidden_runner = web.AppRunner(forbidden)
+        await self._forbidden_runner.setup()
+        await web.TCPSite(
+            self._forbidden_runner, "127.0.0.1", self.https_forbidden, ssl_context=context
+        ).start()
 
         class _DenyEveryPassword(asyncssh.SSHServer):
             def begin_auth(self, username: str) -> bool:
@@ -187,6 +221,7 @@ class _RefusingSystems:
         self._ssh.close()
         self._pg.close()
         await self._runner.cleanup()
+        await self._forbidden_runner.cleanup()
 
     def close(self) -> None:
         asyncio.run_coroutine_threadsafe(self._stop(), self.loop).result(30)
@@ -244,6 +279,7 @@ _KINDS: dict[str, dict[str, Any]] = {
             "b": "SsrfBlockedError",
             "d": "HTTPStatusError",
             "e": "ConnectError",
+            "f": "ConnectError",
         },
     },
     "ssh": {
@@ -270,7 +306,7 @@ _KINDS: dict[str, dict[str, Any]] = {
         "classes": {
             "a": "TargetDestinationBlockedError",
             "b": "DialHostUnresolvedError",
-            "d": "LoginError",
+            "d": "OperationalError",
         },
     },
     "mongodb": {
@@ -280,6 +316,7 @@ _KINDS: dict[str, dict[str, Any]] = {
             "a": "TargetDestinationBlockedError",
             "b": "DialHostUnresolvedError",
             "d": "OperationFailure",
+            "g": "OperationFailure",
         },
     },
     "kubernetes": {
@@ -290,6 +327,8 @@ _KINDS: dict[str, dict[str, Any]] = {
             "b": "DialHostUnresolvedError",
             "d": "ApiException",
             "e": "ClientConnectorCertificateError",
+            "f": r"\w+",
+            "g": "ApiException",
         },
     },
 }
@@ -299,6 +338,8 @@ _CARD_TEXT = {
     "connect_failed": "MEHO could not reach the system at this address.",
     "auth_failed": "The system refused the login.",
     "tls_failed": "MEHO could not trust the certificate of the system.",
+    "access_denied": "The login works, but this account may not read what the probe reads.",
+    "other": "The probe of the system failed.",
 }
 
 
@@ -306,7 +347,7 @@ def _params() -> list[Any]:
     params = []
     for kind, spec in _KINDS.items():
         for case in _CASES:
-            if case == "e" and "e" not in spec["classes"]:
+            if case in _OPTIONAL_CASES and case not in spec["classes"]:
                 continue
             params.append(pytest.param(kind, case, id=f"{kind}-{case}"))
     return params
@@ -345,12 +386,17 @@ def _fake_driver_logins(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
 
     def _mssql(**kwargs: Any) -> Any:
         if case == "d":
-            raise pytds.LoginError("Login failed for user 'u'.")
+            # What the driver raises for a refused password: not LoginError.
+            refused = pytds.OperationalError("Login failed for user 'u'.")
+            refused.msg_no = 18456
+            raise refused
         return real_connect(**kwargs)
 
     async def _mongo_ping(client: Any) -> None:
         if case == "d":
             raise OperationFailure("Authentication failed.", code=18)
+        if case == "g":
+            raise OperationFailure("not authorized on admin to execute command", code=13)
         await real_ping(client)
 
     monkeypatch.setattr(mssql_session, "_blocking_connect", _mssql)
@@ -377,6 +423,11 @@ def test_a_failed_probe_stores_and_shows_its_reason(
     if case == "e":
         extras["scheme"] = "https"
         port = systems.https
+    if case == "f":  # HTTPS to the plain HTTP port.
+        extras["scheme"] = "https"
+        port = systems.http
+    if case == "g" and kind == "kubernetes":
+        port = systems.https_forbidden
     _fake_logins(monkeypatch, systems, port)
     _fake_driver_logins(monkeypatch, case)
     monkeypatch.setattr(
@@ -397,8 +448,8 @@ def test_a_failed_probe_stores_and_shows_its_reason(
         secret_ref="tenants/x/t",
         auth_model="shared_service_account",
         vpn_required=False,
-        # Case d of Kubernetes reaches the login: its self-signed certificate is not checked.
-        verify_tls=not (kind == "kubernetes" and case == "d"),
+        # Cases d and g of Kubernetes reach the API: the self-signed certificate is not checked.
+        verify_tls=not (kind == "kubernetes" and case in ("d", "g")),
         extras=extras,
     )
 
@@ -457,3 +508,115 @@ def test_the_probe_route_and_the_operation_share_the_reason(
     )
     assert fp.reason == "name_unresolved"
     assert fp.model_dump(mode="json")["reason"] == target.fingerprint["reason"]
+
+
+# ---------------------------------------------------------------------------
+# One connector at a time: the failures the table above does not reach.
+# ---------------------------------------------------------------------------
+
+
+def _target(**fields: Any) -> SimpleNamespace:
+    base = {"name": "t", "host": "up.test", "port": None, "extras": {}, "verify_tls": True}
+    return SimpleNamespace(**{**base, **fields})
+
+
+def test_a_supervisor_that_refuses_the_login_answers_with_its_status(
+    monkeypatch: pytest.MonkeyPatch, systems: _RefusingSystems
+) -> None:
+    """The real ``/wcp/login`` exchange against a system that answers 401."""
+    monkeypatch.setenv("MEHO_TARGET_SSRF_ALLOWLIST", "127.0.0.0/8")
+    monkeypatch.setattr(
+        "meho_backplane.targets.ssrf_guard._resolve_addrs", lambda h: list(_ADDRESSES.get(h, []))
+    )
+    with pytest.raises(wcp.WcpLoginError) as refused:
+        asyncio.run(
+            wcp.wcp_login(
+                "up.test",
+                username="u",
+                password="p",
+                verify_tls=False,
+                ca_pem=None,
+                login_port=systems.https,
+            )
+        )
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (wcp.WcpLoginError("refused", status_code=401), "auth_failed"),
+        (wcp.WcpLoginError("refused", status_code=403), "auth_failed"),
+        (wcp.WcpLoginError("no session id"), "other"),
+    ],
+)
+def test_a_failed_supervisor_login_is_stored_not_an_http_500(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, reason: str
+) -> None:
+    async def _login_fails(*_a: Any, **_k: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(KubernetesConnector, "_get_api_client", _login_fails)
+    fp = asyncio.run(KubernetesConnector().fingerprint(_target(), _operator()))
+    assert fp.reachable is False
+    assert fp.reason == reason
+    assert fp.extras["error"] == f"WcpLoginError: {reason}"
+
+
+def test_a_github_app_login_refusal_is_auth_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _refused(*_a: Any, **_k: Any) -> Any:
+        raise GitHubInstallationTokenMintError("token request refused", status_code=401)
+
+    monkeypatch.setattr(GitHubRestConnector, "_get_json", _refused)
+    fp = asyncio.run(GitHubRestConnector().fingerprint(_target(host="api.github.com")))
+    assert (fp.reachable, fp.reason) == (False, "auth_failed")
+
+
+def test_an_unusable_github_answer_is_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _a_list(*_a: Any, **_k: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(GitHubRestConnector, "_get_json", _a_list)
+    fp = asyncio.run(GitHubRestConnector().fingerprint(_target(host="example-org/example-repo")))
+    assert (fp.reachable, fp.reason) == (False, "other")
+
+
+def test_an_answer_that_is_not_phpipams_is_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Client:
+        async def get(self, *_a: Any, **_k: Any) -> httpx.Response:
+            return httpx.Response(200, json={})
+
+    async def _client(*_a: Any, **_k: Any) -> _Client:
+        return _Client()
+
+    monkeypatch.setattr(PhpipamConnector, "_http_client", _client)
+    fp = asyncio.run(PhpipamConnector().fingerprint(_target(extras={"app_id": "meho"})))
+    assert (fp.reachable, fp.reason) == (False, "other")
+
+
+def test_a_harbor_answer_that_is_not_json_is_stored_as_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _html(*_a: Any, **_k: Any) -> Any:
+        return httpx.Response(200, text="<html>sign in</html>").json()
+
+    monkeypatch.setattr(HarborConnector, "_get_json", _html)
+    fp = asyncio.run(HarborConnector().fingerprint(_target()))
+    assert (fp.reachable, fp.reason) == (False, "other")
+    assert fp.extras["error"] == "JSONDecodeError: other"
+
+
+def test_an_ssh_about_error_keeps_the_address_rules_text() -> None:
+    """An ``about`` op of an SSH kind names the rule's text, as on v0.49.0."""
+    refusal = TargetDestinationBlockedError("the address rule refused it")
+    result = ssh_unreachable_fingerprint(
+        refusal,
+        vendor="linux",
+        product="linux",
+        probe_method="ssh",
+        probed_at=dt.datetime.now(dt.UTC),
+    )
+    with pytest.raises(ConnectorUnreachableError) as raised:
+        LinuxSshConnector()._assert_reachable(result)
+    assert "TargetDestinationBlockedError: address_refused" in str(raised.value)
+    assert "the address rule refused it" in str(raised.value)

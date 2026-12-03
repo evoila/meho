@@ -619,8 +619,10 @@ A fingerprint that cannot reach the API server returns `reachable=False`
 with a `reason`, like the other connector kinds (see
 `docs/codebase/targets.md`, "Why a probe failed"). It covers the address
 rule's errors, aiohttp and socket errors (a certificate MEHO does not trust
-is `tls_failed`), and an error answer of the API (`ApiException`; 401 or 403
-is `auth_failed`). A credential MEHO cannot read still raises.
+is `tls_failed`), an error answer of the API (`ApiException`; 401 is
+`auth_failed`, 403 is `access_denied`), and a failed vSphere Supervisor
+login (`WcpLoginError`; an answer 401 or 403 of `/wcp/login` is
+`auth_failed`). A credential MEHO cannot read still raises.
 
 ## Module layout: where an op lives
 

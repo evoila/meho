@@ -81,6 +81,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "search_plain_sentences",
         "search_typed_first",
         "secret_move_linux_target_card",
+        "targets_probe_reason",
         "team_knowledge_recall",
         "yolo_mode",
     }

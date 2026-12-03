@@ -699,7 +699,9 @@ class ProfiledRestConnector(HttpConnector):
                 payload = await self._get_json(target, spec.path, operator=operator)
             else:
                 payload = await self._get_unauthenticated_json(target, spec.path)
-        except (httpx.HTTPError, OSError, RuntimeError) as exc:
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+            # ValueError: an answer that is not JSON (``other``), or the
+            # address rule's own error (``address_refused``).
             return unreachable_fingerprint(
                 exc,
                 vendor=product,

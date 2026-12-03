@@ -194,8 +194,10 @@ version>`, `build=<product level>`. A connection or credential failure maps to
 raise. The `extras["error"]` value and the paired `mssql_fingerprint_unreachable`
 warning log carry only the exception type name plus the probe's `reason`
 (the list every connector kind shares, see `docs/codebase/targets.md`, "Why a
-probe failed"; only `pytds.LoginError` is `auth_failed`, the address rule's
-errors and a credential MEHO could not read are not), never `str(exc)` — a pytds `LoginError` echoes the
+probe failed"; `auth_failed` is `pytds.LoginError` or a
+`pytds.OperationalError` whose message number is a refused login, such as
+18456; the address rule's errors and a credential MEHO could not read are
+not), never `str(exc)` — a pytds `LoginError` echoes the
 Vault-sourced username (`Login failed for user '<u>'`), so the raw driver
 message must not reach either surface (#3297; redaction seam
 `connectors/_shared/fingerprint.py`).

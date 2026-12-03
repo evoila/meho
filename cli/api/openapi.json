@@ -38624,6 +38624,7 @@
               "name_unresolved",
               "connect_failed",
               "auth_failed",
+              "access_denied",
               "tls_failed",
               "other"
             ],
@@ -38650,7 +38651,7 @@
           "probe_method"
         ],
         "title": "FingerprintResult",
-        "description": "Connector fingerprint per consumer-needs L95.\n\n``reason`` is empty when the probe worked. When it did not, it says why:\n``address_refused``, ``name_unresolved``, ``connect_failed``,\n``auth_failed``, ``tls_failed`` or ``other``. ``refusal`` is the address\nrule's own fixed text when the rule refused the address (``reason`` is\n``address_refused`` or ``name_unresolved``), so a reader shows it without\nasking the rule again. Neither holds a text of the system."
+        "description": "Connector fingerprint per consumer-needs L95.\n\n``reason`` is empty when the probe worked. When it did not, it says why:\n``address_refused``, ``name_unresolved``, ``connect_failed``,\n``auth_failed``, ``access_denied``, ``tls_failed`` or ``other``. ``refusal`` is the address\nrule's own fixed text when the rule refused the address (``reason`` is\n``address_refused`` or ``name_unresolved``), so a reader shows it without\nasking the rule again. Neither holds a text of the system."
       },
       "FirstStartLine": {
         "properties": {

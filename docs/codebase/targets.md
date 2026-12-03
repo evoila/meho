@@ -752,10 +752,18 @@ and each register path says so and names the probe:
   and the approved run checks the requester again. A deny for the target
   added while the request waited still stops it; nothing is stored then.
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
-  reachable, probed_at, probe_method, reason}`. The connector's `extras` are
-  not in the result. An unreachable system that the connector reports as
-  `reachable: false` is stored and returned like that, with its `reason`
-  (see "Why a probe failed" below); a connector that raises gives an error.
+  reachable, probed_at, probe_method}`. The connector's `extras` are not in
+  the result. An unreachable system that the connector reports as
+  `reachable: false` is stored and returned like that; a connector that
+  raises gives an error. The stored result always holds its `reason` (see
+  "Why a probe failed" below).
+- **Switch `TARGETS_PROBE_REASON`** (off by default, listed under
+  `agent_switches` of `GET /version`). Off: the answer, its response schema
+  and the operation's text for the agent are those of v0.49.0, byte for
+  byte (`test_with_the_switch_off_the_agent_reads_what_v0_49_gave`). On:
+  the answer also holds `reason`, and the text says what to do for each
+  reason. MEHO reads the switch when it registers the operation, so a
+  change needs a restart.
 
 ### Why a probe failed (`reason`)
 
@@ -769,7 +777,8 @@ A probe that cannot detect the system stores `reachable: false` and a
 | `name_unresolved` | The host name has no address, so the rule could not check it. Nothing was called. |
 | `connect_failed` | MEHO got no connection: refused, timed out, no route. |
 | `auth_failed` | The system refused the login. |
-| `tls_failed` | MEHO did not trust the certificate of the system. |
+| `access_denied` | The system took the login, but the account may not read what the probe reads (MongoDB code 13, a Kubernetes 403). |
+| `tls_failed` | MEHO did not trust the certificate of the system, or it does not match the host name (a certificate verify error). Any other TLS error, for example HTTPS to a plain HTTP port, is `other`. |
 | `other` | Any other failure, for example a credential MEHO could not read. |
 
 - **Set where the failure happens, from the class of the error.** Never
@@ -1010,7 +1019,9 @@ empty follow-up page. The REST route avoids this by over-fetching
   `TargetRecord` in `backend/src/meho_backplane/targets/file_schema.py`.
   It covers the product, the version and the `fingerprint` fields
   (vendor, product, version, build, edition, reachable, probed_at,
-  probe_method, extras).
+  probe_method, extras, and the optional reason and refusal of a failed
+  probe). The two optional fields came without a new schema number: a
+  record without them is valid as before.
 - The schema carries the limits of `TargetCreate`: the length limits, the
   name rule (no whitespace, control character or `/`, also for aliases),
   at most 50 entries in `secret_field_map`, and no `tls_ca_pin` together

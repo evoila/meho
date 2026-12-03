@@ -39,6 +39,7 @@ from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureRea
 from meho_backplane.targets.ssrf_guard import TargetDestinationBlockedError
 
 __all__ = [
+    "FingerprintFailureReason",
     "address_refusal",
     "failure_reason",
     "redact_fingerprint_error",
@@ -50,6 +51,18 @@ _CONNECT_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     httpx.TransportError,
     aiohttp.ClientConnectionError,
+)
+
+#: The old name of :data:`ProbeFailureReason`. Kept so a connector package
+#: built against an older MEHO still imports.
+FingerprintFailureReason = ProbeFailureReason
+
+#: Errors that mean MEHO did not trust the certificate of the system, or it
+#: does not match the host name. Any other TLS error (for example HTTPS to a
+#: plain HTTP port) is not one of them.
+_CERTIFICATE_ERRORS: tuple[type[BaseException], ...] = (
+    ssl.SSLCertVerificationError,
+    aiohttp.ClientConnectorCertificateError,
 )
 
 #: Errors of MEHO's own read of the credential: not a fault of the system.
@@ -94,18 +107,21 @@ def failure_reason(
     exc: BaseException,
     *,
     login_refused: bool = False,
+    access_denied: bool = False,
     connect_errors: tuple[type[BaseException], ...] = (),
 ) -> ProbeFailureReason:
     """The reason of a failed probe, from the class of *exc*.
 
     In this order: the address rule's error (also wrapped), MEHO's own read
-    of the credential (``other``), a TLS error in the chain, a refused login
+    of the credential (``other``), a certificate MEHO does not trust or that
+    does not match the host name (a verify error in the chain), a refused login
     (*login_refused*, which the connector sets from its driver's login
     errors, an HTTP 401 or 403, or a
     :class:`~meho_backplane.connectors._shared.vcf_auth.ConnectorAuthError`),
-    then an error of the connection
-    (*connect_errors* adds a driver's own classes). Anything else is
-    ``other``.
+    a read the system refused after the login (*access_denied*, which the
+    connector sets from its driver's own code), another TLS error
+    (``other``), then an error of the connection (*connect_errors* adds a
+    driver's own classes). Anything else is ``other``.
     """
     refusal = address_refusal(exc)
     if refusal is not None:
@@ -115,10 +131,14 @@ def failure_reason(
     if isinstance(exc, _CREDENTIAL_READ_ERRORS):
         return "other"
     chain = list(_chain(exc))
-    if any(isinstance(error, ssl.SSLError) for error in chain):
+    if any(isinstance(error, _CERTIFICATE_ERRORS) for error in chain):
         return "tls_failed"
     if login_refused or any(_login_refused(error) for error in chain):
         return "auth_failed"
+    if access_denied:
+        return "access_denied"
+    if any(isinstance(error, (ssl.SSLError, aiohttp.ClientSSLError)) for error in chain):
+        return "other"  # A TLS error that is not about the certificate.
     if any(isinstance(error, _CONNECT_ERRORS + connect_errors) for error in chain):
         return "connect_failed"
     return "other"

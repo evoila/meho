@@ -145,8 +145,9 @@ failure maps to `reachable=False` with the error under `extras` (never raises).
 The `extras["error"]` value and the paired `mongodb_fingerprint_unreachable`
 warning log carry only the exception type name plus the probe's `reason` (the
 list every connector kind shares, see `docs/codebase/targets.md`, "Why a probe
-failed"; only an `OperationFailure` with code 13 or 18 is `auth_failed`, the
-address rule's errors and a credential MEHO could not read are not), never
+failed"; an `OperationFailure` with code 18 is `auth_failed`, with code 13
+it is `access_denied` (the login works, the read is refused); the address
+rule's errors and a credential MEHO could not read are neither), never
 `str(exc)` — a pymongo `OperationFailure` on an auth rejection
 echoes the connecting username, so the raw driver message must not reach either
 surface (#3297; redaction seam `connectors/_shared/fingerprint.py`).

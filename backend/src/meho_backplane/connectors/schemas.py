@@ -132,7 +132,10 @@ class AuthModel(StrEnum):
 #: * ``connect_failed`` -- no connection to the system (refused, timed out,
 #:   no route).
 #: * ``auth_failed`` -- the system refused the login.
-#: * ``tls_failed`` -- MEHO did not trust the certificate of the system.
+#: * ``access_denied`` -- the system took the login but refused the probe's
+#:   read for this account.
+#: * ``tls_failed`` -- MEHO did not trust the certificate of the system, or
+#:   it does not match the host name.
 #: * ``other`` -- any other failure (for example a credential MEHO could not
 #:   read, or an answer the probe could not use).
 ProbeFailureReason = Literal[
@@ -140,6 +143,7 @@ ProbeFailureReason = Literal[
     "name_unresolved",
     "connect_failed",
     "auth_failed",
+    "access_denied",
     "tls_failed",
     "other",
 ]
@@ -150,7 +154,7 @@ class FingerprintResult(BaseModel):
 
     ``reason`` is empty when the probe worked. When it did not, it says why:
     ``address_refused``, ``name_unresolved``, ``connect_failed``,
-    ``auth_failed``, ``tls_failed`` or ``other``. ``refusal`` is the address
+    ``auth_failed``, ``access_denied``, ``tls_failed`` or ``other``. ``refusal`` is the address
     rule's own fixed text when the rule refused the address (``reason`` is
     ``address_refused`` or ``name_unresolved``), so a reader shows it without
     asking the rule again. Neither holds a text of the system.

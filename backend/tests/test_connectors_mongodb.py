@@ -798,7 +798,8 @@ async def test_fingerprint_auth_failure_never_leaks_username(
         (CredentialsReadError("no operator jwt"), "other"),
         (ValueError("operator-less"), "other"),
         (OperationFailure("auth", code=18), "auth_failed"),
-        (OperationFailure("unauthorized", code=13), "auth_failed"),
+        # The login worked; the account may not run the command.
+        (OperationFailure("unauthorized", code=13), "access_denied"),
         (OperationFailure("boom", code=999), "other"),
         (OSError("no route to host"), "connect_failed"),
         (ServerSelectionTimeoutError("no route"), "connect_failed"),

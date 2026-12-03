@@ -15,9 +15,12 @@ is ready to use after one ``targets.probe``.
 Risk level ``safe``: the op reads the system and writes only the detected
 fields of MEHO's own target row. Role: like the REST route, it needs the
 ``operator`` or ``tenant_admin`` role; a ``read_only`` login is refused
-before the target is looked up. The result holds the detected fields and
-``reason`` (why a detection failed, one fixed list for every connector kind),
-not the connector's ``extras``.
+before the target is looked up. The result holds the detected fields only,
+not the connector's ``extras``. With the switch ``TARGETS_PROBE_REASON`` on,
+it also holds ``reason`` (why a detection failed, one fixed list for every
+connector kind), and the operation's text for the agent says what to do for
+each reason. With the switch off, the result, its schema and that text are
+those of v0.49.0. The stored probe result holds ``reason`` in both cases.
 
 Policy for the named target: the op is targetless, so the dispatcher's
 policy gate runs with no target and a grant that names one target does not
@@ -38,6 +41,7 @@ added while the request waited still stops it.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any, Final, get_args
 
 from fastapi import HTTPException
@@ -57,6 +61,7 @@ from meho_backplane.operations.secondary_target_policy import (
     secondary_target_refusal,
 )
 from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.settings import parse_bool_env
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -67,7 +72,9 @@ __all__ = [
     "TARGETS_PROBE_OP_ID",
     "TARGETS_PROBE_PARAMETER_SCHEMA",
     "TARGETS_PROBE_RESPONSE_SCHEMA",
+    "TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON",
     "probe_policy_refusal",
+    "probe_reason_on",
     "register_targets_probe_operation",
     "targets_probe",
     "targets_probe_preflight",
@@ -129,18 +136,6 @@ TARGETS_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
             "type": "string",
             "description": "How the connector detected it, for example an API endpoint.",
         },
-        "reason": {
-            "type": _NULLABLE_STRING,
-            "enum": [*PROBE_FAILURE_REASONS, None],
-            "description": (
-                "Null when the detection worked. Else why it failed: "
-                "`address_refused` (MEHO's address rule refused the address; "
-                "nothing was called), `name_unresolved` (the host name has no "
-                "address), `connect_failed` (no connection to the system), "
-                "`auth_failed` (the system refused the login), `tls_failed` "
-                "(MEHO did not trust the system's certificate), or `other`."
-            ),
-        },
     },
     "required": [
         "target_id",
@@ -153,8 +148,30 @@ TARGETS_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
         "reachable",
         "probed_at",
         "probe_method",
-        "reason",
     ],
+}
+
+#: The response schema with the switch ``TARGETS_PROBE_REASON`` on.
+TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON: dict[str, Any] = {
+    **TARGETS_PROBE_RESPONSE_SCHEMA,
+    "properties": {
+        **TARGETS_PROBE_RESPONSE_SCHEMA["properties"],
+        "reason": {
+            "type": _NULLABLE_STRING,
+            "enum": [*PROBE_FAILURE_REASONS, None],
+            "description": (
+                "Null when the detection worked. Else why it failed: "
+                "`address_refused` (MEHO's address rule refused the address; "
+                "nothing was called), `name_unresolved` (the host name has no "
+                "address), `connect_failed` (no connection to the system), "
+                "`auth_failed` (the system refused the login), `access_denied` "
+                "(the login works, but the account may not read the version), "
+                "`tls_failed` (MEHO did not trust the system's certificate, or "
+                "it does not match the host name), or `other`."
+            ),
+        },
+    },
+    "required": [*TARGETS_PROBE_RESPONSE_SCHEMA["required"], "reason"],
 }
 
 _DESCRIPTION = (
@@ -180,18 +197,43 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": (
         "{'target_id', 'name', 'vendor', 'product', 'version', 'build', "
+        "'edition', 'reachable', 'probed_at', 'probe_method'}"
+    ),
+    "next_step": (
+        "If `reachable` is false, check the target's host and network, then "
+        "call again. Otherwise call operations against the target: MEHO now "
+        "uses the detected version. An error means nothing was stored."
+    ),
+}
+
+#: The text for the agent with the switch ``TARGETS_PROBE_REASON`` on.
+_LLM_INSTRUCTIONS_WITH_REASON: dict[str, Any] = {
+    **_LLM_INSTRUCTIONS,
+    "output_shape": (
+        "{'target_id', 'name', 'vendor', 'product', 'version', 'build', "
         "'edition', 'reachable', 'probed_at', 'probe_method', 'reason'}"
     ),
     "next_step": (
         "If `reachable` is false, `reason` says why: for `address_refused` or "
-        "`name_unresolved` fix the host or ask an Admin to allow the address; "
-        "for `connect_failed` check the host, the port and the network; for "
-        "`auth_failed` fix the target's credential; for `tls_failed` fix the "
-        "target's certificate settings. Then call again. Otherwise call "
-        "operations against the target: MEHO now uses the detected version. "
-        "An error means nothing was stored."
+        "`name_unresolved` check the target's host; for `connect_failed` "
+        "check the host, the port and the network; for `auth_failed` fix the "
+        "target's credential; for `access_denied` the account needs the right "
+        "to read the product and version; for `tls_failed` fix the target's "
+        "certificate settings. Then call again. Otherwise call operations "
+        "against the target: MEHO now uses the detected version. An error "
+        "means nothing was stored."
     ),
 }
+
+
+def probe_reason_on() -> bool:
+    """Return the state of the ``TARGETS_PROBE_REASON`` switch.
+
+    Read from the environment like
+    :attr:`~meho_backplane.settings.Settings.targets_probe_reason`, so the
+    operation registers also where the full settings cannot load.
+    """
+    return parse_bool_env(os.environ.get("TARGETS_PROBE_REASON"))
 
 
 async def probe_policy_refusal(operator: Operator, row: Any) -> str | None:
@@ -252,7 +294,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                 "reachable",
                 "probed_at",
                 "probe_method",
-                "reason",
+                *(("reason",) if probe_reason_on() else ()),
             },
         ),
     }
@@ -306,10 +348,14 @@ async def register_targets_probe_operation(
         summary="Detect a target's product and version and store them on the target.",
         description=_DESCRIPTION,
         parameter_schema=TARGETS_PROBE_PARAMETER_SCHEMA,
-        response_schema=TARGETS_PROBE_RESPONSE_SCHEMA,
+        response_schema=(
+            TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON
+            if probe_reason_on()
+            else TARGETS_PROBE_RESPONSE_SCHEMA
+        ),
         tags=["targets", "registry", "fingerprint"],
         safety_level="safe",
         requires_approval=False,
-        llm_instructions=_LLM_INSTRUCTIONS,
+        llm_instructions=_LLM_INSTRUCTIONS_WITH_REASON if probe_reason_on() else _LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

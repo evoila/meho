@@ -110,7 +110,11 @@ from meho_backplane.connectors.kubernetes.ops_core import (
     namespace_row,
     node_row,
 )
-from meho_backplane.connectors.kubernetes.wcp import _wcp_tls, build_wcp_api_configuration
+from meho_backplane.connectors.kubernetes.wcp import (
+    WcpLoginError,
+    _wcp_tls,
+    build_wcp_api_configuration,
+)
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
@@ -130,12 +134,14 @@ _PROBE_TIMEOUT_SECONDS = 5.0
 _PROBE_OK_STATUSES = frozenset({200, 401})
 
 #: Errors that end a fingerprint with ``reachable=False``: the address rule, the
-#: network or TLS (aiohttp, ``OSError``), and an error answer of the API server.
+#: network or TLS (aiohttp, ``OSError``), an error answer of the API server,
+#: and a failed vSphere Supervisor login (:class:`WcpLoginError`).
 _FINGERPRINT_FAILURES: tuple[type[Exception], ...] = (
     TargetDestinationBlockedError,
     aiohttp.ClientError,
     OSError,
     client.ApiException,
+    WcpLoginError,
 )
 
 
@@ -617,7 +623,8 @@ class KubernetesConnector(Connector):
         helper. See :doc:`docs/codebase/connectors-kubernetes.md`.
 
         A failure to reach the API server (the address rule, the network,
-        TLS, a refused login or another answer of the API) returns
+        TLS, a refused login, a refused read, a failed vSphere Supervisor
+        login or another answer of the API) returns
         ``reachable=False`` with a ``reason``, like the other connector
         kinds. A credential MEHO cannot read still raises.
         """
@@ -626,13 +633,22 @@ class KubernetesConnector(Connector):
             api_client = await self._get_api_client(target, eff_operator)
             version = await client.VersionApi(api_client).get_code()
         except _FINGERPRINT_FAILURES as exc:
-            refused = isinstance(exc, client.ApiException) and exc.status in (401, 403)
+            # The status of the answer: 401 refuses the login; 403 refuses
+            # the read for an account that signed in. The Supervisor's login
+            # endpoint refuses a login with either.
+            status = getattr(exc, "status", None)
+            if isinstance(exc, WcpLoginError):
+                status = 401 if exc.status_code in (401, 403) else None
             result = unreachable_fingerprint(
                 exc,
                 vendor="kubernetes",
                 product="kubernetes",
                 probe_method="GET /version",
-                reason=failure_reason(exc, login_refused=refused),
+                reason=failure_reason(
+                    exc,
+                    login_refused=status == 401,
+                    access_denied=isinstance(exc, client.ApiException) and status == 403,
+                ),
             )
             _log.warning(
                 "kubernetes_fingerprint_unreachable",

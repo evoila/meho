@@ -90,6 +90,15 @@ def test_never_embeds_the_raw_message(reason: ProbeFailureReason) -> None:
             {},
             "tls_failed",
         ),
+        # HTTPS to a plain HTTP port: a TLS error that is not about the
+        # certificate is ``other``, never ``tls_failed`` or ``connect_failed``.
+        (
+            _wrapped(httpx.ConnectError("tls"), ssl.SSLError(1, "WRONG_VERSION_NUMBER")),
+            {},
+            "other",
+        ),
+        # The system took the login but refused the read.
+        (RuntimeError("forbidden"), {"access_denied": True}, "access_denied"),
         (_status_error(401), {}, "auth_failed"),
         (_status_error(403), {}, "auth_failed"),
         (_status_error(404), {}, "other"),
@@ -148,3 +157,13 @@ def test_the_http_clients_wrap_keeps_the_rule_error_without_a_chain() -> None:
     assert wrap.__cause__ is None
     assert address_refusal(wrap) is inner
     assert failure_reason(wrap) == "name_unresolved"
+
+
+def test_a_connector_package_built_against_an_older_meho_still_imports() -> None:
+    """The two old names stay: a package of the connectors repo imports them."""
+    from meho_backplane.connectors._shared.fingerprint import FingerprintFailureReason
+    from meho_backplane.connectors.adapters.ssh import fingerprint_error_extras
+
+    assert FingerprintFailureReason is ProbeFailureReason
+    extras = fingerprint_error_extras(TargetDestinationBlockedError(_RULE_TEXT))
+    assert extras == {"error": "TargetDestinationBlockedError: address_refused"}

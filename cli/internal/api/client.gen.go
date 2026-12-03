@@ -464,6 +464,7 @@ const (
 
 // Defines values for FingerprintResultReason.
 const (
+	FingerprintResultReasonAccessDenied   FingerprintResultReason = "access_denied"
 	FingerprintResultReasonAddressRefused FingerprintResultReason = "address_refused"
 	FingerprintResultReasonAuthFailed     FingerprintResultReason = "auth_failed"
 	FingerprintResultReasonConnectFailed  FingerprintResultReason = "connect_failed"
@@ -7186,7 +7187,7 @@ type FilterPredicateOp string
 //
 // “reason“ is empty when the probe worked. When it did not, it says why:
 // “address_refused“, “name_unresolved“, “connect_failed“,
-// “auth_failed“, “tls_failed“ or “other“. “refusal“ is the address
+// “auth_failed“, “access_denied“, “tls_failed“ or “other“. “refusal“ is the address
 // rule's own fixed text when the rule refused the address (“reason“ is
 // “address_refused“ or “name_unresolved“), so a reader shows it without
 // asking the rule again. Neither holds a text of the system.

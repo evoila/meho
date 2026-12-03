@@ -694,6 +694,12 @@ class KeycloakConnector(HttpConnector):
         authenticated, ``ok=True`` implies the admin credential is valid,
         not merely that the socket is open.
         """
+        try:
+            resolve_realm_config(target)
+        except KeycloakManagedRealmMissingError as exc:
+            # MEHO's own check of the target, before any call: its text says
+            # what to set. The stored probe result holds only the class name.
+            return ProbeResult(ok=False, reason=str(exc), probed_at=datetime.now(UTC))
         fp = await self.fingerprint(target)
         if fp.reachable:
             return ProbeResult(ok=True, probed_at=fp.probed_at)

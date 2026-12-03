@@ -490,12 +490,15 @@ class GitHubRestConnector(HttpConnector):
         try:
             payload = await self._get_json(target, path, operator=eff_operator)
         except GitHubCredentialError as exc:
+            # GitHub refused the app's login: the token request answered 401.
+            refused = isinstance(exc, GitHubInstallationTokenMintError) and exc.status_code == 401
             return unreachable_fingerprint(
                 exc,
                 vendor="github",
                 product="gh",
                 probe_method=probe_method,
                 probed_at=probed_at,
+                reason="auth_failed" if refused else None,
                 extras={"error_code": exc.code},
             )
         except (httpx.HTTPError, OSError, CredentialsReadError, RuntimeError) as exc:
@@ -733,6 +736,7 @@ def _fingerprint_from_repo(
             reachable=False,
             probed_at=probed_at,
             probe_method=probe_method,
+            reason="other",
             extras={"error": f"unexpected response shape: {type(payload).__name__}"},
         )
     owner = payload.get("owner") if isinstance(payload.get("owner"), dict) else None

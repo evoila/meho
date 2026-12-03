@@ -141,7 +141,13 @@ class WcpLoginError(RuntimeError):
     ``null``/absent ``kube_config`` is accepted — the caller synthesises
     the configuration from the target). The message never echoes the SSO
     credentials or the response body (which carries the token).
+
+    ``status_code`` is the HTTP status of a non-200 answer, else ``None``.
     """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -436,7 +442,8 @@ async def wcp_login(
     if resp.status_code != 200:
         raise WcpLoginError(
             f"/wcp/login exchange to {host!r} returned HTTP {resp.status_code} "
-            "(check the SSO credential and that the target is a vSphere Supervisor)"
+            "(check the SSO credential and that the target is a vSphere Supervisor)",
+            status_code=resp.status_code,
         )
     try:
         body = resp.json()

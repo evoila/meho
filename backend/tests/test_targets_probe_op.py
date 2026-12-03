@@ -21,10 +21,16 @@
   waits, still stops the approved run.
 * **No extras** -- the connector's ``extras`` never reach the result.
 * **Audit** -- every call writes a row with op id ``targets.probe``.
+* **Why a probe failed** -- with ``TARGETS_PROBE_REASON`` off, the answer,
+  the response schema and the text for the agent are those of v0.49.0;
+  with it on, the answer holds ``reason``. The stored result holds it in
+  both cases.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -87,6 +93,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
     monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.delenv("TARGETS_PROBE_REASON", raising=False)
     get_settings.cache_clear()
     clear_jwks_cache()
     reset_dispatcher_caches()
@@ -247,7 +254,6 @@ async def test_an_agent_probes_a_target_and_the_version_is_stored() -> None:
         "reachable": True,
         "probed_at": "2026-11-02T12:00:00Z",
         "probe_method": "version-endpoint",
-        "reason": None,
     }
     stored = await _stored_fingerprint(row.id)
     assert stored is not None
@@ -255,7 +261,39 @@ async def test_an_agent_probes_a_target_and_the_version_is_stored() -> None:
     assert await _audit_rows()
 
 
-async def test_a_failed_probe_returns_its_reason_and_the_stored_one_matches() -> None:
+#: SHA-256 of the sorted JSON of what v0.49.0 registers for ``targets.probe``.
+_V0_49_RESPONSE_SCHEMA = "5635174552da83fb555f8f6fe158bee51b901a2b05025b55c8829301d85feaba"
+_V0_49_LLM_INSTRUCTIONS = "17bef3678818cb684b5351c653e7f1cfc38e899a6cb97fcf2d123618e00e27b3"
+_V0_49_DESCRIPTION = "b727528ceb9d0dbdbcbcdc6ccfa8c4d6b8ee7d251c00cfd899ee48d16fb73c91"
+
+
+def _sha(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+async def _descriptor() -> EndpointDescriptor:
+    async with get_sessionmaker()() as session:
+        return (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == TARGETS_PROBE_OP_ID)
+            )
+        ).scalar_one()
+
+
+async def test_with_the_switch_off_the_agent_reads_what_v0_49_gave() -> None:
+    row = await _descriptor()
+    assert _sha(row.response_schema) == _V0_49_RESPONSE_SCHEMA
+    assert _sha(row.llm_instructions) == _V0_49_LLM_INSTRUCTIONS
+    assert _sha(row.description) == _V0_49_DESCRIPTION
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_a_failed_probe_stores_its_reason_and_returns_it_only_with_the_switch(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    get_settings.cache_clear()
+    await _registered_op_again()
     down = _fingerprint(reachable=False).model_copy(
         update={"version": None, "build": None, "reason": "name_unresolved", "refusal": "fixed"}
     )
@@ -266,10 +304,26 @@ async def test_a_failed_probe_returns_its_reason_and_the_stored_one_matches() ->
 
     assert result["status"] == "ok", result
     assert result["result"]["reachable"] is False
-    assert result["result"]["reason"] == "name_unresolved"
     stored = await _stored_fingerprint(row.id)
     assert stored is not None
-    assert stored["reason"] == result["result"]["reason"]
+    assert stored["reason"] == "name_unresolved"
+    descriptor = await _descriptor()
+    if switch:
+        assert result["result"]["reason"] == "name_unresolved"
+        assert "reason" in descriptor.response_schema["required"]
+        assert "access_denied" in descriptor.llm_instructions["next_step"]
+    else:
+        assert "reason" not in result["result"]
+        assert _sha(descriptor.response_schema) == _V0_49_RESPONSE_SCHEMA
+        assert _sha(descriptor.llm_instructions) == _V0_49_LLM_INSTRUCTIONS
+
+
+async def _registered_op_again() -> None:
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    await register_targets_probe_operation(embedding_service=service)
 
 
 async def test_the_target_is_found_by_id_too() -> None:

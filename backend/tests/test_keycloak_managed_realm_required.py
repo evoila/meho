@@ -172,7 +172,10 @@ async def test_fingerprint_and_probe_report_a_target_without_a_realm(
         probe = await connector.probe(_StubTarget(extras=extras))
         assert mock.calls.call_count == 0
     assert fp.reachable is False
-    assert "--extra managed_realm=<realm>" in fp.extras["error"]
+    # The stored error is the class name and the reason; the probe's answer
+    # keeps MEHO's own text of what to set.
+    assert fp.extras["error"] == "KeycloakManagedRealmMissingError: other"
+    assert fp.reason == "other"
     assert probe.ok is False
     assert probe.reason is not None
     assert "names no managed realm" in probe.reason

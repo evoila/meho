@@ -89,20 +89,27 @@ type Target = Any
 
 #: MongoDB auth error codes: Unauthorized (13) and AuthenticationFailed (18).
 _AUTH_ERROR_CODES = frozenset({13, 18})
+#: AuthenticationFailed: the server refused the login.
+_LOGIN_REFUSED_CODE = 18
+#: Unauthorized: the login worked, but the account may not run the command.
+_READ_REFUSED_CODE = 13
 
 
 def _classify_fingerprint_error(exc: Exception) -> ProbeFailureReason:
     """The reason of a failed fingerprint, from the class of *exc*.
 
-    Only an :exc:`~pymongo.errors.OperationFailure` with a login error code
-    is ``auth_failed``. A :exc:`~pymongo.errors.ConnectionFailure` (no server
+    An :exc:`~pymongo.errors.OperationFailure` with code 18 is
+    ``auth_failed`` (the server refused the login); with code 13 it is
+    ``access_denied`` (the login worked, but the account may not run the
+    probe's command). A :exc:`~pymongo.errors.ConnectionFailure` (no server
     answered) is ``connect_failed``. The address rule's errors (a
     :class:`ValueError`) and MEHO's own credential read are not a refused
     login (:func:`failure_reason`).
     """
     return failure_reason(
         exc,
-        login_refused=isinstance(exc, OperationFailure) and exc.code in _AUTH_ERROR_CODES,
+        login_refused=isinstance(exc, OperationFailure) and exc.code == _LOGIN_REFUSED_CODE,
+        access_denied=isinstance(exc, OperationFailure) and exc.code == _READ_REFUSED_CODE,
         connect_errors=(ConnectionFailure,),
     )
 

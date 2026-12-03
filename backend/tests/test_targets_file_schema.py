@@ -105,6 +105,43 @@ def _schema_errors(entry: dict[str, Any]) -> list[str]:
     return [e.message for e in Draft202012Validator(schema).iter_errors(entry)]
 
 
+def _probe_result(**update: Any) -> dict[str, Any]:
+    """A probe result as the probe stores it (``model_dump(mode="json")``)."""
+    from datetime import UTC, datetime
+
+    from meho_backplane.connectors.schemas import FingerprintResult
+
+    result = FingerprintResult(
+        vendor="example-vendor",
+        product="example",
+        reachable=False,
+        probed_at=datetime(2026, 12, 3, tzinfo=UTC),
+        probe_method="GET /version",
+    )
+    return result.model_copy(update=update).model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    "fingerprint",
+    [
+        # A record of v0.49.0: no ``reason``, no ``refusal``.
+        {
+            "vendor": "example-vendor",
+            "product": "example",
+            "reachable": True,
+            "probed_at": "2026-12-03T00:00:00Z",
+            "probe_method": "GET /version",
+        },
+        _probe_result(),
+        _probe_result(reason="address_refused", refusal="the address rule refused it"),
+        _probe_result(reason="access_denied"),
+    ],
+)
+def test_a_record_with_or_without_the_probes_reason_is_valid(fingerprint: dict[str, Any]) -> None:
+    """The two fields are optional: an old record and a fresh probe result both pass."""
+    assert _schema_errors({**_MINIMAL, "fingerprint": fingerprint}) == []
+
+
 def test_toolkit_file_is_valid_against_the_schema_and_the_write_model() -> None:
     for entry in _fixture_entries():
         assert _schema_errors(entry) == [], entry["name"]

@@ -243,7 +243,8 @@ The toolkit repos and MEHO use the same description, so a file that
 passes the schema imports without edits. The fields are the keys listed
 above, plus `fingerprint`: the detected product and version (`vendor`,
 `product`, `version`, `build`, `edition`, `reachable`, `probed_at`,
-`probe_method` and `extras`). A file may carry `fingerprint`. The import
+`probe_method` and `extras`, and the optional `reason` and `refusal` of a
+failed probe). A file may carry `fingerprint`. The import
 skips it with a warning, because only a probe writes it.
 
 The schema allows keys it does not list. The import keeps them in

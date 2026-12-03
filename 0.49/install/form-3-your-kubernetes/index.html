@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="../which-form/" class="md-tabs__link">
+        <a href="../try-on-laptop/" class="md-tabs__link">
           
   
   
@@ -827,6 +827,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../try-on-laptop/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try MEHO on your laptop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../which-form/" class="md-nav__link">
         
   
@@ -978,6 +1006,23 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Step 1: Check what you need">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#which-ingress-controller-does-your-cluster-have" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which ingress controller does your cluster have?
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -1656,10 +1701,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
         
           
-          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
             
   
   
@@ -1677,8 +1722,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_22">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_23">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -3393,6 +3438,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Step 1: Check what you need">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#which-ingress-controller-does-your-cluster-have" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which ingress controller does your cluster have?
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3604,6 +3666,8 @@ password and key.</p>
 <p>To connect your own PostgreSQL, Keycloak or Vault instead, use
 <a href="../#part-b-bring-your-own-parts-expert-path">Bring your own parts</a>.
 This chapter does not need it.</p>
+<p>Only want to try MEHO first? <a href="../try-on-laptop/">Try MEHO on your laptop</a>
+needs no cluster and no DNS name.</p>
 <h2 id="step-1-check-what-you-need">Step 1: Check what you need<a class="headerlink" href="#step-1-check-what-you-need" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -3623,7 +3687,7 @@ This chapter does not need it.</p>
 </tr>
 <tr>
 <td><strong>A DNS name</strong></td>
-<td>A hostname for MEHO, for example <code>meho.example.com</code>, that points to your ingress controller.</td>
+<td>A hostname for MEHO, for example <code>meho.example.com</code>, that points to your ingress controller. It must resolve through real DNS, for every person who uses MEHO and inside the cluster. A name that is only in the <code>/etc/hosts</code> file of your workstation is not enough: the logins of other people and MEHO's own checks of its address then fail.</td>
 </tr>
 <tr>
 <td><strong>Cluster capacity</strong></td>
@@ -3641,6 +3705,49 @@ This chapter does not need it.</p>
 </table>
 <p>Everything else ships inside the Helm release: the activity-feed store
 (Valkey), the database migrations and the operations catalog.</p>
+<h3 id="which-ingress-controller-does-your-cluster-have">Which ingress controller does your cluster have?<a class="headerlink" href="#which-ingress-controller-does-your-cluster-have" title="Permanent link">&para;</a></h3>
+<p>The chart is set up for <a href="https://kubernetes.github.io/ingress-nginx/">ingress-nginx</a>
+in the namespace <code>ingress-nginx</code>. With another controller, the network
+rules of the chart block the way in to MEHO and to its login page, until
+you set the values for your controller. Find out what your cluster has:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># The ingress classes and the controller of each.</span>
+kubectl<span class="w"> </span>get<span class="w"> </span>ingressclass
+<span class="c1"># The namespace where the controller pods run.</span>
+kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-A<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-i<span class="w"> </span>-E<span class="w"> </span><span class="s1">'ingress|traefik|router'</span>
+</code></pre></div>
+<p>Then use the row of your controller:</p>
+<table>
+<thead>
+<tr>
+<th>Your controller</th>
+<th>What to set</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ingress-nginx in the namespace <code>ingress-nginx</code></td>
+<td>The class and namespace of Step 3 fit. So that MEHO can check its own certificate, also set <code>networkPolicy.ingressControllerEgress.podLabels</code> to the labels of the controller pods (with the ingress-nginx Helm chart: <code>app.kubernetes.io/name: ingress-nginx</code> and <code>app.kubernetes.io/component: controller</code>) and <code>networkPolicy.ingressControllerEgress.port</code> to <code>443</code>.</td>
+</tr>
+<tr>
+<td>Traefik on k3s</td>
+<td>Use the example file of <a href="#k3s">k3s</a>.</td>
+</tr>
+<tr>
+<td>Traefik on VKS</td>
+<td>Use the example file of <a href="#vks-vsphere-kubernetes-service">VKS</a>.</td>
+</tr>
+<tr>
+<td>The router of OpenShift</td>
+<td>Use <a href="../form-3-openshift/">Install MEHO on OpenShift by hand</a>.</td>
+</tr>
+<tr>
+<td>Any other controller, or ingress-nginx in another namespace</td>
+<td>Set <code>ingress.className</code> to the class name from <code>kubectl get ingressclass</code>, and <code>networkPolicy.ingressControllerNamespace</code> to the namespace of the controller pods. See <a href="#tell-the-chart-where-your-ingress-controller-runs">Tell the chart where your ingress controller runs</a>.</td>
+</tr>
+</tbody>
+</table>
+<p>If the cluster has no ingress controller, install one first. MEHO needs
+one.</p>
 <p>On VKS (vSphere Kubernetes Service), read the
 <a href="#vks-vsphere-kubernetes-service">VKS notes</a> first.</p>
 <h2 id="step-2-decide-the-hostname-and-the-certificate">Step 2: Decide the hostname and the certificate<a class="headerlink" href="#step-2-decide-the-hostname-and-the-certificate" title="Permanent link">&para;</a></h2>
@@ -3790,8 +3897,12 @@ to <code>values.yaml</code>.</p>
 <h2 id="step-4-install-the-chart">Step 4: Install the chart<a class="headerlink" href="#step-4-install-the-chart" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-f<span class="w"> </span>values.yaml
+<span class="w">  </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
 </code></pre></div>
+<p>The first start takes up to 15 minutes (see below). Helm waits only 5
+minutes by default, so the command gives it 20. Keep <code>--wait</code>: without it,
+Helm says <code>deployed</code> while a pod still fails.</p>
 <p>Pin <code>--version &lt;chart-version&gt;</code> in production. Find the versions with
 <code>helm show chart oci://ghcr.io/evoila/meho-chart</code>. To deploy by digest
 and verify the signature, see
@@ -3993,7 +4104,8 @@ the install fails. Then pass both files in Step 4, the example file
 first:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-f<span class="w"> </span>values-k3s.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml
+<span class="w">  </span>-f<span class="w"> </span>values-k3s.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
 </code></pre></div>
 <p>MEHO's call to its own address works when the name <code>ingress.host</code>
 resolves to an address that <code>kubectl -n kube-system get svc traefik</code>
@@ -4047,7 +4159,8 @@ steps above stay the same, with these differences:</p>
   example file first:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-f<span class="w"> </span>values-vks.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml
+<span class="w">  </span>-f<span class="w"> </span>values-vks.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
 </code></pre></div>
 </li>
 <li>

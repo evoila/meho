@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="which-form/" class="md-tabs__link">
+        <a href="try-on-laptop/" class="md-tabs__link">
           
   
   
@@ -819,6 +819,34 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="try-on-laptop/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try MEHO on your laptop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1773,10 +1801,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
         
           
-          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
             
   
   
@@ -1794,8 +1822,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_22">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_23">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -3910,7 +3938,7 @@ release fails at <code>helm install</code>, not as a crash-looping Pod at 2 a.m.
 <span class="w">  </span><span class="c1"># Pin an immutable tag: v&lt;x.y.z&gt; for a release (see</span>
 <span class="w">  </span><span class="c1"># https://github.com/evoila/meho/releases), or sha-&lt;git-sha&gt; from CI.</span>
 <span class="w">  </span><span class="c1"># :latest is never published; :main is a dev-only moving alias.</span>
-<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"v0.45.0"</span>
+<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"&lt;REPLACE:</span><span class="nv"> </span><span class="s">a</span><span class="nv"> </span><span class="s">release</span><span class="nv"> </span><span class="s">tag&gt;"</span>
 
 <span class="nt">ingress</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
@@ -4028,8 +4056,11 @@ rule of the example above (public addresses on port 443) covers them.</p>
 <p>The chart is published as an OCI artefact. Install:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-f<span class="w"> </span>values.yaml
+<span class="w">  </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
 </code></pre></div>
+<p>The first start takes up to 15 minutes. Helm waits only 5 minutes by
+default, so the command gives it 20.</p>
 <p>Pin <code>--version &lt;chart-version&gt;</code> in production (discover versions with
 <code>helm show chart oci://ghcr.io/evoila/meho-chart</code>); without it Helm
 uses the latest published chart.</p>
@@ -4561,7 +4592,7 @@ error.</p>
 <span class="w">  </span><span class="c1"># Pin an immutable tag: v&lt;x.y.z&gt; for a release (see</span>
 <span class="w">  </span><span class="c1"># https://github.com/evoila/meho/releases), or sha-&lt;git-sha&gt; from CI.</span>
 <span class="w">  </span><span class="c1"># :latest is never published; :main is a dev-only moving alias.</span>
-<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"v0.45.0"</span>
+<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"&lt;REPLACE:</span><span class="nv"> </span><span class="s">a</span><span class="nv"> </span><span class="s">release</span><span class="nv"> </span><span class="s">tag&gt;"</span>
 
 <span class="nt">ingress</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>

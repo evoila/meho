@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="../which-form/" class="md-tabs__link">
+        <a href="../try-on-laptop/" class="md-tabs__link">
           
   
   
@@ -819,6 +819,34 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../try-on-laptop/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Try MEHO on your laptop
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1805,10 +1833,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
         
           
-          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
             
   
   
@@ -1826,8 +1854,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_22">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_23">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -3898,6 +3926,18 @@ it in production.</p>
 </div>
 <p>This chapter takes you from a plain Linux server to a running MEHO and
 a first login. Follow it from top to bottom.</p>
+<div class="admonition info">
+<p class="admonition-title">What you need before you start</p>
+<ul>
+<li><strong>A separate machine for MEHO alone</strong>: x86-64, at least 4
+  processors and 8 GB of memory, with nothing on it that runs
+  containers (no Docker). Not your laptop.</li>
+<li><strong>A DNS name for it in your DNS server.</strong> An entry in <code>/etc/hosts</code>
+  does not count, and the install refuses such a name.</li>
+</ul>
+<p>Step 1 lists every need. To try MEHO on your laptop instead, see
+<a href="../try-on-laptop/">Try MEHO on your laptop</a>.</p>
+</div>
 <p>One download holds everything: the install script, a small built-in
 Kubernetes (RKE2), the MEHO chart, every container image, <code>helm</code> and the
 <code>meho</code> command. One script, <code>install.sh</code>, installs MEHO with its

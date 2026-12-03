@@ -105,6 +105,11 @@ TENANT=$(uuidgen | tr 'A-Z' 'a-z')
 echo "MEHO $TAG, tenant $TENANT"
 ```
 
+The release tag starts with `v` (for example `v0.49.0`). The chart
+version and the CLI file name leave the `v` out, so those commands use
+`${TAG#v}`. The image tag and the download address keep the `v`, so
+they use `$TAG`.
+
 Write the values file for the chart. It is the same as
 [`deploy/values-examples/values-kind.yaml`](https://github.com/evoila/meho/blob/main/deploy/values-examples/values-kind.yaml)
 in the repository, without its comments:
@@ -279,11 +284,11 @@ exit code 0 when one of these lines says that a check failed.
 The web console is at <https://meho.localhost/ui/>. Log in there with
 the same `admin` login.
 
-!!! note "The lines `dns` and `certificate` of `meho status --first-start` are not green here"
+!!! note "The lines `dns`, `certificate` and `network` of `meho status --first-start` are not green here"
 
     `meho status --first-start` lists more checks for a real install.
-    On a laptop, the line `dns` is red and the line `certificate` is red
-    or skipped: the name
+    On a laptop, the line `dns` is red. While it is red, the lines
+    `certificate` and `network` are skipped. The name
     `meho.localhost` is only in the hosts file of your laptop, and the
     certificate is self-signed. This does not stop your test.
 

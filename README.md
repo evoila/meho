@@ -255,58 +255,23 @@ contract — operators bring their own MCP client.
 
 ## Deploy
 
+### Try it on your laptop (kind, about 30 minutes)
+
+Start here. Follow
+[Try MEHO on your laptop](docs-site/install/try-on-laptop.md) (also on
+the [docs site](https://evoila.github.io/meho/latest/install/try-on-laptop/)
+from the next release). You need Docker, kind,
+kubectl and Helm on macOS or Linux, and an authenticator app on your
+phone for the first login. No DNS name and no server. The page
+has every command: a kind cluster, the ingress controller ingress-nginx,
+a name in your hosts file, the install with the chart's own PostgreSQL,
+Keycloak and OpenBao, the first login and `meho status`. Its values file
+is [`deploy/values-examples/values-kind.yaml`](deploy/values-examples/values-kind.yaml).
+
 For a consolidated, production-shaped deployment & upgrade guide
 (cold-install prerequisites, Helm-4 server-side-apply upgrade caveats, and
 the Vault vs GSM credential-backend variants), see
 [`docs/deploying.md`](docs/deploying.md).
-
-### Local (kind, ~5 min)
-
-A fully local dev loop. Useful for iterating on chart plumbing, the
-backplane's startup contract, and the CLI without touching real Vault /
-Keycloak / Postgres.
-
-```bash
-# 1. Spin up a single-node kind cluster.
-kind create cluster --name meho-dev
-
-# 2. Apply the prerequisites documented at the top of values-kind.yaml.
-#    Only Postgres ships a real mock manifest (Namespace + Secret +
-#    Deployment + Service for `postgres:16-alpine` — copy-paste it). Vault
-#    and Keycloak are *placeholder URIs* in the overlay so the chart's
-#    URI-validated fields resolve at install time; no in-cluster Vault or
-#    Keycloak is deployed and no real auth flow runs. Federation probes
-#    register but `meho login` will not work end-to-end.
-#    For real federation (working Vault token-exchange + Keycloak OIDC
-#    flow), use the existing-Kubernetes path below instead — there the
-#    chart brings its own Keycloak and OpenBao.
-#    See deploy/values-examples/values-kind.yaml for the Postgres manifest.
-
-# 3. Install the chart from its OCI artefact.
-#    Pin to an immutable image tag — sha-<git-sha> from a green CI run
-#    on main, or a v<x.y.z> release tag. Deploy discipline rejects
-#    :latest entirely and treats :main as a dev-only moving alias
-#    (not a deploy target).
-helm install meho-dev oci://ghcr.io/evoila/meho-chart \
-  --version <chart-version> \
-  -n meho --create-namespace \
-  -f https://raw.githubusercontent.com/evoila/meho/main/deploy/values-examples/values-kind.yaml \
-  --set image.tag=sha-<git-sha>
-
-# 4. Verify the pod is up and the readiness probe is responding.
-kubectl wait --for=condition=Ready pod \
-  -l app.kubernetes.io/name=meho -n meho --timeout=2m
-kubectl port-forward -n meho svc/meho-dev-meho 8000:8000 &
-curl localhost:8000/healthz
-```
-
-`values-kind.yaml` disables ingress + NetworkPolicy (kind ships neither
-out of the box), points Postgres at the in-cluster mock provisioned in
-step 2, and supplies *placeholder* Vault + Keycloak URIs (no in-cluster
-mock for those — the chart's URI-validated fields just need to resolve
-at install time). Operator identity is **faked**; the federation probes
-register but `meho login` will not complete. For real federation, use
-the existing-Kubernetes path below.
 
 ### Existing Kubernetes (built-in PostgreSQL, Keycloak and OpenBao by default)
 
@@ -322,8 +287,13 @@ progress, not released.
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --version <chart-version> \
   -n meho --create-namespace \
-  -f your-values.yaml
+  -f your-values.yaml \
+  --wait --timeout 20m
 ```
+
+The first start takes up to 15 minutes, so give Helm 20 minutes. The
+step-by-step page is
+[Form 3: your Kubernetes](docs-site/install/form-3-your-kubernetes.md).
 
 With the built-in parts, `your-values.yaml` needs only the values listed
 under [Helm chart values reference](#helm-chart-values-reference).
@@ -456,10 +426,8 @@ Read [Write a connector package](https://evoila.github.io/meho/latest/extend/con
 
 **Do I need Vault + Keycloak to try it?**
 No. The chart brings its own Keycloak and OpenBao (an open-source fork
-of Vault). The [local kind loop](#local-kind-5-min) turns them off to
-stay small; for a working `meho login`, use the
-[existing-Kubernetes path](#existing-kubernetes-built-in-postgresql-keycloak-and-openbao-by-default)
-with the built-in parts.
+of Vault). [Try it on your laptop](#try-it-on-your-laptop-kind-about-30-minutes)
+uses them and ends with a working `meho login`.
 
 **Is the agent runtime included?**
 No — bring your own. MEHO governs what an agent is allowed to do; it does

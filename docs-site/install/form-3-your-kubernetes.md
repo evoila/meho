@@ -14,19 +14,49 @@ To connect your own PostgreSQL, Keycloak or Vault instead, use
 [Bring your own parts](index.md#part-b-bring-your-own-parts-expert-path).
 This chapter does not need it.
 
+Only want to try MEHO first? [Try MEHO on your laptop](try-on-laptop.md)
+needs no cluster and no DNS name.
+
 ## Step 1: Check what you need
 
 | You bring | Requirements |
 |---|---|
 | **Kubernetes cluster** | Kubernetes 1.28 or newer, with an ingress controller (the examples use ingress-nginx; k3s and RKE2 bring Traefik: then change the ingress class, the controller namespace and two network rules, see [k3s](#k3s)) and a default storage class. The built-in parts keep their data on disks the cluster makes. |
 | **Helm** | [Helm](https://helm.sh/) 3.8 or newer on your workstation, so it can install from an OCI registry. Helm 4 is recommended. |
-| **A DNS name** | A hostname for MEHO, for example `meho.example.com`, that points to your ingress controller. |
+| **A DNS name** | A hostname for MEHO, for example `meho.example.com`, that points to your ingress controller. It must resolve through real DNS, for every person who uses MEHO and inside the cluster. A name that is only in the `/etc/hosts` file of your workstation is not enough: the logins of other people and MEHO's own checks of its address then fail. |
 | **Cluster capacity** | With the default values, all parts together (MEHO, PostgreSQL, Keycloak, OpenBao and Valkey) ask for 0.77 CPU and 2.2 GiB of memory (requests). They may use up to 4.2 CPU and 5.1 GiB of memory (limits). They need 20 GiB of disk: 10 GiB for PostgreSQL and 10 GiB for OpenBao. Short setup jobs and the migration step run at install and upgrade. Each asks for 0.05 CPU and 256 MiB, so leave a little room. Bigger estates need more. See `values.yaml` to change each part. |
 | **A browser** | The web console is built with Tailwind CSS 4, which is made for Chrome 111, Safari 16.4 and Firefox 128 or newer. Use a browser at least that new. |
 | **A second platform admin** | Plan for a second platform admin. An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
 
 Everything else ships inside the Helm release: the activity-feed store
 (Valkey), the database migrations and the operations catalog.
+
+### Which ingress controller does your cluster have?
+
+The chart is set up for [ingress-nginx](https://kubernetes.github.io/ingress-nginx/)
+in the namespace `ingress-nginx`. With another controller, the network
+rules of the chart block the way in to MEHO and to its login page, until
+you set the values for your controller. Find out what your cluster has:
+
+```bash
+# The ingress classes and the controller of each.
+kubectl get ingressclass
+# The namespace where the controller pods run.
+kubectl get pods -A | grep -i -E 'ingress|traefik|router'
+```
+
+Then use the row of your controller:
+
+| Your controller | What to set |
+|---|---|
+| ingress-nginx in the namespace `ingress-nginx` | The class and namespace of Step 3 fit. So that MEHO can check its own certificate, also set `networkPolicy.ingressControllerEgress.podLabels` to the labels of the controller pods (with the ingress-nginx Helm chart: `app.kubernetes.io/name: ingress-nginx` and `app.kubernetes.io/component: controller`) and `networkPolicy.ingressControllerEgress.port` to `443`. |
+| Traefik on k3s | Use the example file of [k3s](#k3s). |
+| Traefik on VKS | Use the example file of [VKS](#vks-vsphere-kubernetes-service). |
+| The router of OpenShift | Use [Install MEHO on OpenShift by hand](form-3-openshift.md). |
+| Any other controller, or ingress-nginx in another namespace | Set `ingress.className` to the class name from `kubectl get ingressclass`, and `networkPolicy.ingressControllerNamespace` to the namespace of the controller pods. See [Tell the chart where your ingress controller runs](#tell-the-chart-where-your-ingress-controller-runs). |
+
+If the cluster has no ingress controller, install one first. MEHO needs
+one.
 
 On VKS (vSphere Kubernetes Service), read the
 [VKS notes](#vks-vsphere-kubernetes-service) first.
@@ -211,8 +241,13 @@ to `values.yaml`.
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --namespace meho --create-namespace \
-  -f values.yaml
+  -f values.yaml \
+  --wait --wait-for-jobs --timeout 20m
 ```
+
+The first start takes up to 15 minutes (see below). Helm waits only 5
+minutes by default, so the command gives it 20. Keep `--wait`: without it,
+Helm says `deployed` while a pod still fails.
 
 Pin `--version <chart-version>` in production. Find the versions with
 `helm show chart oci://ghcr.io/evoila/meho-chart`. To deploy by digest
@@ -449,7 +484,8 @@ first:
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --namespace meho --create-namespace \
-  -f values-k3s.yaml -f values.yaml
+  -f values-k3s.yaml -f values.yaml \
+  --wait --wait-for-jobs --timeout 20m
 ```
 
 MEHO's call to its own address works when the name `ingress.host`
@@ -508,7 +544,8 @@ steps above stay the same, with these differences:
     ```bash
     helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
       --namespace meho \
-      -f values-vks.yaml -f values.yaml
+      -f values-vks.yaml -f values.yaml \
+      --wait --wait-for-jobs --timeout 20m
     ```
 
 - **vCenter and NSX.** List their networks in

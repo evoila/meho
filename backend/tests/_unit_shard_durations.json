@@ -304,6 +304,7 @@
   "tests/test_chart_core_secrets.py": 4.75,
   "tests/test_chart_core_wiring.py": 6.7,
   "tests/test_chart_dispatch_limits.py": 0.41,
+  "tests/test_chart_example_values_render.py": 12.0,
   "tests/test_chart_image_digest_pin.py": 0.65,
   "tests/test_chart_image_registry.py": 3.47,
   "tests/test_chart_k3s.py": 2.64,

@@ -96,10 +96,12 @@ same ones the product itself displays.
   [install trail](install/index.md). You need a Kubernetes cluster, a
   DNS name and a certificate. The chart brings the database, the login
   server and the password safe.
-- **Just want to try it?** Read
-  [Ways to install MEHO](install/ways-to-install.md). It lists every
-  way to install MEHO and helps you pick one. Each way gives you a
-  working login.
+- **Just want to try it?** Follow
+  [Try MEHO on your laptop](install/try-on-laptop.md). You need Docker
+  and kind on macOS or Linux, and no DNS name. Every command is on the
+  page, and it ends with a working login. The other ways (Kubernetes,
+  the Linux server) need a DNS name that resolves through real DNS;
+  [Ways to install MEHO](install/ways-to-install.md) compares them.
 - **Backplane already running?** Go to
   [Connect clients](clients/index.md).
 - **Evaluating?** Read the [reference architecture](architecture.md)

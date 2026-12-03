@@ -297,11 +297,11 @@ async def fingerprint_or_unreachable(
     whatever its class, and the stored result stays. As a second line, every
     class of :data:`SECRET_READ_PATH_ERRORS` and an
     :class:`~fastapi.HTTPException` (an answer MEHO chose) are raised again
-    too. The caller answers them as v0.49.0 did. When a catch this change
-    added (``released_as_error``) turned such an error into a result, the
-    noted error is raised again unchanged as well, as v0.49.0 let it out. A
-    catch v0.49.0 already had, which returns the connector's own result, is
-    stored as in v0.49.0.
+    too. The caller answers them as v0.49.0 did. When the connector caught
+    such an error itself and returned ``reachable=False``, the noted error is
+    raised again unchanged as well: the target was not the one that failed,
+    so its stored result stays. A ``reachable=True`` result is returned as
+    usual: the system answered.
     A cancel passes too (it is not an :class:`Exception`).
 
     A kind whose probe checks MEHO's own Vault connection
@@ -330,9 +330,9 @@ async def fingerprint_or_unreachable(
                 released.append(exc)
     finally:
         _released_as_errors.reset(token)
-    if secret_read_failures and released:
-        # A catch v0.49.0 did not have turned MEHO's own failed secret read
-        # into a result: v0.49.0 let that error out and kept the record.
+    if secret_read_failures and not result.reachable:
+        # The connector caught MEHO's own failed secret read and made its own
+        # "not reachable" result: not a fact about the target.
         raise secret_read_failures[0]
     if target_errors is not None:
         target_errors.extend(released)

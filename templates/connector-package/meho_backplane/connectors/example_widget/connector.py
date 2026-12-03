@@ -99,12 +99,17 @@ class ExampleWidgetConnector(HttpConnector):
     async def fingerprint(
         self, target: Target, operator: Operator | None = None
     ) -> FingerprintResult:
-        """Read the version of the widget API."""
+        """Read the version of the widget API.
+
+        The secret is read before the ``try``: when MEHO cannot read it, the
+        error leaves ``fingerprint`` and MEHO keeps the stored result. Only
+        an error of the call to the system becomes "not reachable".
+        """
         probed_at = datetime.now(UTC)
+        operator = operator or synthesise_system_operator()
+        await self.auth_headers(target, operator)
         try:
-            answer = await self._get_json(
-                target, _VERSION_PATH, operator=operator or synthesise_system_operator()
-            )
+            answer = await self._get_json(target, _VERSION_PATH, operator=operator)
         except Exception as exc:  # any failure means "not reachable", with the reason
             return FingerprintResult(
                 vendor="example",

@@ -16,7 +16,8 @@ step that fails:
    stores the detected product and version, as the re-probe button does.
    A failed probe stores a ``reason`` (one fixed list for every connector
    kind); the step shows a fixed text for it. For a refused address it shows
-   the address rule's own text, kept from the failed try.
+   the address rule's own text, kept from the failed try. When MEHO's own
+   read of the target's secret failed, it says so, whatever the error.
 3. **A first read.** The connector's ``test_operation``, run on the target
    through :func:`~meho_backplane.operations.meta_tools.call_operation`, like
    the Operations page runs an operation. It runs only when it is on for the
@@ -311,6 +312,14 @@ _REASON_TEXTS: Final[dict[str, tuple[str, str]]] = {
 _NOT_REACHED: Final[tuple[str, str]] = _REASON_TEXTS["connect_failed"]
 _ADDRESS_REASONS: Final = frozenset({"address_refused", "name_unresolved"})
 _REFUSED_BEFORE: Final[str] = "MEHO did not call the address: the address rule refused it."
+#: MEHO's own read of the target's secret failed, whatever the class of its error.
+_SECRET_READ_FAILED: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "MEHO could not read the secret of the target from the secret store.",
+    "Check that the secret store works and that MEHO may read the target's secret path, "
+    "then test again.",
+)
 
 
 def _refused_step(refusal: str | None) -> Step:
@@ -341,6 +350,8 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
         cause = exc.__cause__
+        if isinstance(exc, FingerprintFailed) and exc.secret_read_failed:
+            return _SECRET_READ_FAILED
         if isinstance(exc, FingerprintFailed) and exc.probe_result is not None:
             # An error of the target, not stored: the reason the probe found.
             return _reason_step(exc.probe_result.reason, exc.probe_result.refusal)

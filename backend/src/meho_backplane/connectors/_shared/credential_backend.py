@@ -79,10 +79,11 @@ __all__ = [
     "watch_secret_reads",
 ]
 
-#: The errors that left MEHO's read of a target's secret, while a probe
-#: watches (:func:`watch_secret_reads`). ``None`` outside a probe.
-_secret_read_failures: ContextVar[list[BaseException] | None] = ContextVar(
-    "meho_secret_read_failures", default=None
+#: One list for each open :func:`watch_secret_reads`, the innermost last. Each
+#: gets the errors that left MEHO's read of a target's secret. Empty outside a
+#: probe.
+_secret_read_failures: ContextVar[tuple[list[BaseException], ...]] = ContextVar(
+    "meho_secret_read_failures", default=()
 )
 
 
@@ -91,10 +92,11 @@ def watch_secret_reads() -> Iterator[list[BaseException]]:
     """Collect every error that leaves MEHO's read of a target's secret inside.
 
     The probe uses it to tell MEHO's own failure from the target's: the
-    place of the failure decides, not the class of the error.
+    place of the failure decides, not the class of the error. A watch inside
+    another one does not hide an error from the outer one.
     """
     failures: list[BaseException] = []
-    token = _secret_read_failures.set(failures)
+    token = _secret_read_failures.set((*_secret_read_failures.get(), failures))
     try:
         yield failures
     finally:
@@ -103,8 +105,7 @@ def watch_secret_reads() -> Iterator[list[BaseException]]:
 
 def note_secret_read_failure(exc: BaseException) -> None:
     """Note *exc* as an error that left MEHO's read of a target's secret."""
-    failures = _secret_read_failures.get()
-    if failures is not None:
+    for failures in _secret_read_failures.get():
         failures.append(exc)
 
 

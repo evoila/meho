@@ -175,7 +175,10 @@ from meho_backplane.api.v1._wait_for_approval import (
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.auth.store_errors import store_text_for_log
-from meho_backplane.connectors._shared.credential_backend import split_credential_ref
+from meho_backplane.connectors._shared.credential_backend import (
+    split_credential_ref,
+    watch_secret_reads,
+)
 from meho_backplane.connectors._shared.fingerprint import fingerprint_or_unreachable
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
@@ -1482,11 +1485,22 @@ async def describe_target(
 
 
 class FingerprintFailed(HTTPException):
-    """The ``fingerprint_failed`` 500. ``probe_result`` is the unstored result, if any."""
+    """The ``fingerprint_failed`` 500. ``probe_result`` is the unstored result, if any.
 
-    def __init__(self, detail: dict[str, str], *, probe_result: FingerprintResult | None) -> None:
+    ``secret_read_failed`` is true when the error left MEHO's own read of the
+    target's secret: the system was not the one that failed.
+    """
+
+    def __init__(
+        self,
+        detail: dict[str, str],
+        *,
+        probe_result: FingerprintResult | None,
+        secret_read_failed: bool = False,
+    ) -> None:
         super().__init__(status_code=500, detail=detail)
         self.probe_result = probe_result
+        self.secret_read_failed = secret_read_failed
 
 
 def _raise_fingerprint_failed(
@@ -1496,13 +1510,15 @@ def _raise_fingerprint_failed(
     t: TargetORM,
     operator: Operator,
     result: FingerprintResult | None = None,
+    secret_read_failed: bool = False,
 ) -> NoReturn:
     """Turn a probe error into the structured ``fingerprint_failed`` 500; nothing is stored.
 
     Two kinds of error reach it. MEHO's own failure, which
     :func:`~meho_backplane.connectors._shared.fingerprint.fingerprint_or_unreachable`
     raises again: an error that left MEHO's read of the target's secret
-    (also when a catch this change added had turned it into a result), a
+    (also when the connector caught it and returned "not reachable";
+    *secret_read_failed* is then true), a
     class of ``SECRET_READ_PATH_ERRORS``, or an error of the secret field map
     check. And, when the caller stores no target error (the switch
     ``TARGETS_PROBE_REASON`` off, or the "Test connection" card), an error of
@@ -1529,7 +1545,9 @@ def _raise_fingerprint_failed(
         connector_id=detail["connector_id"],
         exception_class=detail["exception_class"],
     )
-    raise FingerprintFailed(detail, probe_result=result) from exc
+    raise FingerprintFailed(
+        detail, probe_result=result, secret_read_failed=secret_read_failed
+    ) from exc
 
 
 def _raise_target_secret_error(
@@ -1687,6 +1705,8 @@ async def probe_and_store_fingerprint(
         )
     # label is None ⇒ cls is set (contract of resolve_connector_or_label).
     assert cls is not None
+    caught: list[Exception] = []
+    secret_read_failures: list[BaseException] = []
     try:
         # Forward the route operator so the connector's fingerprint reads
         # per-target Vault credentials under the operator's identity, the
@@ -1694,17 +1714,19 @@ async def probe_and_store_fingerprint(
         # Connectors whose fingerprint does not touch Vault ignore it.
         # #3711: a mis-mapped secret_field_map fails here with a 422 naming
         # the missing source fields, not later in the middle of a dispatch.
-        await check_secret_field_map_sources(t, operator)
-        # An error of the target ends as a ``reachable=False`` result.
-        # Only MEHO's own failure raises here (see the helper).
-        caught: list[Exception] = []
-        fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
+        with watch_secret_reads() as secret_read_failures:
+            await check_secret_field_map_sources(t, operator)
+            # An error of the target ends as a ``reachable=False`` result.
+            # Only MEHO's own failure raises here (see the helper).
+            fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
     except HTTPException:
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
     except Exception as exc:
-        _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
+        _raise_fingerprint_failed(
+            exc, cls=cls, t=t, operator=operator, secret_read_failed=bool(secret_read_failures)
+        )
     if caught and not store_target_errors:
         # The answer of v0.49.0: the error, and the stored result stays.
         _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)

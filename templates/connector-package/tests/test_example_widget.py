@@ -148,6 +148,51 @@ def _mount_pages(mock: respx.MockRouter, pages: list[dict[str, Any]]) -> respx.R
     )
 
 
+async def _target() -> Any:
+    async with get_sessionmaker()() as session:
+        return await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+
+
+async def test_fingerprint_reads_the_version(widgets: ExampleWidgetConnector) -> None:
+    with _fake_api() as mock:
+        mock.get("/api/v1/version").mock(
+            return_value=respx.MockResponse(200, json={"version": "1.4.2"})
+        )
+        result = await widgets.fingerprint(await _target(), _OPERATOR)
+    assert result.reachable is True
+    assert result.version == "1.4.2"
+
+
+async def test_fingerprint_reports_a_failed_call_as_not_reachable(
+    widgets: ExampleWidgetConnector,
+) -> None:
+    with _fake_api() as mock:
+        mock.get("/api/v1/version").mock(return_value=respx.MockResponse(503))
+        result = await widgets.fingerprint(await _target(), _OPERATOR)
+    assert result.reachable is False
+
+
+async def test_fingerprint_lets_a_failed_secret_read_out(
+    widgets: ExampleWidgetConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MEHO's own read of the secret failed: not a fact about the system."""
+
+    class _StoreDownError(Exception):
+        pass
+
+    async def _load(target: Any, operator: Operator, **_: Any) -> dict[str, object]:
+        raise _StoreDownError("made-up store failure")
+
+    monkeypatch.setattr(widget_connector, "load_vault_secret_data", _load)
+    with _fake_api() as mock:
+        route = mock.get("/api/v1/version").mock(
+            return_value=respx.MockResponse(200, json={"version": "1.4.2"})
+        )
+        with pytest.raises(_StoreDownError):
+            await widgets.fingerprint(await _target(), _OPERATOR)
+    assert not route.called
+
+
 def test_meho_lists_the_connector() -> None:
     assert ("example", "1.x", "example-widget") in list_connector_impls()
     assert CONNECTOR_ID == "example-widget-1.x"

@@ -160,10 +160,16 @@ operations you register, not `execute`.
   as "could not reach the system". An error your `fingerprint` lets out
   gets a reason from its class; MEHO stores it as `reachable=False` only
   when the switch `TARGETS_PROBE_REASON` is on, else it answers the error
-  and keeps the stored result. An error
-  that leaves `kit.load_vault_secret_data` is MEHO's own: when your
-  `fingerprint` lets it out, MEHO keeps the stored result. When you catch
-  it and return your own result, MEHO stores your result.
+  and keeps the stored result.
+- **What `fingerprint` may catch.** Catch only the errors of your call to
+  the system. An error that leaves `kit.load_vault_secret_data` (or your
+  `auth_headers`) is MEHO's own: MEHO could not read the target's secret.
+  Let it out of `fingerprint`. The sample connector reads the secret
+  before its `try` for this reason. MEHO then answers the error and keeps
+  the stored result. When you catch it anyway and return
+  `reachable=False`, MEHO does the same: it does not store your result,
+  and it answers the error of the secret read. A result with
+  `reachable=True` is stored as usual.
 - **Secrets.** Read the target's secret with `kit.load_vault_secret_data`.
   It reads as the caller, so MEHO's rules for who may read what still
   hold. Never write a secret into an answer, an error text or a log line.

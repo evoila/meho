@@ -9,7 +9,11 @@ connector kind of the core registry. On the release it records the answers
 ``tests/fixtures/probe_release_v0_49_0.json``. On this tree, with the switch
 ``TARGETS_PROBE_REASON`` off, the REST answer and the ``targets.probe``
 answer must equal the release's for every kind and case, and the stored
-record may differ only by the closed list :data:`_ALLOWED`.
+record may differ only by the closed list :data:`_ALLOWED`. One case differs
+on purpose: when MEHO's read of the target's secret fails and the kind
+catches that error itself, the release stored the kind's "not reachable";
+this tree answers what the release gave when the error left the probe, and
+keeps the record (:func:`_let_out`).
 
 The faults go in at the transport, through each kind's real read:
 
@@ -776,19 +780,37 @@ def _assert_secret_read_case(
         # The release let the error out (500) and kept the record: exactly that.
         assert observed == release, key
         return
-    # The release stored the kind's own result (a catch 0.49.0 had): the answers
-    # are equal (``extras.error`` of the REST answer is the record's own field);
-    # the record differs only by ``reason`` and ``extras.error``.
-    assert observed["rest"]["status"] == release["rest"]["status"], key
-    assert _without_allowed(observed["rest"]["body"]) == _without_allowed(
-        release["rest"]["body"]
-    ), key
-    assert observed["operation"] == release["operation"], key
-    assert observed["secret_read"] == release["secret_read"], key
-    for side in ("stored_after_rest", "stored_after_operation"):
-        ours, theirs = observed[side], release[side]
-        assert ours is not None and theirs is not None, (key, side)
-        _assert_only_added(f"{key} {side}", ours, theirs, _added_fields("reason"))
+    # The release stored the kind's own result (a catch 0.49.0 had). Now the
+    # error of the secret read is answered and the record is kept: exactly what
+    # the release gave this kind when the error left its probe.
+    expected = _let_out(product, key.split("/", 1)[1])
+    # The operation answer cuts a long error text; the cut part must match.
+    ours = observed["operation"].pop("exception_message")
+    theirs = expected["operation"].pop("exception_message")
+    assert theirs.startswith(ours.removesuffix("...<truncated>")), key
+    assert observed == expected, key
+
+
+def _let_out(product: str, case: str) -> dict[str, Any]:
+    """The release's answers for *product* when the error of *case* left its probe.
+
+    The release's ``secret-read`` case of the kind (an error class no
+    connector catches) with the class name, the text and the target names of
+    *case*.
+    """
+    base = _RELEASE[f"{product}/secret-read"]
+    assert (base["stored_after_rest"] or {}).get("probe_method") == "an earlier probe", product
+    error = _secret_read_error(case)
+    assert error is not None, case
+    text = json.dumps(base)
+    for old, new in (
+        ("_MadeUpStoreError", type(error).__name__),
+        ("made-up store failure", str(error)),
+        (f"-{product}-secret-read", f"-{product}-{case}"),
+    ):
+        text = text.replace(old, new)
+    expected: dict[str, Any] = _normal(json.loads(text))
+    return expected
 
 
 def _without_allowed(body: Any) -> Any:

@@ -33,11 +33,12 @@ from structlog.testing import capture_logs
 
 from meho_backplane import op_classes
 from meho_backplane.auth.operator import TenantRole
-from meho_backplane.connectors._shared import dial_guard
+from meho_backplane.connectors._shared import credential_backend, dial_guard
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    load_vault_secret_data,
 )
 from meho_backplane.connectors.linux.connector import LinuxSshConnector
 from meho_backplane.connectors.postgres.connector import PostgresConnector
@@ -435,6 +436,67 @@ def test_step_two_failures_say_why_and_stop(error: BaseException, expected: str)
     # No log line holds the text of the system, the probe's own line included.
     assert logs
     assert not [e for e in logs if _PASSWORD in repr(e)]
+    assert _PING not in _audit_op_ids()
+
+
+class _ReadsSecret(_WithTestRead):
+    """A probe that reads the target's secret; ``catches`` turns any error into "down"."""
+
+    catches = False
+
+    async def fingerprint(  # type: ignore[override]
+        self, target: Any, operator: Any = None
+    ) -> FingerprintResult:
+        try:
+            await load_vault_secret_data(target, operator)
+        except Exception as exc:
+            if not self.catches:
+                raise
+            return unreachable_fingerprint(exc, vendor="Acme", product="tcprod", probe_method="t")
+        return _fingerprint()
+
+
+class _FailingStore:
+    """A made-up credential store whose read fails with *error*."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        raise self._error
+
+
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("made-up " + _PASSWORD),
+        OSError("made-up " + _PASSWORD),
+        ConnectionError("made-up " + _PASSWORD),
+        ValueError("made-up " + _PASSWORD),
+        RuntimeError("made-up " + _PASSWORD),
+        httpx.ConnectError("made-up " + _PASSWORD),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_a_failed_secret_read_says_meho_could_not_read_the_secret(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, catches: bool
+) -> None:
+    """The card names MEHO's own secret read, never the system, for every error type."""
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FailingStore(error)
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("_Reads", (_ReadsSecret,), {"catches": catches}))
+    _seed_op(_PING)
+    _seed_target(secret_ref="made-up:tenants/x/tc-1")
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "MEHO could not read the secret of the target" in response.text
+    assert "could not reach the system" not in response.text
+    assert "The probe of the system failed." not in response.text
+    assert _PASSWORD not in response.text
     assert _PING not in _audit_op_ids()
 
 

@@ -433,7 +433,11 @@ async def test_the_review_answers_for_a_row_with_two_secret_classes(
 
 
 class _IngestSavesBeforeTheWrite:
-    """A session in which an ingest saves a secret class after the step read the rows."""
+    """A start session in which an ingest without the connector's lock saves a secret class.
+
+    An ingest of an older MEHO version takes no lock, so it can save its
+    class after the start step read the rows.
+    """
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
@@ -451,11 +455,12 @@ async def test_start_keeps_a_secret_class_an_ingest_saved_after_the_read() -> No
     await _ingest()
     declare_op_classes(credential_write=(_USERS,), product="alpha", impl_id="alpha-rest")
 
+    async with get_sessionmaker()() as session, session.begin():
+        changed = await apply_connector_op_classes(
+            cast(AsyncSession, _IngestSavesBeforeTheWrite(session))
+        )
     with structlog.testing.capture_logs() as logs:
-        async with get_sessionmaker()() as session, session.begin():
-            changed = await apply_connector_op_classes(
-                cast(AsyncSession, _IngestSavesBeforeTheWrite(session))
-            )
+        assert await _start_step() == 0
 
     assert changed == 0
     assert await _stored_class("alpha", _USERS) == "credential_read"

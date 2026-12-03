@@ -552,11 +552,17 @@ async def operation_catalog_write(
     # Imported here: the ingest package imports ``audit_cutover``, which
     # loads this module through the operations package. A top-level
     # import would be circular.
-    from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
+    from meho_backplane.operations.ingest.connector_op_classes import (
+        apply_connector_op_classes,
+        lock_marked_connectors,
+    )
 
     try:
         async with get_sessionmaker()() as session:
             async with _bind_catalog_session(session):
+                # First lock of the start: an ingest of a marked connector
+                # takes the same lock first, so the two never wait in a circle.
+                await lock_marked_connectors(session)
                 with (
                     collect_code_safety_levels() as code_levels,
                     collect_left_out_ops() as left_out,

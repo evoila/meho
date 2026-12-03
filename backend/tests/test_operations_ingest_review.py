@@ -54,6 +54,7 @@ from meho_backplane.db.models import (
     OperationGroup,
     OperationPolicyOverride,
 )
+from meho_backplane.op_classes import declare_op_classes
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
@@ -69,10 +70,12 @@ from meho_backplane.operations.ingest import (
     parse_connector_id,
     register_ingested_operations,
     run_llm_grouping,
+    safety_floors,
 )
 from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._op_class_state import kept_op_class_state
 
 
 @pytest.fixture(autouse=True)
@@ -527,6 +530,37 @@ async def test_review_payload_reports_stored_deletes_below_destructive() -> None
     folder = rows["DELETE:/vcenter/folder/{folder}"]
     assert folder.needs_correction is False
     assert "waits for approval at dangerous" in folder.reason
+
+
+@pytest.mark.asyncio
+async def test_review_of_a_delete_with_two_secret_classes_asks_for_agreement_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The floor and the mark give two secret classes: the review recommends no new ingest."""
+    op_id = "DELETE:/v1/users/{id}"
+    tenant_id = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_id, group_count=1, ops_per_group=1)
+    await _add_stored_write(
+        tenant_id=tenant_id, op_id=op_id, safety_level="caution", requires_approval=False
+    )
+
+    def floor(version: str, proto: Any) -> Any:
+        if proto.op_id == op_id:
+            return proto.model_copy(update={"op_class": "credential_read"})
+        return proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, ("vmware", "vmware-rest"), floor)
+    with kept_op_class_state():
+        declare_op_classes(credential_write=(op_id,), product="vmware", impl_id="vmware-rest")
+        payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+            "vmware-rest-9.0", tenant_id
+        )
+
+    [row] = [entry for entry in payload.delete_ops_below_destructive if entry.op_id == op_id]
+    assert "credential_read" in row.reason
+    assert "credential_write" in row.reason
+    assert "must agree before a new ingest" in row.reason
+    assert "Ingest the connector again" not in row.reason
 
 
 @pytest.mark.asyncio

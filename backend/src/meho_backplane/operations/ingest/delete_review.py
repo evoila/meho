@@ -30,7 +30,10 @@ from typing import TYPE_CHECKING
 from meho_backplane.delete_names import destructive_action_name_in_op_id
 from meho_backplane.operations.ingest.openapi import default_safety_posture
 from meho_backplane.operations.ingest.payload import ConnectorReviewDeleteOp
-from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
+from meho_backplane.operations.ingest.safety_floors import (
+    apply_safety_floor,
+    secret_classes_that_differ,
+)
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
 
 if TYPE_CHECKING:
@@ -44,8 +47,12 @@ _SAFETY_RANK: dict[str, int] = {"safe": 0, "caution": 1, "dangerous": 2, "destru
 
 def _expected_posture(
     row: EndpointDescriptor, scope: ConnectorScope, method: str, path: str
-) -> tuple[SafetyLevel, bool]:
-    """What a fresh ingest of ``(method, path)`` would store today."""
+) -> tuple[SafetyLevel, bool, tuple[str, str] | None]:
+    """What a fresh ingest of ``(method, path)`` would store today.
+
+    The third value names the floor's and the package's secret classes when
+    they differ: then a fresh ingest stops instead.
+    """
     safety_level, requires_approval = default_safety_posture(method, path=path)
     proto = EndpointDescriptorProto(
         op_id=row.op_id,
@@ -62,7 +69,10 @@ def _expected_posture(
         proto=proto,
         stored_row=row,
     )
-    return floored.safety_level, floored.requires_approval
+    two_classes = secret_classes_that_differ(
+        product=scope.product, version=scope.version, impl_id=scope.impl_id, proto=proto
+    )
+    return floored.safety_level, floored.requires_approval, two_classes
 
 
 def _reason(
@@ -97,7 +107,7 @@ def build_delete_review(
         path = row.path or ""
         if not method or not path:
             continue
-        expected_level, expected_approval = _expected_posture(row, scope, method, path)
+        expected_level, expected_approval, two_classes = _expected_posture(row, scope, method, path)
         if (
             method != "DELETE"
             and expected_level != "destructive"
@@ -110,6 +120,12 @@ def build_delete_review(
             expected_level=expected_level,
             expected_approval=expected_approval,
         )
+        if two_classes is not None:
+            reason = (
+                f"the connector's floor gives the secret class {two_classes[0]}, and the "
+                f"package's mark gives {two_classes[1]}. They must agree before a new "
+                "ingest of the connector can run."
+            )
         report.append(
             ConnectorReviewDeleteOp(
                 op_id=row.op_id,

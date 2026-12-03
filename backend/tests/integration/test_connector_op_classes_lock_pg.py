@@ -1,34 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Real-PostgreSQL check of the row lock in the start step for marked classes.
+"""Real-PostgreSQL check of the connector lock of the start step for marked classes.
 
 At start, MEHO stores the class that a package marked for its own
 connector (:mod:`meho_backplane.operations.ingest.connector_op_classes`).
-The step locks the rows it may change and decides, writes and warns only
-from the locked values. A row that has another secret class keeps it, and
-one warning line names both classes, in both orders: an ingest that saves
-its class between the first read and the lock, and an ingest that saved it
-before the start. SQLite has no row locks, so this check needs a real
-PostgreSQL.
+The start step and an ingest of the same connector take one lock per
+connector, so they never run at the same time. A row that has another
+secret class keeps it, and one warning line names both classes, in both
+orders: an ingest that holds the lock when the start begins, and an ingest
+that saved before the start. Two rows written in either order end with no
+error on either side. SQLite has no advisory locks, so this check needs a
+real PostgreSQL.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import structlog
-from sqlalchemy import delete, select, text, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.op_classes import declare_op_classes
-from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
+from meho_backplane.operations.ingest import parse_openapi, register_ingested_operations
+from meho_backplane.operations.ingest.connector_op_classes import (
+    apply_connector_op_classes,
+    lock_connector_op_classes,
+)
 from tests._op_class_state import kept_op_class_state
 
 _OP_ID = "POST:/v1/users"
@@ -65,11 +71,9 @@ async def _seed(product: str) -> uuid.UUID:
     return row_id
 
 
-async def _save_class(row_id: uuid.UUID, op_class: str, *, wait_ms: int | None = None) -> None:
-    """Save *op_class* on the row in its own transaction, like an ingest does."""
+async def _save_class(row_id: uuid.UUID, op_class: str) -> None:
+    """Save *op_class* on the row in its own transaction."""
     async with get_sessionmaker()() as session, session.begin():
-        if wait_ms is not None:
-            await session.execute(text(f"SET LOCAL lock_timeout = '{wait_ms}ms'"))
         await session.execute(
             update(EndpointDescriptor)
             .where(EndpointDescriptor.id == row_id)
@@ -97,43 +101,120 @@ def _kept_warnings(logs: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
     ]
 
 
-class _IngestSavesBeforeTheLock:
-    """A start session in which an ingest saves ``credential_read`` after the first read."""
+async def _start_step_in(session: AsyncSession) -> int:
+    return await apply_connector_op_classes(session)
 
-    def __init__(self, session: AsyncSession, row_id: uuid.UUID) -> None:
-        self._session = session
-        self._row_id = row_id
-        self._calls = 0
 
-    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
-        self._calls += 1
-        if self._calls == 2:
-            await _save_class(self._row_id, "credential_read")
-        return await self._session.execute(statement, *args, **kwargs)
+async def _seed_op(product: str, op_id: str) -> uuid.UUID:
+    row_id = await _seed(product)
+    method, path = op_id.split(":", 1)
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.id == row_id)
+            .values(op_id=op_id, method=method, path=path)
+        )
+    return row_id
+
+
+async def _ingest_writes(product: str, writes: list[tuple[uuid.UUID, str]]) -> None:
+    """Write classes like an ingest: take the connector's lock, then write in file order."""
+    async with get_sessionmaker()() as session, session.begin():
+        await lock_connector_op_classes(session, product=product, impl_id=f"{product}-rest")
+        for row_id, op_class in writes:
+            await session.execute(
+                update(EndpointDescriptor)
+                .where(EndpointDescriptor.id == row_id)
+                .values(op_class=op_class)
+            )
+
+
+async def _still_waiting(task: asyncio.Task[Any]) -> bool:
+    await asyncio.sleep(0.5)
+    return not task.done()
 
 
 @pytest.mark.asyncio
-async def test_an_ingest_between_the_read_and_the_lock_gives_one_warning(pg_engine: None) -> None:
-    row_id = await _seed("lockgap")
+async def test_an_ingest_that_holds_the_lock_gives_one_warning_at_start(pg_engine: None) -> None:
+    row_id = await _seed("lockheld")
     try:
         with kept_op_class_state():
             declare_op_classes(
-                credential_write=(_OP_ID,), product="lockgap", impl_id="lockgap-rest"
+                credential_write=(_OP_ID,), product="lockheld", impl_id="lockheld-rest"
             )
             with structlog.testing.capture_logs() as logs:
-                async with get_sessionmaker()() as session, session.begin():
-                    changed = await apply_connector_op_classes(
-                        cast(AsyncSession, _IngestSavesBeforeTheLock(session, row_id))
+                async with get_sessionmaker()() as ingest, ingest.begin():
+                    await lock_connector_op_classes(
+                        ingest, product="lockheld", impl_id="lockheld-rest"
                     )
-                    # The start holds the row lock until it commits.
-                    with pytest.raises(DBAPIError, match="lock timeout"):
-                        await _save_class(row_id, "credential_mint", wait_ms=200)
+                    await ingest.execute(
+                        update(EndpointDescriptor)
+                        .where(EndpointDescriptor.id == row_id)
+                        .values(op_class="credential_read")
+                    )
+                    start = asyncio.create_task(_run_start())
+                    assert await _still_waiting(start)
+                changed = await start
 
         assert changed == 0
         assert await _stored_class(row_id) == "credential_read"
         assert _kept_warnings(logs) == [(_OP_ID, "credential_read", "credential_write")]
     finally:
         await _remove(row_id)
+
+
+async def _run_start() -> int:
+    async with get_sessionmaker()() as session, session.begin():
+        return await _start_step_in(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [False, True], ids=["id-order", "reverse-id-order"])
+async def test_start_and_an_ingest_with_two_rows_end_without_error(
+    pg_engine: None, reverse: bool
+) -> None:
+    first = await _seed_op("locktwo", "POST:/v1/a")
+    second = await _seed_op("locktwo", "POST:/v1/b")
+    low, high = sorted([first, second])
+    order = [high, low] if reverse else [low, high]
+    try:
+        with kept_op_class_state():
+            declare_op_classes(
+                credential_write=("POST:/v1/a", "POST:/v1/b"),
+                product="locktwo",
+                impl_id="locktwo-rest",
+            )
+            # The ingest holds the lock first; the start waits for it.
+            async with get_sessionmaker()() as ingest, ingest.begin():
+                await lock_connector_op_classes(ingest, product="locktwo", impl_id="locktwo-rest")
+                await ingest.execute(
+                    update(EndpointDescriptor)
+                    .where(EndpointDescriptor.id == order[0])
+                    .values(op_class="write")
+                )
+                start = asyncio.create_task(_run_start())
+                assert await _still_waiting(start)
+                await ingest.execute(
+                    update(EndpointDescriptor)
+                    .where(EndpointDescriptor.id == order[1])
+                    .values(op_class="write")
+                )
+            assert await start == 2
+
+            # The start holds the lock first; the ingest waits until it commits.
+            async with get_sessionmaker()() as session, session.begin():
+                await _start_step_in(session)
+                ingest_task = asyncio.create_task(
+                    _ingest_writes("locktwo", [(row, "write") for row in order])
+                )
+                assert await _still_waiting(ingest_task)
+            await ingest_task
+
+        assert await _stored_class(low) == "write"
+        assert await _stored_class(high) == "write"
+    finally:
+        await _remove(first)
+        await _remove(second)
 
 
 @pytest.mark.asyncio
@@ -154,3 +235,45 @@ async def test_an_ingest_that_saved_first_gives_one_warning_at_start(pg_engine: 
         assert _kept_warnings(logs) == [(_OP_ID, "credential_read", "credential_write")]
     finally:
         await _remove(row_id)
+
+
+_SPEC = """
+openapi: 3.0.3
+info: {title: t, version: '1.0'}
+paths:
+  /v1/users:
+    post:
+      responses: {'200': {description: ok}}
+"""
+
+
+@pytest.mark.asyncio
+async def test_an_ingest_waits_until_the_start_commits(pg_engine: None) -> None:
+    embedder = AsyncMock()
+    embedder.encode_one.return_value = [0.25] * 384
+    embedder.encode.return_value = [[0.25] * 384]
+    embedder.dimension = 384
+    try:
+        with kept_op_class_state():
+            declare_op_classes(write=(_OP_ID,), product="lockreal", impl_id="lockreal-rest")
+            async with get_sessionmaker()() as session, session.begin():
+                await _start_step_in(session)
+                ingest = asyncio.create_task(
+                    register_ingested_operations(
+                        product="lockreal",
+                        version="1.0",
+                        impl_id="lockreal-rest",
+                        spec_source="t.yaml",
+                        operations=parse_openapi("file:///t.yaml", content=_SPEC),
+                        embedding_service=embedder,
+                    )
+                )
+                assert await _still_waiting(ingest)
+            result = await ingest
+
+        assert result.inserted_count == 1
+    finally:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                delete(EndpointDescriptor).where(EndpointDescriptor.product == "lockreal")
+            )

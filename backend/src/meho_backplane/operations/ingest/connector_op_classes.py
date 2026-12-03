@@ -12,10 +12,11 @@ needed. It runs in the start-up transaction of the operation rows, so a
 start that fails changes no row. It changes only the rows of the connector
 the package named, and it never replaces a stored secret class. When the
 package marks such a row with another secret class, the step writes one
-warning line for it. It looks at each row once, under a row lock, and
-decides, writes and warns from that look. It writes the class only, and
-only on the rows that need it, in batches, so a second start writes
-nothing. No package code runs here.
+warning line for it. For each connector it first takes the connector's
+lock (:func:`lock_connector_op_classes`), which an ingest of the
+connector takes too, so the two never run at the same time. It writes
+the class only, and only on the rows that need it, in batches, so a
+second start writes nothing. No package code runs here.
 
 The step also writes one warning line for each generic op id that a
 package marked without naming its connector: such a mark holds for every
@@ -24,13 +25,15 @@ connector that has an operation with that id.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from typing import Any, cast
 
 import structlog
-from sqlalchemy import CursorResult, or_, select, update
+from sqlalchemy import CursorResult, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.db.engine import get_engine
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.op_classes import (
     CREDENTIAL_OP_CLASSES,
@@ -39,13 +42,49 @@ from meho_backplane.op_classes import (
     unscoped_generic_marks,
 )
 
-__all__ = ["apply_connector_op_classes"]
+__all__ = [
+    "apply_connector_op_classes",
+    "lock_connector_op_classes",
+    "lock_marked_connectors",
+]
 
 _log = structlog.get_logger(__name__)
 
 #: The most row ids in one write. The PostgreSQL driver takes at most
 #: 32,767 values in one query, so this stays far under it.
 _BATCH_SIZE = 1000
+
+
+def _lock_key(product: str, impl_id: str) -> int:
+    """Map a connector to a stable, non-negative 63-bit advisory-lock key.
+
+    A blake2b digest of the connector, masked to 63 bits so it fits the
+    ``bigint`` that ``pg_advisory_xact_lock`` takes. The same shape as the
+    other advisory-lock keys in the code base.
+    """
+    label = "\0".join(("meho:connector-op-classes", product, impl_id))
+    digest = hashlib.blake2b(label.encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "big") & 0x7FFF_FFFF_FFFF_FFFF
+
+
+async def lock_connector_op_classes(session: AsyncSession, *, product: str, impl_id: str) -> None:
+    """Make the start step and an ingest of one connector run one at a time.
+
+    Takes a transaction-level PostgreSQL advisory lock keyed by the
+    connector. A second holder waits until the first commits or rolls
+    back; PostgreSQL releases the lock with the transaction.
+    """
+    if get_engine().dialect.name != "postgresql":
+        return  # SQLite has no advisory lock; its test path has one writer.
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:k)"), {"k": _lock_key(product, impl_id)}
+    )
+
+
+async def lock_marked_connectors(session: AsyncSession) -> None:
+    """Take the lock of every connector a package marked, in the order of the key."""
+    for product, impl_id in sorted(connector_op_class_marks(), key=lambda c: _lock_key(*c)):
+        await lock_connector_op_classes(session, product=product, impl_id=impl_id)
 
 
 def _warn_unscoped_marks() -> None:
@@ -83,51 +122,34 @@ async def apply_connector_op_classes(session: AsyncSession) -> int:
     """Store each class declared for one connector on that connector's stored rows.
 
     Runs in *session*, the start-up transaction of the operation rows, so a
-    start that fails changes no row. The rows whose class may change are
-    locked (``SELECT ... FOR UPDATE``, in batches of at most
-    :data:`_BATCH_SIZE`, by id), and the step decides, writes and warns
-    only from those locked values. A row that has a secret class, also one
-    an ingest saved after the first read, keeps it. Only rows that need the
-    class are written, at most :data:`_BATCH_SIZE` in one write. Returns
-    how many rows changed.
+    start that fails changes no row. Per connector, in the order of the
+    lock key, it takes the connector's lock before it reads the rows, then
+    reads, decides, writes and warns under that lock. Each write also
+    checks the stored class in the database, so a row that has a secret
+    class at that moment keeps it. Only rows that need the class are
+    written, at most :data:`_BATCH_SIZE` in one write. Returns how many
+    rows changed.
     """
     _warn_unscoped_marks()
     changed = 0
-    for (product, impl_id), classes in sorted(connector_op_class_marks().items()):
+    marks = connector_op_class_marks()
+    for product, impl_id in sorted(marks, key=lambda c: _lock_key(*c)):
+        classes = marks[(product, impl_id)]
+        await lock_connector_op_classes(session, product=product, impl_id=impl_id)
         rows = (
             await session.execute(
-                select(EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class)
-                .where(
+                select(
+                    EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class
+                ).where(
                     EndpointDescriptor.product == product,
                     EndpointDescriptor.impl_id == impl_id,
                     EndpointDescriptor.source_kind == "ingested",
                 )
-                .order_by(EndpointDescriptor.id)
             )
         ).all()
-        # Lock the rows that may change, in batches by id, and decide only
-        # from the locked values: a row an ingest changed after the read
-        # above is seen as it is now.
-        ids = [
-            row_id
-            for row_id, op_id, stored in rows
-            if classes.get(generic_op_key(op_id)) not in (None, stored)
-        ]
-        locked: list[Any] = []
-        for start in range(0, len(ids), _BATCH_SIZE):
-            locked += (
-                await session.execute(
-                    select(
-                        EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class
-                    )
-                    .where(EndpointDescriptor.id.in_(ids[start : start + _BATCH_SIZE]))
-                    .order_by(EndpointDescriptor.id)
-                    .with_for_update()
-                )
-            ).all()
         ids_by_class: dict[str, list[uuid.UUID]] = {}
         kept: set[tuple[str, str, str]] = set()
-        for row_id, op_id, stored in locked:
+        for row_id, op_id, stored in rows:
             declared = classes.get(generic_op_key(op_id))
             if declared is None or declared == stored:
                 continue

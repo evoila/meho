@@ -66,6 +66,7 @@ __all__ = [
     "apply_safety_floor",
     "has_safety_floor",
     "register_ingest_safety_floor",
+    "secret_classes_that_differ",
 ]
 
 IngestSafetyFloor = Callable[[str, EndpointDescriptorProto], EndpointDescriptorProto]
@@ -174,6 +175,30 @@ def _check_op_class(proto: EndpointDescriptorProto) -> None:
         )
 
 
+def _two_secret_classes(floor_class: str | None, declared: str | None) -> bool:
+    return (
+        floor_class in CREDENTIAL_OP_CLASSES
+        and declared in CREDENTIAL_OP_CLASSES
+        and floor_class != declared
+    )
+
+
+def secret_classes_that_differ(
+    *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
+) -> tuple[str, str] | None:
+    """The connector floor's and the package's secret classes of *proto*, when they differ.
+
+    An ingest of such an operation stops (:func:`apply_safety_floor`).
+    ``None`` when the two agree or at most one of them is a secret class.
+    """
+    floor = _FLOORS.get((product, impl_id))
+    floor_class = (floor(version, proto) if floor is not None else proto).op_class
+    declared = declared_connector_op_class(product, impl_id, proto.op_id)
+    if floor_class is None or declared is None or not _two_secret_classes(floor_class, declared):
+        return None
+    return floor_class, declared
+
+
 def _apply_declared_class(
     *,
     product: str,
@@ -190,11 +215,7 @@ def _apply_declared_class(
     (*stored_row*) never stops: it takes the row's stored class.
     """
     declared = declared_connector_op_class(product, impl_id, proto.op_id)
-    if (
-        declared in CREDENTIAL_OP_CLASSES
-        and proto.op_class in CREDENTIAL_OP_CLASSES
-        and declared != proto.op_class
-    ):
+    if _two_secret_classes(proto.op_class, declared):
         if stored_row is not None:
             return proto.model_copy(update={"op_class": stored_row.op_class})
         raise InvalidOpClassError(

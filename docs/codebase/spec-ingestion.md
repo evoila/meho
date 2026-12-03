@@ -591,7 +591,9 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   names the operation, the connector and both classes. Only the ingest
   that stores the class stops. A read of a stored row, such as the
   connector review (`GET /api/v1/connectors/{id}/review`), takes the
-  row's stored class and answers. At start,
+  row's stored class and answers. For a stored delete with two secret
+  classes, the review's `reason` says that the floor and the mark must
+  agree before a new ingest can run. At start,
   `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
   wrote, so no new ingest is needed. It runs in the start-up transaction
   of the operation rows (`operation_catalog_write`), so a start that fails
@@ -600,10 +602,14 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   same time. When a row keeps its secret class and the mark names another
   secret class, MEHO logs one warning line
   (`connector_op_class_not_stored`) with the connector, the operation and
-  both classes. MEHO looks at each row once, under a row lock
-  (`SELECT ... FOR UPDATE`, by id), and decides, writes and warns from that
-  look. An ingest by an older MEHO version that runs at the same moment
-  can still store its own class; the next start warns about it. It writes
+  both classes. The start step and an ingest of the same connector never
+  run at the same time: both take one lock per connector
+  (`lock_connector_op_classes`, a PostgreSQL advisory lock for the
+  transaction). The start takes the locks of all marked connectors first,
+  in the order of the key, and then reads, decides, writes and warns
+  under them. An ingest by an older MEHO version that runs at the same
+  moment can still store its own class; the next start warns about it.
+  It writes
   only the rows that need the class, at most 1,000 in one write, so a
   second start writes nothing. It runs no package code.
 - **The start writes the class only.** The stored risk level and approval

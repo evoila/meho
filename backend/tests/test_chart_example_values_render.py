@@ -14,12 +14,11 @@ replaces only the marked part and keeps the rest. It never changes a value
 the file sets, so it cannot hide a broken file. A new example file without
 an entry in ``_ANSWERS`` fails the test.
 
-Skips where ``helm`` is absent unless ``MEHO_REQUIRE_HELM=1``.
+Needs ``helm``: without it the render test fails, it does not skip.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -69,10 +68,12 @@ _ANSWERS: dict[str, dict[str, str]] = {
     },
 }
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("helm") is None and os.environ.get("MEHO_REQUIRE_HELM") != "1",
-    reason="helm not installed; set MEHO_REQUIRE_HELM=1 to fail instead of skip",
-)
+
+def _helm() -> str:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.fail("helm is not installed; this render test needs it")
+    return helm
 
 
 def _example_files() -> list[str]:
@@ -132,7 +133,7 @@ def test_answers_fill_only_what_the_file_leaves_open(relative: str) -> None:
 
 @pytest.mark.parametrize("relative", sorted(_ANSWERS))
 def test_example_file_renders(relative: str) -> None:
-    command = ["helm", "template", "meho", str(_CHART_DIR), "--namespace", "meho"]
+    command = [_helm(), "template", "meho", str(_CHART_DIR), "--namespace", "meho"]
     command += ["-f", str(_REPO / relative)]
     values = yaml.safe_load((_REPO / relative).read_text()) or {}
     for key, answer in _ANSWERS[relative].items():

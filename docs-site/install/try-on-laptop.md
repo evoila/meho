@@ -56,7 +56,14 @@ EOF
 kind create cluster --name meho --config kind-meho.yaml
 ```
 
-kind also sets `kubectl` to use the new cluster.
+kind also sets `kubectl` to use the new cluster. The node is `NotReady`
+for some seconds after that. Wait until it is `Ready`:
+
+```bash
+kubectl wait --for=condition=Ready node --all --timeout=120s
+```
+
+It prints `condition met`.
 
 ## Step 2: Install the ingress controller
 
@@ -296,7 +303,10 @@ kind delete cluster --name meho
 
 Then undo the changes on your laptop:
 
-- Remove the line `127.0.0.1 meho.localhost` from `/etc/hosts`.
+- Remove the line `127.0.0.1 meho.localhost` from `/etc/hosts`. On macOS:
+  `sudo sed -i '' '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts`.
+  On Linux:
+  `sudo sed -i '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts`.
 - Remove the certificate from the trust store. On macOS:
   `security delete-certificate -c "MEHO install CA" ~/Library/Keychains/login.keychain-db`.
   On Ubuntu or Debian:

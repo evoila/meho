@@ -646,24 +646,27 @@ class GcpSecretManagerBackend:
         client = factory(credentials=credentials)
 
         name = f"projects/{project}/secrets/{secret}/versions/{version}"
+        error: GcpSecretManagerReadError | None = None
         try:
             response: _SecretAccessResult = client.access_secret_version(name=name)
-        except gcp_exceptions.PermissionDenied as exc:
-            raise GcpSecretManagerReadError(
+        except gcp_exceptions.PermissionDenied:
+            error = GcpSecretManagerReadError(
                 f"access denied reading gsm secret {project}/{secret} for target "
                 f"{target_name!r}: MEHO's identity lacks 'secretmanager.versions.access' "
                 "on the secret (grant roles/secretmanager.secretAccessor)"
-            ) from exc
-        except gcp_exceptions.NotFound as exc:
-            raise GcpSecretManagerReadError(
+            )
+        except gcp_exceptions.NotFound:
+            error = GcpSecretManagerReadError(
                 f"gsm secret version {name} for target {target_name!r} was not found: "
                 "check the project id, secret name, and version"
-            ) from exc
+            )
         except gcp_exceptions.GoogleAPICallError as exc:
-            raise GcpSecretManagerReadError(
+            error = GcpSecretManagerReadError(
                 f"gsm secret {project}/{secret} for target {target_name!r} could not be "
                 f"read: {exc.__class__.__name__} from Secret Manager"
-            ) from exc
+            )
+        if error is not None:
+            raise error  # outside the handler, so it has no link to the store's error
 
         payload = getattr(response, "payload", None)
         data = getattr(payload, "data", None)
@@ -687,15 +690,18 @@ class GcpSecretManagerBackend:
         from google.auth import exceptions as auth_exceptions
 
         adc_loader = self._adc_loader or google.auth.default
+        error: GcpSecretManagerReadError | None = None
         try:
             source_credentials, _project = adc_loader(scopes=[_GCP_CLOUD_PLATFORM_SCOPE])
-        except auth_exceptions.DefaultCredentialsError as exc:
-            raise GcpSecretManagerReadError(
+        except auth_exceptions.DefaultCredentialsError:
+            error = GcpSecretManagerReadError(
                 f"no Application Default Credentials available to read gsm secrets for "
                 f"target {target_name!r}: MEHO must run under a GKE Workload Identity "
                 "service account (or have GOOGLE_APPLICATION_CREDENTIALS set to a "
                 f"non-key-file credential). {_NO_IDENTITY_REMEDY}"
-            ) from exc
+            )
+        if error is not None:
+            raise error  # outside the handler, so it has no link to the store's error
         if source_credentials is None:
             raise GcpSecretManagerReadError(
                 f"Application Default Credentials resolved to no credentials for target "
@@ -772,12 +778,13 @@ class GcpSecretManagerBackend:
                 scopes=[_GCP_CLOUD_PLATFORM_SCOPE],
             )
         except (ValueError, auth_exceptions.GoogleAuthError) as exc:
-            raise GcpSecretManagerReadError(
+            error = GcpSecretManagerReadError(
                 f"gsm WIF config for target {target_name!r} is invalid: google-auth "
                 f"rejected the external-account credential ({type(exc).__name__}); "
                 "check GSM_WIF_AUDIENCE, GSM_WIF_SUBJECT_TOKEN_TYPE, and "
                 "GSM_WIF_SERVICE_ACCOUNT"
-            ) from exc
+            )
+        raise error  # outside the handler, so it has no link to the store's error
 
     def _resolve_impersonate_sa(self) -> str:
         """The impersonation SA — the constructor override or the setting.

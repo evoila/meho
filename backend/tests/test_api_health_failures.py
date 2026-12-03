@@ -470,7 +470,7 @@ def test_a_failed_health_login_logs_no_store_text(
     events = [e for e in logs if e["event"] == "vault_login_failed"]
     assert len(events) == 1
     assert events[0]["error_class"] == store_exc.__name__
-    assert events[0]["store_text"] is None
+    assert "store_text" not in events[0]
     assert store_words not in json.dumps(logs, default=str)
     assert store_words not in response.text
 

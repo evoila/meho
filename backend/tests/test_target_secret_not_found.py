@@ -186,9 +186,11 @@ async def test_loader_marks_a_refused_read_of_the_own_ref(
     with pytest.raises(TargetSecretForbiddenError) as exc:
         await load_basic_credentials(_Target(name="linux-01", secret_ref=ref), _operator())
 
-    # Still a Forbidden, so code that catches one keeps working.
+    # Still a Forbidden, so code that catches one keeps working. It has no
+    # link to the store's error.
     assert isinstance(exc.value, hvac.exceptions.Forbidden)
-    assert isinstance(exc.value.__cause__, hvac.exceptions.Forbidden)
+    assert exc.value.__cause__ is None
+    assert exc.value.__context__ is None
     assert exc.value.target_name == "linux-01"
     assert exc.value.secret_ref == ref
     message = str(exc.value)

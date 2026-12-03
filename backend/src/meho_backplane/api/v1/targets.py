@@ -174,7 +174,7 @@ from meho_backplane.api.v1._wait_for_approval import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.auth.store_errors import store_text_for_log
+from meho_backplane.auth.store_errors import has_store_detail, store_text_for_log
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.fingerprint import (
     SECRET_READ_CAUGHT_MESSAGE,
@@ -1447,7 +1447,7 @@ async def discover_targets(
                 connector=label,
                 tenant_id=str(operator.tenant_id),
                 error_class=type(exc).__name__,
-                error=store_text_for_log(exc),
+                error=None if has_store_detail(exc) else store_text_for_log(exc),
             )
             # No cap here: the reason is the connector's whole message.
             reason = connector_failure_text(exc, op_id=_DISCOVER_OP_ID, cap=sys.maxsize)

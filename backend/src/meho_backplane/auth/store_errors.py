@@ -4,8 +4,10 @@
 """What MEHO shows and what it logs when the secret store fails.
 
 An answer holds a sentence MEHO wrote (:func:`text_without_store_detail`).
-The server log holds the store's own text, with the address and the secrets
-replaced by a mark (:func:`store_text_for_log`, :func:`log_store_error`).
+The log line of a store failure (:func:`log_store_error`) holds the kind of
+the error, the store's HTTP status and its request id, and no text of the
+store. :func:`store_text_for_log` cleans a text for a log line that is not a
+store failure.
 """
 
 from __future__ import annotations
@@ -348,13 +350,11 @@ def _is_store_answer(exc: BaseException) -> bool:
 
 
 def _chain(exc: BaseException) -> list[BaseException]:
-    """Return *exc* and the errors behind it, up to a login error MEHO logged."""
+    """Return *exc* and the errors behind it."""
     links: list[BaseException] = []
     link: BaseException | None = exc
     while link is not None and link not in links and len(links) < _CHAIN_DEPTH:
         links.append(link)
-        if getattr(link, "store_text", None) is not None:
-            break  # ``vault_login_failed`` has the detail of this one
         link = link.__cause__ or link.__context__
     return links
 
@@ -384,21 +384,36 @@ def has_store_detail(exc: BaseException) -> bool:
 
 
 def log_store_error(exc: BaseException, *, op_id: str) -> None:
-    """Log the store error behind *exc* once, as ``vault_request_failed``."""
+    """Log the store error behind *exc* once, as ``vault_request_failed``.
+
+    The line holds the operation id, the kind of the store's error, its HTTP
+    status and its request id, and no text of the store. MEHO's own error of
+    a missing or refused read of a target's secret has no link to the store's
+    error; it carries these fields itself, so its read is logged the same way.
+    """
     for link in _chain(exc):
+        fields: tuple[object, object, object]
         if _is_store_answer(link):
-            if getattr(link, _LOGGED_ATTR, False):
-                return
-            setattr(link, _LOGGED_ATTR, True)
-            _log.warning(
-                "vault_request_failed",
-                op_id=op_id,
-                error_class=type(link).__name__,
-                store_status=store_status(link),
-                store_request_id=store_request_id(link),
-                store_text=store_text_for_log(link) if log_holds_store_text() else None,
+            fields = (type(link).__name__, store_status(link), store_request_id(link))
+        elif hasattr(link, "store_request_id") and getattr(link, "store_status", None):
+            fields = (
+                getattr(link, "cause_class", None),
+                getattr(link, "store_status", None),
+                getattr(link, "store_request_id", None),
             )
+        else:
+            continue
+        if getattr(link, _LOGGED_ATTR, False):
             return
+        setattr(link, _LOGGED_ATTR, True)
+        _log.warning(
+            "vault_request_failed",
+            op_id=op_id,
+            error_class=fields[0],
+            store_status=fields[1],
+            store_request_id=fields[2],
+        )
+        return
 
 
 def text_without_store_detail(exc: BaseException) -> str:

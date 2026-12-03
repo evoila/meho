@@ -110,6 +110,8 @@ MOTD_UPDATE_ADVICE = (
 # /etc/update-manager/release-upgrades that matters.
 MOTD_NEWS = 'ENABLED=1\nURLS="https://motd.ubuntu.com"\nWAIT=5\n'
 RELEASE_UPGRADES = "# Default behavior for the release upgrader.\n[DEFAULT]\nPrompt=lts\n"
+# The part of Ubuntu 24.04's /etc/sysstat/sysstat that matters.
+SYSSTAT = "HISTORY=7\nCOMPRESSAFTER=10\n# Restricts the permissions on the files.\nUMASK=0022\n"
 
 STUBS = {
     # apt-get -s prints an "Inst" line for each update it would still install.
@@ -214,6 +216,8 @@ class FakeBuildVM:
             self.host_file(f"/etc/update-motd.d/{name}", "#!/bin/sh\n")
         self.host_file("/etc/default/motd-news", MOTD_NEWS)
         self.host_file("/etc/update-manager/release-upgrades", RELEASE_UPGRADES)
+        self.host_file("/etc/sysstat/sysstat", SYSSTAT)
+        self.host_file("/usr/lib/sysstat/sa1", "#!/bin/sh\n")
         self.host_path("/run").mkdir()
         # Two kernels, the newest runs. 85 sorts after 149 as text, not as a version.
         self.host_file("/boot/vmlinuz-6.8.0-85-generic", "")
@@ -531,6 +535,37 @@ class HardenTests(unittest.TestCase):
         self.assert_fails(self.vm.run(), "has no Prompt line")
         self.assertEqual("[DEFAULT]\n", self.vm.read("/etc/update-manager/release-upgrades"))
 
+    def test_sysstat_writes_its_files_with_0640(self) -> None:
+        self.assert_succeeds(self.vm.run())
+
+        self.assertEqual(
+            SYSSTAT.replace("UMASK=0022", "UMASK=0027"), self.vm.read("/etc/sysstat/sysstat")
+        )
+        self.assertEqual(0o644, self.vm.host_path("/etc/sysstat/sysstat").stat().st_mode & 0o777)
+
+    def test_a_sysstat_file_without_umask_stops_the_hardening(self) -> None:
+        self.vm.host_file("/etc/sysstat/sysstat", "HISTORY=7\n")
+
+        self.assert_fails(self.vm.run(), "has no UMASK line")
+        self.assertEqual("HISTORY=7\n", self.vm.read("/etc/sysstat/sysstat"))
+
+    def test_sysstat_without_its_file_stops_the_hardening(self) -> None:
+        # sa1 then uses its own UMASK=0022.
+        self.vm.host_path("/etc/sysstat/sysstat").unlink()
+
+        self.assert_fails(self.vm.run(), "/etc/sysstat/sysstat is missing")
+        self.assertFalse(self.vm.host_path("/etc/sysstat/sysstat").exists())
+
+    def test_no_sysstat_is_fine(self) -> None:
+        self.vm.host_path("/usr/lib/sysstat/sa1").unlink()
+        self.vm.host_path("/etc/sysstat/sysstat").unlink()
+
+        result = self.vm.run()
+
+        self.assert_succeeds(result)
+        self.assertIn("[note] sysstat is not installed", result.stdout)
+        self.assertFalse(self.vm.host_path("/etc/sysstat/sysstat").exists())
+
     def test_the_firewall_blocks_by_default_in_all_three_directions(self) -> None:
         self.assert_succeeds(self.vm.run())
 
@@ -672,6 +707,7 @@ class HardenTests(unittest.TestCase):
                 SUDOERS_DROPIN,
                 "/etc/default/motd-news",
                 "/etc/update-manager/release-upgrades",
+                "/etc/sysstat/sysstat",
             )
         }
 

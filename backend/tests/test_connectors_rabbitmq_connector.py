@@ -28,6 +28,8 @@ from meho_backplane.connectors.rabbitmq.connector import (
     RabbitMqConnector,
     RabbitMqMethodNotAllowedError,
 )
+from meho_backplane.connectors.rabbitmq.ops import RABBITMQ_OPS, state_changing_read
+from meho_backplane.operations._validate import params_errors
 
 _RABBIT_HOST = "rabbitmq.test.invalid"
 _RABBIT_BASE_URL = f"https://{_RABBIT_HOST}:15672"
@@ -205,3 +207,50 @@ async def test_probe_delegates_to_fingerprint() -> None:
         mock.get("/api/nodes").respond(200, json=_NODES_FIXTURE)
         probe = await connector.probe(_Target())
     assert probe.ok is True
+
+
+# ---------------------------------------------------------------------------
+# A GET that changes the broker is refused
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/aliveness-test/%2F",
+        "/api/aliveness-test",
+        "/api/%61liveness-test/%2F",
+        "//api/./ALIVENESS-TEST/%2F?x=1",
+        "/api/queues/../aliveness-test/%2F",
+    ],
+)
+def test_aliveness_test_is_refused_as_invalid_params(path: str) -> None:
+    """The aliveness test declares a queue and sends a message, so it is refused."""
+    assert state_changing_read(path) is not None
+    problems = params_errors("rabbitmq.request", {"path": path}, [])
+    assert [problem["path"] for problem in problems] == ["path"]
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/queues/%2F/my-queue", "/api/overview", "/api/healthchecks/node"]
+)
+def test_plain_reads_pass_the_path_check(path: str) -> None:
+    assert state_changing_read(path) is None
+    assert params_errors("rabbitmq.request", {"path": path}, []) == []
+
+
+@pytest.mark.asyncio
+async def test_passthrough_refuses_aliveness_test_with_no_upstream_call() -> None:
+    connector = _connector()
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"status": "ok"})
+        with pytest.raises(ValueError, match="aliveness test"):
+            await connector.request_passthrough(
+                _make_operator(), _Target(), {"path": "/api/aliveness-test/%2F"}
+            )
+    assert route.call_count == 0
+
+
+def test_request_declares_a_read() -> None:
+    op = next(o for o in RABBITMQ_OPS if o.op_id == "rabbitmq.request")
+    assert op.effect == "read"

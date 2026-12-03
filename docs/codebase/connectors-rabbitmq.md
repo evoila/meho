@@ -79,6 +79,15 @@ the `rabbitmq.request` passthrough (and any future caller) from ever
 mutating the broker — the read-only guarantee is enforced in code, not
 just by op registration.
 
+One `GET` path changes the broker: the aliveness test of version 3.x
+(`/api/aliveness-test/<vhost>`) declares a queue and sends a message. So
+`rabbitmq.request` refuses it with `invalid_params` before any request is
+sent (`STATE_CHANGING_READS` in `ops.py`, registered with
+`register_params_check`; the handler checks the path again). The check
+decodes the path the way the broker routes it (percent signs, case, `.`
+and `..` segments, a query). The refusal names `rabbitmq.overview` and
+`rabbitmq.nodes` for a health check. So the op declares `effect="read"`.
+
 ### Ops
 
 16 ops across six groups (five functional groups plus the raw

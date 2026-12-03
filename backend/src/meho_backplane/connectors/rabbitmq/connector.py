@@ -18,7 +18,9 @@ Key contracts:
 
 * **Read-only by construction** — beyond registering only
   ``safety_level="safe"`` GET ops, :func:`_assert_read_method` refuses any
-  verb other than ``GET`` / ``HEAD`` **before** the request is issued, so
+  verb other than ``GET`` / ``HEAD`` **before** the request is issued, and
+  :func:`~meho_backplane.connectors.rabbitmq.ops.state_changing_read`
+  refuses the GET paths that change the broker (the aliveness test), so
   the ``rabbitmq.request`` passthrough can never mutate the broker.
 * **Auth** — the Management plugin uses HTTP Basic. The connector reads a
   ``username`` / ``password`` pair from the target's ``secret_ref`` (a
@@ -68,6 +70,7 @@ from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.rabbitmq.ops import (
     RABBITMQ_OPS,
     RABBITMQ_WHEN_TO_USE_BY_GROUP,
+    state_changing_read,
 )
 from meho_backplane.connectors.rabbitmq.redact import redact_rabbitmq_payload
 from meho_backplane.connectors.rabbitmq.session import (
@@ -526,11 +529,16 @@ class RabbitMqConnector(HttpConnector):
     ) -> Any:
         """``rabbitmq.request`` — GET/HEAD an arbitrary path (method-gated, redacted).
 
-        The verb is checked by :func:`_assert_read_method` before any wire
-        call, so a non-GET/HEAD request is refused inside the process.
+        The verb is checked by :func:`_assert_read_method` and the path by
+        :func:`~meho_backplane.connectors.rabbitmq.ops.state_changing_read`
+        before any wire call, so a non-GET/HEAD request and a GET that
+        changes the broker are refused inside the process.
         """
         method = _assert_read_method(str(params.get("method", "GET")))
         path = str(params["path"])
+        refusal = state_changing_read(path)
+        if refusal is not None:
+            raise ValueError(refusal)
         query = params.get("query")
         if method == "HEAD":
             payload: Any = await self._head(target, path, operator=operator, params=query)

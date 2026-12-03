@@ -57,7 +57,11 @@ from meho_backplane.connectors.wsfc.ops_resources import (
     wsfc_resource_dependency_report,
     wsfc_resource_list,
 )
-from meho_backplane.connectors.wsfc.ops_witness import wsfc_witness_get, wsfc_witness_set
+from meho_backplane.connectors.wsfc.ops_witness import (
+    WITNESS_OPS,
+    wsfc_witness_get,
+    wsfc_witness_set,
+)
 from meho_backplane.settings import get_settings
 
 
@@ -648,3 +652,19 @@ async def test_fingerprint_unreachable_is_not_an_exception() -> None:
     assert result.vendor == "microsoft"
     assert result.product == "windows-failover-cluster"
     assert "error" in result.extras
+
+
+async def test_witness_set_stops_before_replacing_a_cloud_witness() -> None:
+    """A cloud witness cannot be set again by this op, so it is never replaced."""
+    connector = WsfcConnector()
+    run_mock = _run('{"ok":true,"quorum_type":"NodeMajority","quorum_resource":null}')
+    with patch.object(connector, "_run_command", run_mock):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    script = _script_from_call(run_mock)
+    check = script.index("-eq 'Cloud Witness') { throw")
+    assert check < script.index("Set-ClusterQuorum -NoWitness")
+
+
+def test_witness_set_can_be_undone() -> None:
+    op = next(o for o in WITNESS_OPS if o.op_id == "wsfc.witness.set")
+    assert op.cannot_be_undone is False

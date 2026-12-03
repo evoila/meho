@@ -45,14 +45,80 @@ served by ``rabbitmq_federation_management`` at ``/api/federation-links``.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
+from urllib.parse import unquote
+
+from meho_backplane.operations._validate import params_problem, register_params_check
 
 __all__ = [
     "RABBITMQ_OPS",
     "RABBITMQ_REDACTED_OP_IDS",
     "RABBITMQ_WHEN_TO_USE_BY_GROUP",
+    "STATE_CHANGING_READS",
     "RabbitMqOp",
+    "check_request_path",
+    "state_changing_read",
 ]
+
+#: The first path segments of a Management API path whose GET changes
+#: something on the broker, each with the reason ``rabbitmq.request``
+#: refuses it. Of the GET paths of the Management API (versions 3.8 to 4.x),
+#: this is the one that changes state: the aliveness test of version 3.x
+#: declares a queue, then publishes and consumes a message.
+STATE_CHANGING_READS: Final[dict[tuple[str, str], str]] = {
+    ("api", "aliveness-test"): (
+        "The aliveness test declares a queue and sends a message, so "
+        "rabbitmq.request does not send it. To check that the broker is up, "
+        "use rabbitmq.overview or rabbitmq.nodes."
+    ),
+}
+
+
+def _segments(path: str) -> list[str]:
+    """The decoded segments of *path* the way the broker routes it.
+
+    The query and fragment are cut off, each segment is percent-decoded and
+    lower-cased, empty and ``.`` segments are dropped, and ``..`` takes the
+    segment before it away.
+    """
+    for mark in ("?", "#"):
+        path = path.split(mark, 1)[0]
+    segments: list[str] = []
+    for raw in path.split("/"):
+        segment = unquote(raw).lower()
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return segments
+
+
+def state_changing_read(path: str) -> str | None:
+    """Return why ``rabbitmq.request`` refuses *path*, or ``None`` when it may read it."""
+    segments = _segments(path)
+    if len(segments) < 2:
+        return None
+    return STATE_CHANGING_READS.get((segments[0], segments[1]))
+
+
+def check_request_path(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Params check of ``rabbitmq.request``: refuse a path whose GET changes something.
+
+    Runs before any request is sent, so the call ends as ``invalid_params``.
+    """
+    path = params.get("path")
+    if not isinstance(path, str):
+        return None
+    reason = state_changing_read(path)
+    if reason is None:
+        return None
+    return params_problem("path", "a path whose GET changes nothing on the broker", reason)
+
+
+register_params_check("rabbitmq.request", check_request_path)
 
 
 @dataclass(frozen=True)
@@ -654,7 +720,8 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
             "cover — e.g. a per-object detail endpoint "
             "'/api/queues/%2F/my-queue'. Only GET and HEAD are permitted; the "
             "connector refuses any other method before the request leaves the "
-            "process. The response is passed through the same credential "
+            "process. A GET path that changes the broker (the aliveness test) "
+            "is refused too. The response is passed through the same credential "
             "redaction as the shovel/definitions ops. safety_level=safe, "
             "read-only."
         ),
@@ -662,9 +729,7 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         user_tag="monitoring",
         safety_level="safe",
         requires_approval=False,
-        # Only the method is checked, not the path, and one GET path of the
-        # management API declares a queue.
-        effect="change",
+        effect="read",
         deletes=False,
         cannot_be_undone=False,
         runs_caller_code=False,
@@ -672,7 +737,8 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         interrupts_service=False,
         when_to_use=(
             "Call only when no curated op covers the needed path; supply the full "
-            "'/api/...' path. Non-GET/HEAD methods are refused."
+            "'/api/...' path. Non-GET/HEAD methods and the aliveness test are "
+            "refused."
         ),
         output_shape="The endpoint's JSON (object or array) for GET; a status summary for HEAD.",
         parameter_schema=_PASSTHROUGH_PARAMS,

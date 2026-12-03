@@ -671,6 +671,32 @@ def _zonefile_text(zone: dns.zone.Zone) -> str:
     return zone.to_text(relativize=False, want_origin=True)
 
 
+#: One token of zonefile text: a quoted string, a comment, a parenthesis, or a
+#: run of other characters. Used only to find the SOA serial in the text.
+_ZONE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|;[^\n]*|[()]|[^\s;()"]+')
+
+
+def _bump_soa_serial_in_text(zonefile_text: str, serial: int) -> str:
+    """Return *zonefile_text* with the SOA serial *serial* raised by one.
+
+    Only the digits of the serial change; every other byte stays. The serial
+    is the third data token after the ``SOA`` type (owner and class come
+    before it; comments and parentheses do not count). Raises
+    :class:`ValueError` when the text has no SOA with that serial.
+    """
+    tokens = [
+        match for match in _ZONE_TOKEN_RE.finditer(zonefile_text) if match.group()[0] not in ";()"
+    ]
+    for index, token in enumerate(tokens[:-3]):
+        if token.group().upper() != "SOA":
+            continue
+        serial_token = tokens[index + 3]
+        if serial_token.group() == str(serial):
+            start, end = serial_token.span()
+            return f"{zonefile_text[:start]}{serial + 1}{zonefile_text[end:]}"
+    raise ValueError(f"the SOA serial {serial} was not found in the zonefile text")
+
+
 def _add_record_to_zonefile(
     zonefile_text: str,
     *,
@@ -682,14 +708,16 @@ def _add_record_to_zonefile(
 ) -> str:
     """Return new zonefile text with the requested record added.
 
-    Pure transformation -- parses *zonefile_text* with dnspython, adds
-    the record, bumps the SOA serial, returns the rendered text. Used
-    by :func:`bind9_record_add`.
+    Pure transformation, used by :func:`bind9_record_add`. It changes only
+    two things in the text: the SOA serial goes up by one, and one line with
+    the new record is added at the end. Every other byte stays as it was, so
+    the records that already exist keep their TTL and their comments.
 
-    If a record with the exact (name, type, rdata) already exists,
-    the operation is idempotent: SOA serial bumps once, no duplicate
-    rdata. dnspython's ``Rdataset.add`` is a set-add (de-dupes by
-    canonical wire form).
+    The new record takes the TTL of the records of the same name and type
+    that exist already (BIND gives one TTL to a set of records), else
+    *default_ttl*. If the exact record exists, no line is added and only the
+    serial goes up. The new text is parsed again, so a text that dnspython
+    cannot read raises :class:`dns.exception.DNSException`.
     """
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     zone = dns.zone.from_text(
@@ -698,14 +726,25 @@ def _add_record_to_zonefile(
         relativize=False,
         check_origin=False,
     )
-    fqdn_abs = fqdn if fqdn.endswith(".") else fqdn + "."
-    name = dns.name.from_text(fqdn_abs)
+    zone_origin = zone.origin
+    assert zone_origin is not None, "zone parsed from text must carry an origin"
+    serial = int(zone.find_rdataset(zone_origin, dns.rdatatype.SOA)[0].serial)
+    name = dns.name.from_text(fqdn if fqdn.endswith(".") else fqdn + ".")
     rdtype = dns.rdatatype.from_text(record_type)
-    rds = zone.find_rdataset(name, rdtype, create=True)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
-    rds.add(rdata, ttl=default_ttl)
-    _bump_soa_serial(zone)
-    return _zonefile_text(zone)
+    existing = zone.get_rdataset(name, rdtype)
+
+    new_text = _bump_soa_serial_in_text(zonefile_text, serial)
+    if existing is None or rdata not in existing:
+        ttl = existing.ttl if existing is not None else default_ttl
+        if new_text and not new_text.endswith("\n"):
+            new_text += "\n"
+        new_text += (
+            f"{name.to_text()} {ttl} {_ZONE_CLASS} "
+            f"{dns.rdatatype.to_text(rdtype)} {rdata.to_text()}\n"
+        )
+    dns.zone.from_text(new_text, origin=origin, relativize=False, check_origin=False)
+    return new_text
 
 
 def _remove_record_from_zonefile(
@@ -1295,8 +1334,8 @@ async def bind9_record_add(
        disambiguated by the optional ``view`` param.
     2. Validate the IP matches the requested record type.
     3. Read the current zonefile (``cat <path>``).
-    4. Transform via :func:`_add_record_to_zonefile` (dnspython
-       parse + add + SOA bump + render).
+    4. Transform via :func:`_add_record_to_zonefile`: raise the SOA
+       serial and add one record line. Every other line stays as it was.
     5. :func:`atomic_apply` stages the new zonefile, runs
        ``named-checkzone <zone> <path>``, ``rndc reload``, and the
        view-aware verify predicate; rolls back on any failure.
@@ -2203,7 +2242,7 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         llm_instructions=BIND9_RECORD_ADD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=False,
-        cannot_be_undone=True,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,

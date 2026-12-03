@@ -107,6 +107,18 @@ not turn its approval off
 ([service-principal-grants.md](service-principal-grants.md#credential-calls)).
 The approval card says in one line why the call waits.
 
+### Reads that change something are refused
+
+`proxmox.api.get` declares a read (`effect="read"`, no delete, can be
+undone). So it refuses the API paths whose `GET` changes something on the
+target, with `invalid_params`, before any request is sent. The list is
+`STATE_CHANGING_READS` in `ops.py`; every `GET` path of the Proxmox VE 8.4
+API description was checked. It holds one path:
+`nodes/<node>/qemu/<vmid>/agent/exec-status`. The guest agent removes the
+saved output of a finished command when its status is read, so a second
+read finds nothing. No typed operation reads it. The check is registered
+with `register_params_check`, and the handler checks the path again.
+
 ### Reads that wait for a person
 
 Most `proxmox.api.get` calls run at once: nodes, VM lists, VM status and

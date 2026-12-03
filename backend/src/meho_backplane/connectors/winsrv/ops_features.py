@@ -12,12 +12,13 @@ Failover-Clustering role install on a SQL Server cluster node.
 ``install`` is ``caution`` (additive, recoverable). ``remove`` was promoted to
 ``safety_level=dangerous`` + ``requires_approval=True`` by the #3288 operator
 ruling: uninstalling a role is disruptive enough to demand a human decision, so
-it parks for approval (the ``winsrv.localuser.delete`` mould). It is
-**deliberately not** ``destructive`` — removal is reversible by reinstall and
-preserves data, and the destructive tier is reserved for unrecoverable deletes.
-So no blast-radius preview is required at the ``dangerous`` tier (unlike the
-destructive ops governed under #3288); the dispatcher simply parks the dispatch
-at ``awaiting_approval``. Both handlers deliberately **never** pass ``-Restart``:
+it parks for approval (the ``winsrv.localuser.delete`` mould). It declares
+``cannot_be_undone``: removing the Windows PowerShell feature cuts the way MEHO
+runs every call, so MEHO cannot install it again. Its level stays
+``dangerous`` until the levels move to the rule table. So no blast-radius
+preview is required at the ``dangerous`` tier (unlike the destructive ops
+governed under #3288); the dispatcher simply parks the dispatch at
+``awaiting_approval``. Both handlers deliberately **never** pass ``-Restart``:
 a reboot is itself a ``dangerous`` + ``requires_approval`` action, so they return
 ``restart_needed`` and leave the reboot to the approval-gated
 ``winsrv.power.reboot`` op. Batch feature changes, then take one governed
@@ -143,9 +144,10 @@ async def winsrv_feature_remove(
 
     Governed dangerous tier (#3288): the op is ``safety_level=dangerous`` +
     ``requires_approval=True``, so a dispatch parks for a human decision before
-    the uninstall runs. Not ``destructive`` (reversible by reinstall,
-    data-preserving), so no blast-radius preview is required — the handler body
-    is unchanged; the tier is enforced upstream in the dispatcher.
+    the uninstall runs. No blast-radius preview is required at that tier — the
+    handler body is unchanged; the tier is enforced upstream in the
+    dispatcher. The op declares ``cannot_be_undone``: removing the Windows
+    PowerShell feature cuts the way MEHO runs every call.
     """
     name: str = params["name"]
     mgmt_tools = _ps_bool(params.get("include_management_tools"))
@@ -322,10 +324,9 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
             "``-IncludeManagementTools`` to also remove the tools). Never "
             "auto-restarts — returns ``restart_needed``. safety_level=dangerous, "
             "requires_approval=True (#3288): uninstalling a role is disruptive, "
-            "so a dispatch parks for a human decision first. NOT destructive — "
-            "reversible by reinstall and data-preserving, so no blast-radius "
-            "preview is required (the ``winsrv.localuser.delete`` dangerous-tier "
-            "mould)."
+            "so a dispatch parks for a human decision first. It cannot be undone "
+            "by MEHO: removing the Windows PowerShell feature cuts the way MEHO "
+            "runs every call."
         ),
         parameter_schema={
             "type": "object",
@@ -355,8 +356,10 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         interrupts_service=True,
         llm_instructions={
             "when_to_use": (
-                "Remove a Windows role/feature. Disruptive but reversible by "
-                "reinstall; safety_level=dangerous, requires_approval=True "
+                "Remove a Windows role/feature. Disruptive. Removing the Windows "
+                "PowerShell feature cuts the way MEHO runs every call, and MEHO "
+                "cannot install it again. safety_level=dangerous, "
+                "requires_approval=True "
                 "(#3288) — a dispatch parks for a human decision before the "
                 "uninstall runs. Does NOT restart — check ``restart_needed`` "
                 "and use ``winsrv.power.reboot`` (approval-gated) if set. " + SSH_TRANSPORT_NOTE

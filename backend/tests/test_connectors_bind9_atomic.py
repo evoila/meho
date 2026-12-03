@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import dns.rdatatype
+import dns.zone
 import pytest
 
 import meho_backplane.connectors.bind9  # noqa: F401 -- registers connector at import
@@ -2314,3 +2316,103 @@ async def _resolve_helper(
     )
 
     return await _resolve_zone_and_path(connector, target, fqdn=fqdn, explicit_zone=None)
+
+
+# ---------------------------------------------------------------------------
+# record.add leaves the records that exist as they are
+# ---------------------------------------------------------------------------
+
+_ZONE_WITH_TTL_AND_COMMENT = """$TTL 86400
+@ IN SOA ns1.example.test. admin.example.test. ( ; primary
+    2026051801 ; serial
+    3600 600 604800 86400 )
+@   IN NS ns1.example.test.
+; web front end, kept by the web team
+www 300 IN A 198.51.100.2 ; first address
+"""
+
+
+class TestRecordAddKeepsExistingRecords:
+    """``record.add`` writes only its own line; the other lines stay byte for byte."""
+
+    def _add(self, text: str, ip: str = "198.51.100.9") -> str:
+        return _add_record_to_zonefile(
+            text, zone_name="example.test", fqdn="www.example.test", ip=ip, record_type="A"
+        )
+
+    def test_second_record_keeps_the_ttl_and_comment_of_the_first(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT)
+        old_lines = _ZONE_WITH_TTL_AND_COMMENT.splitlines()
+        new_lines = new.splitlines()
+        # Only the serial line changed, and one line was added at the end.
+        assert len(new_lines) == len(old_lines) + 1
+        changed = [i for i, line in enumerate(old_lines) if new_lines[i] != line]
+        assert changed == [2]
+        assert new_lines[2] == "    2026051802 ; serial"
+        assert "www 300 IN A 198.51.100.2 ; first address" in new_lines
+        assert "; web front end, kept by the web team" in new_lines
+        assert new_lines[-1] == "www.example.test. 300 IN A 198.51.100.9"
+        zone = dns.zone.from_text(new, origin="example.test.", relativize=False)
+        rds = zone.find_rdataset("www.example.test.", dns.rdatatype.A)
+        assert rds.ttl == 300
+        assert {r.to_text() for r in rds} == {"198.51.100.2", "198.51.100.9"}
+
+    def test_a_new_name_gets_the_default_ttl(self) -> None:
+        new = _add_record_to_zonefile(
+            _ZONE_WITH_TTL_AND_COMMENT,
+            zone_name="example.test",
+            fqdn="api.example.test",
+            ip="198.51.100.7",
+            record_type="A",
+        )
+        assert new.endswith("api.example.test. 3600 IN A 198.51.100.7\n")
+
+    def test_an_existing_record_only_raises_the_serial(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT, ip="198.51.100.2")
+        assert new == _ZONE_WITH_TTL_AND_COMMENT.replace("2026051801", "2026051802")
+
+    def test_a_file_without_a_last_newline_gets_one_before_the_new_line(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT.rstrip("\n"))
+        assert "; first address\nwww.example.test. 300 IN A 198.51.100.9\n" in new
+
+    def test_a_serial_in_a_comment_or_text_is_not_changed(self) -> None:
+        text = (
+            _ZONE_WITH_TTL_AND_COMMENT + 'note IN TXT "SOA a b 2026051801"\n; SOA a b 2026051801\n'
+        )
+        new = self._add(text)
+        assert new.count("2026051801") == 2
+        assert "    2026051802 ; serial" in new
+
+    async def test_the_handler_stages_the_kept_records(self) -> None:
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(
+            side_effect=[
+                _completed_process(stdout=_ZONE_WITH_TTL_AND_COMMENT),
+                _completed_process(
+                    stdout=(
+                        "===STATE_BEFORE_BEGIN===\nold\n===STATE_BEFORE_END===\n"
+                        "===STATE_AFTER_BEGIN===\nnew\n===STATE_AFTER_END===\n"
+                        "===SUCCESS===\n"
+                    )
+                ),
+            ]
+        )
+        staged: list[bytes] = []
+        real_apply = ops_record_module.atomic_apply
+
+        async def _capture(*args: Any, **kwargs: Any) -> Any:
+            staged.append(kwargs["staged_bytes"])
+            return await real_apply(*args, **kwargs)
+
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            patch.object(ops_record_module, "atomic_apply", _capture),
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {"fqdn": "www.example.test", "ip": "198.51.100.9", "zone": "example.test"},
+            )
+        assert staged == [self._add(_ZONE_WITH_TTL_AND_COMMENT).encode("utf-8")]

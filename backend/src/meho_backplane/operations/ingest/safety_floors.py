@@ -9,7 +9,10 @@ Four sources raise the parsed safety of an ingested operation:
   sees the full answer schema of the operation, with the shared schemas it
   uses, and it may set the op class of the operation (``op_class``): one of
   ``credential_read``, ``credential_write``, ``credential_mint`` or ``write``.
-  MEHO stores the class on the row, so every process applies it;
+  MEHO stores the class on the row, so every process applies it. A class
+  the package declared for this connector's operation
+  (:func:`~meho_backplane.op_classes.declared_connector_op_class`) is set
+  after the floor, unless the floor already set a secret class;
 * the per-spec ``safety_overlay`` declared on the catalog row; and
 * the op class of the operation: a read whose answer holds credentials
   (``credential_read``, see :mod:`meho_backplane.operations.credential_read`)
@@ -34,7 +37,12 @@ from collections.abc import Callable
 from typing import Final
 
 from meho_backplane.broadcast.events import resolve_op_class
-from meho_backplane.op_classes import CREDENTIAL_CHANGE_OP_CLASSES
+from meho_backplane.op_classes import (
+    CONNECTOR_OP_CLASSES,
+    CREDENTIAL_CHANGE_OP_CLASSES,
+    CREDENTIAL_OP_CLASSES,
+    declared_connector_op_class,
+)
 from meho_backplane.operations.caller_address import (
     has_caller_address,
     raise_for_caller_address,
@@ -62,10 +70,7 @@ _FLOORS: dict[tuple[str, str], IngestSafetyFloor] = {}
 #: an operation reads the class stored on the row first
 #: (:mod:`meho_backplane.operations.op_class_of`), so MEHO has a rule for each
 #: of them on every call.
-FLOOR_OP_CLASSES: Final[frozenset[str]] = CREDENTIAL_CHANGE_OP_CLASSES | {
-    "credential_read",
-    "write",
-}
+FLOOR_OP_CLASSES: Final[frozenset[str]] = CONNECTOR_OP_CLASSES
 
 _SAFETY_RANK: dict[SafetyLevel, int] = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
 
@@ -164,6 +169,19 @@ def _check_op_class(proto: EndpointDescriptorProto) -> None:
         )
 
 
+def _apply_declared_class(
+    *, product: str, impl_id: str, proto: EndpointDescriptorProto
+) -> EndpointDescriptorProto:
+    """Set the class a package declared for this connector's operation.
+
+    A secret class the floor set stays: a declared class never replaces it.
+    """
+    declared = declared_connector_op_class(product, impl_id, proto.op_id)
+    if declared is None or declared == proto.op_class or proto.op_class in CREDENTIAL_OP_CLASSES:
+        return proto
+    return proto.model_copy(update={"op_class": declared})
+
+
 def has_safety_floor(
     *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
 ) -> bool:
@@ -180,6 +198,7 @@ def apply_safety_floor(
     floor = _FLOORS.get((product, impl_id))
     floored = floor(version, proto) if floor is not None else proto
     _check_op_class(floored)
+    floored = _apply_declared_class(product=product, impl_id=impl_id, proto=floored)
     overlaid = _apply_catalog_overlay(product=product, version=version, proto=floored)
     return _apply_caller_address_floor(
         _apply_credential_change_floor(_apply_credential_read_floor(overlaid))

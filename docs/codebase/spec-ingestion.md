@@ -549,6 +549,51 @@ approval flag and never lowers them. Existing
 enablement, review state, and other operator metadata are unchanged by this
 promotion. The dry-run path applies the same floor before reporting its result.
 
+#### A package marks its own generic operations for its connector
+
+A connector package can mark a generic operation (an op id such as
+`POST:/v1/users`) without a floor, and the mark holds for its own connector
+only. It names the connector with `product=` and `impl_id=`:
+
+```python
+from meho_backplane.op_classes import declare_op_classes, declare_per_call_approval
+
+declare_op_classes(
+    credential_write=("POST:/v1/users", "PATCH:/v1/clusters/{id}"),
+    product="example",
+    impl_id="example-rest",
+)
+declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="example-rest")
+```
+
+- **One connector.** The marks are keyed by product, `impl_id` and op id
+  (`op_classes.py`). Another connector with the same op id keeps its own
+  class, and its calls can still be covered by a standing grant or a run
+  approval.
+- **Path parameter names do not matter.** The key takes the names out of
+  path parameters, so `{id}` matches `{clusterId}`. Two marks of one
+  connector that give one path two classes stop the import with
+  `ValueError`.
+- **Allowed classes.** The ones a floor may set: `credential_read`,
+  `credential_write`, `credential_mint` and `write`. Another class, or an
+  op id that is not generic, stops the import with `ValueError`.
+- **Stored on the rows.** An ingest stores the class after the connector
+  floor (`_apply_declared_class` in `ingest/safety_floors.py`), unless the
+  floor already set a secret class. At start,
+  `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
+  wrote, so no new ingest is needed. It never replaces a stored secret
+  class, runs no package code, and a failure stops the start.
+- **Per-call marks.** `needs_per_call_approval(op_id, product, impl_id)`
+  checks the connector of the call. The grant, run approval, approval
+  edit and policy readers pass the connector of the row. A reader that
+  names no connector, or finds no row, gets "yes" when any connector
+  marked the op id, so the call waits.
+- **The form without a connector.** A generic op id marked without
+  `product=` and `impl_id=` holds for every connector with that exact op
+  id. MEHO logs one warning line at start for each such op id
+  (`generic_op_marked_without_connector`). Hand-written op ids
+  (`example.user.set_password`) take no connector.
+
 #### A floor sees the answer and sets the op class
 
 A connector floor gets one operation at a time, with its full answer

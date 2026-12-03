@@ -209,7 +209,7 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "op_id": TOKEN_ROLE_OP_WRITE,
         "effect": "change",
         "deletes": True,
-        "cannot_be_undone": True,
+        "cannot_be_undone": False,
         "runs_caller_code": False,
         "turns_off_safeguard": True,
         "interrupts_service": False,

@@ -553,7 +553,7 @@ async def register_targets_update_operation(
         op_id=TARGETS_UPDATE_OP_ID,
         effect="change",
         deletes=True,
-        cannot_be_undone=True,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,

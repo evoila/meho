@@ -358,7 +358,7 @@ IDENTITY_OP_SPECS: tuple[dict[str, Any], ...] = (
         "op_id": "vault.identity.entity_alias.write",
         "effect": "change",
         "deletes": True,
-        "cannot_be_undone": True,
+        "cannot_be_undone": False,
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,

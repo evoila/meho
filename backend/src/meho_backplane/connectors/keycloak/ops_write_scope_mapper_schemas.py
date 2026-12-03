@@ -170,7 +170,7 @@ SCOPE_MAPPER_OPS: tuple[KeycloakOp, ...] = (
         },
         effect="change",
         deletes=False,
-        cannot_be_undone=True,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,

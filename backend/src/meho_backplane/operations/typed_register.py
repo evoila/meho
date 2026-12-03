@@ -175,7 +175,6 @@ from meho_backplane.operations.embed import (
     compute_embedding_text_hash,
     encode_endpoint_text,
 )
-from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
 from meho_backplane.operations.switch_registration import check_switch_names
 from meho_backplane.retrieval.embedding import EmbeddingService
 from meho_backplane.settings import get_settings
@@ -550,6 +549,11 @@ async def operation_catalog_write(
     which rolls everything back, and the log says
     ``operation_catalog_unchanged``.
     """
+    # Imported here: the ingest package imports ``audit_cutover``, which
+    # loads this module through the operations package. A top-level
+    # import would be circular.
+    from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
+
     try:
         async with get_sessionmaker()() as session:
             async with _bind_catalog_session(session):

@@ -333,13 +333,15 @@ async def test_start_whose_later_class_batch_fails_changes_no_row(
     _set_new_release()
     monkeypatch.setattr(connector_op_classes, "_BATCH_SIZE", 1)
     sessions: list[_FailsAtSecondWrite] = []
-    real_step = typed_register.apply_connector_op_classes
+    real_step = connector_op_classes.apply_connector_op_classes
 
     async def step_whose_second_batch_fails(session: AsyncSession) -> int:
         sessions.append(_FailsAtSecondWrite(session))
         return await real_step(cast(AsyncSession, sessions[0]))
 
-    monkeypatch.setattr(typed_register, "apply_connector_op_classes", step_whose_second_batch_fails)
+    monkeypatch.setattr(
+        connector_op_classes, "apply_connector_op_classes", step_whose_second_batch_fails
+    )
     with kept_op_class_state():
         declare_op_classes(
             credential_write=(_INGESTED_OP_ID, "PATCH:/v1/users"),

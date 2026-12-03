@@ -34,7 +34,8 @@ what it keeps.
 | `deploy/appliance/firststart/` | The first-start service and the console banner that step 3 puts into the OVA ([appliance-firststart.md](appliance-firststart.md)). |
 | `deploy/appliance/cis/` | The OS hardening to CIS Ubuntu 24.04 Level 1 - Server that step 3 runs, its tailoring and its two lists ([appliance-cis.md](appliance-cis.md)). |
 | `deploy/appliance/tests/` | `test_clean.py` with `clean_harness.py` (a fake build VM), `test_rewrite_ovf.py`, `test_build.py` (`build.sh` against a stub `govc`), and the Ubuntu cloud image's own `.ovf` as the fixture. First start has its own tests; see [appliance-firststart.md](appliance-firststart.md). |
-| `.github/workflows/appliance-build.yml` | The build on the lab runner, then signing and upload on a GitHub-hosted runner. |
+| `.github/workflows/appliance-build.yml` | The build on the lab runner, the release test, then signing and upload on a GitHub-hosted runner. |
+| `.github/workflows/release-test-appliance.yml` and `deploy/appliance/tests/release/` | The release test (#4816): two fresh imports of the OVA on the lab cluster, checked as an admin checks them. See "The release test" below. |
 | `.github/workflows/linux-server-test.yml` | shellcheck and the unit tests, on every pull request that touches `deploy/appliance/`. |
 
 The scripts have the shape of `install.sh`: `set -Eeuo pipefail`, an ERR
@@ -252,7 +253,8 @@ signature of `SHA256SUMS-linux`, then the checksum), makes a new ed25519
 key for the build, runs `build.sh` and keeps the OVA, its unsigned
 checksum `SHA256SUMS-ova` and the CIS scan's result list as one artifact
 for 3 days. This `build` job has read rights only. A second job,
-`publish`, runs on a GitHub-hosted runner: it checks the OVA checksum,
+`release-test`, calls `release-test-appliance.yml` (below). A third job,
+`publish`, waits for it and runs on a GitHub-hosted runner: it checks the OVA checksum,
 signs `SHA256SUMS` with cosign and checks it, and on a release run (input
 `publish`, started from the tag) makes the OS-package file, signs in to
 Google Cloud and uploads. Only a release run uses the GitHub environment
@@ -271,8 +273,39 @@ a secret only as a whole, so the build step masks the parts it takes from
 them (the short host name, the address without its prefix, each DNS
 server) with `::add-mask::`. There is no build log file, because a mask
 does not reach a file. Only `MEHO_LAB_GOVC_INSECURE` is a repository
-variable. One build at a time (`concurrency`). A run on every release tag comes with the release
-test (#4816).
+variable. One build at a time (`concurrency`).
+
+## The release test
+
+`release-test-appliance.yml` (#4816) imports the OVA of the run twice on
+the lab cluster and checks each appliance as an admin would. The steps
+are in `deploy/appliance/tests/release/`:
+
+| File | What it does |
+|---|---|
+| `release-test.sh` | One command per step: `import` (`govc import.spec`, then `wizard.py`, then `govc import.ova -options` and power on), `first-login`, `root` (a command with `sudo -S`, the password on standard input), `ports` (an `nmap` scan of every TCP port and an SSH login without a key), `destroy`. |
+| `wizard.py` | Fills the wizard fields into the options file of `govc import.spec`, and stops when the OVA's fields changed. Makes random test passwords that meet the appliance's password rules. |
+| `first-login.exp` | The first Linux login over `ssh -tt`: first start leaves the wizard password expired, and OpenSSH runs no command without a terminal until it is changed. |
+| `keycloak_first_login.py` | The first login to the console through Keycloak's own pages, as a browser makes it: login, code app (the secret read from the page's manual mode), new password, profile, recovery codes, in the order Keycloak asks. Standard library only. |
+
+Each appliance gets a made-up host name under `.test`. The runner reaches
+it at its address (the Keycloak script pins the name to the address), so
+no DNS entry is needed. The admin network is the runner's own address.
+Appliance B then gets `meho-host admin-network 192.0.2.1`, a documentation
+address, so the port scan sees it as a machine outside the admin network
+does. The test VMs are deleted in a step with `if: always()`.
+
+The first login asks for email, first and last name too: the realm keeps
+Keycloak's default user profile, and the first admin is made without
+them. The script fills in made-up values.
+
+The tests are in `deploy/appliance/tests/test_release_test.py`: the
+Keycloak script against real pages of Keycloak 26.8.1 with MEHO's realm
+file (`tests/fixtures/keycloak-26.8.1-first-login/`), `wizard.py`
+against the real output of `govc import.spec`
+(`tests/fixtures/govc-import-spec.json`), and the shell and `expect`
+scripts against stand-in programs. The update part of #4816 (the previous
+release updated in place with the OS-package file) is not built yet.
 
 ## Dependencies
 

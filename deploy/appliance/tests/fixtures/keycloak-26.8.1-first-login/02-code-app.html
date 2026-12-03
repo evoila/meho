@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html class="login-pf" lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <meta name="color-scheme" content="light dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Sign in to MEHO</title>
+        <link rel="icon" href="/auth/resources/kwtst/login/keycloak.v2/img/favicon.ico" />
+        <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly.min.css" rel="stylesheet" />
+        <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly-addons.css" rel="stylesheet" />
+        <link href="/auth/resources/kwtst/login/keycloak.v2/css/styles.css" rel="stylesheet" />
+    <script type="importmap">
+        {
+            "imports": {
+                "rfc4648": "/auth/resources/kwtst/common/keycloak/vendor/rfc4648/rfc4648.js"
+            }
+        }
+    </script>
+      <script type="module" async blocking="render">
+          const DARK_MODE_CLASS = "pf-v5-theme-dark";
+          const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+          updateDarkMode(mediaQuery.matches);
+          mediaQuery.addEventListener("change", (event) => updateDarkMode(event.matches));
+
+          function updateDarkMode(isEnabled) {
+            const { classList } = document.documentElement;
+
+            if (isEnabled) {
+              classList.add(DARK_MODE_CLASS);
+            } else {
+              classList.remove(DARK_MODE_CLASS);
+            }
+          }
+      </script>
+    <script type="module" src="/auth/resources/kwtst/login/keycloak.v2/js/passwordVisibility.js"></script>
+    <script type="module">
+        import { startSessionPolling } from "/auth/resources/kwtst/login/keycloak.v2/js/authChecker.js";
+
+        startSessionPolling(
+            "/auth/realms/meho/login-actions/restart?client_id=meho-web&tab_id=qfzKcFduKiw&client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9&skip_logout=true"
+        );
+    </script>
+    <script type="module">
+        document.addEventListener("click", (event) => {
+            const link = event.target.closest("a[data-once-link]");
+
+            if (!link) {
+                return;
+            }
+
+            if (link.getAttribute("aria-disabled") === "true") {
+                event.preventDefault();
+                return;
+            }
+
+            const { disabledClass } = link.dataset;
+
+            if (disabledClass) {
+                link.classList.add(...disabledClass.trim().split(/\s+/));
+            }
+
+            link.setAttribute("role", "link");
+            link.setAttribute("aria-disabled", "true");
+        });
+    </script>
+        <script type="module">
+            import { checkAuthSession } from "/auth/resources/kwtst/login/keycloak.v2/js/authChecker.js";
+
+            checkAuthSession(
+                "bNK7MewTdBxyOS+2YYfJdx7rdEwdKe3VAi/lwUZ7eWSuHXjsRNysWFFSp3073LnV"
+            );
+        </script>
+    <script>
+      // Workaround for https://bugzilla.mozilla.org/show_bug.cgi?id=1404468
+      const isFirefox = true;
+    </script>
+</head>
+
+<body id="keycloak-bg" class="" data-page-id="login-login-config-totp">
+<div class="pf-v5-c-login">
+  <div class="pf-v5-c-login__container">
+    <header id="kc-header" class="pf-v5-c-login__header">
+      <div id="kc-header-wrapper"
+              class="pf-v5-c-brand">MEHO</div>
+    </header>
+    <main class="pf-v5-c-login__main">
+      <div class="pf-v5-c-login__main-header">
+        <h1 class="pf-v5-c-title pf-m-3xl" id="kc-page-title"><!-- template: login-config-totp.ftl -->
+
+        Mobile Authenticator Setup
+</h1>
+      </div>
+      <div class="pf-v5-c-login__main-body">
+
+            <div class="pf-v5-c-alert pf-m-inline pf-v5-u-mb-md pf-m-warning">
+                <div class="pf-v5-c-alert__icon">
+
+                    <span class="fa fa-fw fa-exclamation-triangle"></span>
+
+
+                </div>
+                <span class="pf-v5-c-alert__title kc-feedback-text">You need to set up Mobile Authenticator to activate your account.</span>
+            </div>
+
+<!-- template: login-config-totp.ftl -->
+
+        <ol id="kc-totp-settings" class="pf-v5-c-list pf-v5-u-mb-md">
+            <li>
+                <p>Install one of the following applications on your mobile:</p>
+
+                <ul id="kc-totp-supported-apps">
+                        <li>FreeOTP</li>
+                        <li>Google Authenticator</li>
+                        <li>Microsoft Authenticator</li>
+                </ul>
+            </li>
+
+                <li>
+                    <p>Open the application and scan the barcode:</p>
+  <div class="kc-qr-code pf-v5-u-display-flex pf-v5-u-flex-direction-column pf-v5-u-align-items-center pf-v5-u-my-sm">
+      <img id="kc-totp-secret-qr-code" src="data:image/png;base64, iVBORw0KGgoAAAANSUhEUgAAAPYAAAD2AQAAAADNaUdlAAACmklEQVR4Xu2YPY6DQAyFHaWgzBG4CVwMCSQuBjfhCJQUUbzvvRmIIFKaLTxFXKCJP1by+H8x/ypPu2rO8uNXzVl+/Ko5C/lqZjcf6q2FYmusM58BIH0ZvHef1/uyUWH2GKyC4bVAEbyzasYZpt+9mh64xA3cbiVxnDYqYD9089oVxlerYbW7tXrzw/5InuLv1iAlcYn7wkt85EccZ/3AoRW9ejwu9RXIJVD4ZLpERpISOBzqE7ISoR8Xfz2GuuJPVVIRHLXC0qbZaD2IejVZl9plCZy9cDLVzzN1cpqOdpntD+eSkaWN+mb9yN1I0r4IztZjlkuH9e1by3SllMAdA+9l9wVeRX7S04h/L1wGR6wZdSWpoo52iUzlS0VwIlS1tWzdauItndzs+RnN3avdYPo3bxLl8HFBrxkdSWA1rEf82STf9R3OuXDhwZfgWqvT39ge/2gO/zoXmoZdkU2S9a2fZfAnF0J1xZGhRya8sN+87Y/nrB9DQo4afZjUsN/3/Suao3SQi0OdLkHRJQ7/RnM8VDobt1bMFzOnf9/zMZhTwf2/0gmlbWySNU7H/WJ5r/7D+Tek0uESBt1ufzRXV+wX2s/Va+SSg5xocv3EcxYM90M+WqwT/GnaZEvgrq3VF8v7q7OJ937EP57XqfW8sCRSuxgvoUldAmdCzrSfDVv7q88lcWf/of15UvPTgj53veMfymG/Zp32a3VK5eyxv0ZzCT/SUKEi0qmiugTO+lbUuXUhE+hp3Mn2/TCc90zIjNKbsn/e7Y/mcC0KJg08fgSRkzmzU/yL4PyHGAq0Ho4+FtHZ/mjOE/2rTil32zH/ojnjv+YlEZVu3G96funK9kfzXD/JtXzg1HHmlMG/yY9fNWf58avmLP/mf52RMbRANU78AAAAAElFTkSuQmCC" alt="Open the application and scan the barcode:">
+                        <a href="https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?client_id=meho-web&amp;tab_id=qfzKcFduKiw&amp;client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9&amp;mode=manual&amp;execution=CONFIGURE_TOTP" id="mode-manual">Unable to scan?</a>
+  </div>
+                </li>
+            <li>
+                <p>Enter the one-time code provided by the application and click Submit to finish the setup.</p>
+                <p>Provide a Device Name to help you manage your OTP devices.</p>
+            </li>
+        </ol>
+
+        <form action="https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?session_code=o1y7miePp5i9VZkqPoh7senhUgqfmwf8TcWKJk1shy8&amp;execution=CONFIGURE_TOTP&amp;client_id=meho-web&amp;tab_id=qfzKcFduKiw&amp;client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9" class="pf-v5-c-form pf-v5-u-w-100" id="kc-totp-settings-form" method="post" novalidate="novalidate">
+            <div class="pf-v5-c-form__group">
+                <div class="pf-v5-c-form__label">
+                    <label class="pf-v5-c-form__label" for="form-vertical-name">
+                        <span class="pf-v5-c-form__label-text">One-time code</span>&nbsp;<span class="pf-v5-c-form__label-required" aria-hidden="true">&#42;</span>
+                    </label>
+                </div>
+                <div class="pf-v5-c-form-control ">
+                    <input type="text" required id="totp" name="totp" autocomplete="one-time-code"
+                           aria-invalid=""
+                           inputmode="numeric"
+                    />
+
+                </div>
+                <input type="hidden" id="totpSecret" name="totpSecret" value="N3mozegn35dsMk42LKUQ" />
+
+            </div>
+            <div class="pf-v5-c-form__group">
+                <div class="pf-v5-c-form__label">
+                    <label class="pf-v5-c-form__label" for="form-vertical-name">
+                        <span class="pf-v5-c-form__label-text">Device Name</span>
+                    </label>
+                </div>
+
+                <div class="pf-v5-c-form-control ">
+                    <input type="text" id="userLabel" name="userLabel" autocomplete="off"
+                           aria-invalid=""
+                    />
+
+                </div>
+            </div>
+
+            <div class="pf-v5-c-form__group">
+    <div id="kc-form-options" class="">
+        <div class="">
+  <div class="pf-v5-c-check">
+    <label for="logout-sessions" class="pf-v5-c-check">
+      <input
+        class="pf-v5-c-check__input"
+        type="checkbox"
+        id="logout-sessions"
+        name="logout-sessions"
+
+      />
+      <span class="pf-v5-c-check__label">Sign out from other devices</span>
+    </label>
+  </div>
+        </div>
+    </div>
+            </div>
+
+  <div class="pf-v5-c-form__group">
+    <div class="pf-v5-c-form__actions pf-v5-u-pt-xs pf-v5-u-flex-wrap">
+  <button class="pf-v5-c-button pf-m-primary pf-m-block" name="" id="saveTOTPBtn"
+          type="submit" >
+  Submit
+  </button>
+    </div>
+  </div>
+        </form>
+
+
+
+          <div class="pf-v5-c-login__main-footer">
+<!-- template: login-config-totp.ftl -->
+
+
+          </div>
+      </div>
+
+        <div class="pf-v5-c-login__main-footer">
+        </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

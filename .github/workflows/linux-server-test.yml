@@ -194,13 +194,14 @@ jobs:
             exit 1
           fi
 
-      - name: Install nftables, iproute2 and apt-utils for the tests
+      - name: Install nftables, iproute2, apt-utils and expect for the tests
         # scripts/ci/apt_install.sh tries again when the package mirror
         # fails. A failed index refresh is a warning there: the install fails
         # on its own when the Ubuntu indexes are missing. nft and ip are in
         # /usr/sbin, which the PATH of a non-root runner user may not hold.
         # The service test of test_firewall_nft.py adds a dummy network card
-        # and a route with ip.
+        # and a route with ip. The appliance release test's first login is an
+        # expect script.
         run: |
           set -euo pipefail
           packages=()
@@ -212,6 +213,9 @@ jobs:
           fi
           if ! command -v apt-ftparchive >/dev/null 2>&1; then
             packages+=(apt-utils)
+          fi
+          if ! command -v expect >/dev/null 2>&1; then
+            packages+=(expect)
           fi
           if ((${#packages[@]} > 0)); then
             scripts/ci/apt_install.sh "${packages[@]}"
@@ -236,8 +240,9 @@ jobs:
 
       - name: Run the appliance build unit tests
         # The clean script against a fake build VM, the OVF rewrite against
-        # the Ubuntu cloud image's descriptor, and build.sh against a stub
-        # govc. No vCenter. The release file tests sign a real apt
+        # the Ubuntu cloud image's descriptor, build.sh against a stub govc,
+        # and the release test's scripts against stand-in programs and saved
+        # Keycloak pages. No vCenter. The release file tests sign a real apt
         # repository; they must run here, not skip.
         env:
           MEHO_REQUIRE_APT_CHECK: '1'

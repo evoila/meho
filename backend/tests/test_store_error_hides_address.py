@@ -129,9 +129,8 @@ def _assert_clean(result: Any) -> None:
 
 
 def _assert_log_is_clean(event: Any) -> None:
-    assert "store_text" not in event
+    assert _STORE_TEXT in event["store_text"]
     text = json.dumps(event, default=str)
-    assert _STORE_TEXT not in text
     assert _HOST not in text
     for value in _SECRET_VALUES:
         assert value not in text
@@ -400,9 +399,10 @@ async def test_a_failed_login_gives_a_meho_sentence_and_a_log_event(
     assert event["role"]
     assert event["login_mount"]
     _assert_log_is_clean(event)
-    # The login error has no link to the client's exception.
+    assert caught.value.store_text == event["store_text"]
+    # A traceback of the login error does not show the client's exception.
     assert caught.value.__cause__ is None
-    assert caught.value.__context__ is None
+    assert caught.value.__suppress_context__
 
 
 @pytest.mark.parametrize(
@@ -464,10 +464,11 @@ async def test_both_events_withhold_a_short_or_spaced_secret_after_a_label(
     events = [e for e in logs if e["event"] in ("vault_login_failed", "vault_request_failed")]
     assert [e["event"] for e in events] == ["vault_login_failed", "vault_request_failed"]
     for event in events:
-        assert "store_text" not in event
+        assert _STORE_TEXT in event["store_text"]
+        assert "REDACTED" in event["store_text"]
         for word in (_WORD_1, _WORD_2):
             assert word not in json.dumps(event, default=str)
-            assert word not in str(caught.value)
+            assert word not in str(caught.value.store_text)
 
 
 _PART_1 = "ab" + "41"
@@ -511,10 +512,11 @@ async def test_both_events_withhold_a_secret_with_no_sure_end(
     events = [e for e in logs if e["event"] in ("vault_login_failed", "vault_request_failed")]
     assert [e["event"] for e in events] == ["vault_login_failed", "vault_request_failed"]
     for event in events:
-        assert "store_text" not in event
+        assert _STORE_TEXT in event["store_text"]
+        assert "REDACTED" in event["store_text"]
         for part in (_PART_1, _PART_2):
             assert part not in json.dumps(event, default=str)
-            assert part not in str(caught.value)
+            assert part not in str(caught.value.store_text)
 
 
 @pytest.mark.parametrize(
@@ -633,7 +635,7 @@ def test_a_caller_can_log_a_store_failure_without_the_store_text() -> None:
         result_connector_vault_forbidden("op", _store_error(), None, 1.0)
     events = [e for e in logs if e["event"] == "vault_request_failed"]
     assert len(events) == 1
-    assert "store_text" not in events[0]
+    assert events[0]["store_text"] is None
     assert events[0]["store_request_id"] == "req-1"
     assert _STORE_TEXT not in json.dumps(events, default=str)
 
@@ -653,7 +655,7 @@ async def test_a_caller_can_log_a_failed_login_without_the_store_text(
 
     events = [e for e in logs if e["event"] == "vault_login_failed"]
     assert len(events) == 1
-    assert "store_text" not in events[0]
+    assert events[0]["store_text"] is None
     assert events[0]["error_class"] == store_exc.__name__
     assert _STORE_TEXT not in json.dumps(logs, default=str)
 
@@ -872,7 +874,7 @@ def test_the_log_withholds_a_reason_that_is_not_listed(template: str, length: in
     assert _REASON_WITHHELD_WORDS in logged
 
 
-async def test_both_events_hold_no_store_text_with_a_listed_reason_or_a_value(
+async def test_both_events_keep_a_listed_reason_and_withhold_a_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     kept = "error validating token: token is expired"
@@ -890,7 +892,10 @@ async def test_both_events_hold_no_store_text_with_a_listed_reason_or_a_value(
         assert [e["event"] for e in events] == ["vault_login_failed", "vault_request_failed"]
         for event in events:
             assert value not in json.dumps(event, default=str)
-            assert "store_text" not in event
+            if text == kept:
+                assert event["store_text"] == kept
+            else:
+                assert _REASON_WITHHELD_WORDS in event["store_text"]
 
 
 def test_no_listed_reason_holds_a_value_form() -> None:

@@ -338,14 +338,12 @@ class WrappedCredentialBackend:
         try:
             response = await asyncio.to_thread(client.sys.unwrap)
         except (hvac.exceptions.VaultError, requests.exceptions.RequestException) as exc:
-            error = WrappedCredentialError(
+            raise WrappedCredentialError(
                 f"unwrap failed for target {target_name!r}: the single-use wrapped "
                 "credential is expired, already consumed, or invalid, or Vault was "
                 f"unreachable ({type(exc).__name__})"
-            )
-        else:
-            return _unwrap_payload(response, target_name=target_name)
-        raise error  # outside the handler, so it has no link to the store's error
+            ) from exc
+        return _unwrap_payload(response, target_name=target_name)
 
 
 def screen_remote_write_credential(target_descriptor: object) -> str | None:

@@ -102,7 +102,6 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.secret_read_as import record_caller_kv_read
 from meho_backplane.auth.send_check import to_thread_checked
-from meho_backplane.auth.store_errors import store_request_id, store_status
 from meho_backplane.auth.vault import VaultClientError, vault_client_for_operator
 from meho_backplane.connectors._shared.credential_backend import (
     WRAPPED_CREDENTIAL_SCHEME,
@@ -312,15 +311,14 @@ class SecretRefReadError(VaultCredentialsReadError):
 
     ``ref_prefix`` is the ref cut by :func:`secret_ref_prefix`.
     ``cause_class`` is the class name of the store error (for example
-    ``Forbidden`` or ``InvalidPath``), also when *cause* is MEHO's own error
-    of the read, which names it. The message carries only these two and the
-    param name, never the full path or a secret value.
+    ``Forbidden`` or ``InvalidPath``). The message carries only these two
+    and the param name, never the full path or a secret value.
     """
 
     def __init__(self, *, param: str, secret_ref: str, cause: BaseException) -> None:
         self.param = param
         self.ref_prefix = secret_ref_prefix(secret_ref)
-        self.cause_class = getattr(cause, "cause_class", None) or type(cause).__name__
+        self.cause_class = type(cause).__name__
         super().__init__(
             f"could not read {param} at {self.ref_prefix!r} from the credential "
             f"store ({self.cause_class})"
@@ -366,15 +364,9 @@ class TargetSecretNotFoundError(Exception):
     caller always gets the ``target_secret_not_found`` answer.
     """
 
-    def __init__(
-        self, *, target_name: str, secret_ref: str, store_error: BaseException | None = None
-    ) -> None:
+    def __init__(self, *, target_name: str, secret_ref: str) -> None:
         self.target_name = target_name
         self.secret_ref = secret_ref
-        self.cause_class = "InvalidPath"
-        # For the log line of the failed read; no link to the store's error.
-        self.store_status = store_status(store_error) if store_error else None
-        self.store_request_id = store_request_id(store_error) if store_error else None
         super().__init__(
             f"Vault has no secret at secret_ref {secret_ref!r} of target {target_name!r}"
         )
@@ -636,15 +628,9 @@ class TargetSecretForbiddenError(hvac.exceptions.Forbidden):  # type: ignore[mis
     ``Forbidden`` pass, or catches one, does the same with this error.
     """
 
-    def __init__(
-        self, *, target_name: str, secret_ref: str, store_error: BaseException | None = None
-    ) -> None:
+    def __init__(self, *, target_name: str, secret_ref: str) -> None:
         self.target_name = target_name
         self.secret_ref = secret_ref
-        self.cause_class = "Forbidden"
-        # For the log line of the failed read; no link to the store's error.
-        self.store_status = store_status(store_error) if store_error else None
-        self.store_request_id = store_request_id(store_error) if store_error else None
         super().__init__(
             f"Vault refused to read secret_ref {secret_ref!r} of target {target_name!r}"
         )
@@ -734,16 +720,12 @@ async def _read_target_secret(
             store_ref, operator, target_name=target.name, mount=mount
         )
     except hvac.exceptions.InvalidPath as exc:
-        error: Exception = TargetSecretNotFoundError(
-            target_name=target.name, secret_ref=ref, store_error=exc
-        )
+        raise TargetSecretNotFoundError(target_name=target.name, secret_ref=ref) from exc
     except hvac.exceptions.Forbidden as exc:
-        error = TargetSecretForbiddenError(target_name=target.name, secret_ref=ref, store_error=exc)
+        raise TargetSecretForbiddenError(target_name=target.name, secret_ref=ref) from exc
     except requests.exceptions.RequestException as exc:
-        error = TargetSecretReadFailedError(target_name=target.name, cause=exc)
-    else:
-        return store_ref, secret_data
-    raise error  # outside the handler, so it has no link to the store's error
+        raise TargetSecretReadFailedError(target_name=target.name, cause=exc) from exc
+    return store_ref, secret_data
 
 
 async def load_basic_credentials(
@@ -1102,12 +1084,20 @@ async def load_param_secret_data(
         return await load_vault_secret_data(target, operator, mount=mount)
     except (
         TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
         TargetSecretReadFailedError,
+    ) as exc:
+        # The ref came from a param, not from the target: report it as a
+        # param read error, with the hvac or requests class as its cause.
+        cause = exc.__cause__ if exc.__cause__ is not None else exc
+        raise SecretRefReadError(
+            param=param, secret_ref=target.secret_ref or "", cause=cause
+        ) from cause
+    except (
         hvac.exceptions.VaultError,
         VaultClientError,
         requests.exceptions.RequestException,
     ) as exc:
-        # The ref came from a param, not from the target: report it as a
-        # param read error that names the class of the store error.
-        error = SecretRefReadError(param=param, secret_ref=target.secret_ref or "", cause=exc)
-    raise error  # outside the handler, so it has no link to the store's error
+        raise SecretRefReadError(
+            param=param, secret_ref=target.secret_ref or "", cause=exc
+        ) from exc

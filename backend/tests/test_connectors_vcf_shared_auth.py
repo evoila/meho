@@ -287,14 +287,20 @@ async def test_credentials_cache_refuses_call_without_person_token() -> None:
 
 
 @pytest.mark.asyncio
-async def test_credentials_cache_without_secret_ref_is_config_error() -> None:
+@pytest.mark.parametrize(
+    "secret_ref",
+    [None, "", "   ", chr(9), chr(10), " " + chr(9) + chr(10) + " "],
+    ids=["none", "empty", "spaces", "tab", "newline", "mixed_whitespace"],
+)
+async def test_credentials_cache_without_secret_ref_is_config_error(secret_ref: str | None) -> None:
     """A target with no secret reference stays a configuration error, also without a token.
 
-    The reference check runs before the token check, so the scheduler does
-    not count such a target as one whose sign-in needs a person.
+    A reference of only whitespace counts as no reference. The reference
+    check runs before the token check, so the scheduler does not count
+    such a target as one whose sign-in needs a person.
     """
     cache = CredentialsCache(_stub_loader, product_label="vrops")
-    target = replace(_TARGET_A, secret_ref=None)
+    target = replace(_TARGET_A, secret_ref=secret_ref)
 
     with pytest.raises(VaultCredentialsReadError, match="no secret_ref") as excinfo:
         await cache.get(target, _make_operator(raw_jwt=""))

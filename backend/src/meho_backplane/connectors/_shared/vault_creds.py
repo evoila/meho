@@ -424,7 +424,8 @@ def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     The one **backend-agnostic** precondition — every credential backend
     needs a ref to resolve — so it runs in the shared loader before the
     scheme is split and the backend is dispatched. A target with
-    ``secret_ref=None`` is unconfigured → :class:`VaultCredentialsReadError`.
+    ``secret_ref=None``, or a ``secret_ref`` of only whitespace (spaces,
+    tabs, newlines), is unconfigured → :class:`VaultCredentialsReadError`.
     The stripped value is returned so trailing whitespace never slips into
     the scheme split or the downstream store read.
 
@@ -432,11 +433,12 @@ def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     API-path shape check) live in the resolved backend, not here — a
     non-Vault backend does not share them.
     """
-    if not target.secret_ref:
+    ref = (target.secret_ref or "").strip()
+    if not ref:
         raise VaultCredentialsReadError(
             f"target {target.name!r} has no secret_ref configured; cannot resolve its credentials"
         )
-    return target.secret_ref.strip()
+    return ref
 
 
 def secret_field_map_of(target: object) -> Mapping[str, str]:

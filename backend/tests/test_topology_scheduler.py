@@ -528,8 +528,8 @@ async def test_parent_error_without_vault_secret_stays_error(secret_ref: str | N
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("secret_ref", "outcome"),
-    [("gsm:proj/secret#token", "skipped_no_credentials"), (None, "error")],
-    ids=["gsm_secret_skips", "no_secret_ref_stays_error"],
+    [("gsm:proj/secret#token", "skipped_no_credentials"), (None, "error"), ("   ", "error")],
+    ids=["gsm_secret_skips", "no_secret_ref_stays_error", "spaces_only_secret_ref_stays_error"],
 )
 async def test_connector_guard_with_system_operator(secret_ref: str | None, outcome: str) -> None:
     """A connector's own guard, called with the scheduler's system operator (#7435).

@@ -38,13 +38,23 @@ Run the command for your shell. Use your backplane host in place of
   PowerShell alias for a different command):
 
     ```powershell
-    curl.exe -sS -o NUL https://meho.example.com/healthz; if ($LASTEXITCODE -eq 0) { "trusted" }
+    curl.exe -sS --ssl-revoke-best-effort -o NUL https://meho.example.com/healthz; if ($LASTEXITCODE -eq 0) { "trusted" }
     ```
 
-- It prints `trusted`: your machine already trusts the deployment. Skip
-  to the [next section](#the-one-command-path-the-meho-plugin).
+    Keep `--ssl-revoke-best-effort`. Windows checks if a certificate was
+    revoked, and a site's own CA often has no list for that. Without the
+    option, the check fails with `CRYPT_E_NO_REVOCATION_CHECK`, also
+    after you trust the CA.
+
+- It prints `trusted`: your machine already trusts the deployment. If
+  the deployment uses a public CA, skip to the
+  [next section](#the-one-command-path-the-meho-plugin). If it uses its
+  own CA (ask your deployer), the plugin still needs the file, because
+  it does not read your machine's trust store. Do step 2, skip the OS
+  trust store in step 3, and give the file to the plugin there.
 - It fails with `SSL certificate problem` (for example `unable to get
-  local issuer certificate`): the deployment uses an internal CA. Go on.
+  local issuer certificate`), or on Windows with `SEC_E_UNTRUSTED_ROOT`:
+  the deployment uses an internal CA. Go on.
 
 ### 2. Get the root CA file
 
@@ -70,10 +80,17 @@ the file can also swap a fingerprint shown next to it. If you have no
 trusted source for the fingerprint, stop and ask your deployer.
 
 Print the file's SHA-256 fingerprint and compare it with the expected
-one (on Windows, run this in Git Bash, which includes `openssl`):
+one:
 
 ```bash
 openssl x509 -in internal-ca.pem -noout -subject -fingerprint -sha256
+```
+
+On Windows without Git Bash, PowerShell prints the same fingerprint:
+
+```powershell
+$c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$PWD\internal-ca.pem"
+[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-', ':'
 ```
 
 If the fingerprints do not match, stop and ask your deployer. Do not go

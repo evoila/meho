@@ -37,10 +37,16 @@ Check if you need this step. Use your own address.
 - **Windows** (PowerShell; type `curl.exe`, not `curl`):
 
     ```powershell
-    curl.exe -sS -o NUL https://meho.example.com/healthz; if ($LASTEXITCODE -eq 0) { "trusted" }
+    curl.exe -sS --ssl-revoke-best-effort -o NUL https://meho.example.com/healthz; if ($LASTEXITCODE -eq 0) { "trusted" }
     ```
 
-If it fails with `SSL certificate problem`, your site has its own CA.
+    Keep `--ssl-revoke-best-effort`. Windows checks if a certificate was
+    revoked, and a site's own CA often has no list for that. Without the
+    option, the check fails with `CRYPT_E_NO_REVOCATION_CHECK`, also
+    after you trust the CA.
+
+If it fails with `SSL certificate problem` (on Windows:
+`SEC_E_UNTRUSTED_ROOT`), your site has its own CA.
 
 If it prints `trusted`, your system already trusts the server. Ask your
 admin if your site uses its own CA anyway. Company laptops often trust
@@ -58,8 +64,14 @@ If your site has its own CA:
     openssl x509 -in internal-ca.pem -noout -subject -fingerprint -sha256
     ```
 
-    On Windows, run this in Git Bash. If the fingerprints differ, stop and
-    ask your admin.
+    On Windows, PowerShell prints the same fingerprint:
+
+    ```powershell
+    $c = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$PWD\internal-ca.pem"
+    [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($c.RawData)) -replace '-', ':'
+    ```
+
+    If the fingerprints differ, stop and ask your admin.
 
 3. Add the file to your system. Then open a new terminal.
 

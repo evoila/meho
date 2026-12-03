@@ -213,8 +213,21 @@ own disk.
     sudo openssl x509 -in /var/lib/meho/console-ca.crt -noout -fingerprint -sha256
     ```
 
-    Copy the file `/var/lib/meho/console-ca.crt` to your computer, and
-    save it as `internal-ca.pem`. The file is not secret. Then follow
+    Copy the file to your computer as `internal-ca.pem`. The file is not
+    secret, but only root can open its folder, so `admin` cannot copy it
+    from there. First put a copy in the home folder of `admin`:
+
+    ```bash
+    sudo install -m 0644 -o admin /var/lib/meho/console-ca.crt ~/internal-ca.pem
+    ```
+
+    Then copy it from your computer, in the admin network:
+
+    ```bash
+    scp admin@meho.example.com:internal-ca.pem .
+    ```
+
+    Then follow
     items 2 to 4 of
     [Tools for your laptop, step 1](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority):
     compare the fingerprint with the one of the VM console, and add the
@@ -475,15 +488,23 @@ password. A disabled account, or an account past its expiry date, refuses
 SSH keys too. The way back in is the boot menu, with the bootloader
 password from your key store.
 
-1. Restart the VM from vCenter or the ESXi Host Client, and open the VM
-   console. The boot menu shows for 5 seconds. Press an arrow key to
-   stop the countdown.
-2. Select the first entry and press `e`. Log in as `root` with the
-   bootloader password. The boot menu uses a US keyboard layout.
-3. Find the line that starts with `linux`. Change `console=ttyS0` to
+1. Shut the VM down from vCenter or the ESXi Host Client, and wait
+   until it is off. A restart is harder: the screen stays black for
+   about a minute and a half while MEHO stops, and then the boot menu
+   shows for only 5 seconds.
+2. Power the VM on, and open the VM console at once. When the boot menu
+   shows, press an arrow key to stop the countdown. If the console opens
+   too late, set a boot delay in the VM settings (**VM Options** →
+   **Boot Options** → **Boot Delay**, for example 10000 ms), and try
+   again. Set it back to 0 afterwards.
+3. Select the first entry and press `e`. Log in as `root` with the
+   bootloader password. Type it by hand: the VM console has no paste.
+   The boot menu uses a US keyboard layout. In the vSphere web console,
+   turn on **Enforce US Keyboard Layout** in its menu.
+4. Find the line that starts with `linux`. Change `console=ttyS0` to
    `console=tty1`, and add `init=/bin/bash` at the end of the line.
    Press Ctrl+X to start.
-4. A root shell opens. Run:
+5. A root shell opens. Run:
 
     ```bash
     mount -o remount,rw /
@@ -492,10 +513,10 @@ password from your key store.
 
     `passwd admin` sets a new password.
 
-5. When the VM console said that the account has expired, also run
+6. When the VM console said that the account has expired, also run
    `chage -E -1 admin`. Without it, the account refuses every login, also
    with the new password.
-6. Run:
+7. Run:
 
     ```bash
     sync

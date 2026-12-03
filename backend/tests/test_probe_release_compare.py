@@ -840,14 +840,38 @@ def _assert_stored(key: str, ours: dict[str, Any] | None, release: dict[str, Any
     _assert_only_added(key, ours, release, _added_fields())
 
 
+#: A made-up stored record, in the shape of :func:`_record_shape`. The tests
+#: of the compare itself hold their own records, so they do not need the
+#: release recording and pass also while it is made.
+_MADE_UP_RECORD: dict[str, Any] = {
+    "build": None,
+    "edition": None,
+    "extras_keys": ["ready"],
+    "keys": ["build", "edition", "extras", "probe_method", "probed_at", "product", "reachable"],
+    "probe_method": "stub",
+    "product": "example",
+    "reachable": True,
+}
+#: A made-up REST answer of a probe that worked, with an ``extras`` value.
+_MADE_UP_ANSWER: dict[str, Any] = {
+    "status": 200,
+    "body": {"product": "example", "reachable": True, "extras": {"ready": False}},
+}
+#: A made-up REST answer of a failed probe, with its ``extras.error``.
+_MADE_UP_FAILED_ANSWER: dict[str, Any] = {
+    "status": 200,
+    "body": {"product": "example", "reachable": False, "extras": {"error": "MadeUpError"}},
+}
+
+
 def test_an_entry_taken_out_of_the_closed_list_no_longer_passes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The compare lets a difference through only while :data:`_ALLOWED` names it."""
-    release = _normal(_RELEASE["k8s/success"])["stored_after_rest"]
+    release = _MADE_UP_RECORD
     with_reason = {**release, "reason": "other", "keys": sorted([*release["keys"], "reason"])}
     text = "target host name does not resolve: a made-up name"
-    _assert_stored("k8s/success", with_reason, release)
+    _assert_stored("made-up/success", with_reason, release)
     assert _normal(text) != text
     assert _without_allowed({"extras": {"error": "A"}}) == _without_allowed(
         {"extras": {"error": "B"}}
@@ -858,7 +882,7 @@ def test_an_entry_taken_out_of_the_closed_list_no_longer_passes(
         )
         if name == "reason":
             with pytest.raises(AssertionError):
-                _assert_stored("k8s/success", with_reason, release)
+                _assert_stored("made-up/success", with_reason, release)
         elif name == "address-rule-text":
             assert _normal(text) == text
         else:
@@ -870,22 +894,22 @@ def test_an_entry_taken_out_of_the_closed_list_no_longer_passes(
 
 def test_a_stored_record_without_a_field_of_the_release_fails() -> None:
     """A field of the release's record that this tree no longer stores fails."""
-    release = _normal(_RELEASE["k8s/success"])["stored_after_rest"]
+    release = _MADE_UP_RECORD
     ours = {**release, "keys": [k for k in release["keys"] if k != "probed_at"]}
     with pytest.raises(AssertionError):
-        _assert_stored("k8s/success", ours, release)
+        _assert_stored("made-up/success", ours, release)
 
 
 def test_a_stored_extras_value_that_is_not_the_answer_fails() -> None:
     """A stored ``extras`` value other than the answer's fails, unless it is masked."""
-    rest = _normal(_RELEASE["loki/no-address"])["rest"]
-    _assert_stored_extras("loki/no-address", rest["body"], rest)
+    rest = _MADE_UP_ANSWER
+    _assert_stored_extras("made-up/success", rest["body"], rest)
     changed = {**rest["body"], "extras": {**rest["body"]["extras"], "ready": True}}
     with pytest.raises(AssertionError):
-        _assert_stored_extras("loki/no-address", changed, rest)
-    failed = _normal(_RELEASE["loki/401"])["rest"]
+        _assert_stored_extras("made-up/success", changed, rest)
+    failed = _MADE_UP_FAILED_ANSWER
     masked = {**failed["body"], "extras": {"error": "another text"}}
-    _assert_stored_extras("loki/401", masked, failed)
+    _assert_stored_extras("made-up/401", masked, failed)
 
 
 async def test_with_the_switch_on_a_kubernetes_403_answers_with_its_reason(

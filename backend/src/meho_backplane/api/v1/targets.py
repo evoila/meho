@@ -1607,7 +1607,11 @@ async def probe_target(
 
 
 async def probe_and_store_fingerprint(
-    session: AsyncSession, t: TargetORM, *, operator: Operator
+    session: AsyncSession,
+    t: TargetORM,
+    *,
+    operator: Operator,
+    target_errors: list[HTTPException] | None = None,
 ) -> FingerprintResult:
     """Detect a target's product and version and store it on the target row.
 
@@ -1623,6 +1627,12 @@ async def probe_and_store_fingerprint(
     route turns them into its 422; the ``targets.probe`` operation lets
     the dispatcher turn them into the result a call gets. The caller owns
     the transaction: this function only ``flush``-es.
+
+    An error of the target that a connector lets out is stored as
+    ``reachable=False`` (:func:`fingerprint_or_unreachable`). For each
+    such error, *target_errors* gets the ``fingerprint_failed`` 500 that
+    v0.49.0 answered, so ``targets.probe`` can still answer it as an error
+    with its switch off.
     """
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
@@ -1651,7 +1661,8 @@ async def probe_and_store_fingerprint(
         await check_secret_field_map_sources(t, operator)
         # An error of the target ends as a stored ``reachable=False`` result.
         # Only MEHO's own secret path raises here (see the helper).
-        fp = await fingerprint_or_unreachable(cls(), t, operator)
+        caught: list[Exception] = []
+        fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
     except HTTPException:
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
@@ -1676,6 +1687,14 @@ async def probe_and_store_fingerprint(
     # follow-up SELECT in this request without forcing an explicit
     # commit (which would close the outer transaction mid-handler).
     await session.flush()
+    if target_errors is not None:
+        for target_exc in caught:
+            # The answer v0.49.0 gave for this error, for a caller that still
+            # answers it as an error. The result above is stored all the same.
+            detail = _build_fingerprint_failed_detail(exc=target_exc, cls=cls, target_name=t.name)
+            failed = HTTPException(status_code=500, detail=detail)
+            failed.__cause__ = target_exc
+            target_errors.append(failed)
     return fp
 
 

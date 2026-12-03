@@ -755,12 +755,13 @@ and each register path says so and names the probe:
   reachable, probed_at, probe_method}`. The connector's `extras` are not in
   the result. An unreachable system that the connector reports as
   `reachable: false` is stored and returned like that. A connector that
-  lets out an error of the target is stored and returned the same way
-  (`fingerprint_or_unreachable`). An error of MEHO's own secret path
-  (`TargetSecretNotFoundError`, `TargetSecretForbiddenError`,
-  `VaultClientError`, `CredentialsReadError`) gives an error as on
-  v0.49.0 and keeps the stored result. The stored result always holds its
-  `reason` (see "Why a probe failed" below).
+  lets out an error of the target is stored the same way
+  (`fingerprint_or_unreachable`); with the switch below off the call
+  then answers the `fingerprint_failed` error of v0.49.0, with it on the
+  call returns the stored result. An error of MEHO's own secret read path
+  (`SECRET_READ_PATH_ERRORS`) gives an error as on v0.49.0 and keeps the
+  stored result. The stored result always holds its `reason` (see "Why a
+  probe failed" below).
 - **Switch `TARGETS_PROBE_REASON`** (off by default, listed under
   `agent_switches` of `GET /version`). Off: the answer, its response schema
   and the operation's text for the agent are those of v0.49.0, byte for
@@ -809,14 +810,22 @@ A probe that cannot detect the system stores `reachable: false` and a
   "Test connection" card and the console re-probe. An error the
   connector lets out is stored as `reachable: false` with the reason of
   its class (else `other`) and its class name; the log line holds the
-  class name and the reason only. Exempt, by class: MEHO's own secret
-  path (`TargetSecretNotFoundError`, `TargetSecretForbiddenError`,
-  `VaultClientError`, `CredentialsReadError`) and an `HTTPException`. They
-  keep their answer and the stored result. A cancel passes too.
+  class name and the reason only. Exempt, by class: every error class of
+  MEHO's own secret read path (`SECRET_READ_PATH_ERRORS` in
+  `connectors/_shared/fingerprint.py`, each with the reason it is there;
+  a test walks the modules of the read path so a new class cannot be
+  missed) and an `HTTPException`. They keep their answer and the stored
+  result, also when a kind's own catch turned them into a "not reachable"
+  result: the net raises them again. A cancel passes too. The Vault and
+  OpenBao kinds (`probes_meho_secret_store`) probe MEHO's own Vault
+  connection, so they are not under the net: their answer and stored
+  result are those of v0.49.0.
 - **A 403.** Read from the failed request, never from a text: a 401 on
   any request is `auth_failed`; a 403 on the login request (the shared
   HTTP client marks each login it sends) is `auth_failed`; a 403 on any
-  other request is `access_denied`.
+  other request is `access_denied`. Azure's `AzureForbiddenError` and
+  Entra's `EntraPermissionError` (a 403 on the probe's read) are
+  `access_denied` too. `other` is never wrong; it is less exact.
 - Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through
   the real probe path and the real address rule),
   `tests/test_probe_unusable_answers.py` (every kind of the registry

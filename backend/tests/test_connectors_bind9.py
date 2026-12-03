@@ -239,6 +239,9 @@ def test_parse_named_version_returns_none_on_garbage() -> None:
     assert parse_named_version("unrelated text") is None
     # Two-component version with no patch -- the regex demands all three.
     assert parse_named_version("BIND 9.18") is None
+    # A version inside other text is not a banner: the whole line must match.
+    assert parse_named_version("Could not start BIND 9.18.24") is None
+    assert parse_named_version("Could not start BIND 9.18.24\nsecond line") is None
 
 
 def test_parse_os_release_identifies_debian_12() -> None:

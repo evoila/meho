@@ -118,14 +118,14 @@ def _build_sudo_bash_remote_cmd(script_byte_len: int) -> str:
     )
 
 
-# Regex that recovers the ``<X.Y.Z>`` version triple from a
-# ``named -v`` banner. ISC ships the banner as
-# ``BIND <X.Y.Z>-<distro-suffix>`` (e.g.
-# ``BIND 9.18.24-1+deb12u2-Debian``) on every supported distribution;
-# the version triple is always the first three dot-separated digit
-# groups after the leading ``BIND ``. Anything past the triple goes
-# into the ``build`` field verbatim.
-_NAMED_V_VERSION_RE: re.Pattern[str] = re.compile(r"BIND\s+(\d+\.\d+\.\d+)")
+# The whole ``named -v`` banner, one line: ``BIND <X.Y.Z><suffix>``, then
+# an optional ``(<release kind>)`` and an optional ``<id:...>``, for example
+# ``BIND 9.18.24-1+deb12u2-Debian (Extended Support Version) <id:>``. The
+# banner must match as a whole: a line that only holds a version (``Could
+# not start BIND 9.18.24``) is not a banner, and nothing of it is kept.
+_NAMED_V_BANNER_RE: re.Pattern[str] = re.compile(
+    r"BIND[ \t]+(\d+\.\d+\.\d+)[^\s()<>]*(?:[ \t]+\([^()\n]*\))?(?:[ \t]+<id:[^<>\n]*>)?"
+)
 
 
 #: The content of ``/etc/debian_version``: one version word.
@@ -144,8 +144,10 @@ def parse_named_version(banner: str) -> str | None:
     '9.16.50'
     >>> parse_named_version("") is None
     True
+    >>> parse_named_version("Could not start BIND 9.18.24") is None
+    True
     """
-    match = _NAMED_V_VERSION_RE.search(banner)
+    match = _NAMED_V_BANNER_RE.fullmatch(banner.strip())
     return match.group(1) if match else None
 
 

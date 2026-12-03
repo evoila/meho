@@ -42,15 +42,29 @@ from uuid import UUID
 
 import asyncssh
 import httpx
+import hvac.exceptions
 import pytest
 from aiohttp import web
 from fastapi import HTTPException
 from structlog.testing import capture_logs
 
 from meho_backplane.api.v1 import targets as targets_api
+from meho_backplane.auth import vault as auth_vault
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors import registry
-from meho_backplane.connectors._shared import credential_backend
+from meho_backplane.connectors._shared import credential_backend, gsm_creds, vault_creds
+from meho_backplane.connectors._shared.credential_backend import (
+    CredentialsReadError,
+    UnknownCredentialBackendError,
+)
+from meho_backplane.connectors._shared.fingerprint import SECRET_READ_PATH_ERRORS
+from meho_backplane.connectors._shared.vault_creds import (
+    TargetSecretForbiddenError,
+    TargetSecretNotFoundError,
+    TargetSecretReadFailedError,
+)
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.adapters.ssh import SshConnector
 from meho_backplane.connectors.base import Connector
@@ -95,6 +109,12 @@ _ANSWERS: dict[str, tuple[str, bytes]] = {
     ),
     "no-body": ("application/json", b""),
     "cut-json": ("application/json", f'{{"version": "{_MARK}", "da'.encode()),
+    # Two answers that hold a version but are not a version line.
+    "version-in-a-sentence": (
+        "text/plain",
+        f"Could not start BIND 9.18.24 {_MARK}\nsecond line".encode(),
+    ),
+    "version-then-text": ("text/plain", f"2.7.2 is unavailable {_MARK}".encode()),
 }
 _REASONS = set(get_args(ProbeFailureReason))
 
@@ -281,11 +301,10 @@ _TARGET_SETTINGS: dict[str, dict[str, Any]] = {
 }
 
 
-@pytest.mark.parametrize("answer", sorted(_ANSWERS))
-@pytest.mark.parametrize("product", sorted(_KINDS))
-def test_an_unusable_answer_is_stored_with_a_reason(
-    monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, product: str, answer: str
-) -> None:
+def _prepare(
+    monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, product: str, answer: str, store: Any
+) -> tuple[TargetORM, Operator]:
+    """The stand-ins answer *answer*; the credential store is *store*."""
     cls = _KINDS[product]
     stand_ins.answer = _ANSWERS[answer]
     content_type, body = _ANSWERS[answer]
@@ -294,9 +313,7 @@ def test_an_unusable_answer_is_stored_with_a_reason(
         return httpx.Response(200, headers={"Content-Type": content_type}, content=body)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _transport)
-    monkeypatch.setitem(
-        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "fake", _FakeStore(stand_ins)
-    )
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "fake", store)
     monkeypatch.setenv("MEHO_TARGET_SSRF_ALLOWLIST", "127.0.0.0/8")
     loopback = [ipaddress.ip_address("127.0.0.1")]
     monkeypatch.setattr("meho_backplane.targets.ssrf_guard._resolve_addrs", lambda _h: loopback)
@@ -334,6 +351,20 @@ def test_an_unusable_answer_is_stored_with_a_reason(
         tenant_id=_TENANT,
         tenant_role=TenantRole.TENANT_ADMIN,
     )
+    return target, operator
+
+
+def _own_secret_store(product: str) -> bool:
+    """The Vault kinds probe MEHO's own Vault: no net, answers as on v0.49.0."""
+    return bool(getattr(_KINDS[product], "probes_meho_secret_store", False))
+
+
+@pytest.mark.parametrize("answer", sorted(_ANSWERS))
+@pytest.mark.parametrize("product", sorted(_KINDS))
+def test_an_unusable_answer_is_stored_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, product: str, answer: str
+) -> None:
+    target, operator = _prepare(monkeypatch, stand_ins, product, answer, _FakeStore(stand_ins))
 
     async def _probe() -> None:
         await targets_api.probe_and_store_fingerprint(_Session(), target, operator=operator)  # type: ignore[arg-type]
@@ -342,7 +373,10 @@ def test_an_unusable_answer_is_stored_with_a_reason(
         try:
             asyncio.run(asyncio.wait_for(_probe(), 60))
         except HTTPException as exc:
-            pytest.fail(f"{product}/{answer}: HTTP {exc.status_code}, nothing stored")
+            if not _own_secret_store(product):
+                pytest.fail(f"{product}/{answer}: HTTP {exc.status_code}, nothing stored")
+            assert target.fingerprint is None  # As on v0.49.0: nothing stored.
+            return
 
     stored = target.fingerprint
     assert stored is not None, f"{product}/{answer}: nothing stored"
@@ -352,3 +386,88 @@ def test_an_unusable_answer_is_stored_with_a_reason(
         assert stored["reason"] in _REASONS, stored
     assert _MARK not in json.dumps(stored), stored
     assert not [entry for entry in logs if _MARK in repr(entry)]
+
+
+def _secret_path_errors() -> dict[str, Exception]:
+    """One error of each class of MEHO's own secret read path."""
+    timeout = TimeoutError("made-up timeout")
+    return {
+        "CredentialsReadError": CredentialsReadError("made-up read error"),
+        "TargetSecretNotFoundError": TargetSecretNotFoundError(target_name="t", secret_ref="r"),
+        "TargetSecretForbiddenError": TargetSecretForbiddenError(target_name="t", secret_ref="r"),
+        "TargetSecretReadFailedError": TargetSecretReadFailedError(target_name="t", cause=timeout),
+        "VaultClientError": VaultClientError("made-up login error"),
+        "UnknownCredentialBackendError": UnknownCredentialBackendError("made-up kind"),
+        "VaultError": hvac.exceptions.InternalServerError("made-up store error"),
+        "PrincipalBlockedStepError": PrincipalBlockedStepError(unavailable=True),
+    }
+
+
+class _FailingStore:
+    """A credential store whose read raises one error of MEHO's own secret path."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.reads = 0
+
+    async def load_secret_data(
+        self, secret_ref: str, operator: Any, *, target_name: str, mount: str
+    ) -> dict[str, object]:
+        self.reads += 1
+        raise self.error
+
+
+def test_every_error_class_of_the_secret_read_path_is_exempt() -> None:
+    """Walk the modules of the read path: no error class may be missing from the list."""
+    modules = (vault_creds, credential_backend, gsm_creds, auth_vault)
+    classes = [
+        value
+        for module in modules
+        for value in vars(module).values()
+        if isinstance(value, type)
+        and issubclass(value, BaseException)
+        and value.__module__ == module.__name__
+    ]
+    assert classes
+    missing = [cls.__name__ for cls in classes if not issubclass(cls, SECRET_READ_PATH_ERRORS)]
+    assert missing == [], f"add these to SECRET_READ_PATH_ERRORS, with the reason: {missing}"
+    names = {type(error).__name__ for error in _secret_path_errors().values()}
+    assert len(names) == len(SECRET_READ_PATH_ERRORS)
+
+
+@pytest.mark.parametrize("error_name", sorted(_secret_path_errors()))
+@pytest.mark.parametrize("product", sorted(_KINDS))
+def test_an_error_of_the_secret_read_path_keeps_the_stored_result(
+    monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, product: str, error_name: str
+) -> None:
+    store = _FailingStore(_secret_path_errors()[error_name])
+    target, operator = _prepare(monkeypatch, stand_ins, product, "empty-object", store)
+    good = {
+        "vendor": "example",
+        "product": product,
+        "version": "1.0",
+        "reachable": True,
+        "probed_at": "2026-12-01T00:00:00Z",
+        "probe_method": "earlier probe",
+    }
+    target.fingerprint = dict(good)
+
+    async def _probe() -> None:
+        await targets_api.probe_and_store_fingerprint(_Session(), target, operator=operator)  # type: ignore[arg-type]
+
+    try:
+        asyncio.run(asyncio.wait_for(_probe(), 60))
+    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+        # As on v0.49.0: the caller answers these itself (the route's 422).
+        assert target.fingerprint == good
+        return
+    except HTTPException as exc:
+        # As on v0.49.0: the ``fingerprint_failed`` 500.
+        assert exc.status_code == 500
+        assert target.fingerprint == good
+        return
+    # No exception: the kind never read the target's secret (it needs none for
+    # its probe), so the error could not happen here.
+    assert store.reads == 0, (
+        f"{product}/{error_name}: read the secret and stored over a good result"
+    )

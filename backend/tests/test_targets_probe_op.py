@@ -385,21 +385,74 @@ async def test_an_unreachable_system_is_stored_as_unreachable() -> None:
     assert stored["reachable"] is False
 
 
-async def test_an_error_of_the_target_is_stored_as_not_reachable() -> None:
+@pytest.mark.parametrize("switch", [False, True])
+async def test_an_error_of_the_target_is_stored_and_answered_as_released(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """Stored in both switch states; with the switch off the agent gets v0.49.0's error."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
     last = _fingerprint().model_dump(mode="json")
     _use_connector(ConnectionError("connection refused"))
     row = await _seed("refuses", fingerprint=last)
 
     result = await _probe("refuses")
 
-    assert result["status"] == "ok", result
-    assert result["result"]["reachable"] is False
     stored = await _stored_fingerprint(row.id)
     assert stored is not None
     assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
     assert stored["extras"] == {"error": "ConnectionError: connect_failed"}
-    assert "connection refused" not in str(result)
+    if switch:
+        assert result["status"] == "ok", result
+        assert (result["result"]["reachable"], result["result"]["reason"]) == (
+            False,
+            "connect_failed",
+        )
+        assert "connection refused" not in str(result)
+    else:
+        # The answer of v0.49.0 for a connector that raises.
+        assert result["status"] == "error", result
+        assert "fingerprint_failed" in _error_text(result)
+        assert "connection refused" in _error_text(result)
     assert await _audit_rows()
+
+
+def _registry_kinds() -> dict[str, type[Connector]]:
+    """One connector class per kind of the core registry."""
+    from meho_backplane.connectors import registry
+
+    registry._eager_import_connectors()
+    kinds: dict[str, type[Connector]] = {}
+    for (product, _version, _impl), cls in sorted(registry.all_connectors_v2().items()):
+        if product and cls not in kinds.values():
+            kinds.setdefault(product, cls)
+    return kinds
+
+
+@pytest.mark.parametrize("product", sorted(_registry_kinds()))
+async def test_with_the_switch_off_every_kind_that_raises_gets_the_released_answer(
+    monkeypatch: pytest.MonkeyPatch, product: str
+) -> None:
+    """Every kind of the registry: a fingerprint that raises gives v0.49.0's answer."""
+    cls = _registry_kinds()[product]
+
+    async def _raises(self: Any, target: Any, operator: Any = None) -> FingerprintResult:
+        raise ConnectionError("made-up connection failure")
+
+    monkeypatch.setattr(cls, "fingerprint", _raises)
+    name = f"raises-{product}"
+    row = await _insert_target(tenant_id=_TENANT_ID, name=name, product=product, host="203.0.113.7")
+
+    result = await _probe(name)
+
+    assert result["status"] == "error", result
+    assert "fingerprint_failed" in _error_text(result)
+    assert "made-up connection failure" in _error_text(result)
+    stored = await _stored_fingerprint(row.id)
+    if getattr(cls, "probes_meho_secret_store", False):
+        assert stored is None  # The Vault kinds: nothing stored, as on v0.49.0.
+    else:
+        assert stored is not None
+        assert (stored["reachable"], stored["reason"]) == (False, "connect_failed")
 
 
 @pytest.mark.parametrize("error_class", ["missing", "refused", "vault", "credentials"])

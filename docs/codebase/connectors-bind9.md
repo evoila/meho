@@ -147,8 +147,10 @@ both share one connection):
    `BIND 9.18.24-1+deb12u2-Debian (Extended Support Version) <id:>`.
    The `<X.Y.Z>` triple parsed via `parse_named_version` lands in
    `FingerprintResult.version`; the full banner lands in
-   `FingerprintResult.build`. An answer with no BIND version stores
-   neither, so no other text of the system is stored.
+   `FingerprintResult.build`. Only a whole banner line counts
+   (`BIND <X.Y.Z><suffix>`, an optional `(<release kind>)` and an optional
+   `<id:...>`); any other answer, also one that holds a version inside a
+   sentence, stores neither, so no other text of the system is stored.
 2. `cat /etc/os-release` -- key=value file parsed via
    `parse_os_release` and surfaced under `extras["os"]`. Falls back
    to `cat /etc/debian_version` when `/etc/os-release` is missing

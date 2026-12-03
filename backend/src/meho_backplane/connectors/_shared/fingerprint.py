@@ -29,21 +29,28 @@ from __future__ import annotations
 
 import ssl
 from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import httpx
+import hvac.exceptions
 import structlog
 from fastapi import HTTPException
 
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.auth.vault import VaultClientError
-from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
+from meho_backplane.connectors._shared.credential_backend import (
+    CredentialsReadError,
+    UnknownCredentialBackendError,
+)
 from meho_backplane.connectors._shared.dial_guard import DialHostUnresolvedError
 from meho_backplane.connectors._shared.login_mark import is_login
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretReadFailedError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
@@ -54,6 +61,7 @@ if TYPE_CHECKING:
     from meho_backplane.connectors.base import Connector
 
 __all__ = [
+    "SECRET_READ_PATH_ERRORS",
     "FingerprintFailureReason",
     "address_refusal",
     "failure_reason",
@@ -201,6 +209,9 @@ def unreachable_fingerprint(
     """
     why = reason or failure_reason(exc)
     refusal = address_refusal(exc)
+    caught = _caught_in_probe.get()
+    if caught is not None:
+        caught.append(exc)
     return FingerprintResult(
         vendor=vendor,
         product=product,
@@ -215,20 +226,51 @@ def unreachable_fingerprint(
 
 _log = structlog.get_logger(__name__)
 
-#: Errors that are not a fact about the target: MEHO's own secret path, and
-#: an HTTP answer MEHO itself chose. They keep their own answer and never
+#: Every error class that MEHO's own read of a target's secret can raise.
+#: The classes have no common base, so each is listed with the reason it is
+#: here. ``tests/test_probe_unusable_answers.py`` walks the modules of the
+#: read path and fails when one of their error classes is missing here.
+SECRET_READ_PATH_ERRORS: tuple[type[BaseException], ...] = (
+    # The read error of every store backend (Vault, Google Secret Manager)
+    # and its subclasses: no login, a ref outside the tenant, a bad shape.
+    CredentialsReadError,
+    # Vault has no secret at the target's ref.
+    TargetSecretNotFoundError,
+    # Vault refused to read the target's ref (also an hvac ``Forbidden``).
+    TargetSecretForbiddenError,
+    # The read did not finish: a timeout or no connection to the store.
+    TargetSecretReadFailedError,
+    # MEHO's own login to Vault failed, and its subclasses.
+    VaultClientError,
+    # The ref names a store kind MEHO does not know.
+    UnknownCredentialBackendError,
+    # Another hvac error that the read lets pass (for example a 5xx of Vault).
+    hvac.exceptions.VaultError,
+    # MEHO's block of the caller stopped the read before it was sent.
+    PrincipalBlockedStepError,
+)
+
+#: Errors that are not a fact about the target: MEHO's own secret read path,
+#: and an HTTP answer MEHO itself chose. They keep their own answer and never
 #: replace the target's stored result.
 _NOT_THE_TARGETS_ERRORS: tuple[type[BaseException], ...] = (
-    TargetSecretNotFoundError,
-    TargetSecretForbiddenError,
-    VaultClientError,
-    CredentialsReadError,
+    *SECRET_READ_PATH_ERRORS,
     HTTPException,
+)
+
+#: The errors that the kinds' own catches turned into a result, during one
+#: :func:`fingerprint_or_unreachable` call.
+_caught_in_probe: ContextVar[list[BaseException] | None] = ContextVar(
+    "meho_probe_caught", default=None
 )
 
 
 async def fingerprint_or_unreachable(
-    connector: Connector, target: Any, operator: Operator | None
+    connector: Connector,
+    target: Any,
+    operator: Operator | None,
+    *,
+    target_errors: list[Exception] | None = None,
 ) -> FingerprintResult:
     """The connector's fingerprint of *target*; an error of the target is stored, not raised.
 
@@ -239,16 +281,28 @@ async def fingerprint_or_unreachable(
     their reasons through the error chain), else ``other``, and the error's
     class name. The log line holds the class name and the reason only.
 
-    Exempt, by class and its subclasses: :class:`TargetSecretNotFoundError`,
-    :class:`TargetSecretForbiddenError`, :class:`VaultClientError` and
-    :class:`CredentialsReadError` come from MEHO's own secret path, and an
-    :class:`~fastapi.HTTPException` is an answer MEHO chose; none is a fact
+    Exempt, by class and its subclasses: every class of
+    :data:`SECRET_READ_PATH_ERRORS` (MEHO's own secret read path), and an
+    :class:`~fastapi.HTTPException` (an answer MEHO chose); none is a fact
     about the target. They pass to the caller, which answers them as on
-    v0.49.0 and keeps the target's stored result. A cancel passes too (it is
-    not an :class:`Exception`).
+    v0.49.0 and keeps the target's stored result. This holds also when a
+    kind's own catch turned the error into a "not reachable" result: the
+    error is raised again. A cancel passes too (it is not an
+    :class:`Exception`).
+
+    A kind whose probe checks MEHO's own Vault connection
+    (``probes_meho_secret_store``: the Vault and OpenBao kinds) is not under
+    the net: its answer and stored result are those of v0.49.0.
+
+    *target_errors* gets each error of the target that the net stored, so a
+    caller can still answer it as an error.
     """
-    try:
+    if getattr(connector, "probes_meho_secret_store", False):
         return await connector.fingerprint(target, operator=operator)
+    caught: list[BaseException] = []
+    token = _caught_in_probe.set(caught)
+    try:
+        result = await connector.fingerprint(target, operator=operator)
     except _NOT_THE_TARGETS_ERRORS:
         raise
     except Exception as exc:
@@ -263,4 +317,12 @@ async def fingerprint_or_unreachable(
             exception_class=type(exc).__name__,
             reason=result.reason,
         )
+        if target_errors is not None:
+            target_errors.append(exc)
         return result
+    finally:
+        _caught_in_probe.reset(token)
+    own = next((exc for exc in caught if isinstance(exc, SECRET_READ_PATH_ERRORS)), None)
+    if own is not None and not result.reachable:
+        raise own
+    return result

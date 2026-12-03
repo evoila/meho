@@ -257,8 +257,10 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
     and the system is not contacted. Service exceptions (unknown target,
     no connector, an error of MEHO's own secret store) are re-raised as
     :class:`ValueError`, like the other ``targets.*`` ops; nothing is
-    stored then. An error of the target is stored as ``reachable=False``
-    and returned like any other result. A target secret MEHO cannot read passes unchanged, so
+    stored then. An error of the target is stored as ``reachable=False``.
+    With ``TARGETS_PROBE_REASON`` on it is returned like any other result;
+    with it off the call answers the ``fingerprint_failed`` error of
+    v0.49.0, and the stored result stays. A target secret MEHO cannot read passes unchanged, so
     the dispatcher answers ``target_secret_not_found`` or
     ``connector_vault_forbidden`` with its ``error_code``, as for a call.
     """
@@ -268,14 +270,21 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             f"your role is {operator.tenant_role}"
         )
     sessionmaker = get_sessionmaker()
+    target_errors: list[HTTPException] = []
     try:
         async with sessionmaker() as session, session.begin():
             row = await resolve_route_target(session, operator.tenant_id, str(params["name"]))
             refusal = await probe_policy_refusal(operator, row)
             if refusal is not None:
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
-            fp = await probe_and_store_fingerprint(session, row, operator=operator)
+            fp = await probe_and_store_fingerprint(
+                session, row, operator=operator, target_errors=target_errors
+            )
             target_id, name = str(row.id), row.name
+        if target_errors and not probe_reason_on():
+            # Stored above; with the switch off the agent gets the answer of
+            # v0.49.0 for a connector that raised: an error.
+            raise target_errors[0]
     except HTTPException as exc:
         detail = exc.detail
         raise ValueError(

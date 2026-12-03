@@ -331,6 +331,12 @@ def test_parse_pfsense_version_no_kernel_line() -> None:
     assert result["kernel"] is None
 
 
+def test_parse_pfsense_version_keeps_only_a_whole_version_line() -> None:
+    """A line that starts with a version but holds other text is not a version line."""
+    result = parse_pfsense_version("2.7.2 is unavailable")
+    assert (result["version"], result["build"]) == (None, None)
+
+
 def test_parse_pfsense_version_older_release_format() -> None:
     """pfSense 2.6.x style line (two-digit minor) parses correctly."""
     content = "2.6.0-RELEASE (amd64)\nbuilt on Wed Jan 26 09:21:49 UTC 2022\nFreeBSD 12.3-STABLE"

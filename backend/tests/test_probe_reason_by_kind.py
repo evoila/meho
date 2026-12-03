@@ -66,6 +66,10 @@ from meho_backplane.connectors.adapters.ssh import (
     ConnectorUnreachableError,
     ssh_unreachable_fingerprint,
 )
+from meho_backplane.connectors.azure._errors import AzureForbiddenError
+from meho_backplane.connectors.azure.connector import AzureConnector
+from meho_backplane.connectors.entra._errors import EntraPermissionError
+from meho_backplane.connectors.entra.connector import EntraConnector
 from meho_backplane.connectors.github.connector import GitHubRestConnector
 from meho_backplane.connectors.github.session import GitHubInstallationTokenMintError
 from meho_backplane.connectors.harbor.connector import HarborConnector
@@ -652,3 +656,30 @@ def test_a_keycloak_403_is_read_by_the_failed_request(
     )
     fp = asyncio.run(connector.fingerprint(target, _operator()))
     assert (fp.reachable, fp.reason) == (False, reason)
+
+
+@pytest.mark.parametrize(
+    ("cls", "read", "error"),
+    [
+        (AzureConnector, "read_subscription", AzureForbiddenError),
+        (EntraConnector, "read_organization", EntraPermissionError),
+    ],
+)
+def test_a_cloud_403_on_the_read_is_access_denied(
+    monkeypatch: pytest.MonkeyPatch, cls: type[Any], read: str, error: type[Exception]
+) -> None:
+    """Azure and Entra: a 403 on the probe's read is ``access_denied``, not ``other``."""
+
+    codes = (
+        {"azure_error_code": "AuthorizationFailed", "azure_message": "made-up"}
+        if error is AzureForbiddenError
+        else {"graph_error_code": "Authorization_RequestDenied", "graph_message": "made-up"}
+    )
+
+    async def _refused(*_a: Any, **_k: Any) -> Any:
+        raise error("made-up refusal", http_status=403, remediation="made-up", **codes)
+
+    monkeypatch.setattr(cls, read, _refused)
+    fp = asyncio.run(cls().fingerprint(_target(), _operator()))
+    assert (fp.reachable, fp.reason) == (False, "access_denied")
+    assert fp.extras["error"] == f"{error.__name__}: access_denied"

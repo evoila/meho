@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 import time
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -56,6 +57,12 @@ MAX_PAGES = 100
 _VERSION_PATH = "/api/v1/version"
 _WIDGETS_PATH = "/api/v1/widgets"
 
+#: The headers that ``fingerprint`` read before its ``try``. While it is set,
+#: ``auth_headers`` gives them back and does not read the secret again.
+_read_headers: ContextVar[dict[str, str] | None] = ContextVar(
+    "example_widget_read_headers", default=None
+)
+
 
 class WidgetAnswerError(Exception):
     """The widget API sent an answer that does not have the expected shape."""
@@ -88,6 +95,9 @@ class ExampleWidgetConnector(HttpConnector):
 
     async def auth_headers(self, target: Target, operator: Operator) -> dict[str, str]:
         """Read the token from the target's secret in Vault, as the caller."""
+        read_before = _read_headers.get()
+        if read_before is not None:
+            return read_before
         secret = await load_vault_secret_data(target, operator)
         token = secret.get("token")
         if not token:
@@ -101,13 +111,14 @@ class ExampleWidgetConnector(HttpConnector):
     ) -> FingerprintResult:
         """Read the version of the widget API.
 
-        The secret is read before the ``try``: when MEHO cannot read it, the
-        error leaves ``fingerprint`` and MEHO keeps the stored result. Only
+        The secret is read once, before the ``try``: when MEHO cannot read
+        it, the error leaves ``fingerprint`` and MEHO keeps the stored
+        result. The call uses these headers and reads nothing more, so only
         an error of the call to the system becomes "not reachable".
         """
         probed_at = datetime.now(UTC)
         operator = operator or synthesise_system_operator()
-        await self.auth_headers(target, operator)
+        read = _read_headers.set(await self.auth_headers(target, operator))
         try:
             answer = await self._get_json(target, _VERSION_PATH, operator=operator)
         except Exception as exc:  # any failure means "not reachable", with the reason
@@ -119,6 +130,8 @@ class ExampleWidgetConnector(HttpConnector):
                 probe_method=f"GET {_VERSION_PATH}",
                 extras={"error": type(exc).__name__},
             )
+        finally:
+            _read_headers.reset(read)
         version = answer.get("version")
         return FingerprintResult(
             vendor="example",

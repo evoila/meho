@@ -820,14 +820,22 @@ A probe that cannot detect the system stores `reachable: false` and a
     an `HTTPException` are raised again too. When the connector caught
     such an error itself and returned `reachable: false` (any catch, also
     one v0.49.0 had), the noted error is raised again unchanged as well:
-    the connector's result is not stored and the stored result stays. A
-    `reachable: true` result is stored as usual, because the system
-    answered. A cancel passes too.
+    the connector's result is not stored and the stored result stays. The
+    REST probe and `targets.probe` then answer the `fingerprint_failed`
+    error with the error's class and the fixed message "MEHO could not
+    read the secret of the target from the secret store.": no text of the
+    store's error, which can hold a secret. A catch that this change added
+    (`released_as_error`, such as the Kubernetes fingerprint's) keeps the
+    answer of v0.49.0, which let that error out. A `reachable: true` result is
+    stored as usual, because the system answered. A read that works later
+    in the same probe (a retry) empties the noted errors
+    (`note_secret_read_success`): the earlier failed read is then not the
+    cause, and the probe's result is the target's. A cancel passes too.
   - **The "Test connection" card** says "MEHO could not read the secret
-    of the target from the secret store" for every error of that read
-    (`FingerprintFailed.secret_read_failed`, set from a second watch in
-    `probe_and_store_fingerprint`), not a text about the system. A secret
-    that is missing or that the store refuses keeps its own text.
+    of the target from the secret store" for every error of that read,
+    also one the store raised as an HTTP error (the card watches the
+    secret reads of its probe itself), not a text about the system. A
+    secret that is missing or that the store refuses keeps its own text.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the
@@ -871,7 +879,7 @@ A probe that cannot detect the system stores `reachable: false` and a
   | A connector's own catch returns "not reachable" | the error text of the system | `reason`, and `extras.error` as class name and reason (both switch states) |
   | Kubernetes: a failure of the connection, the login or the read | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
   | Any other error of the target that v0.49.0 answered as an error | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
-  | MEHO's own read of the target's secret failed, and the connector caught the error and returned "not reachable" | the connector's "not reachable" stored, answered 200 | the error of the secret read is answered, as for a connector that lets it out; the stored result stays (both switch states) |
+  | MEHO's own read of the target's secret failed, and the connector caught the error and returned "not reachable" | the connector's "not reachable" stored, answered 200 | the `fingerprint_failed` error with the class of the secret read error and a fixed message (no text of the error); the stored result stays (both switch states) |
   | A probe that worked | no `reason`, no `refusal` | the same |
 
 - Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through

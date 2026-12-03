@@ -193,6 +193,27 @@ async def test_fingerprint_lets_a_failed_secret_read_out(
     assert not route.called
 
 
+async def test_a_good_fingerprint_reads_the_secret_once(
+    widgets: ExampleWidgetConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The call uses the headers read before the ``try``: no second read can fail inside it."""
+    reads: list[str] = []
+
+    async def _load(target: Any, operator: Operator, **_: Any) -> dict[str, object]:
+        reads.append(target.name)
+        return {"token": _TOKEN}
+
+    monkeypatch.setattr(widget_connector, "load_vault_secret_data", _load)
+    with _fake_api() as mock:
+        route = mock.get("/api/v1/version").mock(
+            return_value=respx.MockResponse(200, json={"version": "1.4.2"})
+        )
+        result = await widgets.fingerprint(await _target(), _OPERATOR)
+    assert result.reachable is True
+    assert reads == [_TARGET_NAME]
+    assert route.calls.last.request.headers["Authorization"] == f"Bearer {_TOKEN}"
+
+
 def test_meho_lists_the_connector() -> None:
     assert ("example", "1.x", "example-widget") in list_connector_impls()
     assert CONNECTOR_ID == "example-widget-1.x"

@@ -444,9 +444,7 @@ class _ReadsSecret(_WithTestRead):
 
     catches = False
 
-    async def fingerprint(  # type: ignore[override]
-        self, target: Any, operator: Any = None
-    ) -> FingerprintResult:
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
         try:
             await load_vault_secret_data(target, operator)
         except Exception as exc:
@@ -476,6 +474,7 @@ class _FailingStore:
         ValueError("made-up " + _PASSWORD),
         RuntimeError("made-up " + _PASSWORD),
         httpx.ConnectError("made-up " + _PASSWORD),
+        HTTPException(503, detail="made-up " + _PASSWORD),
     ],
     ids=lambda error: type(error).__name__,
 )
@@ -496,6 +495,7 @@ def test_a_failed_secret_read_says_meho_could_not_read_the_secret(
     assert "MEHO could not read the secret of the target" in response.text
     assert "could not reach the system" not in response.text
     assert "The probe of the system failed." not in response.text
+    assert "HTTP status" not in response.text
     assert _PASSWORD not in response.text
     assert _PING not in _audit_op_ids()
 

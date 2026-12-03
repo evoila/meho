@@ -30,8 +30,10 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.credential_backend import (
     note_secret_read_failure,
+    note_secret_read_success,
     watch_secret_reads,
 )
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.vault_creds import load_vault_secret_data
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
@@ -73,6 +75,8 @@ _READ_ERRORS = [
     pytest.param(RuntimeError("made-up store failure"), id="runtimeerror"),
     pytest.param(httpx.ConnectError("made-up store failure"), id="httpx-connect"),
 ]
+#: A made-up password in the text of a store error.
+_PASSWORD = "made-up-password-4d2"
 
 
 class _Store:
@@ -292,6 +296,104 @@ async def test_a_reachable_result_after_a_failed_secret_read_is_stored(
     assert stored["version"] == "2.0"
 
 
+@pytest.mark.parametrize("switch", ["", "true"], ids=["switch-off", "switch-on"])
+async def test_a_caught_secret_read_error_answers_a_fixed_text(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    # No text of the store's error reaches an answer: it can hold a secret.
+    monkeypatch.setenv("TARGETS_PROBE_REASON", switch)
+    _use_store(monkeypatch, ValueError(f"made-up store answer: {_PASSWORD}"))
+    await _target("rest-t")
+    await _target("op-t")
+
+    status, detail = await _rest("rest-t")
+    answer = await _operation("op-t")
+
+    assert status == 500
+    assert detail["exception_class"] == "ValueError"
+    assert detail["exception_message"] == (
+        "MEHO could not read the secret of the target from the secret store."
+    )
+    assert answer["status"] == "error"
+    assert _PASSWORD not in str(detail)
+    assert _PASSWORD not in str(answer)
+    assert await _stored("rest-t") == _GOOD
+    assert await _stored("op-t") == _GOOD
+
+
+class _FirstReadFails:
+    """A made-up store whose first read fails; the next reads work."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        self.reads += 1
+        if self.reads == 1:
+            raise httpx.ConnectError("made-up store failure")
+        return {"token": "made-up-token"}
+
+
+class _RetriesTheRead(_CatchesEverything):
+    """Reads the secret again after a failed read, then the system refuses the login."""
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        assert operator is not None
+        try:
+            try:
+                await load_vault_secret_data(target, operator)
+            except httpx.ConnectError:
+                await load_vault_secret_data(target, operator)
+            request = httpx.Request("GET", "https://up.test/api")
+            response = httpx.Response(401, request=request)
+            raise httpx.HTTPStatusError("made-up 401", request=request, response=response)
+        except Exception as exc:
+            return unreachable_fingerprint(
+                exc, vendor="example", product="caughtprod", probe_method="made-up read"
+            )
+
+
+@pytest.mark.parametrize("switch", ["", "true"], ids=["switch-off", "switch-on"])
+async def test_a_read_that_a_retry_repaired_does_not_hide_the_target_answer(
+    monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    # The first read fails, the retry works, then the system answers 401: the
+    # 401 is the result, and it is stored and answered.
+    monkeypatch.setenv("TARGETS_PROBE_REASON", switch)
+    monkeypatch.setattr(
+        targets_api,
+        "resolve_connector_or_label",
+        lambda t, for_probe=False: (_RetriesTheRead, None, None),
+    )
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FirstReadFails()
+    )
+    await _target("rest-t")
+
+    status, body = await _rest("rest-t")
+
+    assert status == 200
+    assert body["reachable"] is False
+    assert body["extras"]["error"].startswith("HTTPStatusError")
+    stored = await _stored("rest-t")
+    assert stored is not None
+    assert stored["reachable"] is False
+    assert stored["probe_method"] == "made-up read"
+    assert stored["reason"] == "auth_failed"
+
+
+async def test_a_store_error_raised_as_an_http_error_keeps_its_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _use_store(monkeypatch, HTTPException(503, detail="made-up store answer"))
+    await _target("rest-t")
+
+    status, _ = await _rest("rest-t")
+
+    assert status == 503
+    assert await _stored("rest-t") == _GOOD
+
+
 def test_a_watch_inside_another_one_hides_no_error() -> None:
     error = OSError("made-up store failure")
     with watch_secret_reads() as outer:
@@ -299,5 +401,13 @@ def test_a_watch_inside_another_one_hides_no_error() -> None:
             note_secret_read_failure(error)
         assert inner == [error]
     assert outer == [error]
+    # A read that works later empties both lists.
+    with watch_secret_reads() as outer:
+        with watch_secret_reads() as inner:
+            note_secret_read_failure(error)
+            note_secret_read_success()
+        assert inner == []
+    assert outer == []
     # Outside a watch a note goes nowhere and raises nothing.
     note_secret_read_failure(error)
+    note_secret_read_success()

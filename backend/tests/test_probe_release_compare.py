@@ -12,8 +12,9 @@ answer must equal the release's for every kind and case, and the stored
 record may differ only by the closed list :data:`_ALLOWED`. One case differs
 on purpose: when MEHO's read of the target's secret fails and the kind
 catches that error itself, the release stored the kind's "not reachable";
-this tree answers what the release gave when the error left the probe, and
-keeps the record (:func:`_let_out`).
+this tree answers what the release gave when the error left the probe, with
+a fixed message in place of the error's text, and keeps the record
+(:func:`_let_out`).
 
 The faults go in at the transport, through each kind's real read:
 
@@ -782,7 +783,8 @@ def _assert_secret_read_case(
         return
     # The release stored the kind's own result (a catch 0.49.0 had). Now the
     # error of the secret read is answered and the record is kept: exactly what
-    # the release gave this kind when the error left its probe.
+    # the release gave this kind when the error left its probe, with a fixed
+    # message in place of the error's text.
     expected = _let_out(product, key.split("/", 1)[1])
     # The operation answer cuts a long error text; the cut part must match.
     ours = observed["operation"].pop("exception_message")
@@ -791,12 +793,17 @@ def _assert_secret_read_case(
     assert observed == expected, key
 
 
+#: The message of a secret read error that the connector caught.
+_SECRET_READ_CAUGHT = "MEHO could not read the secret of the target from the secret store."
+
+
 def _let_out(product: str, case: str) -> dict[str, Any]:
     """The release's answers for *product* when the error of *case* left its probe.
 
     The release's ``secret-read`` case of the kind (an error class no
-    connector catches) with the class name, the text and the target names of
-    *case*.
+    connector catches) with the class name and the target names of *case*.
+    The error's text is the fixed message MEHO gives for a secret read error
+    that the connector caught: no text of the store's error.
     """
     base = _RELEASE[f"{product}/secret-read"]
     assert (base["stored_after_rest"] or {}).get("probe_method") == "an earlier probe", product
@@ -805,7 +812,7 @@ def _let_out(product: str, case: str) -> dict[str, Any]:
     text = json.dumps(base)
     for old, new in (
         ("_MadeUpStoreError", type(error).__name__),
-        ("made-up store failure", str(error)),
+        ("made-up store failure", _SECRET_READ_CAUGHT),
         (f"-{product}-secret-read", f"-{product}-{case}"),
     ):
         text = text.replace(old, new)

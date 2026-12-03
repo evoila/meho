@@ -72,6 +72,7 @@ __all__ = [
     "CredentialsReadError",
     "UnknownCredentialBackendError",
     "note_secret_read_failure",
+    "note_secret_read_success",
     "parse_credential_scheme",
     "register_credential_backend",
     "resolve_credential_backend",
@@ -80,8 +81,8 @@ __all__ = [
 ]
 
 #: One list for each open :func:`watch_secret_reads`, the innermost last. Each
-#: gets the errors that left MEHO's read of a target's secret. Empty outside a
-#: probe.
+#: holds the errors that left MEHO's read of a target's secret since the last
+#: read that worked. Empty outside a probe.
 _secret_read_failures: ContextVar[tuple[list[BaseException], ...]] = ContextVar(
     "meho_secret_read_failures", default=()
 )
@@ -93,7 +94,9 @@ def watch_secret_reads() -> Iterator[list[BaseException]]:
 
     The probe uses it to tell MEHO's own failure from the target's: the
     place of the failure decides, not the class of the error. A watch inside
-    another one does not hide an error from the outer one.
+    another one does not hide an error from the outer one. A later read that
+    works empties the list: a failed read that a retry repaired is not the
+    cause of what the probe found.
     """
     failures: list[BaseException] = []
     token = _secret_read_failures.set((*_secret_read_failures.get(), failures))
@@ -107,6 +110,12 @@ def note_secret_read_failure(exc: BaseException) -> None:
     """Note *exc* as an error that left MEHO's read of a target's secret."""
     for failures in _secret_read_failures.get():
         failures.append(exc)
+
+
+def note_secret_read_success() -> None:
+    """Note that MEHO's read of a target's secret worked: earlier errors no longer count."""
+    for failures in _secret_read_failures.get():
+        failures.clear()
 
 
 class CredentialsReadError(Exception):

@@ -51,6 +51,7 @@ from meho_backplane.api.v1.targets import (
     update_target,
 )
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
 from meho_backplane.connectors._shared.fingerprint import address_refusal, failure_reason
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
@@ -340,17 +341,21 @@ def _reason_step(reason: ProbeFailureReason | None, refusal: str | None) -> Step
 
 
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
+    secret_read_failures: list[BaseException] = []
     try:
         # As before this change, an error of the target that v0.49.0 answered
         # as an error stores nothing here; the card shows its reason.
-        fp = await probe_and_store_fingerprint(
-            session, target, operator=operator, store_target_errors=False
-        )
+        with watch_secret_reads() as secret_read_failures:
+            fp = await probe_and_store_fingerprint(
+                session, target, operator=operator, store_target_errors=False
+            )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
     except HTTPException as exc:
         cause = exc.__cause__
-        if isinstance(exc, FingerprintFailed) and exc.secret_read_failed:
+        if secret_read_failures:
+            # MEHO's own read of the secret failed (also an error the store
+            # raised as an HTTP error), and no later read worked.
             return _SECRET_READ_FAILED
         if isinstance(exc, FingerprintFailed) and exc.probe_result is not None:
             # An error of the target, not stored: the reason the probe found.

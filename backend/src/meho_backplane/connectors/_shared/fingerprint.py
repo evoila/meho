@@ -280,6 +280,7 @@ async def fingerprint_or_unreachable(
     operator: Operator | None,
     *,
     target_errors: list[Exception] | None = None,
+    caught_secret_reads: list[BaseException] | None = None,
 ) -> FingerprintResult:
     """The connector's fingerprint of *target*; an error of the target is returned, not raised.
 
@@ -300,8 +301,12 @@ async def fingerprint_or_unreachable(
     too. The caller answers them as v0.49.0 did. When the connector caught
     such an error itself and returned ``reachable=False``, the noted error is
     raised again unchanged as well: the target was not the one that failed,
-    so its stored result stays. A ``reachable=True`` result is returned as
-    usual: the system answered.
+    so its stored result stays. It is added to *caught_secret_reads*, unless
+    the catch was one this change added (``released_as_error``): v0.49.0 let
+    that error out, so its answer stays as on v0.49.0. A
+    ``reachable=True`` result is returned as usual: the system answered. A
+    failed read that a later read of the same probe repaired (a retry) does
+    not count: the result is then the target's.
     A cancel passes too (it is not an :class:`Exception`).
 
     A kind whose probe checks MEHO's own Vault connection
@@ -333,6 +338,8 @@ async def fingerprint_or_unreachable(
     if secret_read_failures and not result.reachable:
         # The connector caught MEHO's own failed secret read and made its own
         # "not reachable" result: not a fact about the target.
+        if caught_secret_reads is not None and not released:
+            caught_secret_reads.append(secret_read_failures[0])
         raise secret_read_failures[0]
     if target_errors is not None:
         target_errors.extend(released)

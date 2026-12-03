@@ -252,6 +252,8 @@ def test_parse_named_version_returns_none_on_garbage() -> None:
     assert parse_named_version("Could not start BIND 9.18.24\nsecond line") is None
     # Bracket text is kept only on the closed list of release labels.
     assert parse_named_version("BIND 9.18.24 (service failed to start)") is None
+    # A build id is kept only with nothing or hex digits in it.
+    assert parse_named_version("BIND 9.18.24 <id:service failed to start>") is None
 
 
 def test_parse_os_release_identifies_debian_12() -> None:

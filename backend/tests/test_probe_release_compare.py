@@ -105,6 +105,12 @@ _CASES = (
     "tls",
     "timeout",
     "secret-read",
+    "secret-read-timeout",
+    "secret-read-oserror",
+    "secret-read-connectionerror",
+    "secret-read-valueerror",
+    "secret-read-runtimeerror",
+    "secret-read-httpx-connect",
 )
 #: A good record stored before each probe.
 _GOOD = {
@@ -425,20 +431,33 @@ async def _registered_op(_settings_env: None) -> AsyncIterator[None]:
     yield
 
 
-class _Store:
-    """A made-up credential store: a login, or the made-up error at the read step."""
+def _secret_read_error(case: str) -> Exception | None:
+    """The error MEHO's own secret read raises in a ``secret-read`` case, else ``None``."""
+    return {
+        "secret-read": _MadeUpStoreError("made-up store failure"),
+        "secret-read-timeout": TimeoutError("made-up store timeout"),
+        "secret-read-oserror": OSError("made-up store failure"),
+        "secret-read-connectionerror": ConnectionError("made-up store failure"),
+        "secret-read-valueerror": ValueError("made-up store failure"),
+        "secret-read-runtimeerror": RuntimeError("made-up store failure"),
+        "secret-read-httpx-connect": httpx.ConnectError("made-up store failure"),
+    }.get(case)
 
-    def __init__(self, systems: _StandIns, *, fail: bool) -> None:
+
+class _Store:
+    """A made-up credential store: a login, or an error at the read step."""
+
+    def __init__(self, systems: _StandIns, *, error: Exception | None) -> None:
         self._systems = systems
-        self._fail = fail
+        self._error = error
         self.reads = 0
 
     async def load_secret_data(
         self, secret_ref: str, operator: Any, *, target_name: str, mount: str
     ) -> dict[str, object]:
         self.reads += 1
-        if self._fail:
-            raise _MadeUpStoreError("made-up store failure")
+        if self._error is not None:
+            raise self._error
         return self._systems.secret()
 
 
@@ -475,7 +494,7 @@ def _port(product: str, case: str, systems: _StandIns) -> int | None:
 
 def _setup(monkeypatch: pytest.MonkeyPatch, systems: _StandIns, product: str, case: str) -> _Store:
     cls = _KINDS[product]
-    store = _Store(systems, fail=case == "secret-read")
+    store = _Store(systems, error=_secret_read_error(case))
     monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", store)
     answers = {
         "refused": [ipaddress.ip_address("10.20.30.40")],
@@ -680,17 +699,60 @@ async def test_with_the_switch_off_the_probe_answers_as_release_0_49_0(
         return
     release = _normal(_RELEASE[key])
     observed = _normal(observed)
+    if case.startswith("secret-read"):
+        _assert_secret_read_case(product, key, observed, release)
+        return
     assert observed["rest"]["status"] == release["rest"]["status"], key
     assert _without_allowed(observed["rest"]["body"]) == _without_allowed(
         release["rest"]["body"]
     ), key
     assert observed["operation"] == release["operation"], key
     for side in ("stored_after_rest", "stored_after_operation"):
-        if case == "secret-read" and release["secret_read"]:
-            # MEHO's own failure (rule A): the stored result stays, exactly.
-            assert observed[side] == release[side], (key, side)
-        else:
+        _assert_stored(key, observed[side], release[side])
+
+
+#: The kinds whose probe reads no secret of the target, so MEHO's own secret
+#: read cannot fail in their probe (30 cases: 5 kinds times the 6 errors).
+_READS_NO_SECRET: frozenset[str] = frozenset({"argocd", "loki", "phpipam", "tempo", "vault"})
+
+
+def _assert_secret_read_case(
+    product: str, key: str, observed: dict[str, Any], release: dict[str, Any]
+) -> None:
+    """MEHO's own secret read failed: as the release, with no other difference."""
+    if not release["secret_read"]:
+        # The kind read no secret: the error could not happen; compare as usual.
+        assert product in _READS_NO_SECRET, key
+        assert not observed["secret_read"], key
+        assert observed["rest"]["status"] == release["rest"]["status"], key
+        assert _without_allowed(observed["rest"]["body"]) == _without_allowed(
+            release["rest"]["body"]
+        ), key
+        assert observed["operation"] == release["operation"], key
+        for side in ("stored_after_rest", "stored_after_operation"):
             _assert_stored(key, observed[side], release[side])
+        return
+    assert product not in _READS_NO_SECRET, key
+    kept = (release["stored_after_rest"] or {}).get("probe_method") == "an earlier probe"
+    if kept:
+        # The release let the error out (500) and kept the record: exactly that.
+        assert observed == release, key
+        return
+    # The release stored the kind's own result (a catch 0.49.0 had): the answers
+    # are equal (``extras.error`` of the REST answer is the record's own field);
+    # the record differs only by ``reason`` and ``extras.error``.
+    assert observed["rest"]["status"] == release["rest"]["status"], key
+    assert _without_allowed(observed["rest"]["body"]) == _without_allowed(
+        release["rest"]["body"]
+    ), key
+    assert observed["operation"] == release["operation"], key
+    assert observed["secret_read"] == release["secret_read"], key
+    for side in ("stored_after_rest", "stored_after_operation"):
+        ours, theirs = observed[side], release[side]
+        assert ours is not None and theirs is not None, (key, side)
+        assert set(ours["keys"]) - set(theirs["keys"]) <= {"reason"}, (key, side)
+        trimmed = {k: v for k, v in ours.items() if k not in ("reason", "keys")}
+        assert trimmed == {k: v for k, v in theirs.items() if k != "keys"}, (key, side)
 
 
 def _without_allowed(body: Any) -> Any:
@@ -752,6 +814,7 @@ _HEALTHY_BIND_BANNERS = (
     "BIND 9.20.4-1+deb13u1-Debian (Stable Release)",
     "BIND 9.21.1-Debian (Development Release) <id:>",
     "BIND 9.18.0 (release)",
+    "BIND 9.11.4-P2-RedHat-9.11.4-26.P2.el7_9.16 (Extended Support Version) <id:7107deb>",
 )
 _HEALTHY_PFSENSE_LINES = (
     "2.7.2-RELEASE (amd64)\nbuilt on Fri Jan 12 18:00:00 UTC 2024\nFreeBSD 14.1-RELEASE-p5 #1",
@@ -767,6 +830,43 @@ _HEALTHY_PFSENSE_LINES = (
 )
 
 
+def _bind9_fingerprint(banner: str) -> dict[str, Any]:
+    """The version and build the BIND probe stores for *banner* (``named -v``)."""
+    from unittest.mock import MagicMock
+
+    from meho_backplane.connectors.bind9.connector import Bind9Connector
+
+    def _process(stdout: str) -> Any:
+        proc = MagicMock()
+        proc.stdout = stdout
+        proc.exit_status = 0
+        return proc
+
+    answers = {"named -v": banner, "cat /etc/os-release": "ID=debian\nVERSION_ID=12\n"}
+
+    async def _run(self: Any, target: Any, command: str, **_kwargs: Any) -> Any:
+        return _process(answers.get(command, ""))
+
+    connector = Bind9Connector()
+    target = SimpleNamespace(
+        id=uuid.uuid4(),
+        tenant_id=_TENANT_ID,
+        name="t",
+        host="up.test",
+        port=22,
+        secret_ref="tenants/x/t",
+        auth_model="shared_service_account",
+        extras={},
+    )
+    original = Bind9Connector._run_command
+    Bind9Connector._run_command = _run  # type: ignore[method-assign]
+    try:
+        fp = asyncio.run(connector.fingerprint(target))
+    finally:
+        Bind9Connector._run_command = original  # type: ignore[method-assign]
+    return {"version": fp.version, "build": fp.build}
+
+
 def test_a_healthy_version_line_gives_the_release_version() -> None:
     """BIND and pfSense: a healthy target gets the same version and build as on 0.49.0."""
     from meho_backplane.connectors.bind9.connector import parse_named_version
@@ -778,6 +878,8 @@ def test_a_healthy_version_line_gives_the_release_version() -> None:
             f"parse/pfsense/{i}": parse_pfsense_version(c)
             for i, c in enumerate(_HEALTHY_PFSENSE_LINES)
         },
+        # The stored version and build of the BIND probe for the same lines.
+        **{f"probe/bind9/{i}": _bind9_fingerprint(b) for i, b in enumerate(_HEALTHY_BIND_BANNERS)},
     }
     if _RECORD:
         _RECORDED.update(observed)
@@ -799,10 +901,29 @@ def test_the_release_answers_pass_the_new_response_schema() -> None:
     validator = Draft202012Validator(schema)
     checked = 0
     for key, entry in _RELEASE.items():
-        if key.startswith("parse/") or entry["rest"]["status"] != 200:
+        if key.startswith(("parse/", "probe/")) or entry["rest"]["status"] != 200:
             continue
         body = {**entry["rest"]["body"], "probed_at": "2026-12-03T00:00:00Z"}
         assert list(validator.iter_errors(body)) == [], key
         FingerprintResult.model_validate(body)
         checked += 1
     assert checked > 0
+
+
+@pytest.mark.parametrize("switch", ["false", "true"])
+async def test_a_kubernetes_secret_read_timeout_keeps_the_record_in_both_switch_states(
+    monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, switch: str
+) -> None:
+    """MEHO's own secret read times out before Kubernetes is called: as the release."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", switch)
+    _setup(monkeypatch, stand_ins, "k8s", "secret-read-timeout")
+    rest_row = await _target("k8s", "secret-read-timeout", stand_ins, f"rest-{switch}")
+    op_row = await _target("k8s", "secret-read-timeout", stand_ins, f"op-{switch}")
+    rest = await asyncio.wait_for(_rest(rest_row.name, stand_ins), 60)
+    operation = await asyncio.wait_for(_operation(op_row.name, stand_ins), 60)
+    assert rest["status"] == 500
+    assert rest["body"]["detail"]["error"] == "fingerprint_failed"
+    assert rest["body"]["detail"]["exception_class"] == "TimeoutError"
+    assert operation["status"] == "error"
+    for name in (rest_row.name, op_row.name):
+        assert await _stored(name) == _GOOD, name

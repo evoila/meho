@@ -816,9 +816,11 @@ A probe that cannot detect the system stores `reachable: false` and a
     which notes it for the probe) is MEHO's own, whatever its class: it
     is raised again unchanged, nothing is stored, and the stored result
     stays. As a second line, the classes of `SECRET_READ_PATH_ERRORS` and
-    an `HTTPException` are raised again too. A connector that catches
-    such an error itself and returns its own result is stored, as in
-    v0.49.0. A cancel passes too.
+    an `HTTPException` are raised again too. When a catch this change
+    added (`released_as_error`, for example the Kubernetes fingerprint's)
+    turned such an error into a result, the noted error is raised again
+    unchanged as well. A catch that v0.49.0 already had, which returns the
+    connector's own result, is stored, as in v0.49.0. A cancel passes too.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is stored all the same,

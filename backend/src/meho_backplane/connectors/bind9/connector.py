@@ -119,7 +119,8 @@ def _build_sudo_bash_remote_cmd(script_byte_len: int) -> str:
 
 
 # The whole ``named -v`` banner, one line: ``BIND <X.Y.Z><suffix>``, then
-# an optional ``(<release kind>)`` and an optional ``<id:...>``, for example
+# an optional ``(<release kind>)`` and an optional ``<id:...>`` with only hex
+# digits (or nothing) in it, for example
 # ``BIND 9.18.24-1+deb12u2-Debian (Extended Support Version) <id:>``. The
 # banner must match as a whole: a line that only holds a version (``Could
 # not start BIND 9.18.24``) is not a banner, and nothing of it is kept.
@@ -136,7 +137,8 @@ _NAMED_V_RELEASE_LABELS: tuple[str, ...] = (
 _NAMED_V_BANNER_RE: re.Pattern[str] = re.compile(
     r"BIND[ \t]+(\d+\.\d+\.\d+)[^\s()<>]*"
     r"(?:[ \t]+\((?:" + "|".join(re.escape(label) for label in _NAMED_V_RELEASE_LABELS) + r")\))?"
-    r"(?:[ \t]+<id:[^<>\n]*>)?"
+    # A build id only as ``<id:>`` with nothing or hex digits in it.
+    r"(?:[ \t]+<id:[0-9a-fA-F]*>)?"
 )
 
 

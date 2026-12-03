@@ -151,7 +151,7 @@ both share one connection):
    (`BIND <X.Y.Z><suffix>`, an optional release label in brackets from a
    closed list of the labels BIND uses in that line, `Extended Support Version`,
    `Stable Release`, `Development Release` or `release`,
-   and an optional `<id:...>`); any other answer, also one that holds a version inside a
+   and an optional `<id:...>` with nothing or only hex digits in it); any other answer, also one that holds a version inside a
    sentence, stores neither, so no other text of the system is stored.
 2. `cat /etc/os-release` -- key=value file parsed via
    `parse_os_release` and surfaced under `extras["os"]`. Falls back

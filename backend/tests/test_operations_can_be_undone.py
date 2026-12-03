@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Fourteen operations declare that their change can be undone.
+"""Six operations declare that their change can be undone.
 
 An operation "cannot be undone" only when what it loses cannot be put back
 with MEHO calls: stored data, a key or a secret value, or a state that
 cannot be made again. A plain setting that a later call can write back is
 not "cannot be undone", also when MEHO keeps the earlier value nowhere.
 
-So these fourteen operations declare ``cannot_be_undone`` as no, and the
-rule table gives them a lower level. Eleven other operations keep yes: a
-wrong call can cut MEHO's own way in, or MEHO cannot write back all that is
-lost. The stored risk level and the approval need of the fourteen do not
+So these six operations declare ``cannot_be_undone`` as no, and the rule
+table gives them a lower level. Nineteen other operations keep yes: a wrong
+call can cut MEHO's own way in, MEHO cannot write back all that is lost, or
+a call can add something that no MEHO call takes off again. The stored risk
+level and the approval need of the fourteen checked operations do not
 change: no decision of MEHO reads the rule table yet.
 """
 
@@ -42,26 +43,37 @@ def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-#: op id -> (level by the rule table, stored risk level, needs approval).
-_CAN_BE_UNDONE: dict[str, tuple[str, str, bool]] = {
-    "targets.update": ("dangerous", "caution", True),
-    "topology.annotate": ("caution", "caution", False),
-    "topology.bulk_import": ("caution", "caution", False),
-    "policy.classify": ("dangerous", "dangerous", True),
-    "policy.op_edit": ("dangerous", "dangerous", True),
-    "policy.apply": ("dangerous", "dangerous", True),
-    "vault.auth.approle.write": ("dangerous", "dangerous", True),
-    "vault.token.role.write": ("dangerous", "dangerous", True),
-    "vault.identity.entity_alias.write": ("dangerous", "dangerous", True),
-    "azure.tag.update": ("dangerous", "caution", True),
-    "keycloak.user.update": ("dangerous", "caution", True),
-    "keycloak.group.update_attributes": ("dangerous", "dangerous", True),
-    "keycloak.client_scope.protocol_mapper.update": ("dangerous", "dangerous", True),
-    "bind9.record.remove": ("dangerous", "destructive", True),
+#: op id -> level by the rule table.
+_CAN_BE_UNDONE: dict[str, str] = {
+    "policy.classify": "dangerous",
+    "policy.op_edit": "dangerous",
+    "vault.auth.approle.write": "dangerous",
+    "azure.tag.update": "dangerous",
+    "keycloak.user.update": "dangerous",
+    "keycloak.group.update_attributes": "dangerous",
 }
 
-#: These keep "cannot be undone": a wrong call can cut MEHO's own way in, or
-#: MEHO cannot write back everything that is lost.
+#: op id -> (stored risk level, needs approval), as on main.
+_STORED: dict[str, tuple[str, bool]] = {
+    "targets.update": ("caution", True),
+    "topology.annotate": ("caution", False),
+    "topology.bulk_import": ("caution", False),
+    "policy.classify": ("dangerous", True),
+    "policy.op_edit": ("dangerous", True),
+    "policy.apply": ("dangerous", True),
+    "vault.auth.approle.write": ("dangerous", True),
+    "vault.token.role.write": ("dangerous", True),
+    "vault.identity.entity_alias.write": ("dangerous", True),
+    "azure.tag.update": ("caution", True),
+    "keycloak.user.update": ("caution", True),
+    "keycloak.group.update_attributes": ("dangerous", True),
+    "keycloak.client_scope.protocol_mapper.update": ("dangerous", True),
+    "bind9.record.remove": ("destructive", True),
+}
+
+#: These keep "cannot be undone": a wrong call can cut MEHO's own way in,
+#: MEHO cannot write back everything that is lost, or a call adds something
+#: that no MEHO call takes off.
 _CANNOT_BE_UNDONE = (
     "vault.auth.jwt.role.write",
     "vault.sys.policy.write",
@@ -74,6 +86,17 @@ _CANNOT_BE_UNDONE = (
     "pfsense.filter.rule.delete",
     "phpipam.address.release",
     "linux.sysctl.write",
+    # A change MEHO cannot fully take back: a mark no call takes off, a new
+    # owner of a connection, a deleted stored revision, a new config key, a
+    # new alias or role with no delete, or a lost record lifetime.
+    "targets.update",
+    "topology.annotate",
+    "topology.bulk_import",
+    "policy.apply",
+    "vault.token.role.write",
+    "vault.identity.entity_alias.write",
+    "keycloak.client_scope.protocol_mapper.update",
+    "bind9.record.remove",
 )
 
 
@@ -94,7 +117,7 @@ async def test_the_operation_declares_it_can_be_undone_and_gets_the_rule_level()
         op_id: (descriptor.cannot_be_undone, lowest_level(facts_of(descriptor)).level)
         for op_id, descriptor in found.items()
         if (descriptor.cannot_be_undone, lowest_level(facts_of(descriptor)).level)
-        != (False, _CAN_BE_UNDONE[op_id][0])
+        != (False, _CAN_BE_UNDONE[op_id])
     }
     assert wrong == {}
 
@@ -109,7 +132,5 @@ async def test_the_operation_still_declares_it_cannot_be_undone() -> None:
 
 @pytest.mark.asyncio
 async def test_the_stored_risk_level_and_approval_need_stay_the_same() -> None:
-    found = await _built_in(tuple(_CAN_BE_UNDONE))
-    assert {op_id: (d.safety_level, d.requires_approval) for op_id, d in found.items()} == {
-        op_id: (stored, needs) for op_id, (_, stored, needs) in _CAN_BE_UNDONE.items()
-    }
+    found = await _built_in(tuple(_STORED))
+    assert {op_id: (d.safety_level, d.requires_approval) for op_id, d in found.items()} == _STORED

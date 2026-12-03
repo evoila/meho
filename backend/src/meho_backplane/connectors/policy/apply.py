@@ -405,7 +405,7 @@ async def register_policy_apply_operation(
         op_id=POLICY_APPLY_OP_ID,
         effect="change",
         deletes=True,
-        cannot_be_undone=False,
+        cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,

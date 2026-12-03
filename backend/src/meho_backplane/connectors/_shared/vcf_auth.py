@@ -79,7 +79,8 @@ from meho_backplane.connectors._shared.cache_key import (
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
-    VaultCredentialsReadError,
+    OperatorTokenRequiredError,
+    _require_secret_ref,
     load_basic_credentials,
 )
 from meho_backplane.connectors.schemas import AuthModel
@@ -326,7 +327,12 @@ class CredentialsCache:
         reached). See ``docs/architecture/connector-auth.md`` § "Cache
         scoping under ``shared_service_account``" for the contract.
 
-        Raises :class:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialsReadError`
+        For a call without a person's token, raises
+        :class:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialsReadError`
+        first when ``target.secret_ref`` is unset: a target with no secret
+        reference is a configuration error, not a sign-in that needs a person.
+
+        Raises :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`
         when ``operator.raw_jwt`` is empty -- defense-in-depth fail-closed
         check that mirrors the loader path's pre-Vault guard at
         :func:`~meho_backplane.connectors._shared.vault_creds._resolve_secret_ref`.
@@ -348,7 +354,9 @@ class CredentialsCache:
         target and the missing key.
         """
         if not operator.raw_jwt:
-            raise VaultCredentialsReadError(
+            # No secret reference is a setup error, not a sign-in that needs a person.
+            _require_secret_ref(target)
+            raise OperatorTokenRequiredError(
                 "operator-context credential read requires an authenticated operator; "
                 f"target={target.name!r} has no operator JWT (system-initiated calls "
                 "cannot read per-target vendor credentials)"

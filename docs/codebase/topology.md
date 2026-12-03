@@ -764,37 +764,41 @@ credentials from Vault without one (the guard in
 `connectors/_shared/vault_creds.py`). The Kubernetes connector needs
 the target's kubeconfig, and the pfSense connector needs the target's
 SSH key, so every scheduled refresh of such a target fails with
-`OperatorTokenRequiredError` (or its parent type, see below). Their map entries are updated only when a
-logged-in operator runs `meho topology refresh <target>`. A deployment
-that stores credentials in GCP Secret Manager reads with its own
-service identity, so its scheduled refreshes work. Giving the scheduler
-a login of its own is out of scope until that is decided (see #4952 and
-the parent #4124).
+`OperatorTokenRequiredError`. Their map entries are updated only when a
+logged-in operator runs `meho topology refresh <target>`. The same holds
+for a target whose credentials are in GCP Secret Manager when its
+connector guards its credential cache (the profiled, VCF, Keycloak and
+GitHub connectors): the guard refuses a call without a person's token
+before any store is read. Giving the scheduler a login of its own is
+out of scope until that is decided (see #4952 and the parent #4124).
 
 Two failures are **expected outcomes**, not crashes (`_record_failure`):
 
 - The target's sign-in needs a person → metric outcome
-  `skipped_no_credentials`. This is `OperatorTokenRequiredError` (MEHO's
-  Vault reader refused the read because the run has no person's token).
-  It is also the parent type `VaultCredentialsReadError`, which a
-  connector's own guard may raise for the same case, but only when the
-  target's `secret_ref` points at Vault (an explicit `vault:` prefix, or
-  no prefix on a deployment whose default store is Vault). A run without
-  a person's token can never read a Vault secret, so that refusal is the
-  real reason (#7435). The scheduler reads the target record, never the
-  error text. Every other credential failure stays an `error` with a
-  stack trace: an unreachable Vault, a GCP Secret Manager outage, or a
-  `VaultCredentialsReadError` for a target with no `secret_ref` or with
-  its secret in another store.
+  `skipped_no_credentials`. This is `OperatorTokenRequiredError`: MEHO's
+  Vault reader, or a connector's own guard in front of its credential
+  cache, refused the read because the run has no person's token. The
+  guards raise it for any credential store (#7435). A connector package
+  should raise this type for the same case. For now the scheduler also
+  counts the older parent type `VaultCredentialsReadError` as this case,
+  for packages that still raise it, but only when the target's
+  `secret_ref` points at Vault (an explicit `vault:` prefix, or no
+  prefix on a deployment whose default store is Vault): a run without a
+  person's token can never read a Vault secret. The scheduler reads the
+  target record, never the error text. Every other credential failure
+  stays an `error` with a stack trace: an unreachable Vault, a GCP
+  Secret Manager outage, or the parent type for a secret in another
+  store. A target with no `secret_ref` also stays an error: for a call
+  without a person's token, the guards check the secret reference
+  first.
 - `NoMatchingConnector` (no connector supports the target's product) →
   metric outcome `no_connector`. This is a problem in the target record.
 
-Both still go on backoff. The first time per target after a start, the
-scheduler logs one `topology_refresh_target_skipped` **warning** without
-a stack trace (target id, target name, product, plain reason). Later
-failures of the same kind for that target log nothing, even when a
-refusal of the other kind came in between; only the metric counts them.
-A success clears the markers. Any other exception counts as `error` and
+Both still go on backoff. Each refused refresh logs one
+`topology_refresh_target_skipped` **warning** without a stack trace
+(target id, target name, product, plain reason). A sweep that skips the
+target because it still waits for its retry delay logs nothing. Any
+other exception counts as `error` and
 logs `topology_refresh_target_failed` with the full stack trace on every
 failure, carrying the target name as well as the id.
 
@@ -804,7 +808,7 @@ reported it) and `freshness`; a row turns `old_observation` once MEHO
 last saw it more than two refresh cycles ago. The console's topology
 table shows the same `last_seen` in its "Last seen" column and in the
 row drawer. There is no per-target "last refreshed" field, and no mark
-that says the timer skips a target. The skip shows only in the one
+that says the timer skips a target. The skip shows only in the
 warning log line and in the `skipped_no_credentials` metric.
 
 ### Why `asyncio.create_task`, not APScheduler 4.x

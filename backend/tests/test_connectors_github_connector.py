@@ -368,7 +368,7 @@ async def test_auth_headers_rejects_empty_operator_jwt(
     app_creds: GitHubAppCredentials,
 ) -> None:
     """An operator with ``raw_jwt=""`` cannot read per-target vendor credentials."""
-    from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
+    from meho_backplane.connectors._shared.vault_creds import OperatorTokenRequiredError
 
     async def loader(target: GitHubTargetLike, op: Operator) -> GitHubAppCredentials:
         del target, op
@@ -377,7 +377,7 @@ async def test_auth_headers_rejects_empty_operator_jwt(
     conn = GitHubRestConnector(credentials_loader=loader)
     target = _FakeTarget(name="any")
     operator = _make_operator(raw_jwt="")
-    with pytest.raises(VaultCredentialsReadError) as excinfo:
+    with pytest.raises(OperatorTokenRequiredError) as excinfo:
         await conn.auth_headers(target, operator)
     assert "no operator JWT" in str(excinfo.value)
 

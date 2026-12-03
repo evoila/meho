@@ -55,33 +55,29 @@ Two failures are expected outcomes, not crashes, and are not logged with
 a stack trace:
 
 * The target's sign-in needs a person. The scheduled run carries
-  ``raw_jwt=""``, and MEHO does not read a target's credentials from
-  Vault without a person's token. Every connector that reads
-  credentials to fill the map fails this way on every scheduled run
-  when the target's credentials live in Vault. MEHO's own Vault reader
-  raises
-  :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`.
-  A connector's own guard may raise the parent type
+  ``raw_jwt=""``. MEHO does not read a target's credentials from Vault
+  without a person's token, and the connectors' own guards in front of
+  their credential caches refuse such a call for any credential store.
+  Both raise
+  :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`
+  (#7435). A connector package should raise this type for the same
+  case. For now the scheduler also counts the parent type
   :class:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialsReadError`
-  for the same case (#7435). The scheduler counts that parent type as
-  this case only when the target's ``secret_ref`` points at Vault: a
-  call without a person's token can never read such a secret, so the
-  refusal is the real reason. The error text is never read. A
-  ``VaultCredentialsReadError`` for a target with no ``secret_ref``, or
-  with a secret in another store, stays an error. A deployment whose
-  credential store is GCP Secret Manager reads with its own service
-  identity instead, so its scheduled refreshes are not affected.
+  as this case when the target's ``secret_ref`` points at Vault, for
+  packages that still raise the older type: a call without a person's
+  token can never read such a secret. The error text is never read.
+  Every other error stays an error, also the parent type for a secret
+  in another store and a target with no ``secret_ref`` (for a call
+  without a person's token, the guards check the reference first).
 * No connector supports the target's product
   (:class:`~meho_backplane.connectors.resolver.NoMatchingConnector`).
   That is a problem in the target record, not in the code.
 
 Both still go on backoff. They count under their own metric outcome
-(``skipped_no_credentials`` / ``no_connector``), and the first time per
-target after a start they log one ``warning`` line without a stack
-trace. Later failures of the same kind for that target log nothing,
-even when a refusal of the other kind came in between. A success clears
-the markers, so a refusal that comes back after a success is logged
-again. Any other failure, including a credential store that cannot be
+(``skipped_no_credentials`` / ``no_connector``), and each refused
+refresh logs one ``warning`` line without a stack trace. A sweep that
+skips the target because it still waits for its retry delay logs
+nothing. Any other failure, including a credential store that cannot be
 reached, still counts as ``error`` and logs the stack trace every time.
 """
 
@@ -130,12 +126,12 @@ _SYSTEM_OPERATOR_SUB = "system:topology-scheduler"
 _MAX_BACKOFF_SECONDS = 4 * 3600
 
 #: Expected per-target refusals (#4952): the metric ``outcome`` and the
-#: plain reason the one-time warning carries.
+#: plain reason the warning carries.
 _NEEDS_A_PERSON: tuple[str, str] = (
     "skipped_no_credentials",
-    "the target's credentials are in Vault and the scheduled refresh runs "
-    "without a person's token; MEHO reads them only for a logged-in person, "
-    "so run 'meho topology refresh <target>' as a logged-in operator",
+    "the scheduled refresh runs without a person's token, and MEHO reads the "
+    "target's credentials only for a logged-in person, so run "
+    "'meho topology refresh <target>' as a logged-in operator",
 )
 _NO_CONNECTOR: tuple[str, str] = (
     "no_connector",
@@ -162,10 +158,6 @@ class _TargetBackoff:
     consecutive_failures: int = 0
     #: ``time.monotonic()`` value before which the target is skipped.
     skip_until: float = 0.0
-    #: The expected-refusal ``outcome`` values already warned about for
-    #: this target, so later failures of the same kind log nothing, even
-    #: when a refusal of another kind came in between (#4952).
-    warned_outcomes: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -182,14 +174,13 @@ def _system_operator(tenant_id: uuid.UUID) -> Operator:
     token to forward. MEHO reads a target's credentials from Vault only
     under a person's token (the guard in
     :meth:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialBackend.load_secret_data`),
-    so a connector that needs the target's credentials to fill the map
-    refuses the scheduled run when the target's credentials live in
-    Vault: with an
-    :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`,
-    or with its parent type from the connector's own guard. The scheduler
-    reports that as an expected outcome (#4952, #7435); an operator updates such targets
-    with ``meho topology refresh <target>``. A GCP Secret Manager store
-    reads with the service's own identity and is not affected.
+    and the connectors' own guards in front of their credential caches
+    refuse a call without one for any credential store. So a connector
+    that needs the target's credentials to fill the map refuses the
+    scheduled run with an
+    :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`.
+    The scheduler reports that as an expected outcome (#4952, #7435); an
+    operator updates such targets with ``meho topology refresh <target>``.
     ``OPERATOR`` role satisfies the model's required field; the refresh
     path does not gate on role.
     """
@@ -282,13 +273,14 @@ def _secret_is_in_vault(target: Target) -> bool:
 def _needs_a_person(exc: Exception, target: Target) -> bool:
     """Return ``True`` when *exc* means the target's sign-in needs a person (#7435).
 
-    MEHO's Vault reader raises :class:`OperatorTokenRequiredError`. A
-    connector's own guard may raise the parent
-    :class:`VaultCredentialsReadError` for the same case. The parent type
-    alone also covers other read faults (no ``secret_ref``, a missing
-    field), so it counts only when the target's secret is in Vault. The
-    scheduler always runs without a person's token, and such a run can
-    never read a Vault secret, so that refusal is the real reason.
+    MEHO's Vault reader and the connectors' own guards raise
+    :class:`OperatorTokenRequiredError`, for any store. A connector
+    package should raise it too. A package that still raises the parent
+    :class:`VaultCredentialsReadError` for the same case is counted only
+    when the target's secret is in Vault: the parent type alone also
+    covers other read faults (no ``secret_ref``, a missing field), and a
+    run without a person's token can never read a Vault secret, so that
+    refusal is the real reason.
     """
     if isinstance(exc, OperatorTokenRequiredError):
         return True
@@ -312,8 +304,8 @@ def _record_failure(target: Target, state: _SchedulerState, exc: Exception) -> N
     active exception for the stack trace.
 
     An expected refusal (see :func:`_classify_expected_refusal`) counts under its
-    own metric outcome and logs one ``warning`` without a stack trace the
-    first time it is seen for the target; repeats log nothing. Anything
+    own metric outcome and logs one ``warning`` without a stack trace on
+    every refused refresh (#7435). Anything
     else counts as ``error`` and logs ``topology_refresh_target_failed``
     with the full stack trace on every failure.
     """
@@ -339,9 +331,6 @@ def _record_failure(target: Target, state: _SchedulerState, exc: Exception) -> N
 
     outcome, reason = expected
     TOPOLOGY_REFRESH_TOTAL.labels(outcome=outcome).inc()
-    if outcome in bo.warned_outcomes:
-        return
-    bo.warned_outcomes.add(outcome)
     _log.warning(
         "topology_refresh_target_skipped",
         target_id=str(target.id),

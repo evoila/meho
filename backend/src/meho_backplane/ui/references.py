@@ -52,6 +52,8 @@ person.
 from __future__ import annotations
 
 import re
+import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -447,52 +449,93 @@ async def _resolve_target(db_session: AsyncSession, row: AuditLog) -> TargetRef:
 async def _resolve_operation(
     db_session: AsyncSession, row: AuditLog, *, op_id: str, op_class: str
 ) -> OperationRef:
-    """Resolve ``op_id`` -> its human summary + operation-group name.
+    """Resolve ``op_id`` -> its human summary + operation-group name."""
+    resolved = await resolve_operations(db_session, tenant_id=row.tenant_id, op_ids=[op_id])
+    named = resolved.get(op_id)
+    return OperationRef(
+        op_id=op_id,
+        op_class=op_class,
+        summary=named.summary if named else None,
+        group_name=named.group_name if named else None,
+    )
 
-    Matches an ``endpoint_descriptor`` row by ``op_id`` (tenant-scoped or
-    global), preferring one that carries a description, and joins its
-    operation group for the group name. Chassis HTTP op ids
-    (``http.get:/...``) and ``ui.view.*`` ops have no descriptor row and
-    degrade to the bare op id -- the honest state, not a fabricated summary.
+
+async def resolve_operations(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID | None,
+    op_ids: Sequence[str],
+) -> dict[str, OperationRef]:
+    """Resolve many ``op_id`` values to their summary + operation group.
+
+    Matches ``endpoint_descriptor`` rows by ``op_id`` (tenant-scoped or
+    global), preferring one that carries a description, and joins the
+    operation group for its name. Chassis HTTP op ids (``http.get:/...``)
+    and ``ui.view.*`` ops have no descriptor row: they are simply absent
+    from the answer, and a caller renders the bare op id -- the honest
+    state, not a fabricated summary.
+
+    One statement for the whole page. The audit drawer resolves a single
+    row and calls this with one id; the approvals list resolves every row
+    it is about to render, which is why this is not a per-row await.
     """
+    wanted = {op_id for op_id in op_ids if op_id}
+    if not wanted:
+        return {}
     stmt = (
         sa.select(
+            EndpointDescriptor.op_id,
             EndpointDescriptor.summary,
             EndpointDescriptor.custom_description,
             OperationGroup.name.label("group_name"),
         )
         .outerjoin(OperationGroup, EndpointDescriptor.group_id == OperationGroup.id)
-        .where(EndpointDescriptor.op_id == op_id)
+        .where(EndpointDescriptor.op_id.in_(wanted))
         .where(
             sa.or_(
-                EndpointDescriptor.tenant_id == row.tenant_id,
+                EndpointDescriptor.tenant_id == tenant_id,
                 EndpointDescriptor.tenant_id.is_(None),
             )
         )
         # Prefer a row that actually carries prose: ``is_(None)`` sorts
-        # False (0, non-null) before True (1) on both PG and SQLite.
+        # False (0, non-null) before True (1) on both PG and SQLite. The
+        # first row seen per op id therefore wins.
         .order_by(
             EndpointDescriptor.custom_description.is_(None),
             EndpointDescriptor.summary.is_(None),
         )
-        .limit(1)
     )
-    match = (await db_session.execute(stmt)).first()
-    summary: str | None = None
-    group_name: str | None = None
-    if match is not None:
+    resolved: dict[str, OperationRef] = {}
+    for match in (await db_session.execute(stmt)).all():
+        if match.op_id in resolved:
+            continue
         summary = match.custom_description or match.summary
-        group_name = match.group_name
-    return OperationRef(op_id=op_id, op_class=op_class, summary=summary, group_name=group_name)
+        if summary is None and match.group_name is None:
+            continue
+        resolved[match.op_id] = OperationRef(
+            op_id=match.op_id,
+            op_class="",
+            summary=summary,
+            group_name=match.group_name,
+        )
+    return resolved
 
 
 def _resolve_work_ref(row: AuditLog) -> WorkRef:
-    """Resolve the external change-ticket reference to a label + link.
+    """Resolve the external change-ticket reference to a label + link."""
+    return work_ref_of(row.work_ref)
+
+
+def work_ref_of(raw: str | None) -> WorkRef:
+    """Resolve a change-ticket reference to a label + link.
 
     Only the backplane's own ``gh:owner/repo#N`` shorthand is linked out;
     any other opaque ref renders raw (never guessed into a URL).
+
+    Takes the string rather than a row, so a surface that holds a
+    ``work_ref`` without an audit row -- the approvals page -- resolves it
+    the same way the audit drawer does instead of growing its own rule.
     """
-    raw = row.work_ref
     if raw is None:
         return WorkRef(raw=None, href=None, label=None)
     gh = _GH_WORK_REF.match(raw)

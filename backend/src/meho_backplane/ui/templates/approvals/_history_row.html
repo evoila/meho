@@ -93,7 +93,20 @@
           data-outcome-check="{{ req.outcome_check.verdict }}"
         >{{ "checked: it happened" if req.outcome_check.verdict == "happened" else "checked: it did not happen" }}</span>
       {% endif %}
-      <p class="min-w-0 font-mono text-sm [overflow-wrap:anywhere] sm:truncate">{{ req.op_id }}</p>
+      {#- What the operation does, when the catalogue knows it (#3300's
+          references module, the same resolution the audit drawer uses). The
+          id stays on the row underneath, because it is what a person quotes
+          in a ticket or a CLI call -- it is just no longer the headline.
+          With no descriptor row the row says the name is not known rather
+          than showing the id as if it were one. -#}
+      <div class="min-w-0">
+        {% if req.op_summary %}
+          <p class="min-w-0 text-sm [overflow-wrap:anywhere] sm:truncate" data-approval-op-summary>{{ req.op_summary }}</p>
+        {% else %}
+          <p class="min-w-0 text-sm text-subtle [overflow-wrap:anywhere] sm:truncate" data-approval-op-summary="unnamed">This operation has no description in the catalogue.</p>
+        {% endif %}
+        <p class="min-w-0 font-mono text-xs text-subtle [overflow-wrap:anywhere] sm:truncate" data-approval-op-id>{{ req.op_id }}</p>
+      </div>
       {#- Chain step (#3596): this pending request is step k of N pending
           requests under one change ticket. -#}
       {% if req.chain %}
@@ -133,9 +146,16 @@
           <time datetime="{{ req.decided_at }}">{{ req.decided_at }}</time>
         {% endif %}
       {% endif %}
-      {% if req.work_ref %}
+      {#- The change ticket. A ``gh:owner/repo#N`` ref becomes a link with a
+          compact label; anything else stays as it was written, never guessed
+          into a URL. Same rule as the audit drawer. -#}
+      {% if req.work_ref_ref and req.work_ref_ref.present %}
         <span aria-hidden="true">&middot;</span>
-        <span class="font-mono">{{ req.work_ref }}</span>
+        {% if req.work_ref_ref.href %}
+          <a class="link" href="{{ req.work_ref_ref.href }}" rel="noopener noreferrer" target="_blank" data-approval-work-ref>{{ req.work_ref_ref.label }}</a>
+        {% else %}
+          <span class="font-mono" data-approval-work-ref>{{ req.work_ref_ref.label }}</span>
+        {% endif %}
       {% endif %}
     </p>
     {#- Outcome unknown (#5026): what to check, where, and since when. The

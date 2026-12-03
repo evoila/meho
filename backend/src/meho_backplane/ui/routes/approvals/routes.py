@@ -201,6 +201,7 @@ from meho_backplane.ui.auth.refresh import (
     verify_access_token_with_refresh,
 )
 from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.references import resolve_operations
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
@@ -869,6 +870,15 @@ async def _build_history_context(
             target_names = await resolve_target_names(
                 db_session, tenant_id=session.tenant_id, requests=rows
             )
+    # What each operation does, for the whole page in one statement. An op
+    # with no descriptor row is simply absent: the row then says the name is
+    # not known rather than showing the id as if it were one.
+    async with sessionmaker() as db_session:
+        operations = await resolve_operations(
+            db_session,
+            tenant_id=session.tenant_id,
+            op_ids=[row.op_id for row in rows],
+        )
     # Where each approved run is now; a running row asks again (#5110).
     live = await live_runs_for(session.tenant_id, rows)
     return _history_view(
@@ -882,6 +892,7 @@ async def _build_history_context(
                     row,
                     chain=positions.get(row.id),
                     target_name=target_names.get(row.target_id) if row.target_id else None,
+                    operation=operations.get(row.op_id),
                 ),
                 "live": live.get(row.id),
                 "waiting_for_me": row.id in waiting,

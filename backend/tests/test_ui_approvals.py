@@ -69,6 +69,7 @@ from meho_backplane.db.models import (
     ApprovalRequest,
     ApprovalRequestStatus,
     AuditLog,
+    EndpointDescriptor,
     Target,
     Tenant,
 )
@@ -4312,3 +4313,138 @@ def test_bell_script_shows_the_line_from_the_polled_count_only() -> None:
     assert re.search(r"dataset\.baseline\s*=[^=]", script) is None
     for request_marker in ("fetch(", "XMLHttpRequest", "htmx.ajax", "hx-get"):
         assert request_marker not in script.split("// Show the new-requests line", 1)[1]
+
+
+# ---------------------------------------------------------------------------
+# What a request is, not only what it is called (P5.1)
+# ---------------------------------------------------------------------------
+
+
+def _seed_descriptor(
+    *,
+    tenant_id: uuid.UUID | None,
+    op_id: str,
+    summary: str | None = None,
+    custom_description: str | None = None,
+) -> None:
+    """Insert the catalogue row a resolved operation name comes from."""
+
+    async def _do() -> None:
+        sessionmaker = get_sessionmaker()
+        async with sessionmaker() as session, session.begin():
+            session.add(
+                EndpointDescriptor(
+                    id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    product="vsphere",
+                    version="8.0",
+                    impl_id="vsphere-1.x",
+                    op_id=op_id,
+                    source_kind="typed",
+                    summary=summary,
+                    custom_description=custom_description,
+                    tags=[],
+                    parameter_schema={},
+                    safety_level="caution",
+                    requires_approval=True,
+                    is_enabled=True,
+                    needs_reingest=False,
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def _history_body(tenant_id: uuid.UUID) -> str:
+    session_id = _seed_session_sync(tenant_id=tenant_id)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/approvals/list", headers=_HX_HEADERS)
+    assert response.status_code == 200, response.text
+    return str(response.text)
+
+
+def test_a_row_says_what_the_operation_does() -> None:
+    """The summary is the headline; the id stays, below it."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A, op_id="vsphere.vm.create", summary="Create a virtual machine"
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Create a virtual machine" in body
+    # The id is still reachable -- it is what a person quotes in a ticket.
+    assert "vsphere.vm.create" in body
+    assert "data-approval-op-summary>" in body
+
+
+def test_a_row_with_no_catalogue_entry_says_so() -> None:
+    """The case a later change breaks silently.
+
+    With no descriptor row there is no name. The row has to say that,
+    rather than showing the id in the name's place and leaving an approver
+    to read it as one.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, op_id="http.get:/unknown")
+
+    body = _history_body(_TENANT_A)
+
+    assert 'data-approval-op-summary="unnamed"' in body
+    assert "has no description in the catalogue" in body
+    assert "http.get:/unknown" in body
+
+
+def test_a_name_from_another_tenant_is_not_used() -> None:
+    """Resolution is tenant-scoped, so a name cannot cross a tenant."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _seed_descriptor(
+        tenant_id=_TENANT_B, op_id="vsphere.vm.create", summary="Another tenant's words"
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "Another tenant's words" not in body
+    assert 'data-approval-op-summary="unnamed"' in body
+
+
+def test_an_operator_written_description_wins_over_the_shipped_summary() -> None:
+    """The same preference the audit drawer applies."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_descriptor(
+        tenant_id=_TENANT_A,
+        op_id="vsphere.vm.create",
+        summary="Shipped words",
+        custom_description="What we call it here",
+    )
+    _seed_request(tenant_id=_TENANT_A, op_id="vsphere.vm.create")
+
+    body = _history_body(_TENANT_A)
+
+    assert "What we call it here" in body
+    assert "Shipped words" not in body
+
+
+def test_a_change_ticket_with_a_known_shape_becomes_a_link() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, work_ref="gh:evoila/meho#123")
+
+    body = _history_body(_TENANT_A)
+
+    assert "https://github.com/evoila/meho/issues/123" in body
+    assert "evoila/meho#123" in body
+
+
+def test_an_opaque_change_ticket_is_shown_as_written() -> None:
+    """Never guessed into a URL."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_request(tenant_id=_TENANT_A, work_ref="CHG0001234")
+
+    body = _history_body(_TENANT_A)
+
+    assert "data-approval-work-ref>CHG0001234" in body
+    assert "https://github.com/" not in body

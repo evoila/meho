@@ -6,6 +6,10 @@ PostgreSQL (the database), Keycloak (the login server) and OpenBao (the
 password safe). After the install, the guide goes on with the same
 steps for every form.
 
+Only want to try MEHO first? Use
+[Try MEHO on your laptop](try-on-laptop.md): a small cluster on your
+laptop, with no DNS name and no server.
+
 ## Answer three questions
 
 Start at the first question and stop at the first "yes".

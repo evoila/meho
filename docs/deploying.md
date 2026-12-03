@@ -34,8 +34,9 @@ release fails up-front instead of CrashLoopBackOff-ing at first request.
 
 ## Scope and audience
 
-- **Local / dev deploy** (kind, ~5 min) is covered in the repository
-  [`README.md`](../README.md#deploy) and
+- **Trying MEHO on a laptop** (kind, about 30 minutes) is covered in
+  [`../docs-site/install/try-on-laptop.md`](../docs-site/install/try-on-laptop.md),
+  with the values file
   [`../deploy/values-examples/values-kind.yaml`](../deploy/values-examples/values-kind.yaml).
   This guide covers **production-shaped** installs against an
   operator-managed cluster.
@@ -357,8 +358,10 @@ Vault-named error on a Vault-free deploy (#2642).
 Use this for a test cluster, for example [kind](https://kind.sigs.k8s.io/),
 when you need a real login, a real policy check and a real Vault. The chart
 brings its own PostgreSQL, Keycloak and OpenBao (an open-source Vault), so
-you need nothing outside the cluster. The kind example file
-(`values-kind.yaml`) is not enough for this: it runs with mocks only.
+you need nothing outside the cluster. For kind on a laptop, the page
+[`../docs-site/install/try-on-laptop.md`](../docs-site/install/try-on-laptop.md)
+has every command, from the cluster to `meho status`; follow it, and use
+the steps below for another test cluster.
 
 1. **Install an ingress controller** in the cluster. kind has none; see
    kind's Ingress guide.

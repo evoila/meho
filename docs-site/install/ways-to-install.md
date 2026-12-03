@@ -7,6 +7,11 @@ described separately (for the Helm chart:
 [Bring your own parts](index.md#part-b-bring-your-own-parts-expert-path)).
 After the install, the steps are the same.
 
+**Just want to try MEHO?** Use
+[Try MEHO on your laptop](try-on-laptop.md). You need Docker and kind on
+macOS or Linux, and no DNS name. Every command is on the page, and it
+ends with a working login.
+
 | Way | For whom | State |
 |---|---|---|
 | **Helm chart on your Kubernetes** | Teams that run their own Kubernetes or OpenShift | **Available.** Follow the [standard install](index.md#part-a-standard-install). |

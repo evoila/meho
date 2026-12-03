@@ -1,0 +1,306 @@
+# Try MEHO on your laptop
+
+This page starts MEHO on your laptop in a small Kubernetes cluster made
+with [kind](https://kind.sigs.k8s.io/). At the end you are logged in
+with the `meho` command line tool, and `meho status` is green. Run the
+commands in order, in one terminal.
+
+The Helm chart brings its own PostgreSQL (the database), Keycloak (the
+login server) and OpenBao (the password safe). You need nothing outside
+your laptop.
+
+This setup is for trying MEHO only. It has a self-signed certificate
+and a name that only your laptop knows. For a real install, see
+[Which install form is right for you?](which-form.md).
+
+## What you need
+
+- **macOS or Linux**, on x86-64 or ARM (for example Apple silicon).
+- **Docker**, running. Give it at least 4 CPUs, 8 GB of memory and
+  25 GB of free disk. On Docker Desktop, set this under Settings,
+  Resources.
+- **The ports 80 and 443 of your laptop are free.** kind passes them to
+  the cluster. Stop any local web server that uses them.
+- These tools on your `PATH`:
+    - [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation)
+    - [kubectl](https://kubernetes.io/docs/tasks/tools/)
+    - [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer
+    - `curl` and `uuidgen` (both come with macOS and most Linux systems)
+- **A user that may run `sudo`**, for one line in your hosts file and to
+  install the CLI.
+- **About 30 minutes.** The first start of MEHO takes up to 15 minutes.
+
+## Step 1: Make the cluster
+
+The cluster passes the ports 80 and 443 of your laptop (only on
+`127.0.0.1`) to the cluster's node:
+
+```bash
+cat > kind-meho.yaml <<'EOF'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 80
+        listenAddress: "127.0.0.1"
+      - containerPort: 443
+        hostPort: 443
+        listenAddress: "127.0.0.1"
+EOF
+kind create cluster --name meho --config kind-meho.yaml
+```
+
+kind also sets `kubectl` to use the new cluster.
+
+## Step 2: Install the ingress controller
+
+The ingress controller takes the web traffic that comes in and sends it
+to MEHO and to the login server. This page uses
+[ingress-nginx](https://kubernetes.github.io/ingress-nginx/), because
+the MEHO chart is set up for it by default. It listens on the ports 80
+and 443 of the node:
+
+```bash
+helm upgrade --install ingress-nginx ingress-nginx \
+  --repo https://kubernetes.github.io/ingress-nginx \
+  --version 4.15.1 \
+  --namespace ingress-nginx --create-namespace \
+  --set controller.hostPort.enabled=true \
+  --set controller.service.type=ClusterIP \
+  --wait --timeout 5m
+```
+
+## Step 3: Give MEHO a name
+
+MEHO answers at `https://meho.localhost`. Point this name at your
+laptop with one line in your hosts file:
+
+```bash
+echo "127.0.0.1 meho.localhost" | sudo tee -a /etc/hosts
+```
+
+## Step 4: Install MEHO
+
+Find the newest release, and make an id for your first tenant (the
+group of people and systems MEHO keeps apart from others). Keep the
+id: an upgrade of this install needs the same one.
+
+```bash
+TAG=$(curl -fsSL https://api.github.com/repos/evoila/meho/releases/latest \
+  | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+TENANT=$(uuidgen | tr 'A-Z' 'a-z')
+echo "MEHO $TAG, tenant $TENANT"
+```
+
+Write the values file for the chart. It is the same as
+[`deploy/values-examples/values-kind.yaml`](https://github.com/evoila/meho/blob/main/deploy/values-examples/values-kind.yaml)
+in the repository, without its comments:
+
+```bash
+cat > values-kind.yaml <<'EOF'
+image:
+  tag: "<REPLACE: a release tag, for example v1.2.3>"
+ingress:
+  enabled: true
+  className: nginx
+  host: meho.localhost
+  tls:
+    enabled: true
+    secretName: ""
+networkPolicy:
+  ingressControllerNamespace: ingress-nginx
+coreKeycloak:
+  hostname: meho.localhost
+  firstTenantId: "<REPLACE: a new UUID>"
+uiConsole:
+  enabled: true
+  secretName: meho-core-ui-auth
+config:
+  uiKeycloakClientId: meho-web
+EOF
+```
+
+The two `<REPLACE: ...>` values come from the command line. Install, and
+wait until every part is ready. This takes up to 20 minutes, so the
+command waits that long:
+
+```bash
+helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+  --version "${TAG#v}" \
+  --namespace meho --create-namespace \
+  -f values-kind.yaml \
+  --set image.tag="$TAG" \
+  --set coreKeycloak.firstTenantId="$TENANT" \
+  --wait --wait-for-jobs --timeout 20m
+```
+
+What happens:
+
+1. A setup job makes every password and key.
+2. PostgreSQL, Keycloak and OpenBao start. More setup jobs set up
+   OpenBao and make the first logins in Keycloak.
+3. MEHO sets up its database and starts. On the first start it loads
+   its list of operations first. A MEHO pod that is `Running` but not
+   `Ready` for some minutes is normal.
+
+To watch it from a second terminal: `kubectl -n meho get pods -w`.
+
+## Step 5: Check that MEHO answers
+
+The install made a self-signed certificate for `meho.localhost`. Save
+the certificate of the authority that signed it, and ask MEHO for its
+health:
+
+```bash
+kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' \
+  | base64 -d > meho-ca.crt
+curl -fsS --cacert meho-ca.crt https://meho.localhost/healthz; echo
+```
+
+It prints `{"status":"ok"}`.
+
+## Step 6: Trust the certificate
+
+The `meho` CLI and your browser trust only the authorities in the trust
+store of your system. Add the file `meho-ca.crt` to it. It is valid
+only for this test install.
+
+On macOS:
+
+```bash
+security add-trusted-cert -k ~/Library/Keychains/login.keychain-db meho-ca.crt
+```
+
+macOS asks for your password to change the trust settings.
+
+On Ubuntu or Debian:
+
+```bash
+sudo cp meho-ca.crt /usr/local/share/ca-certificates/meho-ca.crt
+sudo update-ca-certificates
+```
+
+On Fedora or RHEL:
+
+```bash
+sudo cp meho-ca.crt /etc/pki/ca-trust/source/anchors/meho-ca.crt
+sudo update-ca-trust
+```
+
+Chrome, Edge and Safari use this trust store too. Firefox on Linux has
+its own: import `meho-ca.crt` under Settings, Privacy & Security,
+Certificates, or accept the warning when Firefox shows it.
+
+## Step 7: Install the CLI
+
+```bash
+OS=$(uname -s | tr 'A-Z' 'a-z')
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=amd64 ;;
+  arm64|aarch64) ARCH=arm64 ;;
+esac
+TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
+curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}"
+curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"
+grep " ${TARBALL}\$" SHA256SUMS > meho.sha256
+sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256
+tar xzf "$TARBALL" meho
+sudo install -m 0755 meho /usr/local/bin/meho
+meho --version
+```
+
+## Step 8: Log in
+
+The install made a first login, `admin`, with a temporary password.
+Show the password:
+
+```bash
+kubectl -n meho get secret meho-core-first-login \
+  -o jsonpath='{.data.admin_password}' | base64 -d; echo
+```
+
+Then log in:
+
+```bash
+meho login https://meho.localhost
+```
+
+The CLI prints an address and a short code.
+
+1. Open the address in your browser and enter the code.
+2. Log in as `admin` with the password from above.
+3. Keycloak asks for a new password, a name and an email. Use an email
+   on a normal domain, such as `you@example.com`. MEHO refuses an email
+   that ends in `.local` or `.test`.
+
+The CLI then says that you are logged in.
+
+## Step 9: Check the whole chain
+
+```bash
+meho status
+```
+
+`meho status` shows who you are, and checks the database and the
+password safe. It ends with exit code 0 when all is well:
+
+```bash
+echo $?
+```
+
+The web console is at <https://meho.localhost/ui/>. Log in there with
+the same `admin` login.
+
+!!! note "Two red lines in `meho status --first-start` are normal here"
+
+    `meho status --first-start` lists more checks for a real install.
+    On a laptop, the lines `dns` and `certificate` are red: the name
+    `meho.localhost` is only in the hosts file of your laptop, and the
+    certificate is self-signed. This does not stop your test.
+
+## Next steps
+
+- Connect an AI client: see [Connect clients](../clients/index.md). The
+  Claude Code plugin and the Claude Desktop bundle need the file
+  `meho-ca.crt` too.
+- Run your first operations: see
+  [First operations](../guides/first-operations.md).
+
+## Remove everything
+
+```bash
+kind delete cluster --name meho
+```
+
+Then undo the changes on your laptop:
+
+- Remove the line `127.0.0.1 meho.localhost` from `/etc/hosts`.
+- Remove the certificate from the trust store. On macOS:
+  `security delete-certificate -c "MEHO install CA" ~/Library/Keychains/login.keychain-db`.
+  On Ubuntu or Debian:
+  `sudo rm /usr/local/share/ca-certificates/meho-ca.crt && sudo update-ca-certificates --fresh`.
+  On Fedora or RHEL:
+  `sudo rm /etc/pki/ca-trust/source/anchors/meho-ca.crt && sudo update-ca-trust`.
+- Remove `/usr/local/bin/meho` if you do not want the CLI any more.
+
+A new install makes a new certificate. Trust the new `meho-ca.crt` then,
+and remove the old one.
+
+## If something goes wrong
+
+- **`kind create cluster` fails with "address already in use".** Another
+  program uses the port 80 or 443. Stop it, run
+  `kind delete cluster --name meho`, and start Step 1 again.
+- **`helm upgrade --install meho` stops at the time limit.** Look at
+  the pods: `kubectl -n meho get pods`. A pod in `Pending` often means
+  that Docker has too little memory or CPU. A pod in `ImagePullBackOff`
+  means the laptop cannot download an image. Fix it and run the same
+  install command again.
+- **`curl` says "Could not resolve host".** The hosts line of Step 3 is
+  missing.
+- **`meho login` stops with a certificate error.** The file `meho-ca.crt`
+  is not in the trust store of your system (Step 6), or it is the file of
+  an older install.
+- **More help:** [Common problems](common-problems.md).

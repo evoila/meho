@@ -1,167 +1,56 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 #
-# Local-kind values overlay for MEHO.
+# Helm values for MEHO on a kind cluster on your laptop.
 #
-# This file targets a single-node kind cluster on a developer workstation.
-# Its job is to let you exercise the chart's install plumbing — pre-install
-# migration Job → Deployment → Service → liveness/readiness probes — without
-# wiring up real Vault + Keycloak + Postgres. Operator identity is *faked*:
-# the chart points at in-cluster mock endpoints, the backplane comes up,
-# the federation probes register, and `meho status` returns a sensible
-# response. It is **not** a functional federation deploy. For a real login,
-# policy check and Vault on the same throwaway cluster, use the chart's
-# built-in PostgreSQL, Keycloak and Vault instead: see "A throwaway install
-# with the built-in parts" in `docs/deploying.md`. For a production-shaped
-# install against your own Keycloak, Vault and PostgreSQL, see
-# `values-example-lab.yaml`.
+# The page "Try MEHO on your laptop" (docs-site/install/laptop-kind.md)
+# uses this file, with every command. In short:
 #
-# Prerequisites (one-time per cluster):
+# - The chart brings its own PostgreSQL (with pgvector), Keycloak and
+#   OpenBao, so you get a real login and a real password safe.
+# - MEHO answers at https://meho.localhost. A line in your hosts file
+#   points this name at your laptop (127.0.0.1). kind passes the ports 80
+#   and 443 of your laptop to the ingress controller ingress-nginx.
+# - The install makes a self-signed certificate for the name.
 #
-# ```bash
-# # Mock Postgres, Vault, and Keycloak as cluster-internal Services. The
-# # backplane's startup probes are satisfied by these mocks reaching a TCP
-# # port — actual policy / audit semantics are deferred to a real deploy.
-# kubectl apply -n meho -f - <<'EOF'
-# apiVersion: v1
-# kind: Namespace
-# metadata:
-#   name: meho
-# ---
-# apiVersion: v1
-# kind: Secret
-# metadata:
-#   name: meho-postgres-mock
-#   namespace: meho
-# type: Opaque
-# stringData:
-#   url: postgresql+asyncpg://meho:meho@mock-postgres.meho.svc:5432/meho
-# ---
-# apiVersion: apps/v1
-# kind: Deployment
-# metadata:
-#   name: mock-postgres
-#   namespace: meho
-# spec:
-#   replicas: 1
-#   selector: { matchLabels: { app: mock-postgres } }
-#   template:
-#     metadata: { labels: { app: mock-postgres } }
-#     spec:
-#       containers:
-#         - name: pg
-#           image: postgres:16-alpine
-#           env:
-#             - { name: POSTGRES_DB,       value: meho }
-#             - { name: POSTGRES_USER,     value: meho }
-#             - { name: POSTGRES_PASSWORD, value: meho }
-#           ports: [{ containerPort: 5432 }]
-# ---
-# apiVersion: v1
-# kind: Service
-# metadata: { name: mock-postgres, namespace: meho }
-# spec:
-#   selector: { app: mock-postgres }
-#   ports: [{ port: 5432, targetPort: 5432 }]
-# EOF
-# ```
+# Two values come on the install command line, not from this file:
 #
-# Mock Vault + Keycloak don't need real deployments for the chassis-stage
-# backplane to start; the chart only requires the *configuration* to be
-# present (Vault address resolves DNS, Keycloak issuer resolves) — the
-# federation probes don't gate process start, they gate readiness.
-# Substitute real endpoints when you need a working `meho login` flow.
+#   --set image.tag=v<x.y.z>               the release you try
+#   --set coreKeycloak.firstTenantId=<a new UUID>
+#
+# This file is for trying MEHO. For a real install, see
+# docs-site/install/form-3-your-kubernetes.md.
 
-# Use a stable production-image tag — kind respects the same registry the
-# chart references. Pin to a real sha-<...> from a green CI run; the
-# project's deploy discipline (Goal #11) forbids `:latest` and `:main`
-# even for local development.
 image:
-  # MUST be overridden — pass `--set image.tag=sha-<git-sha>` at install
-  # time, or set it here before applying. The schema's pattern check
-  # rejects this `<REPLACE: ...>` literal AND an empty string equally,
-  # but the placeholder form keeps the failure message human-readable
-  # ("does not match pattern: <REPLACE: ...>") and stays consistent with
-  # `values-example-lab.yaml`'s placeholder convention. A forgotten
-  # substitution fails-loud at `helm install` time, never silently.
-  tag: "<REPLACE: sha-<40-char-git-sha> or v0.1.0>"
+  # Set on the command line. The schema refuses this text, so a missing
+  # tag stops the install with a clear message.
+  tag: "<REPLACE: a release tag, for example v1.2.3>"
 
-# Ingress is disabled on kind by default — kind ships no IngressClass and
-# the chart's port-forward flow (`kubectl port-forward`) is sufficient
-# for a 5-minute smoke test. Setting `enabled: false` skips the Ingress
-# resource entirely and waives the `host` / `tls.secretName` schema
-# requirements.
 ingress:
-  enabled: false
-
-# NetworkPolicy is disabled on kind. kind's default CNI (kindnet) does
-# not enforce NetworkPolicy — keeping the resource enabled would render
-# a no-op policy and force the operator to invent CIDR placeholders.
-# When you graduate to a CNI that enforces policy (Cilium, Calico),
-# flip this back on and supply real CIDRs.
-networkPolicy:
-  enabled: false
-
-# Mock the operator-required Vault + Keycloak fields with in-cluster
-# placeholders. These satisfy the schema's `format: uri` + `minLength: 1`
-# constraints; the backplane resolves them at startup and the readiness
-# probes will report the federation probes as unhealthy (expected — there
-# is no real Vault or Keycloak behind these endpoints) until a real
-# federation stack is wired up.
-vault:
-  address: http://mock-vault.meho.svc:8200
-
-keycloak:
-  issuer: http://mock-keycloak.meho.svc:8080/realms/meho
-  audience: meho-backplane
-
-postgres:
-  # The mock Postgres Secret created in the prerequisite snippet above.
-  # The chart consumes `DATABASE_URL` from this Secret's `url` key — the
-  # pre-install migration Job runs against it and the Deployment uses it
-  # for runtime queries.
-  credentialsSecret: meho-postgres-mock
-
-config:
-  keycloakIssuerUrl: http://mock-keycloak.meho.svc:8080/realms/meho
-  keycloakAudience: meho-backplane
-  # Mock public CLI client_id for the kind overlay. The mock IdP
-  # above doesn't actually run device-code — this value just exercises
-  # the env-var plumbing and lets `GET /api/v1/auth-config` return a
-  # non-empty `cli_client_id` so the response shape matches what a
-  # real deploy would serve. For a working `meho login` on a throwaway
-  # cluster, the easier way is the chart's built-in Keycloak (see "A
-  # throwaway install with the built-in parts" in `docs/deploying.md`).
-  # Against your own Keycloak realm, use `values-example-lab.yaml` with
-  # a pre-created public `meho-cli` client.
-  keycloakCliClientId: meho-cli
-  vaultAddr: http://mock-vault.meho.svc:8200
-
-# The bundled broadcast subchart (Valkey 9.x per ADR 0005) is left
-# `enabled: true` — kind has plenty of headroom for a single-replica
-# in-tree Valkey, and exercising the broadcast plumbing locally is part
-# of what makes this overlay useful. Disable if your laptop is
-# resource-constrained.
-broadcast:
   enabled: true
+  # The class of ingress-nginx, the controller the page installs.
+  className: nginx
+  host: meho.localhost
+  tls:
+    enabled: true
+    # Empty: the install makes a self-signed certificate for the host.
+    secretName: ""
 
-# Conservative resource overrides for a developer laptop. The defaults
-# in `values.yaml` are production baselines; kind on a dev machine
-# typically has tighter memory headroom and benefits from smaller
-# requests/limits.
-resources:
-  limits:
-    cpu: 500m
-    memory: 512Mi
-  requests:
-    cpu: 50m
-    memory: 128Mi
+networkPolicy:
+  # The namespace of ingress-nginx. Only pods there may reach MEHO.
+  ingressControllerNamespace: ingress-nginx
 
-# Bring-your-own: this file names its own PostgreSQL, Keycloak and Vault
-# (or GSM), so the built-in core parts (on by default, #4047) stay off.
-corePostgres:
-  enabled: false
 coreKeycloak:
-  enabled: false
-coreVault:
-  enabled: false
+  # The same name as ingress.host.
+  hostname: meho.localhost
+  # Set on the command line: a new UUID for your first tenant.
+  firstTenantId: "<REPLACE: a new UUID>"
+
+# The web console at https://meho.localhost/ui/. It is off by default.
+# The install makes its Secret, `<release>-core-ui-auth`; the page uses
+# the release name `meho`.
+uiConsole:
+  enabled: true
+  secretName: meho-core-ui-auth
+config:
+  uiKeycloakClientId: meho-web

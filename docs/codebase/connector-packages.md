@@ -468,10 +468,10 @@ To test before you push anywhere, load the image into a
      pullPolicy: Never  # use the loaded image; never try to pull it
    ```
 
-4. Install MEHO with real login, policy and Vault. The kind example file
-   (`deploy/values-examples/values-kind.yaml`) uses mocks only. Use the
-   recipe with MEHO's built-in parts in
-   [`docs/deploying.md`, "A throwaway install with the built-in parts"](../deploying.md#a-throwaway-install-with-the-built-in-parts).
+4. Install MEHO with real login, policy and Vault. Follow
+   [Try MEHO on your laptop](../../docs-site/install/try-on-laptop.md),
+   with the `image` block of step 3 in its `values-kind.yaml` and without
+   `--set image.tag=...` on the install command.
 5. Check that `GET /version` lists your package under `connector_packages`.
 
 A test vendor often has no TLS and sits on a private address:

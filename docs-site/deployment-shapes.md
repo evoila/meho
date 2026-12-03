@@ -536,9 +536,8 @@ repository:
 - [`deploy/values-examples/`](https://github.com/evoila/meho/tree/main/deploy/values-examples)
   — the sanitized on-premises archetype
   (`values-example-lab.yaml`), the Google Secret Manager archetype
-  (`values-gsm-example.yaml`), and the local rehearsal overlay
-  (`values-kind.yaml`, explicitly *not* a functional federation
-  deploy).
+  (`values-gsm-example.yaml`), and the laptop file
+  (`values-kind.yaml`, used by [Try MEHO on your laptop](install/try-on-laptop.md)).
 - [`docs/codebase/satellite-runner.md`](https://github.com/evoila/meho/blob/main/docs/codebase/satellite-runner.md)
   — the satellite gateway's outbound-only, read-only-by-default,
   no-local-state design.

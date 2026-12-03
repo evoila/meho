@@ -3793,6 +3793,21 @@ operations you register, not <code>execute</code>.</p>
 <ul>
 <li><strong>The target.</strong> Read only the six fields of <code>kit.Target</code>. Put settings
   that only your connector needs in <code>extras</code>.</li>
+<li><strong>A failed <code>fingerprint</code>.</strong> When it cannot detect the system, return a
+  <code>FingerprintResult</code> with <code>reachable=False</code> and set <code>reason</code> to one of
+  <code>address_refused</code>, <code>name_unresolved</code>, <code>connect_failed</code>, <code>auth_failed</code>,
+  <code>access_denied</code>, <code>tls_failed</code> or <code>other</code>. Pick it from the class of the error, never from
+  its text. Put only the error's class name and the reason into
+  <code>extras["error"]</code>, never the text of the system. The "Test connection"
+  card shows the reason. The answer of <code>targets.probe</code> holds it only when
+  the switch <code>TARGETS_PROBE_REASON</code> is on. A result with no <code>reason</code> shows
+  as "could not reach the system". An error your <code>fingerprint</code> lets out
+  gets a reason from its class; MEHO stores it as <code>reachable=False</code> only
+  when the switch <code>TARGETS_PROBE_REASON</code> is on, else it answers the error
+  and keeps the stored result. An error
+  that leaves <code>kit.load_vault_secret_data</code> is MEHO's own: when your
+  <code>fingerprint</code> lets it out, MEHO keeps the stored result. When you catch
+  it and return your own result, MEHO stores your result.</li>
 <li><strong>Secrets.</strong> Read the target's secret with <code>kit.load_vault_secret_data</code>.
   It reads as the caller, so MEHO's rules for who may read what still
   hold. Never write a secret into an answer, an error text or a log line.</li>

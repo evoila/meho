@@ -38,7 +38,7 @@
 -#}
 
 {% from "_components.html" import badge %}
-{% from "_references.html" import subject %}
+{% from "_references.html" import subject, work_ref_ref %}
 {%- set live = req.live -%}
 {%- set run_state = live.result_state if live else req.result_state -%}
 <li class="flex flex-col items-stretch gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
@@ -146,16 +146,15 @@
           <time datetime="{{ req.decided_at }}">{{ req.decided_at }}</time>
         {% endif %}
       {% endif %}
-      {#- The change ticket. A ``gh:owner/repo#N`` ref becomes a link with a
-          compact label; anything else stays as it was written, never guessed
-          into a URL. Same rule as the audit drawer. -#}
+      {#- The change ticket, through the shared macro the audit drawer uses:
+          a ``gh:owner/repo#N`` ref becomes a link with a compact label,
+          anything else stays as it was written and is never guessed into a
+          URL. The macro renders a dash for an absent ref, which suits a
+          definition list and not this inline run, so the row decides whether
+          there is anything to show and the macro decides how it looks. -#}
       {% if req.work_ref_ref and req.work_ref_ref.present %}
         <span aria-hidden="true">&middot;</span>
-        {% if req.work_ref_ref.href %}
-          <a class="link" href="{{ req.work_ref_ref.href }}" rel="noopener noreferrer" target="_blank" data-approval-work-ref>{{ req.work_ref_ref.label }}</a>
-        {% else %}
-          <span class="font-mono" data-approval-work-ref>{{ req.work_ref_ref.label }}</span>
-        {% endif %}
+        <span data-approval-work-ref>{{ work_ref_ref(req.work_ref_ref) }}</span>
       {% endif %}
     </p>
     {#- Outcome unknown (#5026): what to check, where, and since when. The

@@ -4446,5 +4446,8 @@ def test_an_opaque_change_ticket_is_shown_as_written() -> None:
 
     body = _history_body(_TENANT_A)
 
-    assert "data-approval-work-ref>CHG0001234" in body
+    region = re.search(r"<span data-approval-work-ref>.*?</span>\s*</span>", body, re.DOTALL)
+    assert region, "the change-ticket region is gone"
+    assert "CHG0001234" in region.group(0)
+    assert "<a" not in region.group(0), "an opaque reference was turned into a link"
     assert "https://github.com/" not in body

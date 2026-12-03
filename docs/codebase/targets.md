@@ -819,14 +819,17 @@ A probe that cannot detect the system stores `reachable: false` and a
     stays. As a second line, the classes of `SECRET_READ_PATH_ERRORS` and
     an `HTTPException` are raised again too. When the connector caught
     such an error itself and returned `reachable: false` (any catch, also
-    one v0.49.0 had), the noted error is raised again unchanged as well:
-    the connector's result is not stored and the stored result stays. The
-    REST probe and `targets.probe` then answer the `fingerprint_failed`
-    error with the error's class and the fixed message "MEHO could not
-    read the secret of the target from the secret store.": no text of the
-    store's error, which can hold a secret. A catch that this change added
-    (`released_as_error`, such as the Kubernetes fingerprint's) keeps the
-    answer of v0.49.0, which let that error out. A `reachable: true` result is
+    a catch marked `released_as_error`), the connector's result is not
+    stored and the stored result stays. MEHO
+    raises a `CaughtSecretReadError` in place of the store's error. It
+    holds only the kind of the store's error, its HTTP status when the
+    store raised an HTTP error, and a fixed message, with no link to the
+    store's error. So the REST probe and `targets.probe` answer the
+    `fingerprint_failed` error with the error's kind and the fixed
+    message, or, for an HTTP error of the store, its status with the fixed
+    message. No answer, card, stored result or log line holds any text of
+    the store's error, which can hold a secret. A missing secret and one
+    the store refuses keep MEHO's own answer for them. A `reachable: true` result is
     stored as usual, because the system answered. A read that works later
     in the same probe (a retry) empties the noted errors
     (`note_secret_read_success`): the earlier failed read is then not the

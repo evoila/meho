@@ -176,7 +176,11 @@ from meho_backplane.auth.operator import Operator, TenantRole, is_human_principa
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.auth.store_errors import store_text_for_log
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
-from meho_backplane.connectors._shared.fingerprint import fingerprint_or_unreachable
+from meho_backplane.connectors._shared.fingerprint import (
+    SECRET_READ_CAUGHT_MESSAGE,
+    CaughtSecretReadError,
+    fingerprint_or_unreachable,
+)
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
     gsm_project_of,
@@ -1481,14 +1485,6 @@ async def describe_target(
     return _to_full(t)
 
 
-#: The ``exception_message`` when the connector caught MEHO's own failed read
-#: of the target's secret. A fixed text: no part of the store's error, which
-#: can hold a secret, reaches the answer.
-_SECRET_READ_CAUGHT_TEXT: Final[str] = (
-    "MEHO could not read the secret of the target from the secret store."
-)
-
-
 class FingerprintFailed(HTTPException):
     """The ``fingerprint_failed`` 500. ``probe_result`` is the unstored result, if any."""
 
@@ -1504,21 +1500,20 @@ def _raise_fingerprint_failed(
     t: TargetORM,
     operator: Operator,
     result: FingerprintResult | None = None,
-    secret_read_caught: bool = False,
 ) -> NoReturn:
     """Turn a probe error into the structured ``fingerprint_failed`` 500; nothing is stored.
 
     Two kinds of error reach it. MEHO's own failure, which
     :func:`~meho_backplane.connectors._shared.fingerprint.fingerprint_or_unreachable`
     raises again: an error that left MEHO's read of the target's secret
-    (also when the connector caught it and returned "not reachable";
-    *secret_read_caught* is then true and the message is the fixed
-    :data:`_SECRET_READ_CAUGHT_TEXT`), a class of ``SECRET_READ_PATH_ERRORS``,
+    (also a :class:`CaughtSecretReadError` when the connector caught it and
+    returned "not reachable": the answer then holds the kind of the store's
+    error and the fixed message), a class of ``SECRET_READ_PATH_ERRORS``,
     or an error of the secret field map check. And, when the caller stores
     no target error (the switch ``TARGETS_PROBE_REASON`` off, or the "Test
     connection" card), an error of the target that v0.49.0 answered as an
-    error; *result* is then the
-    unstored result, kept on the error as ``probe_result``.
+    error; *result* is then the unstored result, kept on the error as
+    ``probe_result``.
 
     G0.15-T1 #1210: a connector that raises mid-fingerprint used to bubble
     past the route and surface as FastAPI's bare 500 with a ``text/plain``
@@ -1531,8 +1526,8 @@ def _raise_fingerprint_failed(
     cleaned detail.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
-    if secret_read_caught:
-        detail["exception_message"] = _SECRET_READ_CAUGHT_TEXT
+    if isinstance(exc, CaughtSecretReadError):
+        detail["exception_class"] = exc.kind
     _log.error(
         "probe_fingerprint_failed",
         reason="the connector raised an error during the probe",
@@ -1700,8 +1695,6 @@ async def probe_and_store_fingerprint(
         )
     # label is None ⇒ cls is set (contract of resolve_connector_or_label).
     assert cls is not None
-    caught: list[Exception] = []
-    caught_secret_reads: list[BaseException] = []
     try:
         # Forward the route operator so the connector's fingerprint reads
         # per-target Vault credentials under the operator's identity, the
@@ -1712,17 +1705,21 @@ async def probe_and_store_fingerprint(
         await check_secret_field_map_sources(t, operator)
         # An error of the target ends as a ``reachable=False`` result.
         # Only MEHO's own failure raises here (see the helper).
-        fp = await fingerprint_or_unreachable(
-            cls(), t, operator, target_errors=caught, caught_secret_reads=caught_secret_reads
-        )
+        caught: list[Exception] = []
+        fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
     except HTTPException:
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
+    except CaughtSecretReadError as exc:
+        if exc.status_code is not None:
+            # The store raised an HTTP error: its status stays, its text does not.
+            raise HTTPException(
+                status_code=exc.status_code, detail=SECRET_READ_CAUGHT_MESSAGE
+            ) from None
+        _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     except Exception as exc:
-        _raise_fingerprint_failed(
-            exc, cls=cls, t=t, operator=operator, secret_read_caught=bool(caught_secret_reads)
-        )
+        _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     if caught and not store_target_errors:
         # The answer of v0.49.0: the error, and the stored result stays.
         _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)

@@ -48,6 +48,7 @@ from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
 
+from ._log_marker import marker_check
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import DEFAULT_TENANT_ID
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -77,6 +78,8 @@ _READ_ERRORS = [
 ]
 #: A made-up password in the text of a store error.
 _PASSWORD = "made-up-password-4d2"
+#: The message of a secret read error that the connector caught.
+_FIXED = "MEHO could not read the secret of the target from the secret store."
 
 
 class _Store:
@@ -296,27 +299,50 @@ async def test_a_reachable_result_after_a_failed_secret_read_is_stored(
     assert stored["version"] == "2.0"
 
 
+class _MarksTheCatch(_CatchesEverything):
+    """Catches the error with a catch marked ``released_as_error``."""
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        assert operator is not None
+        try:
+            await load_vault_secret_data(target, operator)
+        except Exception as exc:
+            return unreachable_fingerprint(
+                exc,
+                vendor="example",
+                product="caughtprod",
+                probe_method="made-up read",
+                released_as_error=True,
+            )
+        return await super().fingerprint(target, operator)
+
+
 @pytest.mark.parametrize("switch", ["", "true"], ids=["switch-off", "switch-on"])
+@pytest.mark.parametrize("kind", [_CatchesEverything, _MarksTheCatch], ids=["catch", "marked"])
 async def test_a_caught_secret_read_error_answers_a_fixed_text(
-    monkeypatch: pytest.MonkeyPatch, switch: str
+    monkeypatch: pytest.MonkeyPatch, kind: type[Connector], switch: str
 ) -> None:
-    # No text of the store's error reaches an answer: it can hold a secret.
+    # No text of the store's error reaches an answer or a log line: it can hold
+    # a secret. Only the kind of the error and a fixed message.
     monkeypatch.setenv("TARGETS_PROBE_REASON", switch)
+    monkeypatch.setattr(
+        targets_api, "resolve_connector_or_label", lambda t, for_probe=False: (kind, None, None)
+    )
     _use_store(monkeypatch, ValueError(f"made-up store answer: {_PASSWORD}"))
     await _target("rest-t")
     await _target("op-t")
 
-    status, detail = await _rest("rest-t")
-    answer = await _operation("op-t")
+    with marker_check(_PASSWORD) as hits:
+        status, detail = await _rest("rest-t")
+        answer = await _operation("op-t")
 
     assert status == 500
     assert detail["exception_class"] == "ValueError"
-    assert detail["exception_message"] == (
-        "MEHO could not read the secret of the target from the secret store."
-    )
+    assert detail["exception_message"] == _FIXED
     assert answer["status"] == "error"
     assert _PASSWORD not in str(detail)
     assert _PASSWORD not in str(answer)
+    assert not hits, [hit[:40] for hit in hits]
     assert await _stored("rest-t") == _GOOD
     assert await _stored("op-t") == _GOOD
 
@@ -385,13 +411,22 @@ async def test_a_read_that_a_retry_repaired_does_not_hide_the_target_answer(
 async def test_a_store_error_raised_as_an_http_error_keeps_its_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _use_store(monkeypatch, HTTPException(503, detail="made-up store answer"))
+    # The status stays, and the answer holds the fixed message.
+    _use_store(monkeypatch, HTTPException(503, detail=f"made-up store answer: {_PASSWORD}"))
     await _target("rest-t")
+    await _target("op-t")
 
-    status, _ = await _rest("rest-t")
+    with marker_check(_PASSWORD) as hits:
+        status, detail = await _rest("rest-t")
+        answer = await _operation("op-t")
 
     assert status == 503
+    assert detail == _FIXED
+    assert answer["status"] == "error"
+    assert _PASSWORD not in str(answer)
+    assert not hits, [hit[:40] for hit in hits]
     assert await _stored("rest-t") == _GOOD
+    assert await _stored("op-t") == _GOOD
 
 
 def test_a_watch_inside_another_one_hides_no_error() -> None:

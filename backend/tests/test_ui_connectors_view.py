@@ -66,6 +66,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors._shared import credential_backend
+from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.vault_creds import load_vault_secret_data
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import (
     clear_registry,
@@ -1982,6 +1985,74 @@ def test_reprobe_error_of_the_target_logs_no_system_text_in_the_real_app(
         mock.stop()
     assert response.status_code == 500, response.text
     assert SYSTEM_TEXT not in response.text
+    assert not hits, [hit[:40] for hit in hits]
+
+
+#: A made-up password in the text of a secret store error.
+_STORE_PASSWORD = "made-up-password-5e8"
+
+
+class _FailingStore:
+    """A made-up secret store whose read fails with a password in its text."""
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        raise ValueError(f"made-up store answer: {_STORE_PASSWORD}")
+
+
+class _CatchesTheSecretRead(_FakeConnector):
+    """Reads the target's secret and turns any error into "not reachable"."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        try:
+            await load_vault_secret_data(target, operator)
+        except Exception as exc:
+            return unreachable_fingerprint(
+                exc, vendor="FakeVendor", product="fakeprod", probe_method="test"
+            )
+        return await super().fingerprint(target, operator)
+
+
+def test_reprobe_caught_secret_read_logs_no_store_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caught failed secret read: HTTP 500, the stored result stays, no store text anywhere."""
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FailingStore())
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_CatchesTheSecretRead
+    )
+    stored = {
+        "vendor": "FakeVendor",
+        "product": "fakeprod",
+        "version": "1.0",
+        "build": "fake-build-42",
+        "reachable": True,
+        "probed_at": "2026-05-25T10:00:00+00:00",
+        "probe_method": "test",
+    }
+    _seed_target(tenant_id=_TENANT_A, name="caught-read", product="fakeprod", fingerprint=stored)
+
+    async def _set_secret_ref() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == "caught-read"))
+            ).scalar_one()
+            target.secret_ref = "made-up:tenants/x/caught-read"
+
+    asyncio.run(_set_secret_ref())
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    served = TestClient(_app_as_served(), follow_redirects=False, raise_server_exceptions=False)
+    served.cookies = client.cookies
+    try:
+        with marker_check(_STORE_PASSWORD) as hits:
+            response = served.post("/ui/connectors/caught-read/probe", headers=_csrf_headers(csrf))
+    finally:
+        mock.stop()
+    assert response.status_code == 500, response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _stored_fingerprint("caught-read") == stored
     assert not hits, [hit[:40] for hit in hits]
 
 

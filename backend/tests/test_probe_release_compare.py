@@ -777,15 +777,15 @@ def _assert_secret_read_case(
         return
     assert product not in _READS_NO_SECRET, key
     kept = (release["stored_after_rest"] or {}).get("probe_method") == "an earlier probe"
-    if kept:
+    if kept and key not in _CAUGHT_WITH_A_MARK:
         # The release let the error out (500) and kept the record: exactly that.
         assert observed == release, key
         return
-    # The release stored the kind's own result (a catch 0.49.0 had). Now the
-    # error of the secret read is answered and the record is kept: exactly what
-    # the release gave this kind when the error left its probe, with a fixed
-    # message in place of the error's text.
-    expected = _let_out(product, key.split("/", 1)[1])
+    # A case of the table: the recorded answer, with the fixed message as the
+    # error's message. Else the kind's catch returns its own result: the
+    # expected answer is the kind's let-out answer (:func:`_let_out`), with the
+    # fixed message, and the record is kept.
+    expected = _with_fixed_message(release) if kept else _let_out(product, key.split("/", 1)[1])
     # The operation answer cuts a long error text; the cut part must match.
     ours = observed["operation"].pop("exception_message")
     theirs = expected["operation"].pop("exception_message")
@@ -795,6 +795,24 @@ def _assert_secret_read_case(
 
 #: The message of a secret read error that the connector caught.
 _SECRET_READ_CAUGHT = "MEHO could not read the secret of the target from the secret store."
+
+#: The cases of the compare table whose kind catches a failed secret read with a
+#: catch marked ``released_as_error``. The reason for each case:
+_CAUGHT_WITH_A_MARK: dict[str, str] = {
+    "k8s/secret-read-timeout": "the answer of a caught secret read is the fixed message",
+    "k8s/secret-read-oserror": "the answer of a caught secret read is the fixed message",
+    "k8s/secret-read-connectionerror": "the answer of a caught secret read is the fixed message",
+    "harbor/secret-read-valueerror": "the answer of a caught secret read is the fixed message",
+}
+
+
+def _with_fixed_message(answers: dict[str, Any]) -> dict[str, Any]:
+    """*answers* with the fixed message as the error's message."""
+    text = json.dumps(answers)
+    for old in ("made-up store failure", "made-up store timeout"):
+        text = text.replace(old, _SECRET_READ_CAUGHT)
+    changed: dict[str, Any] = json.loads(text)
+    return changed
 
 
 def _let_out(product: str, case: str) -> dict[str, Any]:

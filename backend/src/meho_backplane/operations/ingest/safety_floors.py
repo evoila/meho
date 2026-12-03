@@ -12,7 +12,8 @@ Four sources raise the parsed safety of an ingested operation:
   MEHO stores the class on the row, so every process applies it. A class
   the package declared for this connector's operation
   (:func:`~meho_backplane.op_classes.declared_connector_op_class`) is set
-  after the floor, unless the floor already set a secret class;
+  after the floor, unless the floor already set a secret class. When both
+  set a secret class and the two differ, the ingest stops;
 * the per-spec ``safety_overlay`` declared on the catalog row; and
 * the op class of the operation: a read whose answer holds credentials
   (``credential_read``, see :mod:`meho_backplane.operations.credential_read`)
@@ -175,8 +176,22 @@ def _apply_declared_class(
     """Set the class a package declared for this connector's operation.
 
     A secret class the floor set stays: a declared class never replaces it.
+    When the floor and the package set two different secret classes, the
+    ingest stops with :class:`InvalidOpClassError`: one operation has one
+    secret class.
     """
     declared = declared_connector_op_class(product, impl_id, proto.op_id)
+    if (
+        declared in CREDENTIAL_OP_CLASSES
+        and proto.op_class in CREDENTIAL_OP_CLASSES
+        and declared != proto.op_class
+    ):
+        raise InvalidOpClassError(
+            f"operation {proto.op_id!r} of connector {product}/{impl_id}: the connector's "
+            f"safety floor sets the secret class {proto.op_class!r}, and the package marks "
+            f"the operation {declared!r}. One operation can have only one secret class. "
+            "Change the floor or the mark so that they agree."
+        )
     if declared is None or declared == proto.op_class or proto.op_class in CREDENTIAL_OP_CLASSES:
         return proto
     return proto.model_copy(update={"op_class": declared})

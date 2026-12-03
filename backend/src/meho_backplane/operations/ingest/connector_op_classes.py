@@ -10,9 +10,11 @@ connector (:func:`~meho_backplane.op_classes.declare_op_classes` with
 it at start on the rows an earlier ingest wrote, so no new ingest is
 needed. It runs in the start-up transaction of the operation rows, so a
 start that fails changes no row. It changes only the rows of the connector
-the package named, and it never replaces a stored secret class. It writes
-only the rows that need the class, in batches, so a second start writes
-nothing. No package code runs here.
+the package named, and it never replaces a stored secret class. When the
+package marks such a row with another secret class, the step writes one
+warning line for it. It writes the class only, and only on the rows that
+need it, in batches, so a second start writes nothing. No package code
+runs here.
 
 The step also writes one warning line for each generic op id that a
 package marked without naming its connector: such a mark holds for every
@@ -58,6 +60,24 @@ def _warn_unscoped_marks() -> None:
         )
 
 
+def _warn_secret_class_kept(
+    product: str, impl_id: str, op_id: str, stored: str, declared: str
+) -> None:
+    _log.warning(
+        "connector_op_class_not_stored",
+        product=product,
+        impl_id=impl_id,
+        op_id=op_id,
+        stored_class=stored,
+        declared_class=declared,
+        reason=(
+            "the row has a secret class and the package marks the operation with another "
+            "secret class. MEHO keeps the stored class. One operation can have only one "
+            "secret class: change the mark or the connector's floor so that they agree"
+        ),
+    )
+
+
 async def apply_connector_op_classes(session: AsyncSession) -> int:
     """Store each class declared for one connector on that connector's stored rows.
 
@@ -79,18 +99,22 @@ async def apply_connector_op_classes(session: AsyncSession) -> int:
                     EndpointDescriptor.product == product,
                     EndpointDescriptor.impl_id == impl_id,
                     EndpointDescriptor.source_kind == "ingested",
-                    or_(
-                        EndpointDescriptor.op_class.is_(None),
-                        EndpointDescriptor.op_class.not_in(CREDENTIAL_OP_CLASSES),
-                    ),
                 )
             )
         ).all()
         ids_by_class: dict[str, list[uuid.UUID]] = {}
+        kept: set[tuple[str, str, str]] = set()
         for row_id, op_id, stored in rows:
             declared = classes.get(generic_op_key(op_id))
-            if declared is not None and declared != stored:
-                ids_by_class.setdefault(declared, []).append(row_id)
+            if declared is None or declared == stored:
+                continue
+            if stored in CREDENTIAL_OP_CLASSES:
+                if declared in CREDENTIAL_OP_CLASSES:
+                    kept.add((op_id, stored, declared))
+                continue
+            ids_by_class.setdefault(declared, []).append(row_id)
+        for op_id, stored, declared in sorted(kept):
+            _warn_secret_class_kept(product, impl_id, op_id, stored, declared)
         for declared, ids in sorted(ids_by_class.items()):
             for start in range(0, len(ids), _BATCH_SIZE):
                 result = await session.execute(

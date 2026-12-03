@@ -28,7 +28,7 @@ from meho_backplane.connectors.adapters.http import HttpConnector, _SameOriginRe
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, Tenant
+from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.op_classes import (
     GENERIC_OP_METHODS,
@@ -38,6 +38,7 @@ from meho_backplane.op_classes import (
     unscoped_generic_marks,
 )
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.ingest import (
     connector_op_classes,
     openapi,
@@ -45,6 +46,9 @@ from meho_backplane.operations.ingest import (
     register_ingested_operations,
 )
 from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
+from meho_backplane.operations.ingest.exceptions import InvalidOpClassError
+from meho_backplane.operations.ingest.safety_floors import _FLOORS
+from meho_backplane.operations.op_policy import has_plain_mark
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
 from meho_backplane.operations.run_approvals import (
     RunApprovalService,
@@ -54,7 +58,9 @@ from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
 from meho_backplane.operations.service_grants import (
     GrantValidationError,
     ServicePrincipalGrantService,
+    consult_and_record_grant,
 )
+from meho_backplane.policy.shadow import asked_of
 from meho_backplane.settings import get_settings
 from tests._op_class_state import kept_op_class_state
 
@@ -222,6 +228,42 @@ async def _stored_class(product: str, op_id: str) -> str | None:
         )
 
 
+async def _set_approval_flag(product: str, op_id: str) -> None:
+    """Turn the stored approval flag on, so a call waits also without a mark."""
+    async with get_sessionmaker()() as session, session.begin():
+        row = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == op_id
+            )
+        )
+        assert row is not None
+        row.requires_approval = True
+
+
+async def _stored_row(product: str, op_id: str) -> EndpointDescriptor:
+    async with get_sessionmaker()() as session:
+        row = await session.scalar(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == product, EndpointDescriptor.op_id == op_id
+            )
+        )
+    assert row is not None
+    return row
+
+
+async def _waiting_params(connector_id: str) -> list[dict[str, object] | None]:
+    async with get_sessionmaker()() as session:
+        return list(
+            (
+                await session.scalars(
+                    select(ApprovalRequest.params).where(
+                        ApprovalRequest.connector_id == connector_id
+                    )
+                )
+            ).all()
+        )
+
+
 async def _call(product: str, op_id: str) -> str:
     async with get_sessionmaker()() as session:
         target = TargetORM(
@@ -275,14 +317,39 @@ async def test_class_mark_holds_for_its_own_connector_only(op_id: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_waiting_request_of_the_marked_connector_holds_no_input() -> None:
+    _declare_alpha_classes()
+    await _ingest()
+    await _set_approval_flag("beta", _USERS)
+
+    assert await _call("alpha", _USERS) == "awaiting_approval"
+    assert await _call("beta", _USERS) == "awaiting_approval"
+
+    assert await _waiting_params("alpha-rest-1.0") == [None]
+    assert await _waiting_params("beta-rest-1.0") == [_PARAMS[_USERS]]
+
+
+@pytest.mark.asyncio
 async def test_start_stores_the_class_on_rows_ingested_before_the_mark() -> None:
     await _ingest()
     assert await _stored_class("alpha", _CLUSTER) is None
 
+    before = await _stored_row("alpha", _CLUSTER)
     _declare_alpha_classes()
     changed = await _start_step()
 
     assert changed == 2
+    after = await _stored_row("alpha", _CLUSTER)
+    assert (after.safety_level, after.requires_approval) == (
+        before.safety_level,
+        before.requires_approval,
+    )
+    assert after.requires_approval is False
+    looked_up = await lookup_descriptor(
+        tenant_id=_TENANT, product="alpha", version="1.0", impl_id="alpha-rest", op_id=_CLUSTER
+    )
+    assert looked_up is not None
+    assert looked_up.requires_approval is True
     assert await _stored_class("alpha", _CLUSTER) == "credential_write"
     assert await _stored_class("beta", _CLUSTER) is None
     assert await _call("alpha", _CLUSTER) == "awaiting_approval"
@@ -299,6 +366,48 @@ async def test_start_keeps_a_stored_secret_class() -> None:
     await _start_step()
 
     assert await _stored_class("alpha", _USERS) == "credential_read"
+
+
+@pytest.mark.asyncio
+async def test_start_keeps_a_stored_secret_class_and_warns_about_another_one() -> None:
+    await _ingest()
+    await _store_class("alpha", _USERS, "credential_read")
+    declare_op_classes(credential_write=(_USERS,), product="alpha", impl_id="alpha-rest")
+
+    with structlog.testing.capture_logs() as logs:
+        assert await _start_step() == 0
+
+    assert await _stored_class("alpha", _USERS) == "credential_read"
+    warned = [entry for entry in logs if entry["event"] == "connector_op_class_not_stored"]
+    assert len(warned) == 1
+    assert warned[0]["log_level"] == "warning"
+    assert {key: warned[0][key] for key in ("product", "impl_id", "op_id")} == {
+        "product": "alpha",
+        "impl_id": "alpha-rest",
+        "op_id": _USERS,
+    }
+    assert (warned[0]["stored_class"], warned[0]["declared_class"]) == (
+        "credential_read",
+        "credential_write",
+    )
+
+
+@pytest.mark.asyncio
+async def test_ingest_stops_when_the_floor_and_the_mark_set_two_secret_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def floor(version: str, proto: Any) -> Any:
+        if proto.op_id == _USERS:
+            return proto.model_copy(update={"op_class": "credential_read"})
+        return proto
+
+    monkeypatch.setitem(_FLOORS, ("alpha", "alpha-rest"), floor)
+    declare_op_classes(credential_write=(_USERS,), product="alpha", impl_id="alpha-rest")
+
+    with pytest.raises(
+        InvalidOpClassError, match=r"POST:/v1/users.*credential_read.*credential_write"
+    ):
+        await _ingest()
 
 
 class _IngestSavesBeforeTheWrite:
@@ -394,6 +503,26 @@ async def _grant(connector_id: str, op_id: str) -> None:
     )
 
 
+async def _grant_covers(product: str, op_id: str) -> bool:
+    """Whether a live standing grant covers a call of the service, without using it."""
+    descriptor = await lookup_descriptor(
+        tenant_id=_TENANT,
+        product=product,
+        version="1.0",
+        impl_id=f"{product}-rest",
+        op_id=op_id,
+    )
+    assert descriptor is not None
+    granted = await consult_and_record_grant(
+        operator=_service(),
+        descriptor=descriptor,
+        target=None,
+        connector_id=f"{product}-rest-1.0",
+        record=False,
+    )
+    return granted is not None
+
+
 async def _run_approval(connector_id: str, op_id: str) -> None:
     await RunApprovalService().request(
         _service(),
@@ -420,6 +549,49 @@ async def test_per_call_mark_holds_for_its_own_connector_only() -> None:
     assert needs_per_call_approval(_CLUSTER, "alpha", "alpha-rest")
     assert not needs_per_call_approval(_CLUSTER, "beta", "beta-rest")
     assert needs_per_call_approval(_CLUSTER)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mark", ["class", "per_call"])
+async def test_a_grant_stored_before_a_mark_does_not_cover_the_marked_connector(
+    mark: str,
+) -> None:
+    await _ingest()
+    for product in ("alpha", "beta"):
+        await _set_approval_flag(product, _CLUSTER)
+    await _grant("alpha-rest-1.0", _CLUSTER)
+    await _grant("beta-rest-1.0", _CLUSTER)
+
+    if mark == "class":
+        _declare_alpha_classes()
+        await _start_step()
+    else:
+        declare_per_call_approval(
+            ("PATCH:/v1/clusters/{id}",), product="alpha", impl_id="alpha-rest"
+        )
+
+    assert await _grant_covers("alpha", _CLUSTER) is False
+    assert await _grant_covers("beta", _CLUSTER) is True
+
+
+@pytest.mark.asyncio
+async def test_the_policy_readers_count_a_mark_for_its_own_connector_only() -> None:
+    await _ingest()
+    for product in ("alpha", "beta"):
+        await _set_approval_flag(product, _CLUSTER)
+    declare_per_call_approval(("PATCH:/v1/clusters/{id}",), product="alpha", impl_id="alpha-rest")
+    alpha = await _stored_row("alpha", _CLUSTER)
+    beta = await _stored_row("beta", _CLUSTER)
+
+    assert not has_plain_mark(alpha)
+    assert has_plain_mark(beta)
+    assert (
+        "per_call_approval" in asked_of(alpha, connector_id="alpha-rest-1.0", target=None).op_class
+    )
+    assert (
+        "per_call_approval"
+        not in asked_of(beta, connector_id="beta-rest-1.0", target=None).op_class
+    )
 
 
 @pytest.mark.asyncio

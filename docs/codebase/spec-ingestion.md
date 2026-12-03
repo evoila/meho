@@ -585,14 +585,30 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   an unknown method (`POTS:/v1/users`) stops the import with `ValueError`.
 - **Stored on the rows.** An ingest stores the class after the connector
   floor (`_apply_declared_class` in `ingest/safety_floors.py`), unless the
-  floor already set a secret class. At start,
+  floor already set a secret class. When the floor and the mark set two
+  different secret classes (for example `credential_read` and
+  `credential_write`), the ingest stops with `InvalidOpClassError`, which
+  names the operation, the connector and both classes. At start,
   `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
   wrote, so no new ingest is needed. It runs in the start-up transaction
   of the operation rows (`operation_catalog_write`), so a start that fails
   changes no row. Each write checks the stored class in the database, so
   it never replaces a secret class, also not one an ingest saved at the
-  same time. It writes only the rows that need the class, at most 1,000
+  same time. When a row keeps its secret class and the mark names another
+  secret class, MEHO logs one warning line
+  (`connector_op_class_not_stored`) with the connector, the operation and
+  both classes. It writes only the rows that need the class, at most 1,000
   in one write, so a second start writes nothing. It runs no package code.
+- **The start writes the class only.** The stored risk level and approval
+  flag stay as they are. The look-up of the row
+  (`lookup_descriptor`, through `apply_effective_policy`) applies the class
+  on each call, so a row that got `credential_write` at start waits for
+  approval.
+- **A release that drops a mark.** The stored class stays. The start step
+  only adds classes, and a new ingest never lowers a stored class
+  (`_apply_safety_metadata` in `ingest/_upsert.py`). The class goes away
+  only when the connector's ingested operations are deleted and ingested
+  again.
 - **Per-call marks.** `needs_per_call_approval(op_id, product, impl_id)`
   checks the connector of the call. The grant, run approval, approval
   edit and policy readers pass the connector of the row. A reader that

@@ -216,7 +216,9 @@ adapter's `_resolve_secret` (operator-context Vault read, #2155), then:
 
 `parse_pfsense_version()` extracts `version` (e.g. `"2.7.2-RELEASE"`), `build`
 (the full first line, only when the whole line is a version line such as
-`2.7.2-RELEASE (amd64)`; else neither `version` nor `build`, so no other
+`2.7.2-RELEASE (amd64)`, with an architecture in brackets only from a
+closed list of FreeBSD architecture names, `amd64`, `arm64`, `aarch64`,
+`armv7` or `i386`; else neither `version` nor `build`, so no other
 text of the system is stored), and `kernel` (the first `FreeBSD <token>` fragment).
 `fingerprint()` stores the version without the `-RELEASE` suffix (`2.7.2`),
 because the resolver compares it with the range as a PEP 440 version. The

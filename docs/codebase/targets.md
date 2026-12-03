@@ -758,10 +758,10 @@ and each register path says so and names the probe:
   lets out an error of the target is stored the same way
   (`fingerprint_or_unreachable`); with the switch below off the call
   then answers the `fingerprint_failed` error of v0.49.0, with it on the
-  call returns the stored result. An error of MEHO's own secret read path
-  (`SECRET_READ_PATH_ERRORS`) gives an error as on v0.49.0 and keeps the
-  stored result. The stored result always holds its `reason` (see "Why a
-  probe failed" below).
+  call returns the stored result. An error of MEHO's own read of the
+  target's secret gives an error as on v0.49.0 and keeps the stored
+  result. A failed record holds its `reason` (see "Why a probe failed"
+  below); a success record holds neither `reason` nor `refusal`.
 - **Switch `TARGETS_PROBE_REASON`** (off by default, listed under
   `agent_switches` of `GET /version`). Off: the answer, its response schema
   and the operation's text for the agent are those of v0.49.0, byte for
@@ -810,16 +810,29 @@ A probe that cannot detect the system stores `reachable: false` and a
   "Test connection" card and the console re-probe. An error the
   connector lets out is stored as `reachable: false` with the reason of
   its class (else `other`) and its class name; the log line holds the
-  class name and the reason only. Exempt, by class: every error class of
-  MEHO's own secret read path (`SECRET_READ_PATH_ERRORS` in
-  `connectors/_shared/fingerprint.py`, each with the reason it is there;
-  a test walks the modules of the read path so a new class cannot be
-  missed) and an `HTTPException`. They keep their answer and the stored
-  result, also when a kind's own catch turned them into a "not reachable"
-  result: the net raises them again. A cancel passes too. The Vault and
-  OpenBao kinds (`probes_meho_secret_store`) probe MEHO's own Vault
-  connection, so they are not under the net: their answer and stored
-  result are those of v0.49.0.
+  class name and the reason only.
+  - **Who failed is decided at the place.** Every error that leaves
+    MEHO's read of the target's secret (`vault_creds._resolve_and_load`,
+    which notes it for the probe) is MEHO's own, whatever its class: it
+    is raised again unchanged, nothing is stored, and the stored result
+    stays. As a second line, the classes of `SECRET_READ_PATH_ERRORS` and
+    an `HTTPException` are raised again too. A connector that catches
+    such an error itself and returns its own result is stored, as in
+    v0.49.0. A cancel passes too.
+  - **The answer with the switch off.** An error that v0.49.0 answered as
+    an error (one the connector lets out, and one of a catch this change
+    added, such as the Kubernetes fingerprint's) is stored all the same,
+    and the REST probe and `targets.probe` answer the `fingerprint_failed`
+    error of v0.49.0. With the switch off no REST or operation answer
+    holds `reason` or `refusal`. With the switch on, both answer the
+    stored result with its `reason`.
+  - The Vault and OpenBao kinds (`probes_meho_secret_store`) probe MEHO's
+    own Vault connection, so they are not under the net: their answer
+    and stored result are those of v0.49.0.
+  - The proof: `tests/test_probe_release_compare.py` runs one case table
+    over every kind on release 0.49.0 (its answers are in
+    `tests/fixtures/probe_release_v0_49_0.json`) and on this code, and
+    names each allowed difference of the stored record.
 - **A 403.** Read from the failed request, never from a text: a 401 on
   any request is `auth_failed`; a 403 on the login request (the shared
   HTTP client marks each login it sends) is `auth_failed`; a 403 on any

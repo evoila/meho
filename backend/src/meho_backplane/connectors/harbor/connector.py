@@ -411,6 +411,8 @@ class HarborConnector(HttpConnector):
                 product="harbor",
                 probe_method=f"GET {_SYSTEMINFO_PATH}",
                 probed_at=probed_at,
+                # v0.49.0 let a ValueError out: its caller answered an error.
+                released_as_error=isinstance(exc, ValueError),
             )
         harbor_version = payload.get("harbor_version") or ""
         version_str, build_str = _parse_harbor_version(harbor_version)

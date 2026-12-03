@@ -482,7 +482,7 @@ def test_a_failed_probe_stores_and_shows_its_reason(
         word = "does not resolve" if reason == "name_unresolved" else "not a public address"
         assert word in stored["refusal"]
     else:
-        assert stored["refusal"] is None
+        assert "refusal" not in stored  # Only a refused address keeps a refusal.
         assert step.text == _CARD_TEXT[reason]
 
 

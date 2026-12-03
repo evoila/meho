@@ -123,8 +123,20 @@ def _build_sudo_bash_remote_cmd(script_byte_len: int) -> str:
 # ``BIND 9.18.24-1+deb12u2-Debian (Extended Support Version) <id:>``. The
 # banner must match as a whole: a line that only holds a version (``Could
 # not start BIND 9.18.24``) is not a banner, and nothing of it is kept.
+#: The release labels BIND uses in the ``named -v`` line, in brackets: a
+#: closed list. ``release`` (lower case) is kept because a banner test of this
+#: repo uses it (``test_parse_named_version_recovers_triple``). Any other text
+#: in brackets (``(service failed to start)``) means the line is not a banner.
+_NAMED_V_RELEASE_LABELS: tuple[str, ...] = (
+    "Extended Support Version",
+    "Stable Release",
+    "Development Release",
+    "release",
+)
 _NAMED_V_BANNER_RE: re.Pattern[str] = re.compile(
-    r"BIND[ \t]+(\d+\.\d+\.\d+)[^\s()<>]*(?:[ \t]+\([^()\n]*\))?(?:[ \t]+<id:[^<>\n]*>)?"
+    r"BIND[ \t]+(\d+\.\d+\.\d+)[^\s()<>]*"
+    r"(?:[ \t]+\((?:" + "|".join(re.escape(label) for label in _NAMED_V_RELEASE_LABELS) + r")\))?"
+    r"(?:[ \t]+<id:[^<>\n]*>)?"
 )
 
 

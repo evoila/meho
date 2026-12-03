@@ -115,6 +115,12 @@ _ANSWERS: dict[str, tuple[str, bytes]] = {
         f"Could not start BIND 9.18.24 {_MARK}\nsecond line".encode(),
     ),
     "version-then-text": ("text/plain", f"2.7.2 is unavailable {_MARK}".encode()),
+    # A version line with other text in brackets.
+    "bracket-text": (
+        "text/plain",
+        f"BIND 9.18.24 (service failed {_MARK})\n2.7.2 (update failed {_MARK})".encode(),
+    ),
+    "bracket-text-pfsense": ("text/plain", f"2.7.2 (update failed {_MARK})".encode()),
 }
 _REASONS = set(get_args(ProbeFailureReason))
 
@@ -381,7 +387,7 @@ def test_an_unusable_answer_is_stored_with_a_reason(
     stored = target.fingerprint
     assert stored is not None, f"{product}/{answer}: nothing stored"
     if stored["reachable"]:
-        assert stored["reason"] is None
+        assert "reason" not in stored  # A success record holds no reason.
     else:
         assert stored["reason"] in _REASONS, stored
     assert _MARK not in json.dumps(stored), stored
@@ -403,20 +409,6 @@ def _secret_path_errors() -> dict[str, Exception]:
     }
 
 
-class _FailingStore:
-    """A credential store whose read raises one error of MEHO's own secret path."""
-
-    def __init__(self, error: Exception) -> None:
-        self.error = error
-        self.reads = 0
-
-    async def load_secret_data(
-        self, secret_ref: str, operator: Any, *, target_name: str, mount: str
-    ) -> dict[str, object]:
-        self.reads += 1
-        raise self.error
-
-
 def test_every_error_class_of_the_secret_read_path_is_exempt() -> None:
     """Walk the modules of the read path: no error class may be missing from the list."""
     modules = (vault_creds, credential_backend, gsm_creds, auth_vault)
@@ -433,41 +425,3 @@ def test_every_error_class_of_the_secret_read_path_is_exempt() -> None:
     assert missing == [], f"add these to SECRET_READ_PATH_ERRORS, with the reason: {missing}"
     names = {type(error).__name__ for error in _secret_path_errors().values()}
     assert len(names) == len(SECRET_READ_PATH_ERRORS)
-
-
-@pytest.mark.parametrize("error_name", sorted(_secret_path_errors()))
-@pytest.mark.parametrize("product", sorted(_KINDS))
-def test_an_error_of_the_secret_read_path_keeps_the_stored_result(
-    monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, product: str, error_name: str
-) -> None:
-    store = _FailingStore(_secret_path_errors()[error_name])
-    target, operator = _prepare(monkeypatch, stand_ins, product, "empty-object", store)
-    good = {
-        "vendor": "example",
-        "product": product,
-        "version": "1.0",
-        "reachable": True,
-        "probed_at": "2026-12-01T00:00:00Z",
-        "probe_method": "earlier probe",
-    }
-    target.fingerprint = dict(good)
-
-    async def _probe() -> None:
-        await targets_api.probe_and_store_fingerprint(_Session(), target, operator=operator)  # type: ignore[arg-type]
-
-    try:
-        asyncio.run(asyncio.wait_for(_probe(), 60))
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
-        # As on v0.49.0: the caller answers these itself (the route's 422).
-        assert target.fingerprint == good
-        return
-    except HTTPException as exc:
-        # As on v0.49.0: the ``fingerprint_failed`` 500.
-        assert exc.status_code == 500
-        assert target.fingerprint == good
-        return
-    # No exception: the kind never read the target's secret (it needs none for
-    # its probe), so the error could not happen here.
-    assert store.reads == 0, (
-        f"{product}/{error_name}: read the secret and stored over a good result"
-    )

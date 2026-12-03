@@ -331,9 +331,19 @@ def test_parse_pfsense_version_no_kernel_line() -> None:
     assert result["kernel"] is None
 
 
+@pytest.mark.parametrize("arch", ["amd64", "arm64", "aarch64", "armv7", "i386"])
+def test_parse_pfsense_version_takes_each_architecture(arch: str) -> None:
+    """Each architecture of the closed list keeps the version line."""
+    result = parse_pfsense_version(f"2.7.2-RELEASE ({arch})")
+    assert (result["version"], result["build"]) == ("2.7.2-RELEASE", f"2.7.2-RELEASE ({arch})")
+
+
 def test_parse_pfsense_version_keeps_only_a_whole_version_line() -> None:
     """A line that starts with a version but holds other text is not a version line."""
     result = parse_pfsense_version("2.7.2 is unavailable")
+    assert (result["version"], result["build"]) == (None, None)
+    # Bracket text is kept only on the closed list of architectures.
+    result = parse_pfsense_version("2.7.2 (update failed)")
     assert (result["version"], result["build"]) == (None, None)
 
 

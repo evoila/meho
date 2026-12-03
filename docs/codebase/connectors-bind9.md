@@ -148,8 +148,10 @@ both share one connection):
    The `<X.Y.Z>` triple parsed via `parse_named_version` lands in
    `FingerprintResult.version`; the full banner lands in
    `FingerprintResult.build`. Only a whole banner line counts
-   (`BIND <X.Y.Z><suffix>`, an optional `(<release kind>)` and an optional
-   `<id:...>`); any other answer, also one that holds a version inside a
+   (`BIND <X.Y.Z><suffix>`, an optional release label in brackets from a
+   closed list of the labels BIND uses in that line, `Extended Support Version`,
+   `Stable Release`, `Development Release` or `release`,
+   and an optional `<id:...>`); any other answer, also one that holds a version inside a
    sentence, stores neither, so no other text of the system is stored.
 2. `cat /etc/os-release` -- key=value file parsed via
    `parse_os_release` and surfaced under `extras["os"]`. Falls back

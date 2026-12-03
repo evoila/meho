@@ -708,6 +708,8 @@ class ProfiledRestConnector(HttpConnector):
                 product=product,
                 probe_method=f"GET {spec.path}",
                 probed_at=probed_at,
+                # v0.49.0 let a ValueError out: its caller answered an error.
+                released_as_error=isinstance(exc, ValueError),
             )
         raw_version = payload.get(spec.version_key)
         version_str, build_str = split_version(

@@ -574,9 +574,15 @@ async def test_probe_connector_raise_does_not_mutate_db(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_probe_an_error_of_the_target_is_stored(client: TestClient) -> None:
-    """A connector that lets out an error of the target gets a stored "not reachable"."""
+@pytest.mark.parametrize("switch", [False, True])
+async def test_probe_an_error_of_the_target_is_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """An error of the target is stored; with the switch off the answer is v0.49.0's 500."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
     register_connector("vault", _RaisingConnector)
+    # Not the Vault kind's own probe of MEHO's Vault: a made-up kind under the net.
+    monkeypatch.setattr(_RaisingConnector, "probes_meho_secret_store", False, raising=False)
     tenant_id = uuid.UUID(DEFAULT_TENANT_ID)
     await _insert_target(
         tenant_id=tenant_id,
@@ -591,9 +597,13 @@ async def test_probe_an_error_of_the_target_is_stored(client: TestClient) -> Non
             "/api/v1/targets/flaky-system/probe",
             headers={"Authorization": f"Bearer {_operator_token(key, str(tenant_id))}"},
         )
-    assert response.status_code == 200
-    assert (response.json()["reachable"], response.json()["reason"]) == (False, "other")
-    assert "simulated failure" not in response.text
+    if switch:
+        assert response.status_code == 200
+        assert (response.json()["reachable"], response.json()["reason"]) == (False, "other")
+        assert "simulated failure" not in response.text
+    else:
+        assert response.status_code == 500
+        assert response.json()["detail"]["error"] == "fingerprint_failed"
     fetched = await _fetch_target_by_name(tenant_id, "flaky-system")
     assert fetched is not None
     assert fetched.fingerprint is not None

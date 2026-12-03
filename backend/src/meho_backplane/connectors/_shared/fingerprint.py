@@ -44,6 +44,7 @@ from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.credential_backend import (
     CredentialsReadError,
     UnknownCredentialBackendError,
+    watch_secret_reads,
 )
 from meho_backplane.connectors._shared.dial_guard import DialHostUnresolvedError
 from meho_backplane.connectors._shared.login_mark import is_login
@@ -201,17 +202,23 @@ def unreachable_fingerprint(
     probed_at: datetime | None = None,
     reason: ProbeFailureReason | None = None,
     extras: Mapping[str, Any] | None = None,
+    released_as_error: bool = False,
 ) -> FingerprintResult:
     """A ``reachable=False`` result for *exc*, with the reason and the stored error.
 
     *reason* defaults to :func:`failure_reason` of *exc*. *extras* are kept,
     and ``extras["error"]`` is set to :func:`redact_fingerprint_error`.
+
+    *released_as_error* marks a catch that v0.49.0 did not have: there the
+    error left the probe and the caller answered an error. Inside
+    :func:`fingerprint_or_unreachable` such an error goes to its
+    *target_errors*, so a caller can still give that answer.
     """
     why = reason or failure_reason(exc)
     refusal = address_refusal(exc)
-    caught = _caught_in_probe.get()
-    if caught is not None:
-        caught.append(exc)
+    released = _released_as_errors.get()
+    if released_as_error and released is not None and isinstance(exc, Exception):
+        released.append(exc)
     return FingerprintResult(
         vendor=vendor,
         product=product,
@@ -226,7 +233,9 @@ def unreachable_fingerprint(
 
 _log = structlog.get_logger(__name__)
 
-#: Every error class that MEHO's own read of a target's secret can raise.
+#: Every error class that MEHO's own read of a target's secret can raise: a
+#: second line under the place mark of :func:`fingerprint_or_unreachable`
+#: (an error is MEHO's own because of where it left, whatever its class).
 #: The classes have no common base, so each is listed with the reason it is
 #: here. ``tests/test_probe_unusable_answers.py`` walks the modules of the
 #: read path and fails when one of their error classes is missing here.
@@ -258,10 +267,10 @@ _NOT_THE_TARGETS_ERRORS: tuple[type[BaseException], ...] = (
     HTTPException,
 )
 
-#: The errors that the kinds' own catches turned into a result, during one
-#: :func:`fingerprint_or_unreachable` call.
-_caught_in_probe: ContextVar[list[BaseException] | None] = ContextVar(
-    "meho_probe_caught", default=None
+#: The errors of catches that v0.49.0 did not have, during one
+#: :func:`fingerprint_or_unreachable` call (``released_as_error``).
+_released_as_errors: ContextVar[list[Exception] | None] = ContextVar(
+    "meho_probe_released_as_errors", default=None
 )
 
 
@@ -281,48 +290,57 @@ async def fingerprint_or_unreachable(
     their reasons through the error chain), else ``other``, and the error's
     class name. The log line holds the class name and the reason only.
 
-    Exempt, by class and its subclasses: every class of
-    :data:`SECRET_READ_PATH_ERRORS` (MEHO's own secret read path), and an
-    :class:`~fastapi.HTTPException` (an answer MEHO chose); none is a fact
-    about the target. They pass to the caller, which answers them as on
-    v0.49.0 and keeps the target's stored result. This holds also when a
-    kind's own catch turned the error into a "not reachable" result: the
-    error is raised again. A cancel passes too (it is not an
-    :class:`Exception`).
+    MEHO's own failure is never stored as the target's. The place decides:
+    every error that left MEHO's read of the target's secret
+    (:func:`~meho_backplane.connectors._shared.credential_backend.watch_secret_reads`,
+    noted in ``vault_creds._resolve_and_load``) is raised again unchanged,
+    whatever its class, and the stored result stays. As a second line, every
+    class of :data:`SECRET_READ_PATH_ERRORS` and an
+    :class:`~fastapi.HTTPException` (an answer MEHO chose) are raised again
+    too. The caller answers them as v0.49.0 did. A connector that catches
+    such an error itself and returns its own result is stored as in v0.49.0.
+    A cancel passes too (it is not an :class:`Exception`).
 
     A kind whose probe checks MEHO's own Vault connection
     (``probes_meho_secret_store``: the Vault and OpenBao kinds) is not under
     the net: its answer and stored result are those of v0.49.0.
 
-    *target_errors* gets each error of the target that the net stored, so a
-    caller can still answer it as an error.
+    *target_errors* gets each error of the target that v0.49.0 answered as an
+    error: one the connector let out, and one of a catch this change added
+    (``released_as_error``). The result is stored all the same; a caller
+    with ``TARGETS_PROBE_REASON`` off answers it as the error of v0.49.0.
     """
     if getattr(connector, "probes_meho_secret_store", False):
         return await connector.fingerprint(target, operator=operator)
-    caught: list[BaseException] = []
-    token = _caught_in_probe.set(caught)
+    released: list[Exception] = []
+    token = _released_as_errors.set(released)
     try:
-        result = await connector.fingerprint(target, operator=operator)
-    except _NOT_THE_TARGETS_ERRORS:
-        raise
-    except Exception as exc:
-        product = str(getattr(connector, "product", "") or getattr(target, "product", ""))
-        result = unreachable_fingerprint(
-            exc, vendor=product, product=product, probe_method="fingerprint"
-        )
-        _log.warning(
-            "probe_fingerprint_unreachable",
-            target=getattr(target, "name", None),
-            connector=type(connector).__name__,
-            exception_class=type(exc).__name__,
-            reason=result.reason,
-        )
-        if target_errors is not None:
-            target_errors.append(exc)
-        return result
+        with watch_secret_reads() as secret_read_failures:
+            try:
+                result = await connector.fingerprint(target, operator=operator)
+            except Exception as exc:
+                if secret_read_failures or isinstance(exc, _NOT_THE_TARGETS_ERRORS):
+                    raise  # MEHO's own failure: the caller answers it as v0.49.0 did.
+                result = _target_error_result(exc, connector, target)
+                released.append(exc)
     finally:
-        _caught_in_probe.reset(token)
-    own = next((exc for exc in caught if isinstance(exc, SECRET_READ_PATH_ERRORS)), None)
-    if own is not None and not result.reachable:
-        raise own
+        _released_as_errors.reset(token)
+    if target_errors is not None:
+        target_errors.extend(released)
+    return result
+
+
+def _target_error_result(exc: Exception, connector: Connector, target: Any) -> FingerprintResult:
+    """The stored result of an error of the target that a connector let out."""
+    product = str(getattr(connector, "product", "") or getattr(target, "product", ""))
+    result = unreachable_fingerprint(
+        exc, vendor=product, product=product, probe_method="fingerprint"
+    )
+    _log.warning(
+        "probe_fingerprint_unreachable",
+        target=getattr(target, "name", None),
+        connector=type(connector).__name__,
+        exception_class=type(exc).__name__,
+        reason=result.reason,
+    )
     return result

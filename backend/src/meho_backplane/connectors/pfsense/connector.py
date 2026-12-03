@@ -101,8 +101,13 @@ type Target = Any
 # The version (digit.digit[.digit] with an optional suffix such as
 # ``-RELEASE``), then an optional parenthesised arch token. A line with any
 # other text (``2.7.2 is unavailable``) is not a version line.
+#: The architecture names of FreeBSD that the line may name in brackets: a
+#: closed list. Any other text in brackets (``(update failed)``) means the
+#: line is not a version line.
+_ARCHITECTURES: tuple[str, ...] = ("amd64", "arm64", "aarch64", "armv7", "i386")
 _VERSION_LINE_RE: re.Pattern[str] = re.compile(
-    r"(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.+_-]+)?)(?:[ \t]+\(([^()]+)\))?"
+    r"(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.+_-]+)?)"
+    r"(?:[ \t]+\((" + "|".join(re.escape(arch) for arch in _ARCHITECTURES) + r")\))?"
 )
 
 # pfSense /etc/version line 3+ shape:

@@ -1541,7 +1541,7 @@ async def probe_target(
     name: str,
     operator: Operator = _require_operator,
     session: AsyncSession = Depends(get_session),
-) -> FingerprintResult:
+) -> FingerprintResult | JSONResponse:
     """Invoke the registered connector's ``fingerprint`` method for a target.
 
     The probe verb returns the connector's
@@ -1561,8 +1561,11 @@ async def probe_target(
       candidate set and the remediation step (set
       ``target.preferred_impl_id`` to one of them).
     * **200** with ``reachable: false`` and a ``reason`` when the
-      connector's :meth:`fingerprint` raises an error of the target. The
-      result is stored, like a ``reachable: false`` the connector returns.
+      connector's :meth:`fingerprint` raises an error of the target and the
+      switch ``TARGETS_PROBE_REASON`` is on. With the switch off the answer
+      is the ``fingerprint_failed`` 500 of v0.49.0. The result is stored in
+      both cases, like a ``reachable: false`` the connector returns. With
+      the switch off no answer holds ``reason`` or ``refusal``.
     * **500** with the structured ``fingerprint_failed`` envelope from
       :func:`_build_fingerprint_failed_detail` when MEHO's own secret
       store fails (a secret store error the connector lets out). The
@@ -1599,11 +1602,25 @@ async def probe_target(
                     "message": f"{refusal}. Nothing was probed or stored.",
                 },
             )
+    target_errors: list[HTTPException] = []
     try:
-        fp = await probe_and_store_fingerprint(session, t, operator=operator)
+        fp = await probe_and_store_fingerprint(
+            session, t, operator=operator, target_errors=target_errors
+        )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         _raise_target_secret_error(secret_exc, operator=operator)
-    return fp
+    # Imported here: the targets connector package imports this module.
+    from meho_backplane.connectors.targets.probe import probe_reason_on
+
+    if probe_reason_on():
+        return fp
+    if target_errors:
+        # Stored above (the session commits on this return); with the switch
+        # off the answer is the ``fingerprint_failed`` 500 of v0.49.0.
+        failed = target_errors[0]
+        return JSONResponse(status_code=failed.status_code, content={"detail": failed.detail})
+    # With the switch off the answer holds no ``reason`` and no ``refusal``.
+    return fp.model_copy(update={"reason": None, "refusal": None})
 
 
 async def probe_and_store_fingerprint(

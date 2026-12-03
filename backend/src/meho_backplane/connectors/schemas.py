@@ -170,8 +170,10 @@ class FingerprintResult(BaseModel):
     reachable: bool
     probed_at: datetime
     probe_method: str
-    reason: ProbeFailureReason | None = None
-    refusal: str | None = None
+    # A field with no value is left out of every dump: a success record (and
+    # the answer of a probe that worked) holds neither field, as in v0.49.0.
+    reason: ProbeFailureReason | None = Field(default=None, exclude_if=lambda value: value is None)
+    refusal: str | None = Field(default=None, exclude_if=lambda value: value is None)
     extras: Mapping[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

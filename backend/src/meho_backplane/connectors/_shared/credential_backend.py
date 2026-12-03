@@ -55,7 +55,10 @@ credential path enforces.
 
 from __future__ import annotations
 
+import contextlib
 import re
+from collections.abc import Iterator
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
@@ -68,11 +71,41 @@ __all__ = [
     "CredentialBackend",
     "CredentialsReadError",
     "UnknownCredentialBackendError",
+    "note_secret_read_failure",
     "parse_credential_scheme",
     "register_credential_backend",
     "resolve_credential_backend",
     "split_credential_ref",
+    "watch_secret_reads",
 ]
+
+#: The errors that left MEHO's read of a target's secret, while a probe
+#: watches (:func:`watch_secret_reads`). ``None`` outside a probe.
+_secret_read_failures: ContextVar[list[BaseException] | None] = ContextVar(
+    "meho_secret_read_failures", default=None
+)
+
+
+@contextlib.contextmanager
+def watch_secret_reads() -> Iterator[list[BaseException]]:
+    """Collect every error that leaves MEHO's read of a target's secret inside.
+
+    The probe uses it to tell MEHO's own failure from the target's: the
+    place of the failure decides, not the class of the error.
+    """
+    failures: list[BaseException] = []
+    token = _secret_read_failures.set(failures)
+    try:
+        yield failures
+    finally:
+        _secret_read_failures.reset(token)
+
+
+def note_secret_read_failure(exc: BaseException) -> None:
+    """Note *exc* as an error that left MEHO's read of a target's secret."""
+    failures = _secret_read_failures.get()
+    if failures is not None:
+        failures.append(exc)
 
 
 class CredentialsReadError(Exception):

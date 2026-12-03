@@ -234,6 +234,14 @@ def test_parse_named_version_recovers_triple(banner: str, expected: str) -> None
     assert parse_named_version(banner) == expected
 
 
+@pytest.mark.parametrize(
+    "label", ["Extended Support Version", "Stable Release", "Development Release", "release"]
+)
+def test_parse_named_version_takes_each_release_label(label: str) -> None:
+    """Each release label of the closed list keeps the banner."""
+    assert parse_named_version(f"BIND 9.20.4-1-Debian ({label}) <id:>") == "9.20.4"
+
+
 def test_parse_named_version_returns_none_on_garbage() -> None:
     assert parse_named_version("") is None
     assert parse_named_version("unrelated text") is None
@@ -242,6 +250,8 @@ def test_parse_named_version_returns_none_on_garbage() -> None:
     # A version inside other text is not a banner: the whole line must match.
     assert parse_named_version("Could not start BIND 9.18.24") is None
     assert parse_named_version("Could not start BIND 9.18.24\nsecond line") is None
+    # Bracket text is kept only on the closed list of release labels.
+    assert parse_named_version("BIND 9.18.24 (service failed to start)") is None
 
 
 def test_parse_os_release_identifies_debian_12() -> None:

@@ -649,6 +649,8 @@ class KubernetesConnector(Connector):
                     login_refused=status == 401,
                     access_denied=isinstance(exc, client.ApiException) and status == 403,
                 ),
+                # v0.49.0 let every one of these out: its caller answered an error.
+                released_as_error=True,
             )
             _log.warning(
                 "kubernetes_fingerprint_unreachable",

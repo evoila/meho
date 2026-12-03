@@ -304,9 +304,11 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                 "reachable",
                 "probed_at",
                 "probe_method",
-                *(("reason",) if probe_reason_on() else ()),
             },
         ),
+        # With the switch on the answer always holds ``reason`` (null when the
+        # probe worked); with it off it holds no ``reason``, as in v0.49.0.
+        **({"reason": fp.reason} if probe_reason_on() else {}),
     }
 
 

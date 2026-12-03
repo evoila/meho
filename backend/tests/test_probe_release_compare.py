@@ -46,6 +46,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -175,34 +176,59 @@ _NOT_RUN: dict[tuple[str, str], str] = {
     ("vault", "timeout"): "MEHO's own Vault address comes from the settings",
 }
 
-#: The only ways the stored record of this tree may differ from the release's.
-#: Each is one line with its reason.
-_ALLOWED: dict[str, str] = {
-    "reason": "a failed probe stores why it failed (the Task's rule 1)",
-    "refusal": "a refused address keeps the address rule's own text (rule 5)",
-    "extras.error": (
-        "the stored error is the class name and the reason, not the system's text (rule 7)"
+
+@dataclass(frozen=True)
+class _Allowed:
+    """One way this tree may differ from the release, and how the compare lets it.
+
+    Exactly one of the three is set: a field the stored record may add, a
+    field of ``extras`` whose value is masked, or a text whose part after
+    its first words is masked.
+    """
+
+    why: str
+    added_field: str | None = None
+    masked_extra: str | None = None
+    text: re.Pattern[str] | None = None
+
+
+#: The only ways this tree may differ from the release: the closed list. The
+#: compare takes its allowed fields and masks from here and from nowhere else,
+#: so any other difference fails the test.
+_ALLOWED: dict[str, _Allowed] = {
+    "reason": _Allowed(
+        "a failed probe stores why it failed (the Task's rule 1)", added_field="reason"
     ),
-    "address-rule-text": (
+    "refusal": _Allowed(
+        "a refused address keeps the address rule's own text (rule 5)", added_field="refusal"
+    ),
+    "extras.error": _Allowed(
+        "the stored error is the class name and the reason, not the system's text (rule 7)",
+        masked_extra="error",
+    ),
+    "address-rule-text": _Allowed(
         "the address rule's own refusal text gained a sentence on main after "
-        "0.49.0, not in this change: its text is compared by its first words"
+        "0.49.0, not in this change: its text is compared by its first words",
+        text=re.compile(
+            r"(target destination is not a public address"
+            r"|target host name does not resolve)[^\n\"']*"
+        ),
     ),
 }
 
-#: The first words of the address rule's refusal texts (``address-rule-text``).
-_RULE_TEXT = re.compile(
-    r"(target destination is not a public address|target host name does not resolve)[^\n\"']*"
-)
-#: The fields of :data:`_ALLOWED` that a stored record of this tree may add.
-_NEW_FIELDS: frozenset[str] = frozenset({"reason", "refusal"})
-#: The fields of :data:`_ALLOWED` (``<part>.<field>``) masked in an answer.
-_MASKED_FIELDS: frozenset[str] = frozenset({"extras.error"})
-#: The text masks of :data:`_ALLOWED`: the pattern and what it becomes.
-_TEXT_MASKS: dict[str, tuple[re.Pattern[str], str]] = {
-    "address-rule-text": (_RULE_TEXT, r"\1 <rule text>"),
-}
-#: The only field a record of a secret-read case may add (one of _NEW_FIELDS).
-_SECRET_READ_NEW_FIELDS: frozenset[str] = frozenset({"reason"})
+
+def _added_fields(*names: str) -> frozenset[str]:
+    """The record fields that the entries *names* of :data:`_ALLOWED` let this tree add.
+
+    With no name: every added field of the list. A name that is not in the
+    list, or that adds no field, fails.
+    """
+    entries = [_ALLOWED[name] for name in names] if names else list(_ALLOWED.values())
+    fields = {entry.added_field for entry in entries if entry.added_field is not None}
+    assert not names or len(fields) == len(names), names
+    return frozenset(fields)
+
+
 #: The ``Date`` header a stand-in sends: the time of the run, not an answer.
 _DATE_HEADER = re.compile(r"'Date': '[^']*'")
 
@@ -236,8 +262,9 @@ def _normal(value: Any) -> Any:
     """*value* with what differs between two runs, or by :data:`_ALLOWED`, masked."""
     if isinstance(value, str):
         value = _plain(value)
-        for pattern, replacement in _TEXT_MASKS.values():
-            value = pattern.sub(replacement, value)
+        for entry in _ALLOWED.values():
+            if entry.text is not None:
+                value = entry.text.sub(r"\1 <rule text>", value)
         return _DATE_HEADER.sub("'Date': '<date>'", value)
     if isinstance(value, dict):
         return {key: _normal(item) for key, item in value.items()}
@@ -693,10 +720,11 @@ async def test_with_the_switch_off_the_probe_answers_as_release_0_49_0(
     op_row = await _target(product, case, stand_ins, "op")
     rest = await asyncio.wait_for(_rest(rest_row.name, stand_ins), 60)
     operation = await asyncio.wait_for(_operation(op_row.name, stand_ins), 60)
+    stored_after_rest = await _stored(rest_row.name)
     observed = {
         "rest": rest,
         "operation": operation,
-        "stored_after_rest": _record_shape(await _stored(rest_row.name)),
+        "stored_after_rest": _record_shape(stored_after_rest),
         "stored_after_operation": _record_shape(await _stored(op_row.name)),
         "secret_read": store.reads > 0,
     }
@@ -707,6 +735,8 @@ async def test_with_the_switch_off_the_probe_answers_as_release_0_49_0(
         return
     release = _normal(_RELEASE[key])
     observed = _normal(observed)
+    stored = json.loads(_clean(json.dumps(stored_after_rest, default=str), stand_ins))
+    _assert_stored_extras(key, _normal(stored), observed["rest"])
     if case.startswith("secret-read"):
         _assert_secret_read_case(product, key, observed, release)
         return
@@ -758,22 +788,42 @@ def _assert_secret_read_case(
     for side in ("stored_after_rest", "stored_after_operation"):
         ours, theirs = observed[side], release[side]
         assert ours is not None and theirs is not None, (key, side)
-        assert set(ours["keys"]) - set(theirs["keys"]) <= _SECRET_READ_NEW_FIELDS, (key, side)
-        trimmed = {k: v for k, v in ours.items() if k not in _SECRET_READ_NEW_FIELDS | {"keys"}}
-        assert trimmed == {k: v for k, v in theirs.items() if k != "keys"}, (key, side)
+        _assert_only_added(f"{key} {side}", ours, theirs, _added_fields("reason"))
 
 
 def _without_allowed(body: Any) -> Any:
-    """An answer with each field of :data:`_MASKED_FIELDS` masked."""
+    """An answer with the ``extras`` fields that :data:`_ALLOWED` masks masked."""
     if not isinstance(body, dict):
         return body
     body = dict(body)
-    for name in sorted(_MASKED_FIELDS):
-        part, field = name.split(".")
-        inner = body.get(part)
-        if isinstance(inner, dict) and field in inner:
-            body[part] = {**inner, field: f"<{field}>"}
+    extras = body.get("extras")
+    if isinstance(extras, dict):
+        masked = {e.masked_extra for e in _ALLOWED.values() if e.masked_extra is not None}
+        body["extras"] = {k: "<masked>" if k in masked else v for k, v in extras.items()}
     return body
+
+
+def _assert_only_added(
+    key: str, ours: dict[str, Any], release: dict[str, Any], added: frozenset[str]
+) -> None:
+    """*ours* is the release's record plus, at most, the fields *added*."""
+    extra = set(ours["keys"]) - set(release["keys"])
+    assert extra <= added, (key, extra - added)
+    trimmed = {k: v for k, v in ours.items() if k not in added and k != "keys"}
+    trimmed["keys"] = sorted(set(ours["keys"]) - added)
+    assert trimmed == release, key
+
+
+def _assert_stored_extras(key: str, stored: dict[str, Any] | None, rest: dict[str, Any]) -> None:
+    """The stored ``extras`` are those of the REST answer, but for :data:`_ALLOWED`.
+
+    The release record holds only the names of ``extras``. Their values are
+    in the REST answer of the same probe, which is compared to the release.
+    """
+    if stored is None or rest["status"] != 200:
+        return
+    ours = _without_allowed({"extras": stored.get("extras")})
+    assert ours == _without_allowed({"extras": rest["body"].get("extras")}), key
 
 
 def _assert_stored(key: str, ours: dict[str, Any] | None, release: dict[str, Any] | None) -> None:
@@ -787,20 +837,55 @@ def _assert_stored(key: str, ours: dict[str, Any] | None, release: dict[str, Any
             f"{key}: release 0.49.0 kept the stored record and answered an error, "
             f"but this tree changed the stored record: {ours!r} (release: {release!r})"
         )
-    extra = set(ours["keys"]) - set(release["keys"])
-    assert extra <= _NEW_FIELDS, (key, extra)
-    trimmed = {k: v for k, v in ours.items() if k not in _NEW_FIELDS | {"keys"}}
-    assert trimmed == {k: v for k, v in release.items() if k != "keys"}, key
+    _assert_only_added(key, ours, release, _added_fields())
 
 
-def test_the_compare_lets_through_only_the_closed_list() -> None:
-    """Every field and mask the compare lets differ is named in :data:`_ALLOWED`."""
-    used = set(_NEW_FIELDS) | set(_MASKED_FIELDS) | set(_TEXT_MASKS)
-    assert used == set(_ALLOWED), {
-        "not in _ALLOWED": sorted(used - set(_ALLOWED)),
-        "in _ALLOWED, used by no check": sorted(set(_ALLOWED) - used),
-    }
-    assert _SECRET_READ_NEW_FIELDS <= _NEW_FIELDS
+def test_an_entry_taken_out_of_the_closed_list_no_longer_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The compare lets a difference through only while :data:`_ALLOWED` names it."""
+    release = _normal(_RELEASE["k8s/success"])["stored_after_rest"]
+    with_reason = {**release, "reason": "other", "keys": sorted([*release["keys"], "reason"])}
+    text = "target host name does not resolve: a made-up name"
+    _assert_stored("k8s/success", with_reason, release)
+    assert _normal(text) != text
+    assert _without_allowed({"extras": {"error": "A"}}) == _without_allowed(
+        {"extras": {"error": "B"}}
+    )
+    for name in ("reason", "address-rule-text", "extras.error"):
+        monkeypatch.setattr(
+            f"{__name__}._ALLOWED", {k: v for k, v in _ALLOWED.items() if k != name}
+        )
+        if name == "reason":
+            with pytest.raises(AssertionError):
+                _assert_stored("k8s/success", with_reason, release)
+        elif name == "address-rule-text":
+            assert _normal(text) == text
+        else:
+            assert _without_allowed({"extras": {"error": "A"}}) != _without_allowed(
+                {"extras": {"error": "B"}}
+            )
+        monkeypatch.undo()
+
+
+def test_a_stored_record_without_a_field_of_the_release_fails() -> None:
+    """A field of the release's record that this tree no longer stores fails."""
+    release = _normal(_RELEASE["k8s/success"])["stored_after_rest"]
+    ours = {**release, "keys": [k for k in release["keys"] if k != "probed_at"]}
+    with pytest.raises(AssertionError):
+        _assert_stored("k8s/success", ours, release)
+
+
+def test_a_stored_extras_value_that_is_not_the_answer_fails() -> None:
+    """A stored ``extras`` value other than the answer's fails, unless it is masked."""
+    rest = _normal(_RELEASE["loki/no-address"])["rest"]
+    _assert_stored_extras("loki/no-address", rest["body"], rest)
+    changed = {**rest["body"], "extras": {**rest["body"]["extras"], "ready": True}}
+    with pytest.raises(AssertionError):
+        _assert_stored_extras("loki/no-address", changed, rest)
+    failed = _normal(_RELEASE["loki/401"])["rest"]
+    masked = {**failed["body"], "extras": {"error": "another text"}}
+    _assert_stored_extras("loki/401", masked, failed)
 
 
 async def test_with_the_switch_on_a_kubernetes_403_answers_with_its_reason(

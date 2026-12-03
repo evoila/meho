@@ -13,7 +13,9 @@ For every stored ingested write below ``destructive`` the report recomputes
 the posture a fresh ingest would assign today -- the parser default
 (:func:`~meho_backplane.operations.ingest.openapi.default_safety_posture`),
 then the connector floor and the catalog overlay
-(:func:`~meho_backplane.operations.ingest.safety_floors.apply_safety_floor`)
+(:func:`~meho_backplane.operations.ingest.safety_floors.apply_safety_floor`,
+given the stored row, so two secret classes from the floor and the package
+give the row's stored class and the review still answers)
 -- and keeps the row when it is delete-shaped: a ``DELETE`` verb, a write
 the floor treats as a removal (the vCenter tag detach actions), or a vendor
 action name that means delete (``POST:/VirtualMachine/{moId}/Destroy_Task``;
@@ -54,7 +56,11 @@ def _expected_posture(
         requires_approval=requires_approval,
     )
     floored = apply_safety_floor(
-        product=scope.product, version=scope.version, impl_id=scope.impl_id, proto=proto
+        product=scope.product,
+        version=scope.version,
+        impl_id=scope.impl_id,
+        proto=proto,
+        stored_row=row,
     )
     return floored.safety_level, floored.requires_approval
 

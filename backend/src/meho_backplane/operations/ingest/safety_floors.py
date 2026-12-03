@@ -13,7 +13,8 @@ Four sources raise the parsed safety of an ingested operation:
   the package declared for this connector's operation
   (:func:`~meho_backplane.op_classes.declared_connector_op_class`) is set
   after the floor, unless the floor already set a secret class. When both
-  set a secret class and the two differ, the ingest stops;
+  set a secret class and the two differ, an ingest that stores the class
+  stops; a read of a stored row takes the row's stored class;
 * the per-spec ``safety_overlay`` declared on the catalog row; and
 * the op class of the operation: a read whose answer holds credentials
   (``credential_read``, see :mod:`meho_backplane.operations.credential_read`)
@@ -35,7 +36,7 @@ catalog row and no overlay list: a marker on the operation is enough.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.op_classes import (
@@ -56,6 +57,9 @@ from meho_backplane.operations.ingest.catalog import safety_overlay_for
 from meho_backplane.operations.ingest.exceptions import InvalidOpClassError
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
 from meho_backplane.operations.switch_registration import check_switch_names
+
+if TYPE_CHECKING:
+    from meho_backplane.db.models import EndpointDescriptor
 
 __all__ = [
     "FLOOR_OP_CLASSES",
@@ -171,14 +175,19 @@ def _check_op_class(proto: EndpointDescriptorProto) -> None:
 
 
 def _apply_declared_class(
-    *, product: str, impl_id: str, proto: EndpointDescriptorProto
+    *,
+    product: str,
+    impl_id: str,
+    proto: EndpointDescriptorProto,
+    stored_row: EndpointDescriptor | None,
 ) -> EndpointDescriptorProto:
     """Set the class a package declared for this connector's operation.
 
     A secret class the floor set stays: a declared class never replaces it.
-    When the floor and the package set two different secret classes, the
-    ingest stops with :class:`InvalidOpClassError`: one operation has one
-    secret class.
+    When the floor and the package set two different secret classes, an
+    ingest that stores the class stops with :class:`InvalidOpClassError`:
+    one operation has one secret class. A read of a stored row
+    (*stored_row*) never stops: it takes the row's stored class.
     """
     declared = declared_connector_op_class(product, impl_id, proto.op_id)
     if (
@@ -186,6 +195,8 @@ def _apply_declared_class(
         and proto.op_class in CREDENTIAL_OP_CLASSES
         and declared != proto.op_class
     ):
+        if stored_row is not None:
+            return proto.model_copy(update={"op_class": stored_row.op_class})
         raise InvalidOpClassError(
             f"operation {proto.op_id!r} of connector {product}/{impl_id}: the connector's "
             f"safety floor sets the secret class {proto.op_class!r}, and the package marks "
@@ -206,14 +217,27 @@ def has_safety_floor(
 
 
 def apply_safety_floor(
-    *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    proto: EndpointDescriptorProto,
+    stored_row: EndpointDescriptor | None = None,
 ) -> EndpointDescriptorProto:
-    """Apply the connector floor, the catalog overlay, then the three marker floors, to *proto*."""
+    """Apply the connector floor, the catalog overlay, then the three marker floors, to *proto*.
+
+    An ingest that stores the class passes no *stored_row*: two different
+    secret classes from the floor and the package stop it. A read of a
+    stored row passes the row and never stops: the row's stored class
+    counts.
+    """
     check_switch_names(proto.parameter_schema, op_id=proto.op_id)
     floor = _FLOORS.get((product, impl_id))
     floored = floor(version, proto) if floor is not None else proto
     _check_op_class(floored)
-    floored = _apply_declared_class(product=product, impl_id=impl_id, proto=floored)
+    floored = _apply_declared_class(
+        product=product, impl_id=impl_id, proto=floored, stored_row=stored_row
+    )
     overlaid = _apply_catalog_overlay(product=product, version=version, proto=floored)
     return _apply_caller_address_floor(
         _apply_credential_change_floor(_apply_credential_read_floor(overlaid))

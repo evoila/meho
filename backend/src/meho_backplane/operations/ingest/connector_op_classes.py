@@ -12,9 +12,10 @@ needed. It runs in the start-up transaction of the operation rows, so a
 start that fails changes no row. It changes only the rows of the connector
 the package named, and it never replaces a stored secret class. When the
 package marks such a row with another secret class, the step writes one
-warning line for it. It writes the class only, and only on the rows that
-need it, in batches, so a second start writes nothing. No package code
-runs here.
+warning line for it. It looks at each row once, under a row lock, and
+decides, writes and warns from that look. It writes the class only, and
+only on the rows that need it, in batches, so a second start writes
+nothing. No package code runs here.
 
 The step also writes one warning line for each generic op id that a
 package marked without naming its connector: such a mark holds for every
@@ -82,29 +83,51 @@ async def apply_connector_op_classes(session: AsyncSession) -> int:
     """Store each class declared for one connector on that connector's stored rows.
 
     Runs in *session*, the start-up transaction of the operation rows, so a
-    start that fails changes no row. Each write checks the stored class in
-    the database itself: a row that has a secret class at that moment, also
-    one an ingest saved after this step read the rows, keeps it. Only rows
-    that need the class are written, at most :data:`_BATCH_SIZE` in one
-    write. Returns how many rows changed.
+    start that fails changes no row. The rows whose class may change are
+    locked (``SELECT ... FOR UPDATE``, in batches of at most
+    :data:`_BATCH_SIZE`, by id), and the step decides, writes and warns
+    only from those locked values. A row that has a secret class, also one
+    an ingest saved after the first read, keeps it. Only rows that need the
+    class are written, at most :data:`_BATCH_SIZE` in one write. Returns
+    how many rows changed.
     """
     _warn_unscoped_marks()
     changed = 0
     for (product, impl_id), classes in sorted(connector_op_class_marks().items()):
         rows = (
             await session.execute(
-                select(
-                    EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class
-                ).where(
+                select(EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class)
+                .where(
                     EndpointDescriptor.product == product,
                     EndpointDescriptor.impl_id == impl_id,
                     EndpointDescriptor.source_kind == "ingested",
                 )
+                .order_by(EndpointDescriptor.id)
             )
         ).all()
+        # Lock the rows that may change, in batches by id, and decide only
+        # from the locked values: a row an ingest changed after the read
+        # above is seen as it is now.
+        ids = [
+            row_id
+            for row_id, op_id, stored in rows
+            if classes.get(generic_op_key(op_id)) not in (None, stored)
+        ]
+        locked: list[Any] = []
+        for start in range(0, len(ids), _BATCH_SIZE):
+            locked += (
+                await session.execute(
+                    select(
+                        EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class
+                    )
+                    .where(EndpointDescriptor.id.in_(ids[start : start + _BATCH_SIZE]))
+                    .order_by(EndpointDescriptor.id)
+                    .with_for_update()
+                )
+            ).all()
         ids_by_class: dict[str, list[uuid.UUID]] = {}
         kept: set[tuple[str, str, str]] = set()
-        for row_id, op_id, stored in rows:
+        for row_id, op_id, stored in locked:
             declared = classes.get(generic_op_key(op_id))
             if declared is None or declared == stored:
                 continue
@@ -113,8 +136,6 @@ async def apply_connector_op_classes(session: AsyncSession) -> int:
                     kept.add((op_id, stored, declared))
                 continue
             ids_by_class.setdefault(declared, []).append(row_id)
-        for op_id, stored, declared in sorted(kept):
-            _warn_secret_class_kept(product, impl_id, op_id, stored, declared)
         for declared, ids in sorted(ids_by_class.items()):
             for start in range(0, len(ids), _BATCH_SIZE):
                 result = await session.execute(
@@ -130,6 +151,8 @@ async def apply_connector_op_classes(session: AsyncSession) -> int:
                     .execution_options(synchronize_session=False)
                 )
                 changed += cast(CursorResult[Any], result).rowcount
+        for op_id, stored, declared in sorted(kept):
+            _warn_secret_class_kept(product, impl_id, op_id, stored, declared)
     if changed:
         _log.info("connector_op_classes_stored", rows=changed)
     return changed

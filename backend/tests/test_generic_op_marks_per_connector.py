@@ -40,6 +40,7 @@ from meho_backplane.op_classes import (
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.ingest import (
+    ReviewService,
     connector_op_classes,
     openapi,
     parse_openapi,
@@ -410,6 +411,27 @@ async def test_ingest_stops_when_the_floor_and_the_mark_set_two_secret_classes(
         await _ingest()
 
 
+@pytest.mark.asyncio
+async def test_the_review_answers_for_a_row_with_two_secret_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _ingest()
+    await _store_class("alpha", _USERS, "credential_read")
+
+    def floor(version: str, proto: Any) -> Any:
+        if proto.op_id == _USERS:
+            return proto.model_copy(update={"op_class": "credential_read"})
+        return proto
+
+    monkeypatch.setitem(_FLOORS, ("alpha", "alpha-rest"), floor)
+    declare_op_classes(credential_write=(_USERS,), product="alpha", impl_id="alpha-rest")
+
+    payload = await ReviewService(_person()).get_review_payload("alpha-rest-1.0", _TENANT)
+
+    assert _USERS in {op.op_id for op in payload.ungrouped_ops}
+    assert await _stored_class("alpha", _USERS) == "credential_read"
+
+
 class _IngestSavesBeforeTheWrite:
     """A session in which an ingest saves a secret class after the step read the rows."""
 
@@ -427,15 +449,20 @@ class _IngestSavesBeforeTheWrite:
 @pytest.mark.asyncio
 async def test_start_keeps_a_secret_class_an_ingest_saved_after_the_read() -> None:
     await _ingest()
-    declare_op_classes(write=(_USERS,), product="alpha", impl_id="alpha-rest")
+    declare_op_classes(credential_write=(_USERS,), product="alpha", impl_id="alpha-rest")
 
-    async with get_sessionmaker()() as session, session.begin():
-        changed = await apply_connector_op_classes(
-            cast(AsyncSession, _IngestSavesBeforeTheWrite(session))
-        )
+    with structlog.testing.capture_logs() as logs:
+        async with get_sessionmaker()() as session, session.begin():
+            changed = await apply_connector_op_classes(
+                cast(AsyncSession, _IngestSavesBeforeTheWrite(session))
+            )
 
     assert changed == 0
     assert await _stored_class("alpha", _USERS) == "credential_read"
+    warned = [entry for entry in logs if entry["event"] == "connector_op_class_not_stored"]
+    assert [(entry["stored_class"], entry["declared_class"]) for entry in warned] == [
+        ("credential_read", "credential_write")
+    ]
 
 
 class _CountsWrites:

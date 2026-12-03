@@ -40,11 +40,17 @@
     op_id         -- str: the dispatched op id (for the heading)
     chain         -- dict | None: {work_ref, step, total} when the parked
                      request is step k of N in its change ticket (#3596)
+    sign_in_url   -- str (optional): set when a call with ``reveal_secret``
+                     did not run for want of a fresh second sign-in
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 
-{% if error_message %}
+{% if sign_in_url is defined and sign_in_url %}
+  {#- A call with ``reveal_secret`` did not run: the second sign-in is
+      older than 5 minutes. The link to sign in again; no value. -#}
+  {% include "secret_values/_sign_in_needed.html" %}
+{% elif error_message %}
   {#- Inline form error (400): malformed params or a missing target name.
       The op was never dispatched. -#}
   <div role="alert" class="alert alert-error" data-run-status="form_error">

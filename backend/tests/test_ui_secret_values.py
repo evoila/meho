@@ -1,0 +1,427 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The value page of the web console: ``/ui/secret-values/{request_id}``.
+
+The person who asked opens the page of an approved request with
+``reveal_secret``. MEHO shows the value only when the person's second
+sign-in is at most 300 seconds old, checked when the value is shown. One
+fresh sign-in covers every value opened inside the 300 seconds. Each try
+writes one ``secret_value.web_console`` audit row that says "web console",
+with or without ``AUDIT_CLIENT_IDENTITY``, and no row holds a value. The
+fetch keeps its rules: only the person who asked, same tenant, once, within
+the fetch time.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+import warnings
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+import respx
+from cryptography.fernet import Fernet
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+
+from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
+from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
+from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations.approval_queue import approve_request, resume_dispatch_after_approval
+from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
+from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
+from meho_backplane.ui.auth import build_router as build_ui_auth_router
+from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
+from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
+from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
+from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.templating import reset_templating_for_testing
+from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
+from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from tests._reveal_fetch_helpers import (
+    CONNECTOR_ID,
+    SECRET_VALUE,
+    approved_reveal,
+    parked_reveal,
+    register_vault_read,
+)
+from tests._secret_value_sign_in import keep_second_sign_in, second_sign_in_token
+
+_TENANT = uuid.UUID("76167616-7616-7616-7616-761676167616")
+_OTHER_TENANT = uuid.UUID("76160000-0000-0000-0000-000000007616")
+_SUB = "requester-7616"
+
+#: One signing key for every console of the module: the JWT check keeps the
+#: key set it fetched first.
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")
+    _KEYPAIR = make_rsa_keypair(f"ui-secret-values-{uuid.uuid4().hex[:8]}")
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
+    monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", "test-client-secret")
+    _reset()
+    for tenant_id, slug in ((_TENANT, "tenant-7616"), (_OTHER_TENANT, "other-7616")):
+        _seed_tenant(tenant_id, slug)
+    asyncio.run(register_vault_read())
+    asyncio.run(_register_other_op())
+    yield
+    _reset()
+
+
+def _reset() -> None:
+    get_settings.cache_clear()
+    reset_fernet_cache_for_testing()
+    reset_verifier_store_for_testing()
+    reset_templating_for_testing()
+    clear_discovery_cache()
+    clear_jwks_cache()
+    reset_engine_for_testing()
+    clear_registry()
+    reset_dispatcher_caches()
+
+
+def _seed_tenant(tenant_id: uuid.UUID, slug: str) -> None:
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(Tenant(id=tenant_id, slug=slug, name=slug))
+
+    asyncio.run(_do())
+
+
+#: An operation that is not ``vault.kv.read``: it waits for approval and
+#: answers with :data:`SECRET_VALUE` in a secret-named field.
+_OTHER_OP = "vault.app.token.show"
+
+
+async def _other_handler(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    return {"name": "app", "token": SECRET_VALUE}
+
+
+async def _register_other_op() -> None:
+    service = AsyncMock()
+    service.encode_one.return_value = [0.0] * EMBEDDING_DIMENSION
+    service.encode.return_value = [[0.0] * EMBEDDING_DIMENSION]
+    service.dimension = EMBEDDING_DIMENSION
+    await register_typed_operation(
+        product="vault",
+        version="1.x",
+        impl_id="vault",
+        op_id=_OTHER_OP,
+        handler=_other_handler,
+        summary="Show the app token.",
+        description="Show the app token.",
+        parameter_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        when_to_use=None,
+        embedding_service=service,
+        safety_level="caution",
+        requires_approval=True,
+    )
+
+
+async def _approved_other_op() -> uuid.UUID:
+    """The requester asks for the value of :data:`_OTHER_OP`; an admin approves it."""
+    requester = _requester()
+    parked = await dispatch(
+        operator=requester,
+        connector_id=CONNECTOR_ID,
+        op_id=_OTHER_OP,
+        target=None,
+        params={"reveal_secret": True},
+    )
+    assert parked.status == "awaiting_approval", parked.error
+    request_id = uuid.UUID(parked.extras["approval_request_id"])
+    reviewer = requester.model_copy(
+        update={"sub": "reviewer-7616", "tenant_role": TenantRole.TENANT_ADMIN}
+    )
+    async with get_sessionmaker()() as session:
+        approved = await approve_request(session, request_id, operator=reviewer)
+        await session.commit()
+    answer = await resume_dispatch_after_approval(operator=reviewer, request=approved, params=None)
+    assert answer.status == WAITING_FOR_REQUESTER, answer
+    return request_id
+
+
+def _requester(sub: str = _SUB, tenant_id: uuid.UUID = _TENANT) -> Operator:
+    return Operator(
+        sub=sub,
+        name="Requester",
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.USER,
+    )
+
+
+def _build_app() -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(CSRFMiddleware)
+    app.add_middleware(UISessionMiddleware)
+    app.include_router(build_ui_auth_router())
+    app.include_router(build_ui_router())
+    return app
+
+
+class _Console:
+    """A console session of one person, with its second sign-in under test control."""
+
+    def __init__(
+        self,
+        *,
+        sub: str = _SUB,
+        tenant_id: uuid.UUID = _TENANT,
+        second_sign_in_age: int | None = 0,
+    ) -> None:
+        self.keypair = _KEYPAIR
+        self.sub = sub
+        self.tenant_id = tenant_id
+        access = mint_token(self.keypair, sub=sub, tenant_id=str(tenant_id), tenant_role="operator")
+        self.session_id = asyncio.run(self._session(access))
+        if second_sign_in_age is not None:
+            self.sign_in_again(second_sign_in_age)
+        self.mock = respx.mock(assert_all_called=False)
+        _mock_discovery_and_jwks(self.mock, public_jwks(self.keypair))
+        self.client = TestClient(_build_app(), follow_redirects=False)
+        self.client.cookies.set(SESSION_COOKIE_NAME, str(self.session_id))
+        self.csrf = mint_csrf_token(str(self.session_id))
+        self.client.cookies.set(CSRF_COOKIE_NAME, self.csrf)
+
+    async def _session(self, access: str) -> uuid.UUID:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await create_session(
+                session,
+                operator_sub=self.sub,
+                tenant_id=self.tenant_id,
+                access_token=access,
+                refresh_token="refresh-token-plaintext",
+                lifetime=timedelta(hours=1),
+            )
+            return row.id
+
+    def sign_in_again(self, age_seconds: int = 0) -> None:
+        """The person does the console's second sign-in, *age_seconds* ago."""
+        keep_second_sign_in(
+            self.session_id,
+            second_sign_in_token(
+                self.keypair,
+                sub=self.sub,
+                tenant_id=self.tenant_id,
+                tenant_role="operator",
+                age_seconds=age_seconds,
+            ),
+        )
+
+    def page(self, request_id: uuid.UUID) -> Any:
+        with self.mock:
+            return self.client.get(f"/ui/secret-values/{request_id}")
+
+    def show(self, request_id: uuid.UUID) -> Any:
+        with self.mock:
+            return self.client.post(
+                f"/ui/secret-values/{request_id}",
+                headers={"X-CSRF-Token": self.csrf, "HX-Request": "true"},
+            )
+
+
+def _rows() -> list[dict[str, Any]]:
+    """The payloads of the ``secret_value.web_console`` rows, oldest first."""
+
+    async def _do() -> list[dict[str, Any]]:
+        async with get_sessionmaker()() as session:
+            rows = (
+                await session.execute(
+                    select(AuditLog.payload)
+                    .where(AuditLog.path == "secret_value.web_console")
+                    .order_by(AuditLog.occurred_at)
+                )
+            ).scalars()
+            return [dict(row) for row in rows]
+
+    return asyncio.run(_do())
+
+
+def _all_visible_payloads() -> str:
+    async def _do() -> str:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(AuditLog.payload))).scalars().all()
+            return " ".join(str(row) for row in rows)
+
+    return asyncio.run(_do())
+
+
+def _says_no_store(response: Any) -> bool:
+    return (
+        response.headers.get("cache-control") == "no-store"
+        and response.headers.get("pragma") == "no-cache"
+    )
+
+
+@pytest.mark.parametrize("client_identity", [False, True], ids=["switch-off", "switch-on"])
+def test_page_shows_the_value_with_a_fresh_sign_in(
+    monkeypatch: pytest.MonkeyPatch, client_identity: bool
+) -> None:
+    """The requester sees the value once; the row says web console, with the switch off and on."""
+    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true" if client_identity else "false")
+    get_settings.cache_clear()
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(second_sign_in_age=120)
+
+    page = console.page(request_id)
+    assert page.status_code == 200, page.text
+    assert "data-secret-show-value" in page.text
+    assert SECRET_VALUE not in page.text
+    assert not _says_no_store(page)
+
+    shown = console.show(request_id)
+    assert shown.status_code == 200, shown.text
+    assert SECRET_VALUE in shown.text
+    assert _says_no_store(shown)
+
+    rows = _rows()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["shown_in"] == "web_console"
+    assert row["outcome"] == "shown"
+    assert row["op_id"] == "vault.kv.read"
+    assert row["approval_request_id"] == str(request_id)
+    assert row["fields"] == ["data.password", "data.username"]
+    assert ("client" in row) is client_identity
+    assert SECRET_VALUE not in _all_visible_payloads()
+
+
+def test_old_sign_in_shows_the_link_then_the_value_after_a_new_sign_in() -> None:
+    """Older than 300 seconds: no value, a link back to the page; after the sign-in, the value."""
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(second_sign_in_age=301)
+
+    page = console.page(request_id)
+    assert "data-secret-sign-in-needed" in page.text
+    link = f"/ui/auth/approval-sign-in?return_to=%2Fui%2Fsecret-values%2F{request_id}"
+    assert f'href="{link}"' in page.text
+    assert "data-secret-show-value" not in page.text
+
+    refused = console.show(request_id)
+    assert refused.status_code == 200, refused.text
+    assert "data-secret-sign-in-needed" in refused.text
+    assert SECRET_VALUE not in refused.text
+    assert not _says_no_store(refused)
+
+    console.sign_in_again()
+    shown = console.show(request_id)
+    assert SECRET_VALUE in shown.text
+    assert [row["outcome"] for row in _rows()] == ["sign_in_too_old", "shown"]
+
+
+def test_one_fresh_sign_in_covers_two_values() -> None:
+    """Inside the 300 seconds, two values are shown with no new sign-in; each has its own row."""
+    first = asyncio.run(approved_reveal(_requester()))
+    second = asyncio.run(approved_reveal(_requester(), "app/other"))
+    console = _Console(second_sign_in_age=10)
+
+    assert SECRET_VALUE in console.show(first).text
+    assert SECRET_VALUE in console.show(second).text
+    rows = _rows()
+    assert [row["outcome"] for row in rows] == ["shown", "shown"]
+    assert {row["approval_request_id"] for row in rows} == {str(first), str(second)}
+
+
+def test_page_works_for_an_operation_that_is_not_a_vault_read() -> None:
+    """A request of another operation shows its value as JSON."""
+    request_id = asyncio.run(_approved_other_op())
+    console = _Console()
+
+    shown = console.show(request_id)
+    assert shown.status_code == 200, shown.text
+    assert "data-secret-value-json" in shown.text
+    assert SECRET_VALUE in shown.text
+    assert _says_no_store(shown)
+    row = _rows()[0]
+    assert row["outcome"] == "shown"
+    assert row["op_id"] == _OTHER_OP
+    assert row["fields"] == ["token"]
+
+
+def test_another_person_and_another_tenant_get_no_value() -> None:
+    """Another person gets a 404 and a refused row; another tenant gets a 404."""
+    request_id = asyncio.run(approved_reveal(_requester()))
+
+    other = _Console(sub="someone-else-7616")
+    assert other.page(request_id).status_code == 404
+    refused = other.show(request_id)
+    assert refused.status_code == 404
+    assert SECRET_VALUE not in refused.text
+
+    other_tenant = _Console(tenant_id=_OTHER_TENANT)
+    assert other_tenant.page(request_id).status_code == 404
+    assert other_tenant.show(request_id).status_code == 404
+
+    assert [row["outcome"] for row in _rows()] == ["not_request_owner"]
+
+    assert SECRET_VALUE in _Console().show(request_id).text
+
+
+def test_second_fetch_and_a_fetch_after_the_time_get_no_value() -> None:
+    """The fetch works once, and only within the fetch time after the approval."""
+    once = asyncio.run(approved_reveal(_requester()))
+    late = asyncio.run(approved_reveal(_requester(), "app/late"))
+    console = _Console()
+
+    assert SECRET_VALUE in console.show(once).text
+    again = console.show(once)
+    assert "data-secret-value-refused" in again.text
+    assert SECRET_VALUE not in again.text
+
+    async def _approved_long_ago() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                update(ApprovalRequest)
+                .where(ApprovalRequest.id == late)
+                .values(decided_at=datetime.now(UTC) - timedelta(days=1))
+            )
+
+    asyncio.run(_approved_long_ago())
+    too_late = console.show(late)
+    assert "data-secret-value-refused" in too_late.text
+    assert SECRET_VALUE not in too_late.text
+
+    assert [row["outcome"] for row in _rows()] == ["shown", "already_used", "window_passed"]
+
+
+def test_page_of_a_waiting_request_shows_its_status() -> None:
+    """Before the approval the page says that the request waits, and shows no button."""
+    request_id = asyncio.run(parked_reveal(_requester()))
+    page = _Console().page(request_id)
+    assert page.status_code == 200, page.text
+    assert 'data-secret-value-status="pending"' in page.text
+    assert "data-secret-show-value" not in page.text
+
+
+def test_approval_page_links_the_requester_to_the_value_page() -> None:
+    """The approval page of an approved reveal links the person who asked to the value page."""
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console()
+    with console.mock:
+        mine = console.client.get(f"/ui/approvals/{request_id}", headers={"HX-Request": "true"})
+    assert mine.status_code == 200, mine.text
+    assert "data-approval-secret-value-link" in mine.text
+    assert f'href="/ui/secret-values/{request_id}"' in mine.text

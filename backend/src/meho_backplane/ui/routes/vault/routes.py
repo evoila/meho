@@ -50,11 +50,17 @@ Route inventory (read-only, all GET)
   the BFF NEVER logs the envelope ``result`` -- the deliberate, scoped
   un-redaction happens only at the response template (see the redaction
   note below).
-* ``POST /ui/vault/read/reveal`` -- the HTMX partial behind the "Show
-  value" button of a waiting read
-  (:mod:`~meho_backplane.ui.routes.vault.reveal`). After the approval it
-  runs the read once for the person who asked and renders it like
-  ``/ui/vault/read``. MEHO stores no value.
+* The "Show value" link of a waiting read opens the console's value page
+  (``/ui/secret-values/{request_id}``,
+  :mod:`~meho_backplane.ui.routes.secret_values`). After the approval it
+  runs the read once for the person who asked. MEHO stores no value.
+
+A read with ``reveal_secret`` runs only when the person's second sign-in
+is at most 5 minutes old
+(:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it the
+read does not run: the partial shows a link to sign in again, and one
+``secret_value.web_console`` audit row records the refused try. A read
+that shows the value writes that row too, with ``outcome: "shown"``.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
@@ -122,7 +128,6 @@ form carries no tenant field for a caller to spoof.
 
 from __future__ import annotations
 
-import uuid
 from typing import Any, Final
 
 import structlog
@@ -143,7 +148,15 @@ from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
 )
-from meho_backplane.ui.routes.vault.reveal import render_approved_reveal, with_csrf_cookie
+from meho_backplane.ui.routes.secret_values.audit import (
+    SHOWN,
+    shown_field_names,
+    write_secret_value_row,
+)
+from meho_backplane.ui.routes.secret_values.sign_in import (
+    has_fresh_secret_sign_in,
+    secret_sign_in_link,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_vault_router"]
@@ -327,20 +340,6 @@ def build_vault_router() -> APIRouter:
         """
         return await _render_read(request, session, target, mount, path)
 
-    @router.post("/ui/vault/read/reveal", response_class=HTMLResponse)
-    async def vault_read_reveal(
-        request: Request,
-        session: UISessionContext = _require_operator,
-        request_id: uuid.UUID = Query(...),
-    ) -> HTMLResponse:
-        """Run the approved read once for the person who asked and render the value.
-
-        Reveal-gated like ``/ui/vault/read``. Before the approval, the
-        waiting panel comes back.
-        """
-        operator = await _resolve_operator(session)
-        return await render_approved_reveal(request, session, operator, request_id)
-
     @router.get("/ui/vault/versions", response_class=HTMLResponse)
     async def vault_versions(
         request: Request,
@@ -423,8 +422,11 @@ async def _render_read(
 ) -> HTMLResponse:
     """Dispatch ``vault.kv.read`` in-process and render the secret reveal-gated.
 
-    A page that shows the value says ``Cache-Control: no-store``
-    (:mod:`meho_backplane.no_store`); a read that waits for approval does not.
+    The read runs only with a fresh second sign-in; without it the partial
+    shows the link to sign in again and nothing runs. A page that shows the
+    value says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`)
+    and writes one ``secret_value.web_console`` audit row; a read that waits
+    for approval does neither.
     """
     operator = await _resolve_operator(session)
     connector_id = await _vault_connector_id(operator)
@@ -433,22 +435,41 @@ async def _render_read(
             request, "vault/_secret.html", _no_connector_error_context()
         )
 
+    context: dict[str, Any] = {
+        "error": None,
+        "envelope": None,
+        "mount": mount.strip(),
+        "path": path.strip(),
+        "target": target.strip(),
+        "sign_in_url": None,
+    }
+    if not await has_fresh_secret_sign_in(operator, session.session_id):
+        await write_secret_value_row(
+            operator,
+            outcome="sign_in_too_old",
+            op_id=_OP_READ,
+            connector_id=connector_id,
+            target=target.strip() or None,
+        )
+        context["sign_in_url"] = secret_sign_in_link("/ui/vault")
+        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
     with answer_scope() as mark:
         envelope = await _dispatch(
             operator, connector_id, _OP_READ, target, mount, path, reveal_secret=True
         )
-    context: dict[str, Any] = {
-        "error": None,
-        "envelope": envelope,
-        "mount": mount.strip(),
-        "path": path.strip(),
-        "target": target.strip(),
-    }
+    context["envelope"] = envelope
     response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
     if mark.holds_secret:
+        await write_secret_value_row(
+            operator,
+            outcome=SHOWN,
+            op_id=_OP_READ,
+            connector_id=connector_id,
+            target=target.strip() or None,
+            fields=shown_field_names(_OP_READ, envelope.get("result")),
+        )
         set_no_store(response)
-    # The "Show value" button of a waiting read is a POST: it needs the cookie.
-    return with_csrf_cookie(response, session)
+    return response
 
 
 async def _render_versions(

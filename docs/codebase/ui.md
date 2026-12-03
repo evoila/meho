@@ -63,6 +63,7 @@ own page:
 | `/ui/checks`, `/ui/conventions`, `/ui/operations`, `/ui/connectors/registry` (menu entry "Connectors") | the `meho_backplane.ui.routes` row of "Key types" below |
 | `/ui/event-sources` | no section yet (`ui/routes/event_source/`) |
 | `/ui/settings` | [`settings.md`](settings.md#the-settings-file-page-of-the-web-console) |
+| `/ui/secret-values/{id}` | "Secret values: one page and a fresh sign-in" below, and [`approvals.md`](approvals.md) |
 
 ## List-surface detail-navigation convention (#2463)
 
@@ -1263,6 +1264,49 @@ button answers at once".
   `operations/_result.html`. A call with `reveal_secret: true` still runs
   inline.
 - Tests: `backend/tests/test_ui_operations_background_run.py`.
+
+## Secret values: one page and a fresh sign-in
+
+The web console is the one place where MEHO shows a secret value.
+
+- **The value page.** `/ui/secret-values/{request_id}`
+  (`ui/routes/secret_values/routes.py`, templates in
+  `ui/templates/secret_values/`) shows the value of an approved request
+  with `reveal_secret`, for every operation. Only the person who asked
+  opens it; another person, another tenant, or a request without
+  `reveal_secret` gets a `404`. `GET` shows the request and the next step,
+  never a value. The "Show value" button sends `POST` to the same address
+  (CSRF-checked), which runs the request once through
+  `fetch_approved_reveal` and swaps the value into `#secret-value-region`.
+  A Vault read shows the Vault view; any other operation shows its answer
+  as JSON. The Vault view's "Show value" link and the approval page (for
+  the person who asked, once the request is approved) open this page.
+- **The fresh sign-in.** MEHO shows a value only when the person's second
+  sign-in is at most 300 seconds old
+  (`ui/routes/secret_values/sign_in.py`, `has_fresh_secret_sign_in`). The
+  second sign-in is the console's approval sign-in
+  (`/ui/auth/approval-sign-in`, `ui/auth/approval_sign_in_routes.py`); the
+  proof is the `auth_time` of its token on the session row. MEHO checks it
+  when it shows the value, not when the page opens. One fresh sign-in
+  covers every value opened inside the 300 seconds. When it is older, the
+  page shows the notice `secret_values/_sign_in_needed.html`: no value,
+  and a link to sign in again that comes back to the same page.
+- **The console's own direct runs.** The Vault read (`GET /ui/vault/read`)
+  and a call with `reveal_secret` on the Operations page
+  (`POST /ui/operations/call`) use the same check before they run. Without
+  it nothing runs and the result shows the same notice. On the Operations
+  page the sign-in comes back to
+  `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
+  (`operations_page_path`): that address opens the run window of the
+  operation with the target filled in. It never holds a parameter value.
+- **Not kept.** Every answer with a value says `Cache-Control: no-store`
+  and `Pragma: no-cache` (`no_store.py`). MEHO stores no copy.
+- **Audit.** Each try writes one `secret_value.web_console` row with
+  `shown_in: "web_console"`, the operation, the target, the request id and
+  the names of the fields shown, never a value
+  ([`approvals.md`](approvals.md)).
+- Tests: `backend/tests/test_ui_secret_values.py`,
+  `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
 
 ## Approval notifications
 

@@ -38,6 +38,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 import respx
@@ -83,6 +84,7 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.operations.routes import operations_page_path
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
@@ -90,6 +92,7 @@ from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
+from tests._secret_value_sign_in import keep_second_sign_in, second_sign_in_token
 
 _BACKPLANE_URL = "https://meho.test"
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -305,6 +308,7 @@ def _client_with_role_and_csrf(
     tenant_id: uuid.UUID,
     operator_sub: str,
     role: TenantRole,
+    second_sign_in_age: int | None = None,
 ) -> tuple[TestClient, respx.MockRouter, str]:
     """Return a TestClient + respx mock + a minted CSRF token for a POST.
 
@@ -312,6 +316,10 @@ def _client_with_role_and_csrf(
     double-submit cookie and returns the matching token so a state-changing
     ``POST /ui/operations/preview`` can echo it via ``X-CSRF-Token``. A
     request omitting the header gets a 403 from the CSRF middleware.
+
+    *second_sign_in_age* keeps the console's second sign-in, made that many
+    seconds ago, on the session; ``None`` keeps none. A call with
+    ``reveal_secret`` needs one of at most 300 seconds.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -325,6 +333,17 @@ def _client_with_role_and_csrf(
         access_token=access_token,
         operator_sub=operator_sub,
     )
+    if second_sign_in_age is not None:
+        keep_second_sign_in(
+            session_id,
+            second_sign_in_token(
+                keypair,
+                sub=operator_sub,
+                tenant_id=tenant_id,
+                tenant_role=role.value,
+                age_seconds=second_sign_in_age,
+            ),
+        )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
     client = TestClient(_build_app(), follow_redirects=False)
@@ -1031,7 +1050,10 @@ def test_operations_ui_run_call_says_no_store_only_when_it_reveals(
     )
     monkeypatch.setattr("meho_backplane.operations.meta_tools.call_operation", _fake_call_operation)
     client, mock, csrf = _client_with_role_and_csrf(
-        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=0,
     )
     params = '{"reveal_secret": true}' if reveal else "{}"
     with mock:
@@ -1048,6 +1070,137 @@ def test_operations_ui_run_call_says_no_store_only_when_it_reveals(
     assert response.status_code == 200, response.text
     assert (response.headers.get("cache-control") == "no-store") is reveal
     assert (response.headers.get("pragma") == "no-cache") is reveal
+
+
+def _secret_value_rows() -> list[dict[str, Any]]:
+    """The payloads of the ``secret_value.web_console`` audit rows."""
+
+    async def _do() -> list[dict[str, Any]]:
+        async with get_sessionmaker()() as session:
+            rows = (
+                await session.execute(
+                    select(AuditLog.payload).where(AuditLog.path == "secret_value.web_console")
+                )
+            ).scalars()
+            return [dict(row) for row in rows]
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.parametrize("second_sign_in_age", [None, 301], ids=["none", "too-old"])
+def test_operations_ui_reveal_call_without_fresh_sign_in_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, second_sign_in_age: int | None
+) -> None:
+    """A call with ``reveal_secret`` needs a second sign-in of at most 300 seconds.
+
+    Without it nothing runs. The result shows the link to sign in again,
+    which comes back to the Operations page with the same connector,
+    operation and target, and no params. One audit row records the try.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    received: list[dict[str, Any]] = []
+
+    async def _recording_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        received.append(arguments)
+        return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
+
+    monkeypatch.setattr(
+        "meho_backplane.ui.routes.operations.routes.call_operation", _recording_call
+    )
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=second_sign_in_age,
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "GET:/user",
+                "target": "gh-prod",
+                "params": '{"reveal_secret": true, "note": "kept-out-of-the-address"}',
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert received == []
+    assert "data-secret-sign-in-needed" in response.text
+    return_to = quote(operations_page_path("gh-rest-3", "GET:/user", "gh-prod"), safe="")
+    assert f'href="/ui/auth/approval-sign-in?return_to={return_to}"' in response.text
+    assert "kept-out-of-the-address" not in response.text
+    assert response.headers.get("cache-control") != "no-store"
+    rows = _secret_value_rows()
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "sign_in_too_old"
+    assert rows[0]["shown_in"] == "web_console"
+    assert rows[0]["target"] == "gh-prod"
+
+
+def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shown value writes one row: web console, the field names, never the value."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    value = "made-up-" + "token-7616"
+
+    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        mark_answer_holds_secret()
+        result = {"name": "app", "password": value}
+        return {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
+
+    monkeypatch.setattr(
+        "meho_backplane.ui.routes.operations.routes.call_operation", _revealing_call
+    )
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "GET:/user",
+                "target": "gh-prod",
+                "params": '{"reveal_secret": true}',
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert value in response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert len(rows) == 1
+    assert rows[0]["outcome"] == "shown"
+    assert rows[0]["fields"] == ["password"]
+    assert rows[0]["approval_request_id"] is None
+    assert value not in str(rows)
+
+
+def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:
+    """``?connector_id=..&op=..&target=..`` opens that run window, target filled in."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    desc_id = _seed_ingested_op(tenant_id=None, op_id="GET:/user", method="GET", path="/user")
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+    )
+    address = operations_page_path("gh-rest-3", "GET:/user", "gh-prod")
+    assert address == "/ui/operations?connector_id=gh-rest-3&op=GET%3A%2Fuser&target=gh-prod"
+    with mock:
+        page = client.get(address)
+        modal = client.get(f"/ui/operations/run/{desc_id}", params={"target": "gh-prod"})
+        unknown = client.get(operations_page_path("gh-rest-3", "GET:/nope", "gh-prod"))
+    assert page.status_code == 200, page.text
+    assert f'data-operations-open-run="{desc_id}"' in page.text
+    assert f'hx-get="/ui/operations/run/{desc_id}?target=gh-prod"' in page.text
+    assert modal.status_code == 200, modal.text
+    assert 'value="gh-prod"' in modal.text
+    assert unknown.status_code == 200, unknown.text
+    assert "data-operations-open-run" not in unknown.text
 
 
 def test_operations_ui_run_call_tenant_admin_can_run(

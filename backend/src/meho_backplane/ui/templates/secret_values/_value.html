@@ -1,0 +1,89 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The value region of the value page (``/ui/secret-values/{request_id}``).
+  The GET page includes it; the "Show value" POST swaps it in.
+
+  Branches, in order:
+    * ``envelope`` -- the fetch ran. ``status="ok"`` shows the value (a
+      Vault read with the Vault view, any other operation as JSON). Any
+      other status shows the error and no value.
+    * ``refusal`` -- the fetch was refused (already fetched, time passed).
+    * the request is not approved -- its status, no button.
+    * ``sign_in_url`` -- the second sign-in is older than 5 minutes: the
+      link to sign in again, no button.
+    * else the "Show value" button (a POST: it uses up the permission).
+
+  Context: ``request`` (dict), ``page_path``, ``sign_in_url``,
+  ``envelope``, ``refusal``, ``mount``, ``path``.
+-#}
+{% from "_icons.html" import icon %}
+{% if envelope %}
+  {% if envelope.status == "ok" %}
+    {% if request.op_id == "vault.kv.read" %}
+      {% with error=none, target="" %}{% include "vault/_secret.html" %}{% endwith %}
+    {% else %}
+      <div class="space-y-2" data-secret-value="ok">
+        <pre class="overflow-x-auto rounded-box border border-base-300 bg-base-100 p-3 font-mono text-xs" data-secret-value-json>{{ envelope.get("result") | tojson(indent=2) }}</pre>
+      </div>
+    {% endif %}
+    <p class="mt-2 text-xs text-subtle">
+      MEHO showed this value once and kept no copy. Reload the page and the
+      value is gone.
+    </p>
+  {% else %}
+    {%- set extras = envelope.get("extras") or {} -%}
+    <div role="alert" class="alert alert-error items-start" data-secret-value="{{ envelope.status }}">
+      {{ icon("ban", class="size-5 shrink-0") }}
+      <div>
+        <h4 class="text-sm font-semibold">
+          The operation ended with no value
+          {% if extras.get("error_code") %}<code class="ml-1 text-xs">{{ extras.get("error_code") }}</code>{% endif %}
+        </h4>
+        {% if envelope.get("error") %}
+          <p class="text-xs [overflow-wrap:anywhere]">{{ envelope.get("error") }}</p>
+        {% endif %}
+      </div>
+    </div>
+  {% endif %}
+{% elif refusal %}
+  <div role="alert" class="alert alert-warning items-start" data-secret-value-refused>
+    {{ icon("ban", class="size-5 shrink-0") }}
+    <p class="text-xs [overflow-wrap:anywhere]">{{ refusal }}</p>
+  </div>
+{% elif request.status != "approved" %}
+  <div role="alert" class="alert alert-info items-start" data-secret-value-status="{{ request.status }}">
+    {{ icon("clock", class="size-5 shrink-0") }}
+    <p class="text-xs [overflow-wrap:anywhere]">
+      {% if request.status == "pending" %}
+        The request waits for approval. Come back to this page after a
+        second person approved it.
+      {% else %}
+        The request is {{ request.status }}, so MEHO shows no value. Send the
+        request again.
+      {% endif %}
+    </p>
+  </div>
+{% elif sign_in_url %}
+  {% include "secret_values/_sign_in_needed.html" %}
+{% else %}
+  <div class="space-y-2" data-secret-value-ready>
+    <p class="text-xs text-muted">
+      The request is approved. "Show value" runs it once and shows the value
+      to you only. It works once, within a short time after the approval.
+    </p>
+    <button
+      type="button"
+      class="btn btn-primary btn-sm gap-1"
+      hx-post="{{ page_path }}"
+      hx-target="#secret-value-region"
+      hx-swap="innerHTML"
+      hx-disabled-elt="this"
+      data-secret-show-value
+    >
+      {{ icon("key-round", class="size-4") }}
+      Show value
+    </button>
+  </div>
+{% endif %}

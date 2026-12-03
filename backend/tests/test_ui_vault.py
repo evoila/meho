@@ -88,6 +88,7 @@ from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
+from tests._secret_value_sign_in import keep_second_sign_in, second_sign_in_token
 from tests._vault_fakes import install_fake_client
 from tests.conftest import MehoLogs
 
@@ -293,12 +294,17 @@ def _client_with_role(
     tenant_id: uuid.UUID,
     operator_sub: str,
     role: TenantRole,
+    second_sign_in_age: int | None = 0,
 ) -> tuple[TestClient, respx.MockRouter]:
     """Return a TestClient + respx mock for the session-gated vault routes.
 
     The operator lift re-validates the BFF session's access token through
     the JWT chain; the chain needs the JWKS endpoint mocked. The caller
     enters ``mock`` as a context manager.
+
+    *second_sign_in_age* keeps the console's second sign-in, made that many
+    seconds ago, on the session; ``None`` keeps none. A read that shows a
+    value needs one of at most 300 seconds.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -312,6 +318,17 @@ def _client_with_role(
         access_token=access_token,
         operator_sub=operator_sub,
     )
+    if second_sign_in_age is not None:
+        keep_second_sign_in(
+            session_id,
+            second_sign_in_token(
+                keypair,
+                sub=operator_sub,
+                tenant_id=tenant_id,
+                tenant_role=role.value,
+                age_seconds=second_sign_in_age,
+            ),
+        )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
     client = TestClient(_build_app(), follow_redirects=False)
@@ -596,12 +613,11 @@ def _approve(request_id: str) -> None:
 
 
 def _show_value(client: TestClient, request_id: str) -> Any:
-    """Click "Show value": the POST carries the CSRF token of the session."""
+    """Click "Show value" on the value page: the POST carries the CSRF token."""
     token = mint_csrf_token(str(client.cookies.get(SESSION_COOKIE_NAME)))
     client.cookies.set(CSRF_COOKIE_NAME, token)
     return client.post(
-        "/ui/vault/read/reveal",
-        params={"request_id": request_id},
+        f"/ui/secret-values/{request_id}",
         headers={"X-CSRF-Token": token, "HX-Request": "true"},
     )
 
@@ -610,10 +626,11 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
     monkeypatch: pytest.MonkeyPatch,
     _stub_embedding_service: AsyncMock,
 ) -> None:
-    """Request, approval, then "Show value" runs the read once for the person who asked.
+    """Request, approval, then the value page runs the read once for the person who asked.
 
-    Before the approval the button shows the waiting panel again. A second
-    click is refused with no value. Another person gets a 404, not the value.
+    The waiting panel links to the value page. Before the approval the page
+    shows that the request waits. A second click is refused with no value.
+    Another person gets a 404, not the value.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
@@ -631,15 +648,15 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
         )
         assert waiting.status_code == 200, waiting.text
         assert "data-vault-show-value" in waiting.text
-        assert 'hx-post="/ui/vault/read/reveal' in waiting.text
         match = re.search(r"data-approval-request-id>([0-9a-f-]{36})<", waiting.text)
         assert match is not None, waiting.text
         request_id = match.group(1)
+        assert f'href="/ui/secret-values/{request_id}"' in waiting.text
 
         early = _show_value(client, request_id)
         assert early.status_code == 200, early.text
-        assert 'data-vault-error="awaiting_approval"' in early.text
-        assert 'data-approval-status="pending"' in early.text
+        assert "data-secret-value-refused" in early.text
+        assert "The request is pending" in early.text
         assert _SECRET_VALUE not in early.text
 
         _approve(request_id)
@@ -652,10 +669,15 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
         # The answer with the value is never kept by a cache (#6273).
         assert shown.headers["cache-control"] == "no-store"
         assert shown.headers["pragma"] == "no-cache"
+        shown_rows = [row for row in _secret_value_rows() if row["outcome"] == "shown"]
+        assert len(shown_rows) == 1
+        assert shown_rows[0]["approval_request_id"] == request_id
+        assert shown_rows[0]["fields"] == ["data.password"]
 
         again = _show_value(client, request_id)
         assert again.status_code == 200, again.text
-        assert "reveal_already_used" in again.text
+        assert "data-secret-value-refused" in again.text
+        assert "already fetched" in again.text
         assert _SECRET_VALUE not in again.text
         assert "pragma" not in again.headers
         assert "pragma" not in early.headers
@@ -709,11 +731,66 @@ def test_vault_ui_show_value_needs_the_csrf_token() -> None:
     )
     with mock:
         response = client.post(
-            "/ui/vault/read/reveal",
-            params={"request_id": str(uuid.uuid4())},
+            f"/ui/secret-values/{uuid.uuid4()}",
             headers={"HX-Request": "true"},
         )
     assert response.status_code == 403
+
+
+def _secret_value_rows() -> list[dict[str, Any]]:
+    """The payloads of the ``secret_value.web_console`` audit rows, oldest first."""
+
+    async def _do() -> list[dict[str, Any]]:
+        async with get_sessionmaker()() as session:
+            rows = (
+                await session.execute(
+                    select(AuditLog.payload)
+                    .where(AuditLog.path == "secret_value.web_console")
+                    .order_by(AuditLog.occurred_at)
+                )
+            ).scalars()
+            return [dict(row) for row in rows]
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.parametrize("second_sign_in_age", [None, 301], ids=["none", "too-old"])
+def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    _stub_embedding_service: AsyncMock,
+    second_sign_in_age: int | None,
+) -> None:
+    """Without a second sign-in of at most 300 seconds the read does not run.
+
+    The partial shows the link to sign in again and no value. No approval
+    request is made. One audit row records the refused try.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+    _register_vault(_stub_embedding_service)
+    install_fake_client(monkeypatch, secret={"password": _SECRET_VALUE}, kv_version=4)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=second_sign_in_age,
+    )
+    with mock:
+        response = client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert "data-secret-sign-in-needed" in response.text
+    assert 'href="/ui/auth/approval-sign-in?return_to=%2Fui%2Fvault"' in response.text
+    assert "data-approval-request-id" not in response.text
+    assert _SECRET_VALUE not in response.text
+    assert response.headers.get("cache-control") != "no-store"
+    rows = _secret_value_rows()
+    assert [row["outcome"] for row in rows] == ["sign_in_too_old"]
+    assert rows[0]["shown_in"] == "web_console"
+    assert rows[0]["op_id"] == "vault.kv.read"
 
 
 def test_vault_secret_value_does_not_break_out_of_x_data_attr() -> None:

@@ -10,8 +10,9 @@ connector (:func:`~meho_backplane.op_classes.declare_op_classes` with
 it at start on the rows an earlier ingest wrote, so no new ingest is
 needed. It runs in the start-up transaction of the operation rows, so a
 start that fails changes no row. It changes only the rows of the connector
-the package named, and it never replaces a stored secret class. No package
-code runs here.
+the package named, and it never replaces a stored secret class. It writes
+only the rows that need the class, in batches, so a second start writes
+nothing. No package code runs here.
 
 The step also writes one warning line for each generic op id that a
 package marked without naming its connector: such a mark holds for every
@@ -39,6 +40,10 @@ __all__ = ["apply_connector_op_classes"]
 
 _log = structlog.get_logger(__name__)
 
+#: The most row ids in one write. The PostgreSQL driver takes at most
+#: 32,767 values in one query, so this stays far under it.
+_BATCH_SIZE = 1000
+
 
 def _warn_unscoped_marks() -> None:
     for op_id in unscoped_generic_marks():
@@ -59,40 +64,48 @@ async def apply_connector_op_classes(session: AsyncSession) -> int:
     Runs in *session*, the start-up transaction of the operation rows, so a
     start that fails changes no row. Each write checks the stored class in
     the database itself: a row that has a secret class at that moment, also
-    one an ingest saved after this step read the rows, keeps it. Returns
-    how many rows changed.
+    one an ingest saved after this step read the rows, keeps it. Only rows
+    that need the class are written, at most :data:`_BATCH_SIZE` in one
+    write. Returns how many rows changed.
     """
     _warn_unscoped_marks()
     changed = 0
     for (product, impl_id), classes in sorted(connector_op_class_marks().items()):
         rows = (
             await session.execute(
-                select(EndpointDescriptor.id, EndpointDescriptor.op_id).where(
+                select(
+                    EndpointDescriptor.id, EndpointDescriptor.op_id, EndpointDescriptor.op_class
+                ).where(
                     EndpointDescriptor.product == product,
                     EndpointDescriptor.impl_id == impl_id,
                     EndpointDescriptor.source_kind == "ingested",
+                    or_(
+                        EndpointDescriptor.op_class.is_(None),
+                        EndpointDescriptor.op_class.not_in(CREDENTIAL_OP_CLASSES),
+                    ),
                 )
             )
         ).all()
         ids_by_class: dict[str, list[uuid.UUID]] = {}
-        for row_id, op_id in rows:
+        for row_id, op_id, stored in rows:
             declared = classes.get(generic_op_key(op_id))
-            if declared is not None:
+            if declared is not None and declared != stored:
                 ids_by_class.setdefault(declared, []).append(row_id)
         for declared, ids in sorted(ids_by_class.items()):
-            result = await session.execute(
-                update(EndpointDescriptor)
-                .where(
-                    EndpointDescriptor.id.in_(ids),
-                    or_(
-                        EndpointDescriptor.op_class.is_(None),
-                        EndpointDescriptor.op_class.not_in((*CREDENTIAL_OP_CLASSES, declared)),
-                    ),
+            for start in range(0, len(ids), _BATCH_SIZE):
+                result = await session.execute(
+                    update(EndpointDescriptor)
+                    .where(
+                        EndpointDescriptor.id.in_(ids[start : start + _BATCH_SIZE]),
+                        or_(
+                            EndpointDescriptor.op_class.is_(None),
+                            EndpointDescriptor.op_class.not_in((*CREDENTIAL_OP_CLASSES, declared)),
+                        ),
+                    )
+                    .values(op_class=declared)
+                    .execution_options(synchronize_session=False)
                 )
-                .values(op_class=declared)
-                .execution_options(synchronize_session=False)
-            )
-            changed += cast(CursorResult[Any], result).rowcount
+                changed += cast(CursorResult[Any], result).rowcount
     if changed:
         _log.info("connector_op_classes_stored", rows=changed)
     return changed

@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import structlog
-from sqlalchemy import select
+from sqlalchemy import Update, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -38,7 +38,12 @@ from meho_backplane.op_classes import (
     unscoped_generic_marks,
 )
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
-from meho_backplane.operations.ingest import openapi, parse_openapi, register_ingested_operations
+from meho_backplane.operations.ingest import (
+    connector_op_classes,
+    openapi,
+    parse_openapi,
+    register_ingested_operations,
+)
 from meho_backplane.operations.ingest.connector_op_classes import apply_connector_op_classes
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
 from meho_backplane.operations.run_approvals import (
@@ -322,6 +327,57 @@ async def test_start_keeps_a_secret_class_an_ingest_saved_after_the_read() -> No
 
     assert changed == 0
     assert await _stored_class("alpha", _USERS) == "credential_read"
+
+
+class _CountsWrites:
+    """A session that counts the writes of the start step."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self.writes = 0
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(statement, Update):
+            self.writes += 1
+        return await self._session.execute(statement, *args, **kwargs)
+
+
+async def _start_step_counting_writes() -> tuple[int, int]:
+    """Run the start step; return the changed rows and the number of writes."""
+    async with get_sessionmaker()() as session, session.begin():
+        counting = _CountsWrites(session)
+        changed = await apply_connector_op_classes(cast(AsyncSession, counting))
+    return changed, counting.writes
+
+
+@pytest.mark.asyncio
+async def test_start_writes_one_row_more_than_the_batch_size_in_two_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _ingest()
+    monkeypatch.setattr(connector_op_classes, "_BATCH_SIZE", 1)
+    _declare_alpha_classes()
+
+    assert await _start_step_counting_writes() == (2, 2)
+    assert await _stored_class("alpha", _USERS) == "credential_write"
+    assert await _stored_class("alpha", _CLUSTER) == "credential_write"
+    assert await _stored_class("beta", _USERS) is None
+
+
+@pytest.mark.asyncio
+async def test_a_row_with_the_class_already_is_in_no_write_and_a_second_start_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _ingest()
+    await _store_class("alpha", _USERS, "write")
+    monkeypatch.setattr(connector_op_classes, "_BATCH_SIZE", 1)
+    declare_op_classes(
+        write=(_USERS, "PATCH:/v1/clusters/{id}"), product="alpha", impl_id="alpha-rest"
+    )
+
+    assert await _start_step_counting_writes() == (1, 1)
+    assert await _stored_class("alpha", _CLUSTER) == "write"
+    assert await _start_step_counting_writes() == (0, 0)
 
 
 async def _grant(connector_id: str, op_id: str) -> None:

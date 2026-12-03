@@ -591,7 +591,8 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   of the operation rows (`operation_catalog_write`), so a start that fails
   changes no row. Each write checks the stored class in the database, so
   it never replaces a secret class, also not one an ingest saved at the
-  same time. It runs no package code.
+  same time. It writes only the rows that need the class, at most 1,000
+  in one write, so a second start writes nothing. It runs no package code.
 - **Per-call marks.** `needs_per_call_approval(op_id, product, impl_id)`
   checks the connector of the call. The grant, run approval, approval
   edit and policy readers pass the connector of the row. A reader that

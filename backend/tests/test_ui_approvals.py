@@ -4446,6 +4446,14 @@ def test_a_change_ticket_with_a_known_shape_becomes_a_link() -> None:
 
     assert "https://github.com/evoila/meho/issues/123" in body
     assert "evoila/meho#123" in body
+    # The link carries nothing about where it was clicked from: no referrer
+    # policy is set anywhere, so without this the browser default sends
+    # this console's origin to the other site on every click.
+    link = re.search(r'<a[^>]*href="https://github\.com/evoila/meho/issues/123"[^>]*>', body)
+    assert link, "the change-ticket link is gone"
+    rel = re.search(r'rel="([^"]*)"', link.group(0))
+    assert rel, "the link carries no rel"
+    assert set(rel.group(1).split()) >= {"noopener", "noreferrer"}, rel.group(1)
 
 
 def test_an_opaque_change_ticket_is_shown_as_written() -> None:

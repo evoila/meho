@@ -71,6 +71,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
 
+from ._log_marker import SYSTEM_TEXT, marker_check, system_text_error
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
@@ -417,6 +418,23 @@ async def test_an_error_of_the_target_is_answered_as_released_and_stored_only_wi
         assert "fingerprint_failed" in _error_text(result)
         assert "connection refused" in _error_text(result)
     assert await _audit_rows()
+
+
+@pytest.mark.parametrize("switch", [False, True])
+async def test_an_error_of_the_target_logs_no_system_text(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """``targets.probe``: the system's text of an error is in no log record, in both states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    _use_connector(system_text_error())
+    await _seed("text-system")
+
+    with marker_check(SYSTEM_TEXT) as hits:
+        result = await _probe("text-system")
+
+    assert result["status"] == ("ok" if switch else "error"), result
+    # With the switch off the answer is v0.49.0's error; this test is about the log.
+    assert not hits, [hit[:40] for hit in hits]
 
 
 def _registry_kinds() -> dict[str, type[Connector]]:

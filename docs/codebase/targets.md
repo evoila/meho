@@ -833,7 +833,18 @@ A probe that cannot detect the system stores `reachable: false` and a
     stored in both states, as on the release (with `reason` and the short
     `extras.error`). The "Test connection" card and the console re-probe
     store no such error in either state, as before this change; the card
-    shows its reason from the unstored result.
+    shows its reason from the unstored result. The console re-probe
+    answers HTTP 500 as on v0.49.0, but the error it lets out
+    (`TargetProbeFailedError`) holds only the class name and the reason,
+    with no cause, so the request log gets none of the system's text.
+  - **No text of the system in a log.** For an error of the target, no
+    log record holds the error's message, headers or body: not the net's
+    own line (`probe_fingerprint_unreachable`, class name and reason), not
+    the request log, and not the server's log of an error that leaves the
+    app. A test checks each record as it is logged for the REST probe,
+    `targets.probe`, the card and the console re-probe, in both switch
+    states. With the switch off, the `fingerprint_failed` answer of the
+    REST probe and `targets.probe` holds the error's text, as on v0.49.0.
   - The rule for a catch this change added and a noted secret read error
     (above) matters when the result would be stored: with the switch on.
   - The Vault and OpenBao kinds (`probes_meho_secret_store`) probe MEHO's

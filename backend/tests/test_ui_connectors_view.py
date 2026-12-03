@@ -61,6 +61,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, status
 from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -83,6 +84,7 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import (
     Target as TargetORM,
 )
+from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -98,9 +100,11 @@ from meho_backplane.ui.auth.session_store import (
     reset_fernet_cache_for_testing,
 )
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
+from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.templating import reset_templating_for_testing
+from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests._oidc_jwt_helpers import (
     AUDIENCE as _DEFAULT_AUDIENCE,
 )
@@ -1878,6 +1882,74 @@ def test_reprobe_refused_secret_read_writes_a_log_line() -> None:
     assert events[0]["target_name"] == "refused-log"
     assert events[0]["error_code"] == "connector_vault_forbidden"
     assert "vault.test" not in str(events[0])
+
+
+class _SystemTextConnector(_FakeConnector):
+    """Fake connector whose probe fails with the system's own text in the error."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        raise system_text_error()
+
+
+def _app_as_served() -> Any:
+    """The console app with the request log and the error handlers of ``main``."""
+    app = _build_app()
+    app.add_middleware(RequestContextMiddleware)
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    app.add_exception_handler(Exception, web_server_error_handler)
+    return as_uvicorn_serves(app)
+
+
+def _stored_fingerprint(name: str) -> Any:
+    async def _do() -> Any:
+        async with get_sessionmaker()() as session:
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == name))
+            ).scalar_one()
+            return target.fingerprint
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+def test_reprobe_error_of_the_target_answers_500_and_logs_no_system_text(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """An error of the target: HTTP 500, the stored result stays, no system text in a log.
+
+    The console re-probe is not tied to ``TARGETS_PROBE_REASON``: the same in both states.
+    """
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_SystemTextConnector
+    )
+    stored = {
+        "vendor": "FakeVendor",
+        "product": "fakeprod",
+        "version": "1.0",
+        "build": "fake-build-42",
+        "reachable": True,
+        "probed_at": "2026-05-25T10:00:00+00:00",
+        "probe_method": "test",
+    }
+    _seed_target(tenant_id=_TENANT_A, name="system-text", product="fakeprod", fingerprint=stored)
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    served = TestClient(_app_as_served(), follow_redirects=False, raise_server_exceptions=False)
+    served.cookies = client.cookies
+    try:
+        with marker_check(SYSTEM_TEXT) as hits:
+            response = served.post("/ui/connectors/system-text/probe", headers=_csrf_headers(csrf))
+    finally:
+        mock.stop()
+    assert response.status_code == 500, response.text
+    assert SYSTEM_TEXT not in response.text
+    assert _stored_fingerprint("system-text") == stored
+    assert not hits, [hit[:40] for hit in hits]
 
 
 def test_reprobe_returns_404_for_unknown_target() -> None:

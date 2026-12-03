@@ -45,6 +45,11 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
 5. Returns the freshly-rendered ``_fingerprint_card.html`` fragment.
    The HTMX swap replaces the previous card in place.
 
+An error of the target stores nothing and ends as an HTTP 500, as on
+v0.49.0. The error that leaves the handler is
+:class:`TargetProbeFailedError`: only the class name of the target's
+error and the reason, with no cause, so no log gets the system's text.
+
 The handler is **server-side authoritative** on the RBAC gate; the
 template hides the button when the operator isn't admin, but a
 crafted POST hitting this endpoint with a stolen / forged form still
@@ -107,6 +112,17 @@ def _render_alert(
     )
 
 
+class TargetProbeFailedError(RuntimeError):
+    """The console re-probe failed on an error of the target.
+
+    It holds only the class name of the target's error and the probe's
+    reason, never the error's text, headers or body, and it has no cause.
+    """
+
+    def __init__(self, exception_class: str, reason: str | None) -> None:
+        super().__init__(f"the probe of the target failed: {exception_class}: {reason}")
+
+
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_ui_session_dep = Depends(require_ui_session)
 _get_session_dep = Depends(get_session)
@@ -155,13 +171,15 @@ async def _do_probe(
     # the connectors whose fingerprint authenticates via Vault
     # (for example k8s-1.x).
     try:
-        # As before this change: an error of the target that v0.49.0 let out
-        # is raised again here and nothing is stored (the net only tells it
-        # from MEHO's own failure, which it raises unchanged).
+        # As on v0.49.0: an error of the target ends as an HTTP 500 and
+        # nothing is stored (the net only tells it from MEHO's own failure,
+        # which it raises unchanged). The net has logged its class name and
+        # reason; the error raised here holds only those two, with no cause,
+        # so the request log gets none of the system's text.
         target_errors: list[Exception] = []
         fp = await fingerprint_or_unreachable(cls(), target, operator, target_errors=target_errors)
         if target_errors:
-            raise target_errors[0]
+            raise TargetProbeFailedError(type(target_errors[0]).__name__, fp.reason) from None
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.

@@ -25,8 +25,10 @@ from unittest.mock import AsyncMock
 import asyncssh
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy import select, update
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from structlog.testing import capture_logs
 
 from meho_backplane import op_classes
@@ -56,6 +58,8 @@ from meho_backplane.targets.ssrf_guard import (
     TargetDestinationBlockedError,
     assert_public_destination,
 )
+from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
+from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests.test_ui_operations import (  # noqa: F401  (_bff_env is an autouse fixture)
     _OP_ADMIN,
     _OP_OPERATOR,
@@ -432,6 +436,37 @@ def test_step_two_failures_say_why_and_stop(error: BaseException, expected: str)
     assert logs
     assert not [e for e in logs if _PASSWORD in repr(e)]
     assert _PING not in _audit_op_ids()
+
+
+@pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
+def test_an_error_of_the_target_logs_no_system_text(
+    monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """The card: the system's text of an error is in no log record, in both states."""
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("failing_cls", (_WithTestRead,), {"fingerprint_error": system_text_error()}))
+    _seed_op(_PING)
+    _seed_target()
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    # The request log and the error handlers of ``main``, served as uvicorn serves it.
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    app.add_exception_handler(Exception, web_server_error_handler)
+    served = TestClient(as_uvicorn_serves(app), raise_server_exceptions=False)
+    served.cookies = client.cookies
+    with mock, marker_check(SYSTEM_TEXT) as hits:
+        response = served.post(
+            "/ui/connectors/tc-1/test-connection", headers=_csrf_headers(csrf), data={}
+        )
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert SYSTEM_TEXT not in response.text
+    assert _load_target().fingerprint is None  # The card stores no error of the target.
+    assert not hits, [hit[:40] for hit in hits]
 
 
 #: A made-up text that looks like a secret, in the list of a field-map error.

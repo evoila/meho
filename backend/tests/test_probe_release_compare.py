@@ -193,6 +193,16 @@ _ALLOWED: dict[str, str] = {
 _RULE_TEXT = re.compile(
     r"(target destination is not a public address|target host name does not resolve)[^\n\"']*"
 )
+#: The fields of :data:`_ALLOWED` that a stored record of this tree may add.
+_NEW_FIELDS: frozenset[str] = frozenset({"reason", "refusal"})
+#: The fields of :data:`_ALLOWED` (``<part>.<field>``) masked in an answer.
+_MASKED_FIELDS: frozenset[str] = frozenset({"extras.error"})
+#: The text masks of :data:`_ALLOWED`: the pattern and what it becomes.
+_TEXT_MASKS: dict[str, tuple[re.Pattern[str], str]] = {
+    "address-rule-text": (_RULE_TEXT, r"\1 <rule text>"),
+}
+#: The only field a record of a secret-read case may add (one of _NEW_FIELDS).
+_SECRET_READ_NEW_FIELDS: frozenset[str] = frozenset({"reason"})
 #: The ``Date`` header a stand-in sends: the time of the run, not an answer.
 _DATE_HEADER = re.compile(r"'Date': '[^']*'")
 
@@ -226,7 +236,9 @@ def _normal(value: Any) -> Any:
     """*value* with what differs between two runs, or by :data:`_ALLOWED`, masked."""
     if isinstance(value, str):
         value = _plain(value)
-        return _DATE_HEADER.sub("'Date': '<date>'", _RULE_TEXT.sub(r"\1 <rule text>", value))
+        for pattern, replacement in _TEXT_MASKS.values():
+            value = pattern.sub(replacement, value)
+        return _DATE_HEADER.sub("'Date': '<date>'", value)
     if isinstance(value, dict):
         return {key: _normal(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -746,19 +758,21 @@ def _assert_secret_read_case(
     for side in ("stored_after_rest", "stored_after_operation"):
         ours, theirs = observed[side], release[side]
         assert ours is not None and theirs is not None, (key, side)
-        assert set(ours["keys"]) - set(theirs["keys"]) <= {"reason"}, (key, side)
-        trimmed = {k: v for k, v in ours.items() if k not in ("reason", "keys")}
+        assert set(ours["keys"]) - set(theirs["keys"]) <= _SECRET_READ_NEW_FIELDS, (key, side)
+        trimmed = {k: v for k, v in ours.items() if k not in _SECRET_READ_NEW_FIELDS | {"keys"}}
         assert trimmed == {k: v for k, v in theirs.items() if k != "keys"}, (key, side)
 
 
 def _without_allowed(body: Any) -> Any:
-    """An answer without what :data:`_ALLOWED` lets differ (``extras.error``)."""
+    """An answer with each field of :data:`_MASKED_FIELDS` masked."""
     if not isinstance(body, dict):
         return body
     body = dict(body)
-    extras = body.get("extras")
-    if isinstance(extras, dict) and "error" in extras:
-        body["extras"] = {**extras, "error": "<error>"}
+    for name in sorted(_MASKED_FIELDS):
+        part, field = name.split(".")
+        inner = body.get(part)
+        if isinstance(inner, dict) and field in inner:
+            body[part] = {**inner, field: f"<{field}>"}
     return body
 
 
@@ -767,14 +781,26 @@ def _assert_stored(key: str, ours: dict[str, Any] | None, release: dict[str, Any
         return
     assert ours is not None and release is not None, key
     if release.get("reachable") is True and release.get("probe_method") == "an earlier probe":
-        # The release kept the good record and answered an error: so does this
-        # tree with the switch off, exactly.
-        assert ours == release, key
-        return
+        # The release kept the good record and answered an error: so must this
+        # tree with the switch off, exactly. The records differ here.
+        pytest.fail(
+            f"{key}: release 0.49.0 kept the stored record and answered an error, "
+            f"but this tree changed the stored record: {ours!r} (release: {release!r})"
+        )
     extra = set(ours["keys"]) - set(release["keys"])
-    assert extra <= {"reason", "refusal"}, (key, extra)
-    trimmed = {k: v for k, v in ours.items() if k not in ("reason", "refusal", "keys")}
+    assert extra <= _NEW_FIELDS, (key, extra)
+    trimmed = {k: v for k, v in ours.items() if k not in _NEW_FIELDS | {"keys"}}
     assert trimmed == {k: v for k, v in release.items() if k != "keys"}, key
+
+
+def test_the_compare_lets_through_only_the_closed_list() -> None:
+    """Every field and mask the compare lets differ is named in :data:`_ALLOWED`."""
+    used = set(_NEW_FIELDS) | set(_MASKED_FIELDS) | set(_TEXT_MASKS)
+    assert used == set(_ALLOWED), {
+        "not in _ALLOWED": sorted(used - set(_ALLOWED)),
+        "in _ALLOWED, used by no check": sorted(set(_ALLOWED) - used),
+    }
+    assert _SECRET_READ_NEW_FIELDS <= _NEW_FIELDS
 
 
 async def test_with_the_switch_on_a_kubernetes_403_answers_with_its_reason(

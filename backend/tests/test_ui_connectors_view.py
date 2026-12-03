@@ -1952,6 +1952,39 @@ def test_reprobe_error_of_the_target_answers_500_and_logs_no_system_text(
     assert not hits, [hit[:40] for hit in hits]
 
 
+def test_reprobe_error_of_the_target_logs_no_system_text_in_the_real_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same check on the app as ``main`` builds it, so a change of its wiring shows."""
+    from meho_backplane.main import app as main_app
+
+    monkeypatch.setenv("TARGETS_PROBE_REASON", "false")
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_SystemTextConnector
+    )
+    _seed_target(tenant_id=_TENANT_A, name="system-text-main", product="fakeprod")
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    served = TestClient(
+        as_uvicorn_serves(main_app), follow_redirects=False, raise_server_exceptions=False
+    )
+    served.cookies = client.cookies
+    try:
+        with marker_check(SYSTEM_TEXT) as hits:
+            response = served.post(
+                "/ui/connectors/system-text-main/probe", headers=_csrf_headers(csrf)
+            )
+    finally:
+        mock.stop()
+    assert response.status_code == 500, response.text
+    assert SYSTEM_TEXT not in response.text
+    assert not hits, [hit[:40] for hit in hits]
+
+
 def test_reprobe_returns_404_for_unknown_target() -> None:
     """A re-probe POST against an unknown target returns 404."""
     _seed_tenant(_TENANT_A, "tenant-a")

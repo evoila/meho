@@ -21,8 +21,8 @@ The address rule's error is found also when a driver or the shared HTTP
 client wraps it (:func:`address_refusal` follows the error chain).
 
 :func:`fingerprint_or_unreachable` is the net under every kind's own catch:
-an error of the target that a connector lets out also ends as a stored
-``reachable=False`` result.
+an error of the target that a connector lets out also ends as a
+``reachable=False`` result. The caller decides whether it is stored.
 """
 
 from __future__ import annotations
@@ -281,7 +281,7 @@ async def fingerprint_or_unreachable(
     *,
     target_errors: list[Exception] | None = None,
 ) -> FingerprintResult:
-    """The connector's fingerprint of *target*; an error of the target is stored, not raised.
+    """The connector's fingerprint of *target*; an error of the target is returned, not raised.
 
     The net under each kind's own catch, for every caller that stores a
     probe result. An error that a connector lets out ends as a
@@ -310,8 +310,10 @@ async def fingerprint_or_unreachable(
 
     *target_errors* gets each error of the target that v0.49.0 answered as an
     error: one the connector let out, and one of a catch this change added
-    (``released_as_error``). The result is stored all the same; a caller
-    with ``TARGETS_PROBE_REASON`` off answers it as the error of v0.49.0.
+    (``released_as_error``). The result is returned all the same, and the
+    caller decides whether it is stored: a caller with
+    ``TARGETS_PROBE_REASON`` off answers it as the error of v0.49.0 and
+    stores nothing.
     """
     if getattr(connector, "probes_meho_secret_store", False):
         return await connector.fingerprint(target, operator=operator)

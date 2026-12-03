@@ -39,14 +39,14 @@ class _LoginError(Exception):
     """Stand-in for a driver auth exception whose message carries a username."""
 
 
-def _wrapped(outer: BaseException, inner: BaseException) -> BaseException:
+def _wrapped(outer: Exception, inner: Exception) -> Exception:
     """*outer* raised from *inner*, as a driver wraps an error."""
     try:
         try:
             raise inner
-        except BaseException as exc:
+        except Exception as exc:
             raise outer from exc
-    except BaseException as caught:
+    except Exception as caught:
         return caught
 
 

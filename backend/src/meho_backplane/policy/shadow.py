@@ -159,7 +159,9 @@ def _op_class(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> 
     patterns = get_settings().service_grant_delete_shaped_patterns
     marks = {
         "root_shell": is_root_shell(op_id),
-        "per_call_approval": needs_per_call_approval(op_id),
+        "per_call_approval": needs_per_call_approval(
+            op_id, getattr(descriptor, "product", None), getattr(descriptor, "impl_id", None)
+        ),
         "credential": descriptor_credential_reason(descriptor) is not None,
         "credential_waits": (
             descriptor_credential_waits(descriptor) or params_write_credential(op_id, params)

@@ -1403,8 +1403,8 @@ _OPERATIONS_ROW_TABLE: dict[str, tuple[str, str | None]] = {
     "unknown-target": ("failed", "run_error"),
     "target-of-another-tenant": ("failed", "run_error"),
     "run-error": ("failed", "run_error"),
-    "run-denied": ("refused", "run_denied"),
-    "run-awaiting-approval": ("refused", "run_awaiting_approval"),
+    "run-denied": ("failed", "run_denied"),
+    "run-awaiting-approval": ("failed", "run_awaiting_approval"),
     "ok-without-mark": ("failed", "run_ok_nothing_released"),
 }
 

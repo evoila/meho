@@ -62,7 +62,7 @@ read does not run: the partial shows a link to sign in again, and one
 ``secret_value.web_console`` audit row records the refused try. A read
 that shows the value writes that row too, with ``outcome: "released"``.
 A read that ran and released no value, for example one that waits for
-approval, writes that row with the reason.
+approval, writes that row with ``outcome: "failed"`` and the reason.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
@@ -152,6 +152,7 @@ from meho_backplane.ui.auth.refresh import (
     verify_access_token_with_refresh,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
+    FAILED,
     SIGN_IN_TOO_OLD,
     unmarked_run_reason,
     write_secret_value_row,
@@ -428,7 +429,7 @@ async def _render_read(
     The read runs only with a fresh second sign-in; without it the partial
     shows the link to sign in again and nothing runs. Every read writes one
     ``secret_value.web_console`` audit row. A read whose answer has no
-    released value gets a row with the reason from the run status
+    released value gets a ``failed`` row with the reason from the run status
     (:func:`~meho_backplane.ui.routes.secret_values.audit.unmarked_run_reason`),
     for example a read that waits for approval. A page that shows the value
     says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
@@ -466,7 +467,7 @@ async def _render_read(
         )
     if not mark.holds_secret:
         # The read ran and MEHO put no value back: the row says why, from the status.
-        await audit_row(reason=unmarked_run_reason(envelope.get("status")))
+        await audit_row(reason=unmarked_run_reason(envelope.get("status")), outcome=FAILED)
         context["envelope"] = envelope
         return get_templates().TemplateResponse(request, "vault/_secret.html", context)
 

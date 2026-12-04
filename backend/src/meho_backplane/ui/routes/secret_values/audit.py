@@ -49,6 +49,7 @@ from meho_backplane.ui.auth.approval_token_store import approval_operator
 from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_in
 
 __all__ = [
+    "FAILED",
     "REASONS",
     "RELEASED",
     "SECRET_VALUE_AUDIT_PATH",
@@ -174,6 +175,7 @@ async def write_secret_value_row(
     approval_request_id: uuid.UUID | None = None,
     try_id: uuid.UUID | None = None,
     late_answer: Callable[[], Response] | None = None,
+    outcome: str | None = None,
 ) -> str | None:
     """Write and commit the ``secret_value.web_console`` row of a try.
 
@@ -193,7 +195,9 @@ async def write_secret_value_row(
 
     Returns the reason of the last row, ``None`` for ``released``: the
     caller puts the value into its answer only then. A reason missing from
-    :data:`REASONS` is a refusal with status code ``409``.
+    :data:`REASONS` is a refusal with status code ``409``. *outcome*, when
+    given, replaces the outcome of a row with a *reason*; the Vault and
+    Operations pages pass ``failed`` for a direct run that released nothing.
     """
     try_id = try_id or uuid.uuid4()
     again = partial(
@@ -207,9 +211,11 @@ async def write_secret_value_row(
         approval_request_id=approval_request_id,
         try_id=try_id,
     )
-    outcome, status_code = (
+    listed_outcome, status_code = (
         (RELEASED, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
     )
+    if reason is None or outcome is None:
+        outcome = listed_outcome
     payload: dict[str, Any] = {
         "shown_in": SHOWN_IN_WEB_CONSOLE,
         "outcome": outcome,

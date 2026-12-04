@@ -236,6 +236,7 @@ from meho_backplane.ui.routes.operations.run_view import (
     run_view,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
+    FAILED,
     SIGN_IN_TOO_OLD,
     unmarked_run_reason,
     write_secret_value_row,
@@ -1039,8 +1040,8 @@ async def _render_call_result(
     (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
     nothing runs and the result shows the link to sign in again. Each such
     call writes one ``secret_value.web_console`` audit row: refused, released,
-    or, when the answer has no released value, the reason from the run status
-    (also for a target that does not resolve). A page that shows the values says
+    or, when the answer has no released value, ``failed`` with the reason from
+    the run status (also for a target that does not resolve). A page that shows the values says
     ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
     Other pages keep the usual headers.
@@ -1103,7 +1104,7 @@ async def _render_call_result(
     else:
         # The run ended and MEHO put no value back: the row says why, from
         # the status. A target that does not resolve is a run ``error`` here.
-        await audit_row(reason=unmarked_run_reason(envelope.get("status")))
+        await audit_row(reason=unmarked_run_reason(envelope.get("status")), outcome=FAILED)
     response = await _render_call_envelope(
         request, operator, connector_id, op_id, envelope, holds_secret=mark.holds_secret
     )

@@ -3546,7 +3546,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.13</strong>.</p>
+<p>The kit version this page describes: <strong>1.14</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3693,6 +3693,11 @@ part that starts with an underscore is private by its name too.</p>
 <td>Errors</td>
 <td><code>VaultClientError</code></td>
 <td>MEHO could not log in to Vault for the caller.</td>
+</tr>
+<tr>
+<td>Errors</td>
+<td><code>OperatorTokenRequiredError</code></td>
+<td>A call needs a person's sign-in and has none. Raise it when your connector needs the target's secret and the caller is MEHO's own caller, for example a scheduled run. It is a <code>VaultCredentialsReadError</code>, for any secret store. Needs kit 1.14 or higher.</td>
 </tr>
 <tr>
 <td>Caller</td>

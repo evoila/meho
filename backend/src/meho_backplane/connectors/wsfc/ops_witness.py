@@ -373,12 +373,8 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
             "``resource``), ``file_share`` (``-FileShareWitness <UNC path>``, "
             "needs ``path``), or ``node_majority`` (``-NoWitness``). No cloud "
             "witness — its access key cannot ride the pwsh transport (a "
-            "Vault-brokered flow is a follow-up). Before the change MEHO reads "
-            "the current witness. It changes nothing when the current witness "
-            "is not a disk or file-share witness (for example a cloud "
-            "witness, which MEHO cannot set again), or when that read fails. "
-            "So the old witness can always be put back with this operation. "
-            "safety_level=caution — a quorum reconfiguration."
+            "Vault-brokered flow is a follow-up). safety_level=caution — a "
+            "quorum reconfiguration."
         ),
         parameter_schema={
             "type": "object",
@@ -428,9 +424,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
                 "Reconfigure the quorum witness (disk / file-share / node "
                 "majority). safety_level=caution. Each call waits "
                 "until a person approves it. No cloud "
-                "witness in this cut. It changes nothing when the current "
-                "witness is a cloud witness or of an unknown type: then "
-                "change the witness outside MEHO. " + SSH_TRANSPORT_NOTE
+                "witness in this cut. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "witness_type": "Required. disk / file_share / node_majority.",

@@ -250,7 +250,7 @@ The guard has two parts:
   JWT.
 - **The older pre-checks stay.** The session-token and VCF caches reject
   an **empty** `operator.raw_jwt` at the cache method
-  (`VaultCredentialsReadError` without touching the cache), and the
+  (`OperatorTokenRequiredError` without touching the cache), and the
   credential caches that keyed the fast path off `is_system_operator`
   keep the system operator out of the cache write as before. A caller who
   has read keeps the cold-load → cache → reuse path.

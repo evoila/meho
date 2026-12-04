@@ -1288,11 +1288,12 @@ def result_park_check_refused(op_id: str, reason: str, duration_ms: float) -> Op
     exception class, so it goes through :func:`_sanitize_free_text`.
     """
     reason = _sanitize_free_text(reason)
+    stop = "" if reason.endswith(".") else "."
     return OperationResult(
         status="denied",
         op_id=op_id,
         error=(
-            f"denied: {reason}. MEHO does not store this call for approval; "
+            f"denied: {reason}{stop} MEHO does not store this call for approval; "
             "fix the call and send it again"
         ),
         duration_ms=duration_ms,

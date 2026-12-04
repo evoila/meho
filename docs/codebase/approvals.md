@@ -1800,8 +1800,10 @@ An operation with no registered check takes the same path as without the
 hook.
 
 `policy.apply` registers `import_refusal`, the one answer to "can this
-import run?". Its run calls it first, so nothing the run refuses can pass
-the other three. It refuses, in this order: the import switch is off; the
+import run?". Its run does not call it: the run calls the same named checks
+(`import_named_refusal`) first, then `apply_policy` compares the plan with
+the card (see below). So nothing the run refuses can pass the store, the
+preview or the click. It refuses, in this order: the import switch is off; the
 card has no plan; the plan has mistakes (it names them); the file does not
 match the call's `file_sha256`; the card was planned with the other
 `CUSTOM_POLICY` value; the stored policy changed after the plan (the call's
@@ -1840,7 +1842,9 @@ answers a refused click on Approve or Reject with a page, often with HTTP
 200. The one audit row of the click has `outcome: refused` in its payload
 and the kind of reason in `error`: `exception_class` (for example
 `RightsChangeApprovalError`), or `error_code` `fresh_sign_in_required`
-when the sign-in of the session cannot approve.
+when the sign-in of the session cannot approve. `error_code` always holds
+a code, never a sentence: a refusal whose text does not start with a code
+(`code: text`) gets `approval_refused`.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run

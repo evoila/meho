@@ -632,10 +632,20 @@ The console's "Re-probe" has its own probe code
 (`ui/routes/connectors/probe.py`) and runs the same check
 (`check_secret_field_map_sources`), but after the connector's probe and
 before the result is stored. So the connector's own read and its retries
-come first, as without the check. A missing source field answers 422 with
-an alert, and nothing is stored. When the probe fails, the check does not
-run. When the check's own read fails, the Re-probe stores and answers as
-without the check.
+come first. When the probe fails, the check does not run.
+
+- One Re-probe reads the secret once. When the probe read the secret
+  with success, the check uses the field names of that read
+  (`watch_secret_field_names` in `vault_creds.py`) and reads nothing.
+- When the probe did not read the secret, the check reads it once. A
+  failed read gets the answer of a failed read in the probe: the alert
+  for a secret that MEHO cannot read, or the fixed message. Nothing is
+  stored.
+- A missing source field answers 422 with an alert, writes the log line
+  `ui_target_reprobe_field_map_source_missing`, and stores nothing. The
+  alert holds the target name and the field names only. The record of
+  failed secret reads (`watch_secret_reads`) tells a failed store read
+  from this 422, so the card never shows text of the secret store.
 
 ### SSH `private_key` alias
 

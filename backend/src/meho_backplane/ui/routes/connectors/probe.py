@@ -36,13 +36,21 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
      ``target.preferred_impl_id`` to one of them). Same survival
      semantics.
 
-4. Persists the new :class:`FingerprintResult` to
+4. Checks the target's secret field map, as the REST probe does
+   (:func:`~meho_backplane.targets.secret_field_map.check_secret_field_map_sources`).
+   It uses the field names of the probe's own good read of the secret, so
+   one re-probe reads the secret once. When the probe did not read the
+   secret, the check reads it once; a failed read gets the answer of a
+   failed read in the probe, and nothing is stored. A map that names a
+   field the secret lacks answers 422 with an alert, and nothing is stored.
+
+5. Persists the new :class:`FingerprintResult` to
    ``targets.fingerprint`` and bumps ``updated_at`` -- the same
    write the REST route does, in the same shape, so a re-render of
    the detail page after a UI re-probe is indistinguishable from a
    re-render after a CLI re-probe.
 
-5. Returns the freshly-rendered ``_fingerprint_card.html`` fragment.
+6. Returns the freshly-rendered ``_fingerprint_card.html`` fragment.
    The HTMX swap replaces the previous card in place.
 
 An error of the target stores nothing and ends as an HTTP 500, as on
@@ -69,7 +77,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
-from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
+from meho_backplane.connectors._shared.credential_backend import (
+    SecretReadFailure,
+    watch_secret_reads,
+)
 from meho_backplane.connectors._shared.fingerprint import (
     CaughtSecretReadError,
     fingerprint_or_unreachable,
@@ -78,6 +89,7 @@ from meho_backplane.connectors._shared.fingerprint import (
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    watch_secret_field_names,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -122,42 +134,40 @@ def _render_alert(
     )
 
 
-async def _field_map_alert(
-    request: Request, *, target: Any, operator: Operator
-) -> HTMLResponse | None:
-    """The 422 alert when the target's field map names a field its secret lacks.
+async def _field_map_problem(
+    target: Any, operator: Operator, good_reads: dict[tuple[str, str], frozenset[str]]
+) -> str | None:
+    """The message of the 422 when the target's field map names a field its secret lacks.
 
-    Runs after the probe, before its result is stored. The check reads the
-    secret again (a target with no map skips the read). ``None`` in every
-    other case: the map is complete, or this read failed. A failed read here
-    is not an answer, so the re-probe stores and answers as without the check.
+    Runs after the probe, before its result is stored. *good_reads* holds the
+    field names of the probe's own good reads of the secret: when it has the
+    target's secret, the check reads nothing. Otherwise the check reads the
+    secret once (a target with no map skips the read). ``None`` when the map
+    is complete.
+
+    A failed read of the check gets the answer of a failed read in
+    :func:`_probe`, by the same code in the same order. The record of failed
+    secret reads tells it from the checker's own 422, never the kind or the
+    text of an error: an error of the store can hold store text.
     """
+    failed_reads: list[SecretReadFailure] = []
     try:
-        await check_secret_field_map_sources(target, operator)
+        with watch_secret_reads() as failed_reads:
+            await check_secret_field_map_sources(target, operator, good_reads=good_reads)
         return None
-    except HTTPException as exc:
-        detail = exc.detail
-        if isinstance(detail, dict) and detail.get("kind") == "secret_field_map_source_missing":
-            return _render_alert(
-                request,
-                target_name=target.name,
-                title="The target's field map points to a missing field",
-                message=str(
-                    detail.get("message")
-                    or "The secret has no field that the target's field map points to."
-                ),
-                status_code=422,
-            )
-        failed: Exception = exc
+    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+        raise
     except Exception as exc:
-        failed = exc
-    # The class name only: the error of a store can hold its text.
-    _log.info(
-        "ui_target_reprobe_field_map_not_checked",
-        target_name=target.name,
-        exception_class=type(failed).__name__,
-    )
-    return None
+        if not failed_reads:
+            # No failed read: the checker's own 422 names the target and the
+            # mapped field names only.
+            detail = exc.detail if isinstance(exc, HTTPException) else None
+            if isinstance(detail, dict) and detail.get("kind") == "secret_field_map_source_missing":
+                return str(detail["message"])
+            raise
+        # A failed read at the store: the fixed message, HTTP 500 or the store's status.
+        failed = secret_read_answer(exc, failed_reads) or CaughtSecretReadError(failed_reads[-1])
+    raise failed  # outside the handler, so it has no link to the store's error
 
 
 def _fingerprint_card(
@@ -277,9 +287,11 @@ async def _do_probe(
         # reason; the error raised here holds only those two, with no cause,
         # so the request log gets none of the system's text.
         target_errors: list[Exception] = []
-        fp = await _probe(cls(), target, operator, target_errors)
+        with watch_secret_field_names() as good_reads:
+            fp = await _probe(cls(), target, operator, target_errors)
         if target_errors:
             raise TargetProbeFailedError(type(target_errors[0]).__name__, fp.reason) from None
+        field_map_problem = await _field_map_problem(target, operator, good_reads)
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
@@ -299,9 +311,20 @@ async def _do_probe(
             message=str(detail["message"]),
             status_code=422,
         )
-    alert = await _field_map_alert(request, target=target, operator=operator)
-    if alert is not None:
-        return alert
+    if field_map_problem is not None:
+        _log.warning(
+            "ui_target_reprobe_field_map_source_missing",
+            target_name=target.name,
+            tenant_id=str(session_ctx.tenant_id),
+            operator_sub=operator.sub,
+        )
+        return _render_alert(
+            request,
+            target_name=target.name,
+            title="The target's field map points to a missing field",
+            message=field_map_problem,
+            status_code=422,
+        )
     # ``model_dump(mode='json')`` produces a JSONB-safe dict; plain
     # ``model_dump()`` would leak Python-native types into the JSON
     # column. Mirror the REST route's write shape exactly.

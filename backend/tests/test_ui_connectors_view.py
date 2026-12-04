@@ -2419,6 +2419,201 @@ def test_every_store_call_of_a_reprobe_runs_inside_the_log_guard(
     assert all(guard_on), guard_on
 
 
+class _CountingStore:
+    """A made-up store that counts its reads.
+
+    The first read gives *secret* when there is one; every other read raises
+    the error that *error* builds, when there is one.
+    """
+
+    def __init__(
+        self,
+        secret: dict[str, object] | None = None,
+        error: Any = None,
+    ) -> None:
+        self.secret = secret
+        self.error = error
+        self.reads = 0
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        self.reads += 1
+        if self.error is not None and (self.secret is None or self.reads > 1):
+            raise self.error()
+        assert self.secret is not None
+        return dict(self.secret)
+
+
+def test_reprobe_wrong_map_uses_the_probe_read_and_reads_the_secret_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe reads a secret without the mapped field; a later read would fail.
+
+    The check uses the field names of the probe's read: 422, the stored result
+    stays, and the store was read once.
+    """
+    store = _CountingStore(
+        secret={"user": "made-up-user"},
+        error=lambda: hvac.exceptions.InternalServerError(f"store answer: {_STORE_PASSWORD}"),
+    )
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", store)
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
+    )
+
+    response = _reprobe_target("probe-read", "made-up:tenants/x/probe-read", {"username": "login"})
+
+    assert response.status_code == 422, response.text
+    assert "field map points to a missing field" in response.text
+    assert "login" in response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _stored_fingerprint("probe-read")["probed_at"] == "2026-05-25T10:00:00+00:00"
+    assert store.reads == 1
+
+
+def test_reprobe_good_map_stores_the_result_and_reads_the_secret_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A good map: 200, the new result is stored, and the store was read once."""
+    store = _CountingStore(secret={"login": "made-up-user"})
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", store)
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
+    )
+
+    response = _reprobe_target("good-map", "made-up:tenants/x/good-map", {"username": "login"})
+
+    assert response.status_code == 200, response.text
+    assert "field map" not in response.text
+    assert _stored_fingerprint("good-map")["probed_at"] != "2026-05-25T10:00:00+00:00"
+    assert store.reads == 1
+
+
+def test_reprobe_check_reads_the_secret_once_when_the_probe_did_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The probe does not read the secret and the map is wrong: 422, nothing stored, a log line."""
+    store = _CountingStore(secret={"user": "made-up-user"})
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", store)
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FakeConnector)
+    stored = {
+        "vendor": "FakeVendor",
+        "product": "fakeprod",
+        "version": "0.9",
+        "build": "old-build",
+        "reachable": True,
+        "probed_at": "2026-05-25T10:00:00+00:00",
+        "probe_method": "test",
+    }
+    _seed_target(tenant_id=_TENANT_A, name="check-read", product="fakeprod", fingerprint=stored)
+
+    async def _set_secret_and_map() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == "check-read"))
+            ).scalar_one()
+            target.secret_ref = "made-up:tenants/x/check-read"
+            target.secret_field_map = {"username": "login"}
+
+    asyncio.run(_set_secret_and_map())
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        with structlog.testing.capture_logs() as logs:
+            response = client.post("/ui/connectors/check-read/probe", headers=_csrf_headers(csrf))
+    finally:
+        mock.stop()
+    assert response.status_code == 422, response.text
+    assert "field map points to a missing field" in response.text
+    assert _stored_fingerprint("check-read") == stored
+    assert store.reads == 1
+    events = [e for e in logs if e["event"] == "ui_target_reprobe_field_map_source_missing"]
+    assert len(events) == 1, logs
+    assert events[0]["target_name"] == "check-read"
+    assert events[0]["tenant_id"] == str(_TENANT_A)
+
+
+#: Each way the one read of the secret fails: the store's error, and the
+#: answer of the re-probe on main when the probe's own read fails that way.
+_FAILED_READS: dict[str, tuple[Any, int, str | None]] = {
+    "not-found": (
+        lambda: hvac.exceptions.InvalidPath(f"store answer: {_STORE_PASSWORD}"),
+        422,
+        "MEHO cannot read the target&#39;s secret",
+    ),
+    "refused": (
+        lambda: hvac.exceptions.Forbidden(f"store answer: {_STORE_PASSWORD}"),
+        422,
+        "MEHO cannot read the target&#39;s secret",
+    ),
+    "store-error": (
+        lambda: hvac.exceptions.InternalServerError(f"store answer: {_STORE_PASSWORD}"),
+        500,
+        None,
+    ),
+    "store-http-status": (
+        lambda: HTTPException(503, detail=f"store answer: {_STORE_PASSWORD}"),
+        503,
+        "MEHO could not read the secret of the target from the secret store.",
+    ),
+}
+
+
+@pytest.mark.parametrize("failure", list(_FAILED_READS))
+@pytest.mark.parametrize("reader", ["probe", "check"])
+def test_reprobe_failed_check_read_answers_as_a_failed_probe_read(
+    monkeypatch: pytest.MonkeyPatch, reader: str, failure: str
+) -> None:
+    """The one read of the secret fails: the same answer whether the probe or the check read it.
+
+    ``probe``: the connector reads the secret, no map (main's answer).
+    ``check``: the connector does not read it, the check does. Both store
+    nothing, read the store once and hold no store text in an answer or a log line.
+    """
+    error, status_code, text = _FAILED_READS[failure]
+    store = _CountingStore(error=error)
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", store)
+    connector = _LetsTheSecretReadOut if reader == "probe" else _FakeConnector
+    field_map = None if reader == "probe" else {"username": "login"}
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=connector)
+
+    response = _reprobe_target("one-read", "made-up:tenants/x/one-read", field_map)
+
+    assert response.status_code == status_code, response.text
+    if text is not None:
+        assert text in response.text
+    assert "field map" not in response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _stored_fingerprint("one-read")["probed_at"] == "2026-05-25T10:00:00+00:00"
+    assert store.reads == 1
+
+
+def test_reprobe_store_error_of_the_field_map_kind_shows_no_store_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A store error with the field map kind and a password in its message: not on the card."""
+    store = _CountingStore(
+        error=lambda: HTTPException(
+            422,
+            detail={
+                "kind": "secret_field_map_source_missing",
+                "message": f"store answer: {_STORE_PASSWORD}",
+            },
+        )
+    )
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", store)
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FakeConnector)
+
+    response = _reprobe_target("store-kind", "made-up:tenants/x/store-kind", {"username": "login"})
+
+    assert response.status_code == 422, response.text
+    assert _STORE_PASSWORD not in response.text
+    assert "field map points to a missing field" not in response.text
+    assert "MEHO could not read the secret of the target from the secret store." in response.text
+    assert _stored_fingerprint("store-kind")["probed_at"] == "2026-05-25T10:00:00+00:00"
+
+
 def test_reprobe_returns_404_for_unknown_target() -> None:
     """A re-probe POST against an unknown target returns 404."""
     _seed_tenant(_TENANT_A, "tenant-a")

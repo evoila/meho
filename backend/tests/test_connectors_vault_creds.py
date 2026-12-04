@@ -41,6 +41,7 @@ from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.vault import VaultRoleDeniedError
+from meho_backplane.connectors._shared import vault_creds
 from meho_backplane.connectors._shared.credential_backend import (
     UnknownCredentialBackendError,
 )
@@ -50,6 +51,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
     load_basic_credentials,
+    watch_secret_field_names,
 )
 from meho_backplane.settings import get_settings
 
@@ -523,3 +525,49 @@ async def test_explicit_vault_scheme_still_enforces_api_path_guard(
 
     assert "API-path-shaped secret_ref" in str(exc.value)
     assert fake.secrets.kv.v2.read_calls == []
+
+
+# ---------------------------------------------------------------------------
+# The watch of the field names of a good read (#7751)
+# ---------------------------------------------------------------------------
+
+
+async def test_good_read_outside_the_watch_keeps_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside a watch, a good read makes no dict and keeps nothing after the read."""
+    install_fake_client(monkeypatch, secret={"username": "u", "password": "p"})
+    assert vault_creds._good_read_field_names.get() is None
+
+    await load_basic_credentials(_Target(), _make_operator())
+
+    assert vault_creds._good_read_field_names.get() is None
+
+
+async def test_watch_keeps_field_names_only_and_nothing_after_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inside a watch, only field names are kept; a made-up value is in no part of it.
+
+    After the watch ends, nothing is kept: a later good read adds nothing.
+    """
+    made_up_value = "-".join(("made", "up", "value", "7751"))
+    install_fake_client(
+        monkeypatch, secret={"username": _CANARY_USERNAME, "password": made_up_value}
+    )
+
+    with watch_secret_field_names() as good_reads:
+        await load_basic_credentials(_Target(), _make_operator())
+
+    assert good_reads == {
+        ("targets/vc-lab-01", DEFAULT_KV_MOUNT): frozenset({"username", "password"})
+    }
+    kept = [part for key, names in good_reads.items() for part in (*key, *names)]
+    assert all(made_up_value not in part for part in kept), kept
+    assert made_up_value not in repr(good_reads)
+    assert vault_creds._good_read_field_names.get() is None
+
+    await load_basic_credentials(_Target(secret_ref="targets/other"), _make_operator())
+
+    assert list(good_reads) == [("targets/vc-lab-01", DEFAULT_KV_MOUNT)]
+    assert vault_creds._good_read_field_names.get() is None

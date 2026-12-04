@@ -90,10 +90,12 @@ any durable artifact.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from typing import Protocol, runtime_checkable
 
 import hvac.exceptions
@@ -146,6 +148,7 @@ __all__ = [
     "secret_field_map_of",
     "secret_ref_prefix",
     "strip_credential_value",
+    "watch_secret_field_names",
 ]
 
 #: KV-v2 mount the consumer convention addresses secrets under. Dev mode
@@ -655,6 +658,35 @@ class TargetSecretForbiddenError(hvac.exceptions.Forbidden):  # type: ignore[mis
 register_credential_backend("vault", VaultCredentialBackend())
 
 
+#: The field names of each good read of a target's secret, by its
+#: ``secret_ref`` and mount, while a :func:`watch_secret_field_names` is open.
+_good_read_field_names: ContextVar[dict[tuple[str, str], frozenset[str]] | None] = ContextVar(
+    "meho_secret_good_read_field_names", default=None
+)
+
+
+@contextlib.contextmanager
+def watch_secret_field_names() -> Iterator[dict[tuple[str, str], frozenset[str]]]:
+    """Collect the field names of each good read of a target's secret inside.
+
+    The key is the target's ``secret_ref`` and the mount; the value is the
+    field names of the newest good read, before any field map. Names only,
+    never a value. :func:`missing_secret_field_map_sources` takes the dict, so
+    a check after a probe uses the probe's own read and reads nothing again.
+    """
+    names: dict[tuple[str, str], frozenset[str]] = {}
+    token = _good_read_field_names.set(names)
+    try:
+        yield names
+    finally:
+        _good_read_field_names.reset(token)
+
+
+def _secret_read_key(target: BasicCredentialsTargetLike, mount: str) -> tuple[str, str]:
+    """The key of *target*'s secret in a :func:`watch_secret_field_names` dict."""
+    return ((target.secret_ref or "").strip(), mount)
+
+
 @dataclasses.dataclass
 class _ReadStep:
     """How far one read of a target's secret got: the secret and the fault if it fails now."""
@@ -705,6 +737,9 @@ async def _resolve_and_load(
         note_secret_read_failure(SecretReadFailure(exc, step.fault, step.kind, step.place))
         raise
     note_secret_read_success(kind=step.kind, place=step.place)
+    good_reads = _good_read_field_names.get()
+    if good_reads is not None:
+        good_reads[_secret_read_key(target, mount)] = frozenset(read[1])
     return read
 
 
@@ -908,6 +943,7 @@ async def missing_secret_field_map_sources(
     operator: Operator,
     *,
     mount: str = DEFAULT_KV_MOUNT,
+    good_reads: Mapping[tuple[str, str], frozenset[str]] | None = None,
 ) -> list[str]:
     """Return the mapped source fields *target*'s secret does not have (#3711).
 
@@ -917,12 +953,19 @@ async def missing_secret_field_map_sources(
     means the map is complete. A target with no map returns an empty list
     without reading the secret. Field names only: no value is returned or
     logged. Read errors propagate as in :func:`load_vault_secret_data`.
+
+    *good_reads* is the dict of a :func:`watch_secret_field_names`. When it
+    holds a good read of this secret, the check uses those field names and
+    does not read the secret.
     """
     field_map = secret_field_map_of(target)
     if not field_map:
         return []
-    _store_ref, secret_data = await _resolve_and_load(target, operator, mount=mount)
-    return sorted({src for src in field_map.values() if src not in secret_data})
+    field_names = (good_reads or {}).get(_secret_read_key(target, mount))
+    if field_names is None:
+        _store_ref, secret_data = await _resolve_and_load(target, operator, mount=mount)
+        field_names = frozenset(secret_data)
+    return sorted({src for src in field_map.values() if src not in field_names})
 
 
 #: At most one folder warning per target per process in this many seconds.

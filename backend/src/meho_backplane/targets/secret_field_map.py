@@ -70,16 +70,21 @@ def merge_secret_field_map(
 
 
 async def check_secret_field_map_sources(
-    target: BasicCredentialsTargetLike, operator: Operator
+    target: BasicCredentialsTargetLike,
+    operator: Operator,
+    *,
+    good_reads: Mapping[tuple[str, str], frozenset[str]] | None = None,
 ) -> None:
     """Fail the probe when a mapped source field is not in the secret.
 
     Reads the target's secret under *operator* and raises a 422 with
     ``kind="secret_field_map_source_missing"`` naming the missing source
     fields. Does nothing when the target has no map. Store read errors
-    propagate to the caller unchanged.
+    propagate to the caller unchanged. With *good_reads* (the dict of
+    ``watch_secret_field_names``) that holds a good read of the secret, it
+    uses the field names of that read and reads nothing.
     """
-    missing = await missing_secret_field_map_sources(target, operator)
+    missing = await missing_secret_field_map_sources(target, operator, good_reads=good_reads)
     if not missing:
         return
     raise HTTPException(

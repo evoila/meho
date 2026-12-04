@@ -857,8 +857,8 @@ The rule lives in one place, `operations/credential_read.py`
   set it. The marked built-in reads: `vault.kv.list` (key names),
   `vault.kv.compare` and `k8s.secret.compare_to_ref` ("same" or
   "different"), `bind9.config.show` (the redaction replaces every key
-  secret), and `vault.kv.read` without `reveal_secret` (every value is
-  hidden). The Vault marks sit in `credential_read.py`, because the Vault
+  secret), `vault.kv.read_hidden` (key names and version only), and
+  `vault.kv.read` without `reveal_secret` (every value is hidden). The Vault marks sit in `credential_read.py`, because the Vault
   reads get their class in core code too.
 - **`vault.kv.read` with `reveal_secret: true`.** The answer shows the
   values, so the dispatcher raises the call to at least `caution` with

@@ -630,8 +630,14 @@ Before you delete anything, list the disks of the cluster:
 kubectl get pv
 ```
 
-Note the two volumes of this install: their `CLAIM` column starts with
-`meho/`. Also note their `RECLAIM POLICY`.
+The disks of this install have these names in the `CLAIM` column:
+
+- `meho/data-meho-postgres-0` (PostgreSQL);
+- `meho/data-meho-vault-0` (OpenBao);
+- `meho/meho-fastembed-cache`, only if you turned the model cache on
+  (`retrieval.modelCache.enabled`).
+
+Note the `RECLAIM POLICY` of each.
 
 The third command below deletes every Secret of the setup Job in the
 namespace. So run it only in a namespace that holds this one release.
@@ -647,29 +653,22 @@ You should see `release "meho" uninstalled`, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
 deletes.
 
-Then check:
+Then check that nothing of the install is left. The chart's own objects
+carry the label `app.kubernetes.io/instance=meho`. The Secrets of the
+setup Job carry the label `meho.evoila.com/managed-by=core-bootstrap`.
 
 ```bash
-kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,jobs,ingress
-kubectl -n meho get pvc,secrets,roles,rolebindings,networkpolicies,jobs -o name
+kubectl -n meho get all,pvc,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,jobs,ingress -l app.kubernetes.io/instance=meho
+kubectl -n meho get secrets -l meho.evoila.com/managed-by=core-bootstrap
 ```
 
-The first command shows the account `default` and the ConfigMap
-`kube-root-ca.crt` that every namespace has. The MEHO Pod can show for a
-short time while it stops.
+Both commands must answer `No resources found in meho namespace.` The
+MEHO Pod can show for a short time while it stops. Then run the first
+command again after a minute.
 
-The second command lists what is left of the install and what you made
-yourself. Nothing of the install is left. Only your own Secrets may be
-in the list:
+Everything else in the namespace is yours. This page does not judge it.
 
-- your own TLS Secret, if you named one in `ingress.tls.secretName`
-  (Step 2);
-- the Secret with your model key, if you made one for hosted agents
-  (Step 3).
-
-When the list is empty, or holds only these names, the removal is done.
-
-If the namespace `meho` holds nothing else, delete it too:
+If you made the namespace `meho` for MEHO alone, delete it too:
 
 ```bash
 kubectl delete namespace meho --wait=true --timeout=120s
@@ -681,12 +680,12 @@ Check the disks again:
 kubectl get pv
 ```
 
-- With the reclaim policy `Delete`, the two volumes are gone from the
-  list. Right after you delete the claims, a volume can show for a
+- With the reclaim policy `Delete`, the claim names above are gone from
+  the list. Right after you delete the claims, a volume can show for a
   short time with the status `Released`. Then run the command again
   after a minute. The default storage class of k3s, `local-path`, uses
   `Delete`.
-- With the reclaim policy `Retain`, the two volumes stay in the list
+- With the reclaim policy `Retain`, these volumes stay in the list
   with the status `Released`. They still hold MEHO's data. Remove them
   and their data as the Kubernetes page
   [Retain](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#retain)

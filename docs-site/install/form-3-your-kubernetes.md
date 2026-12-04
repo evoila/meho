@@ -619,25 +619,13 @@ for about 20 seconds. It goes away when vSphere has made the disks.
 
 ## Remove the install fully
 
+This part says only what the install test ran: a k3s cluster that was
+made only for MEHO, with the default storage of k3s.
+
 `helm uninstall` leaves three kinds of objects behind: the two disks,
 the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
-
-Before you delete anything, list the disks of the cluster:
-
-```bash
-kubectl get pv
-```
-
-The disks of this install have these names in the `CLAIM` column:
-
-- `meho/data-meho-postgres-0` (PostgreSQL);
-- `meho/data-meho-vault-0` (OpenBao);
-- `meho/meho-fastembed-cache`, only if you turned the model cache on
-  (`retrieval.modelCache.enabled`).
-
-Note the `RECLAIM POLICY` of each.
 
 The third command below deletes every Secret of the setup Job in the
 namespace. So run it only in a namespace that holds this one release.
@@ -651,45 +639,8 @@ kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernet
 
 You should see `release "meho" uninstalled`, then the two disks, the
 Secrets and four other objects deleted. Each command lists what it
-deletes.
-
-Then check that nothing of the install is left. The chart's own objects
-carry the label `app.kubernetes.io/instance=meho`. The Secrets of the
-setup Job carry the label `meho.evoila.com/managed-by=core-bootstrap`.
-
-```bash
-kubectl -n meho get all,pvc,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,jobs,ingress -l app.kubernetes.io/instance=meho
-kubectl -n meho get secrets -l meho.evoila.com/managed-by=core-bootstrap
-```
-
-Both commands must answer `No resources found in meho namespace.` The
-MEHO Pod can show for a short time while it stops. Then run the first
-command again after a minute.
-
-Everything else in the namespace is yours. This page does not judge it.
-
-If you made the namespace `meho` for MEHO alone, delete it too:
-
-```bash
-kubectl delete namespace meho --wait=true --timeout=120s
-```
-
-Check the disks again:
-
-```bash
-kubectl get pv
-```
-
-- With the reclaim policy `Delete`, the claim names above are gone from
-  the list. Right after you delete the claims, a volume can show for a
-  short time with the status `Released`. Then run the command again
-  after a minute. The default storage class of k3s, `local-path`, uses
-  `Delete`.
-- With the reclaim policy `Retain`, these volumes stay in the list
-  with the status `Released`. They still hold MEHO's data. Remove them
-  and their data as the Kubernetes page
-  [Retain](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#retain)
-  and the tool of your storage say.
+deletes. In the install test, both disks had the reclaim policy
+`Delete`, the policy of the default storage of k3s.
 
 To remove k3s too, run its uninstall script:
 
@@ -697,8 +648,12 @@ To remove k3s too, run its uninstall script:
 sudo /usr/local/bin/k3s-uninstall.sh
 ```
 
-The k3s uninstall script removes all k3s data, also the data of
-`local-path`.
+The script removes all k3s data, also the data of `local-path`.
+
+This part does not cover these cases: a cluster that you keep and share
+with other workloads, a storage class that keeps disks (reclaim policy
+`Retain`), a reinstall over old disks, and a setup Job that failed. In
+those cases, ask your cluster admin before you delete anything.
 
 On VKS, follow
 [Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

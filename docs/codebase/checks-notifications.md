@@ -208,6 +208,7 @@ check).
 With a hold time (`for_seconds`), the page and the mail can come at
 different times. The page works out the state each time someone reads
 it, so it can show the new state as soon as the hold time ends. The mail
+(when the edge reaches `notify_min_state` and `notify_email` is set)
 goes out with the next result of a check of that Dashboard. For a
 Dashboard of daily checks, that can be the next day. A hold time of 0
 sends the mail with the result itself. This is the same for every
@@ -373,8 +374,8 @@ Dashboard's overall state stays the same:
   `severity` cap and after its `for_seconds` hold (`rollup.evaluate_member`'s
   `effective_state`). A held member counts as `ok` until the hold ends; a
   `severity=degraded` member never counts as more than `degraded`.
-  When the hold ends, the page shows the new state at once. The mail
-  goes out with the next result of a check of that Dashboard (see
+  When the hold ends, the page shows the new state at once. The mail,
+  if its gates pass, goes out with the next result of a check of that Dashboard (see
   "A check without an answer" above). A hold of 0 sends the mail with the
   result itself.
 - "Worse" means `ok`/`skip` → `degraded`/`critical`, or `degraded` →

@@ -38,6 +38,7 @@ from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors._shared.vault_creds import (
+    OperatorTokenRequiredError,
     VaultCredentialsReadError,
     load_param_secret_data,
     load_vault_secret_data,
@@ -198,6 +199,7 @@ __all__ = [
     "HttpConnector",
     "OperationResult",
     "Operator",
+    "OperatorTokenRequiredError",
     "PermissionPreflight",
     "PreviewBuilder",
     "PreviewContext",

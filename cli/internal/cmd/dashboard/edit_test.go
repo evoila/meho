@@ -108,13 +108,28 @@ func TestRunEditSendsNoAnswerState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("edit: %v; stderr=%s", err, stderr)
 	}
-	if raw["no_answer_state"] != "critical" {
-		t.Errorf("no_answer_state wrong: %v", raw["no_answer_state"])
+	if len(raw) != 1 || raw["no_answer_state"] != "critical" {
+		t.Errorf("want exactly {no_answer_state: critical}; got %v", raw)
 	}
-	for field, value := range raw {
-		if field != "no_answer_state" && value != nil {
-			t.Errorf("unset field %s sent with a value: %v", field, value)
-		}
+}
+
+func TestRunEditRenameSendsOnlyTheName(t *testing.T) {
+	var raw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &raw)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fakeDashboardDetail(t))
+	}))
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	_, stderr, err := runEditCmd(t, stubDashboardID, "--name", "new", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("edit: %v; stderr=%s", err, stderr)
+	}
+	if len(raw) != 1 || raw["name"] != "new" {
+		t.Errorf("want exactly {name: new}; got %v", raw)
 	}
 }
 

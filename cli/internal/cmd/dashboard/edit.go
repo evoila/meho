@@ -4,7 +4,9 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -162,7 +164,8 @@ func parseSensorIDs(flag string, raw []string) ([]openapi_types.UUID, error) {
 }
 
 // buildEditBody puts only the flags the operator set into the PATCH body.
-// A nil field is sent as null, which the server reads as "keep the value".
+// A nil field is left out of the request (see editBodyJSON), so the server
+// keeps its value.
 // --notify-off sends an empty notify_email, which turns mail off.
 func buildEditBody(opts editOptions) (api.DashboardUpdate, bool, error) {
 	body := api.DashboardUpdate{}
@@ -224,8 +227,29 @@ func buildEditBody(opts editOptions) (api.DashboardUpdate, bool, error) {
 	return body, anySet, nil
 }
 
+// editBodyJSON encodes the PATCH body with only the keys the operator set.
+// The generated type writes an unset field as JSON null. An older server
+// refuses a key it does not know, also with a null value, so every key
+// whose value is null is taken out.
+func editBodyJSON(body api.DashboardUpdate) ([]byte, error) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		return nil, err
+	}
+	for key, value := range fields {
+		if value == nil {
+			delete(fields, key)
+		}
+	}
+	return json.Marshal(fields)
+}
+
 // patchDashboard calls PATCH /api/v1/checks/dashboards/{id} via the
-// generated typed client.
+// generated client, with a body that holds only the keys the operator set.
 func patchDashboard(
 	ctx context.Context,
 	backplaneURL string,
@@ -233,6 +257,10 @@ func patchDashboard(
 	tenantFilter *openapi_types.UUID,
 	body api.DashboardUpdate,
 ) (*api.EditDashboardApiV1ChecksDashboardsDashboardIdPatchResponse, error) {
+	bodyBytes, err := editBodyJSON(body)
+	if err != nil {
+		return nil, err
+	}
 	authed, err := newAuthedClient(ctx, backplaneURL)
 	if err != nil {
 		return nil, err
@@ -242,8 +270,8 @@ func patchDashboard(
 		ctx,
 		authed,
 		func(ctx context.Context) (*api.EditDashboardApiV1ChecksDashboardsDashboardIdPatchResponse, error) {
-			return authed.EditDashboardApiV1ChecksDashboardsDashboardIdPatchWithResponse(
-				ctx, dashboardID, params, body)
+			return authed.EditDashboardApiV1ChecksDashboardsDashboardIdPatchWithBodyWithResponse(
+				ctx, dashboardID, params, "application/json", bytes.NewReader(bodyBytes))
 		},
 		func(r *api.EditDashboardApiV1ChecksDashboardsDashboardIdPatchResponse) int {
 			return r.StatusCode()

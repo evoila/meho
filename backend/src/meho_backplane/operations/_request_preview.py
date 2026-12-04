@@ -1024,7 +1024,7 @@ async def preview_dispatch(
     # ``reveal_secret`` is a dispatch control, not an op param: the
     # dispatcher strips it before the schema check and the hash, and a call
     # that asks for the hidden values of a secret read gets the floor.
-    params, reveal_secret = split_reveal_secret(params)
+    params, reveal_secret = split_reveal_secret(params, descriptor.op_id)
     raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
     # A param that makes the call wait does not open the preview: whether
     # the agent sees one follows the op and PREVIEW_TYPED_WRITES alone.

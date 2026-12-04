@@ -72,6 +72,7 @@ async def create_dashboard(
     notify_email: str | None = None,
     notify_min_state: str = "critical",
     investigator_prompt: str | None = None,
+    no_answer_state: str = "degraded",
 ) -> CheckDashboard:
     """Insert a Dashboard row plus one membership row per *sensor_ids*.
 
@@ -80,7 +81,8 @@ async def create_dashboard(
     re-check, so a duplicate would trip the composite PK. *notify_email* /
     *notify_min_state* are the #2719 notification config and
     *investigator_prompt* the #2721 operator briefing context, all already
-    validated by the wire schema. Flushes so the row ids are populated within
+    validated by the wire schema. *no_answer_state* is what a member check
+    without an answer counts as. Flushes so the row ids are populated within
     the caller's transaction.
     """
     row = CheckDashboard(
@@ -90,6 +92,7 @@ async def create_dashboard(
         description=description,
         notify_email=notify_email,
         notify_min_state=notify_min_state,
+        no_answer_state=no_answer_state,
         investigator_prompt=investigator_prompt,
         created_by_sub=created_by_sub,
     )

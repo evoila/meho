@@ -711,3 +711,58 @@ async def test_rest_create_rejects_oversize_investigator_prompt(client: TestClie
             headers=headers,
         )
         assert at_limit.status_code == 201, at_limit.text
+
+
+# ---------------------------------------------------------------------------
+# What a check without an answer counts as (``no_answer_state``)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_rest_no_answer_state_at_create_and_edit(client: TestClient) -> None:
+    """The setting is taken at create and edit; two Dashboards with one check differ."""
+    await _seed_tenant(_TENANT_A, "tenant-a")
+    sid = await _seed_sensor(name="no-answer-sensor", last_state="unknown")
+    key = make_rsa_keypair("kid-no-answer")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {_token(key)}"}
+        red = client.post(
+            "/api/v1/checks/dashboards",
+            json={"name": "red", "sensor_ids": [str(sid)], "no_answer_state": "critical"},
+            headers=headers,
+        )
+        plain = client.post(
+            "/api/v1/checks/dashboards",
+            json={"name": "plain", "sensor_ids": [str(sid)]},
+            headers=headers,
+        )
+        assert red.status_code == 201, red.text
+        assert plain.status_code == 201, plain.text
+        assert (red.json()["no_answer_state"], red.json()["state"]) == ("critical", "critical")
+        assert red.json()["members"][0]["effective_state"] == "critical"
+        assert (plain.json()["no_answer_state"], plain.json()["state"]) == ("degraded", "degraded")
+
+        listed = client.get("/api/v1/checks/dashboards", headers=headers).json()["items"]
+        assert {d["name"]: d["state"] for d in listed} == {"red": "critical", "plain": "degraded"}
+
+        url = f"/api/v1/checks/dashboards/{red.json()['id']}"
+        edited = client.patch(url, json={"no_answer_state": "degraded"}, headers=headers)
+        assert edited.status_code == 200, edited.text
+        assert (edited.json()["no_answer_state"], edited.json()["state"]) == (
+            "degraded",
+            "degraded",
+        )
+        bad = client.patch(url, json={"no_answer_state": "unknown"}, headers=headers)
+        assert bad.status_code == 422, bad.text
+        bad_create = client.post(
+            "/api/v1/checks/dashboards",
+            json={"name": "bad", "no_answer_state": "ok"},
+            headers=headers,
+        )
+        assert bad_create.status_code == 422, bad_create.text
+
+    async with get_sessionmaker()() as session:
+        persisted = await session.get(CheckDashboard, UUID(red.json()["id"]))
+        assert persisted is not None
+        assert persisted.no_answer_state == "degraded"

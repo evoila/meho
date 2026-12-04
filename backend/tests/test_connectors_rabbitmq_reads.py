@@ -29,6 +29,7 @@ lifecycle + Vault fake.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -45,7 +46,7 @@ from meho_backplane.connectors.rabbitmq import (
     RABBITMQ_REDACTED_OP_IDS,
     RabbitMqConnector,
 )
-from meho_backplane.connectors.rabbitmq.ops import _op
+from meho_backplane.connectors.rabbitmq.ops import RABBITMQ_WHEN_TO_USE_BY_GROUP, _op
 from meho_backplane.connectors.registry import (
     all_connectors_v2,
     clear_registry,
@@ -409,6 +410,42 @@ def test_no_write_or_mutating_op_is_registered() -> None:
         assert op.safety_level == "safe"
         assert "write" not in op.tags
         assert not any(tok in op.op_id for tok in (".create", ".delete", ".set", ".update"))
+
+
+#: Words a text of ``rabbitmq.request`` must not use: it is not read-only,
+#: and its texts name no risk level.
+_PASSTHROUGH_FORBIDDEN_TEXT = re.compile(
+    r"read-only|read only|never mutate|safety_level|\b(safe|caution|dangerous|destructive)\b",
+    re.IGNORECASE,
+)
+
+
+def _passthrough_texts() -> dict[str, str]:
+    """Every text of ``rabbitmq.request`` that an agent or an approver reads."""
+    op = next(o for o in RABBITMQ_OPS if o.op_id == "rabbitmq.request")
+    texts = {
+        "summary": op.summary,
+        "description": op.description,
+        "group": RABBITMQ_WHEN_TO_USE_BY_GROUP[op.group_key],
+    }
+    for key, value in op.llm_instructions.items():
+        texts[f"llm_instructions.{key}"] = str(value)
+    for name, prop in op.parameter_schema["properties"].items():
+        texts[f"param.{name}"] = str(prop.get("description", ""))
+    return texts
+
+
+def test_passthrough_is_declared_as_a_change_and_no_text_says_read_only() -> None:
+    """A GET of the management API can change the broker (the 3.x aliveness test)."""
+    op = next(o for o in RABBITMQ_OPS if o.op_id == "rabbitmq.request")
+    assert op.effect == "change"
+    offending = {
+        where: match.group(0)
+        for where, text in _passthrough_texts().items()
+        if (match := _PASSTHROUGH_FORBIDDEN_TEXT.search(text))
+    }
+    assert offending == {}
+    assert "aliveness test" in op.description
 
 
 def test_op_helper_has_no_default_for_safety_level_or_requires_approval() -> None:

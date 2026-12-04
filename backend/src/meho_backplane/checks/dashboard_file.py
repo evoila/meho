@@ -58,7 +58,7 @@ from meho_backplane.checks.dashboard_file_schemas import (
     ImportedSensor,
 )
 from meho_backplane.checks.dashboard_repository import create_dashboard, members_by_dashboard
-from meho_backplane.checks.dashboard_schemas import NotifyMinState
+from meho_backplane.checks.dashboard_schemas import NoAnswerState, NotifyMinState
 from meho_backplane.checks.repository import create_sensor
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError, require_runner_can_run
 from meho_backplane.checks.schemas import SensorCreate
@@ -109,7 +109,12 @@ _SENSOR_FIELDS: tuple[str, ...] = (
 )
 
 #: The Dashboard fields the file sets. The mail address is not one of them.
-_DASHBOARD_FIELDS: tuple[str, ...] = ("description", "notify_min_state", "investigator_prompt")
+_DASHBOARD_FIELDS: tuple[str, ...] = (
+    "description",
+    "notify_min_state",
+    "no_answer_state",
+    "investigator_prompt",
+)
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,7 @@ async def export_dashboard(tenant_id: uuid.UUID, name: str) -> DashboardFile | N
                 name=row.name,
                 description=row.description,
                 notify_min_state=cast(NotifyMinState, row.notify_min_state),
+                no_answer_state=cast(NoAnswerState, row.no_answer_state),
                 investigator_prompt=row.investigator_prompt,
             ),
             sensors=[_file_sensor(s) for s in sensors],
@@ -501,6 +507,7 @@ async def _sync_dashboard(
                 created_by_sub=created_by_sub,
                 notify_min_state=settings.notify_min_state,
                 investigator_prompt=settings.investigator_prompt,
+                no_answer_state=settings.no_answer_state,
             )
             dashboard_id = created.id
         return dashboard_id, "create", [], sorted(sensor_ids), []

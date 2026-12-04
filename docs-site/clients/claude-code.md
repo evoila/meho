@@ -105,8 +105,9 @@ Two parts need it:
     - macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain internal-ca.pem`
     - Linux (Debian, Ubuntu): `sudo cp internal-ca.pem /usr/local/share/ca-certificates/internal-ca.crt && sudo update-ca-certificates`
     - Windows (terminal started as administrator): `certutil -addstore -f Root internal-ca.pem`
-- **The plugin's MCP shim.** It runs on Node, which does not read the
-  OS trust store. Give it the file in `~/.config/meho/plugin.env` (next
+- **The plugin's MCP shim.** It runs on Node
+  ([lowest version](mcp-remote-shim.md#connect-with-a-login-that-renews-itself)),
+  which does not read the OS trust store. Give it the file in `~/.config/meho/plugin.env` (next
   section):
 
     ```bash
@@ -145,7 +146,9 @@ MEHO_MCP_URL="https://meho.example.com/mcp"
 ```
 
 `MEHO_CA_CERT` is only needed on an internal-CA deploy (the plugin's
-shim runs on Node, which does not read the OS trust store). Get the file
+shim runs on Node, which does not read the OS trust store; the lowest
+Node.js version is on the
+[shim page](mcp-remote-shim.md#connect-with-a-login-that-renews-itself)). Get the file
 first — see [Before you start](#before-you-start-trust-your-deployments-ca). To opt a
 session into the operator planes, set `MEHO_MCP_SCOPES` to add
 `mcp:admin` — see

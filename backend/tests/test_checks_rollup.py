@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from meho_backplane.checks.rollup import (
     MemberState,
     evaluate_member,
@@ -205,3 +207,158 @@ def test_zero_members_rolls_up_unknown() -> None:
 def test_all_skip_rolls_up_skip() -> None:
     """A dashboard whose every member is skip rolls up to skip."""
     assert rollup([_member(status="paused"), _member(status="paused")], _NOW) == "skip"
+
+
+# ---------------------------------------------------------------------------
+# A check without an answer: the Dashboard's ``no_answer_state``
+# ---------------------------------------------------------------------------
+
+_LATE = _NOW - timedelta(minutes=10)
+
+_HEALTHY_FOR_A_DAY_BUT_LATE = _member(
+    last_state="ok",
+    for_seconds=600,
+    state_since=_NOW - timedelta(days=1),
+    next_fire_at=_NOW - timedelta(seconds=61),
+)
+_FIRST_READING_WAITS = _member(last_state="unknown", state_since=None)
+_PAUSED_INSIDE_HOLD = MemberState(
+    last_state="unknown",
+    status="paused",
+    severity="critical",
+    for_seconds=600,
+    last_evaluated_at=_NOW - timedelta(seconds=30),
+    next_fire_at=None,
+    state_since=_NOW - timedelta(minutes=2),
+    paused_after_refused_sign_in=True,
+)
+
+#: (case, member, effective state with ``degraded`` (the default), with ``critical``)
+_NO_ANSWER_TABLE = [
+    ("ok", _member(last_state="ok"), "ok", "ok"),
+    ("degraded", _member(last_state="degraded"), "degraded", "degraded"),
+    ("critical", _member(last_state="critical"), "critical", "critical"),
+    ("last result unknown", _member(last_state="unknown"), "degraded", "critical"),
+    ("late, stored ok", _member(last_state="ok", next_fire_at=_LATE), "degraded", "degraded"),
+    (
+        "healthy for a day, one second past the grace time",
+        _HEALTHY_FOR_A_DAY_BUT_LATE,
+        "degraded",
+        "degraded",
+    ),
+    (
+        "late, stored and confirmed unknown",
+        _member(last_state="unknown", next_fire_at=_LATE),
+        "degraded",
+        "critical",
+    ),
+    (
+        "first reading still waits for its confirmation",
+        _FIRST_READING_WAITS,
+        "degraded",
+        "degraded",
+    ),
+    (
+        "paused after refused sign-ins, inside the hold time",
+        _PAUSED_INSIDE_HOLD,
+        "skip",
+        "critical",
+    ),
+    (
+        "never ran",
+        _member(last_state="unknown", last_evaluated_at=None, state_since=None),
+        "degraded",
+        "degraded",
+    ),
+    (
+        "never ran and late",
+        _member(last_state="unknown", last_evaluated_at=None, next_fire_at=_LATE, state_since=None),
+        "degraded",
+        "degraded",
+    ),
+    (
+        "paused after refused sign-ins",
+        MemberState(
+            last_state="unknown",
+            status="paused",
+            severity="critical",
+            for_seconds=0,
+            last_evaluated_at=_NOW - timedelta(seconds=30),
+            next_fire_at=_NOW + timedelta(seconds=60),
+            state_since=_NOW - timedelta(hours=1),
+            paused_after_refused_sign_in=True,
+        ),
+        "skip",
+        "critical",
+    ),
+    ("paused by a person", _member(last_state="unknown", status="paused"), "skip", "skip"),
+    (
+        "unknown, severity degraded",
+        _member(last_state="unknown", severity="degraded"),
+        "degraded",
+        "degraded",
+    ),
+    (
+        "unknown, still in the hold time",
+        _member(last_state="unknown", for_seconds=600, state_since=_NOW - timedelta(seconds=30)),
+        "ok",
+        "ok",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("member", "with_degraded", "with_critical"),
+    [pytest.param(m, d, c, id=case) for case, m, d, c in _NO_ANSWER_TABLE],
+)
+def test_no_answer_state_table(member: MemberState, with_degraded: str, with_critical: str) -> None:
+    """Each member state, with the setting at its default and at ``critical``."""
+    assert evaluate_member(member, _NOW).effective_state == with_degraded
+    assert evaluate_member(member, _NOW, "degraded").effective_state == with_degraded
+    assert evaluate_member(member, _NOW, "critical").effective_state == with_critical
+
+
+def test_a_member_paused_after_refused_sign_ins_turns_the_dashboard_red() -> None:
+    """With ``critical`` the paused member is not left out; by default it is."""
+    paused = MemberState(
+        last_state="unknown",
+        status="paused",
+        severity="critical",
+        for_seconds=0,
+        last_evaluated_at=_NOW - timedelta(seconds=30),
+        next_fire_at=None,
+        state_since=_NOW - timedelta(hours=1),
+        paused_after_refused_sign_in=True,
+    )
+    assert rollup([paused, _member()], _NOW) == "ok"
+    assert rollup([paused], _NOW) == "skip"
+    assert rollup([paused, _member()], _NOW, "critical") == "critical"
+    assert evaluate_member(paused, _NOW, "critical").raw_state == "unknown"
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        pytest.param(_HEALTHY_FOR_A_DAY_BUT_LATE, id="healthy for a day, then late"),
+        pytest.param(_PAUSED_INSIDE_HOLD, id="paused after refused sign-ins"),
+    ],
+)
+def test_no_answer_state_critical_is_not_pending(member: MemberState) -> None:
+    """Neither a late healthy check nor a check MEHO paused waits in a hold time."""
+    assert evaluate_member(member, _NOW, "critical").pending is False
+
+
+def test_a_paused_member_stays_capped_by_its_severity() -> None:
+    """A check MEHO paused still counts at most as its own severity."""
+    paused = MemberState(
+        last_state="unknown",
+        status="paused",
+        severity="degraded",
+        for_seconds=600,
+        last_evaluated_at=_NOW - timedelta(seconds=30),
+        next_fire_at=None,
+        state_since=_NOW - timedelta(minutes=2),
+        paused_after_refused_sign_in=True,
+    )
+    evaluation = evaluate_member(paused, _NOW, "critical")
+    assert (evaluation.effective_state, evaluation.pending) == ("degraded", False)

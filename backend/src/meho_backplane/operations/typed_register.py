@@ -559,9 +559,20 @@ async def operation_catalog_write(
     which rolls everything back, and the log says
     ``operation_catalog_unchanged``.
     """
+    # Imported here: the ingest package imports ``audit_cutover``, which
+    # loads this module through the operations package. A top-level
+    # import would be circular.
+    from meho_backplane.operations.ingest.connector_op_classes import (
+        apply_connector_op_classes,
+        lock_marked_connectors,
+    )
+
     try:
         async with get_sessionmaker()() as session:
             async with _bind_catalog_session(session):
+                # First lock of the start: an ingest of a marked connector
+                # takes the same lock first, so the two never wait in a circle.
+                await lock_marked_connectors(session)
                 with (
                     collect_code_safety_levels() as code_levels,
                     collect_left_out_ops() as left_out,
@@ -578,6 +589,10 @@ async def operation_catalog_write(
                     left_out=left_out_now,
                     allow_missing_rows=get_settings().test_amortize_typed_op_registrars,
                 )
+                # A class a package declared for one connector's generic
+                # operation goes on that connector's stored rows, in this
+                # same transaction.
+                await apply_connector_op_classes(session)
                 await record_catalog_release(session)
                 await _fail_start_for_test(session)
             # Before the yield: the block runs the background loops, so no

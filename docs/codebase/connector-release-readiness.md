@@ -112,9 +112,9 @@ the `kubeconfig` field) and parses the result into the dict shape
 `shared_service_account` executes against a real cluster. The
 kubeconfig is structurally different from the `{username, password}`
 the REST connectors consume — it's a single YAML document — so the
-loader reuses the lower-level `vault_client_for_operator` primitive
-directly rather than the `load_basic_credentials` helper, while still
-applying the same fail-closed contract (empty `operator.raw_jwt` →
+loader calls the shared `load_vault_secret_data` loader, which returns
+the raw secret fields, rather than the `load_basic_credentials` helper.
+It still gets the same fail-closed contract (empty `operator.raw_jwt` →
 `OperatorTokenRequiredError`) and the same no-secret-in-logs discipline.
 Operator recipe: [`kubernetes-onboarding.md`](../cross-repo/kubernetes-onboarding.md).
 

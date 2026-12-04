@@ -1517,7 +1517,7 @@ func TestPrintReviewTableRendersDeleteReview(t *testing.T) {
 		"WARNING: these stored ops are weaker",
 		"DELETE:/api/cis/tagging/category/{category_id}",
 		"destructive",
-		"connector edit-op",
+		"      stored at caution; a fresh ingest gives destructive.",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("review render missing delete-review token %q in:\n%s", want, out)
@@ -1525,6 +1525,60 @@ func TestPrintReviewTableRendersDeleteReview(t *testing.T) {
 	}
 	if strings.Contains(out, "DELETE:/vcenter/folder/{folder}") {
 		t.Errorf("review render listed a row that needs no correction:\n%s", out)
+	}
+}
+
+// TestPrintReviewTableShowsTheServerReasonForEachRow — the default text
+// prints the server's reason under each row and gives no advice of its own:
+// for a row whose connector floor and package mark name two different
+// secret classes, it says they must agree, and nothing says to ingest again.
+func TestPrintReviewTableShowsTheServerReasonForEachRow(t *testing.T) {
+	needing := 2
+	twoClasses := "the connector's floor gives the secret class credential_read, and the " +
+		"package's mark gives credential_write. They must agree before a new ingest of " +
+		"the connector can run."
+	normal := "stored at caution; a fresh ingest gives dangerous. Ingest the connector " +
+		"again, or correct the row with edit-op."
+	r := &api.ConnectorReviewPayload{
+		ConnectorId:                     "example-rest-1.0",
+		DeleteOpsNeedingCorrectionCount: &needing,
+		DeleteOpsBelowDestructive: &[]api.ConnectorReviewDeleteOp{
+			{
+				OpId:                     "DELETE:/v1/users/{id}",
+				Method:                   "DELETE",
+				SafetyLevel:              "caution",
+				ExpectedSafetyLevel:      "dangerous",
+				ExpectedRequiresApproval: true,
+				NeedsCorrection:          true,
+				Reason:                   twoClasses,
+			},
+			{
+				OpId:                     "DELETE:/v1/groups/{id}",
+				Method:                   "DELETE",
+				SafetyLevel:              "caution",
+				ExpectedSafetyLevel:      "dangerous",
+				ExpectedRequiresApproval: true,
+				NeedsCorrection:          true,
+				Reason:                   normal,
+			},
+		},
+	}
+	var buf bytes.Buffer
+	printReviewTable(&buf, r)
+	out := buf.String()
+	users := strings.Index(out, "DELETE:/v1/users/{id}")
+	groups := strings.Index(out, "DELETE:/v1/groups/{id}")
+	if users < 0 || groups < 0 {
+		t.Fatalf("review render is missing a row:\n%s", out)
+	}
+	if !strings.Contains(out[users:groups], "      "+twoClasses) {
+		t.Errorf("the two-class row is missing its reason:\n%s", out)
+	}
+	if !strings.Contains(out[groups:], "      "+normal) {
+		t.Errorf("the normal row is missing its reason:\n%s", out)
+	}
+	if strings.Count(out, "Ingest the connector again") != 1 {
+		t.Errorf("only the normal row's reason may advise a new ingest:\n%s", out)
 	}
 }
 

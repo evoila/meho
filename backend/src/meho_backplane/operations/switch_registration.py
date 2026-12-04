@@ -25,11 +25,21 @@ from meho_backplane.operations.switch_params import (
     switch_names,
 )
 
-__all__ = ["check_switch_names"]
+__all__ = ["check_switch_names", "switch_names_problem"]
 
 
 def check_switch_names(schema: object, *, op_id: str) -> None:
     """Raise :class:`ValueError` when *schema* has a keyword MEHO cannot apply.
+
+    The reason is :func:`switch_names_problem`.
+    """
+    problem = switch_names_problem(schema, op_id=op_id)
+    if problem is not None:
+        raise ValueError(problem)
+
+
+def switch_names_problem(schema: object, *, op_id: str) -> str | None:
+    """Say why *schema* has a keyword MEHO cannot apply, or ``None`` when it has none.
 
     That is a switch name MEHO does not know, a keyword that is not on a
     property (:func:`_misplaced_markers`), a keyword under a condition
@@ -38,30 +48,31 @@ def check_switch_names(schema: object, *, op_id: str) -> None:
     """
     unknown = sorted(switch_names(schema) - KNOWN_SWITCHES.keys())
     if unknown:
-        raise ValueError(
+        return (
             f"op {op_id!r} names the unknown switch {unknown[0]!r} in "
             f"{SWITCH_MARKER!r}; the known switches are {sorted(KNOWN_SWITCHES)}"
         )
     misplaced = _misplaced_markers(schema)
     if misplaced:
-        raise ValueError(
+        return (
             f"op {op_id!r} has {SWITCH_MARKER!r} at {misplaced[0]!r}; the keyword "
             f"belongs on a property schema (or on a shared schema that only "
             f"properties link to)"
         )
     conditional = _conditional_markers(schema)
     if conditional:
-        raise ValueError(
+        return (
             f"op {op_id!r} has {SWITCH_MARKER!r} under {conditional[0]!r}; the keyword "
             f"cannot be under 'if', 'then', 'else' or 'not'"
         )
     if switch_names(schema):
         links = _unsupported_links(schema)
         if links:
-            raise ValueError(
+            return (
                 f"op {op_id!r} uses {SWITCH_MARKER!r} with the link {links[0]!r}; a "
                 f"schema with this keyword may link only with plain '#/' pointers"
             )
+    return None
 
 
 #: The places at the root that hold shared schemas.

@@ -704,30 +704,37 @@ def _soa_serial_span(zonefile_text: str) -> tuple[int, int] | None:
     """Return the start and end of the SOA serial in *zonefile_text*, or None.
 
     Reads the text record by record with the dnspython tokenizer, so a
-    comment, a quoted text or another record never counts. Only an SOA
-    record in the usual form counts: the type written as ``SOA`` and its
-    data as names and numbers, not as ``\\#`` and hex. Its serial is the
-    third field after the type. None when the text has not exactly one
-    such record.
+    comment, a quoted text or another record never counts. The type field
+    of each record is turned into a type number, so ``SOA``, ``TYPE6`` and
+    both generic hex forms all count as an SOA record. The count runs on
+    the text, because dnspython keeps only one SOA record per name after a
+    parse. Only an SOA record in the usual form has a serial span: the type
+    written as ``SOA`` and its data as names and numbers, not as ``\\#``
+    and hex. Its serial is the third field after the type. None when the
+    text has not exactly one SOA record, or when that record is not in the
+    usual form.
     """
     stream = io.StringIO(zonefile_text)
     tok = dns.tokenizer.Tokenizer(stream)
-    spans: list[tuple[int, int]] = []
+    records: list[tuple[int, int] | None] = []
     while not (token := tok.get(want_leading=True)).is_eof():
         if not token.is_eol() and not token.value.startswith("$"):
             token = tok.get()  # the field after the owner
             while token.is_identifier() and _is_ttl_or_class(token.value):
                 token = tok.get()
-            if token.is_identifier() and token.value.upper() == "SOA":
+            if token.is_identifier() and dns.rdatatype.from_text(token.value) == dns.rdatatype.SOA:
+                usual = token.value.upper() == "SOA"
                 token = tok.get()
-                if token.value != r"\#":
+                if not usual or token.value == r"\#":
+                    records.append(None)
+                else:
                     tok.get()
                     token = tok.get()
                     end = stream.tell() - len(tok.ungotten_char or "")
-                    spans.append((end - len(token.value), end))
+                    records.append((end - len(token.value), end))
         while not token.is_eol_or_eof():
             token = tok.get()
-    return spans[0] if len(spans) == 1 else None
+    return records[0] if len(records) == 1 else None
 
 
 def _add_record_to_zonefile(
@@ -748,9 +755,9 @@ def _add_record_to_zonefile(
     record exists, only the serial goes up.
 
     Raises :class:`ZoneEditRefusedError` when the name is outside the zone,
-    when the text has not exactly one SOA record in the usual form, or when
-    the parsed edit is not the zone before plus the record with the serial
-    raised once.
+    when the text has not exactly one SOA record (counted in every form) or
+    that record is not in the usual form, or when the parsed edit is not the
+    zone before plus the record with the serial raised once.
     """
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     zone = dns.zone.from_text(

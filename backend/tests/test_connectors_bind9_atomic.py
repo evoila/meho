@@ -2341,7 +2341,7 @@ _SOA_NUMBERS_HEX = "0000002a00000e100000025800093a8000015180"
 _SOA_43 = "ns1.example.test. admin.example.test. 43 3600 600 604800 86400"
 
 #: The SOA record before and after ``record.add``, in each form a zone may use.
-#: None: the SOA is not in the usual form, so the zone file is written as a whole.
+#: None: the SOA is not in the usual form, so the edit is refused.
 _SOA_FORMS = {
     "usual": (
         "@ IN SOA ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
@@ -2488,6 +2488,38 @@ class TestRecordAddKeepsExistingRecords:
         result = result_connector_error("bind9.record.add", refused.value, 0.0)
         assert "Write the SOA record of this zone in that form" in (result.error or "")
         assert result.extras["exception_message"] == str(refused.value)
+
+    @pytest.mark.parametrize(
+        "first_soa",
+        [
+            "@ IN TYPE6 ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
+            f"@ IN SOA \\# 58 {_SOA_NAMES_HEX}{_SOA_NUMBERS_HEX}\n",
+        ],
+        ids=["type6", "generic hex"],
+    )
+    async def test_a_second_soa_in_another_form_is_refused_and_nothing_is_staged(
+        self, first_soa: str
+    ) -> None:
+        # The same SOA record twice, serial 42: dnspython keeps one of them after a parse.
+        soa = "@ IN SOA ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n"
+        zone_text = f"$TTL 86400\n{first_soa}{soa}@ IN NS ns1.example.test.\n"
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(side_effect=[_completed_process(stdout=zone_text)])
+        apply_mock = AsyncMock()
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            patch.object(ops_record_module, "atomic_apply", apply_mock),
+            pytest.raises(ZoneEditRefusedError, match="SOA record written in the usual"),
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {"fqdn": "www.example.test", "ip": "2001:db8::9", "type": "AAAA"},
+            )
+        assert sudo_mock.await_count == 1
+        apply_mock.assert_not_awaited()
 
     async def test_the_handler_stages_the_kept_records(self) -> None:
         connector = Bind9Connector()

@@ -341,11 +341,14 @@ def _is_console_path(path: str) -> bool:
 def _is_plain_console_path(path: str) -> bool:
     """True when *path* is under ``/ui/`` and every part of it is a plain name.
 
-    As sent, the path holds no backslash, no control or invisible
-    character, and no ``%`` that :data:`_REFUSED_PERCENT_ENCODING` names.
-    Each part, percent-decoded once as UTF-8, is not empty (only a
-    trailing slash is allowed), not ``.`` or ``..``, has no space at
-    either end and holds no control or invisible character.
+    As sent, the path holds no backslash, no ``%`` that
+    :data:`_REFUSED_PERCENT_ENCODING` names, and no character of the
+    Unicode groups Other (control, format, unassigned and
+    the like) or Separator, except a plain space; this is what
+    :meth:`str.isprintable` checks. Each part, percent-decoded once as
+    UTF-8, is not empty (only a trailing slash is allowed), not ``.`` or
+    ``..``, has no space at either end and holds no character of those
+    two groups except a plain space.
     """
     if not _is_console_path(path) or "\\" in path or not path.isprintable():
         return False

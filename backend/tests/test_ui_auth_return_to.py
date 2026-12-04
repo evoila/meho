@@ -123,3 +123,16 @@ def test_a_plain_path_under_ui_is_used_with_its_query(
     monkeypatch: pytest.MonkeyPatch, raw: str, final: str, approval: bool
 ) -> None:
     assert _final_address(monkeypatch, raw, approval=approval) == final
+
+
+@pytest.mark.parametrize("approval", [False, True], ids=["console-login", "approval-sign-in"])
+@pytest.mark.parametrize(
+    "raw",
+    ["/ui/topology/history/My%CD%8FVM", "/ui/topology/history/My\N{COMBINING GRAPHEME JOINER}VM"],
+    ids=["encoded", "as-itself"],
+)
+def test_a_name_with_a_printable_mark_is_kept_written_encoded_or_as_itself(
+    monkeypatch: pytest.MonkeyPatch, raw: str, approval: bool
+) -> None:
+    # U+034F is in the Unicode group Mark, not Other or Separator, so MEHO keeps it.
+    assert _final_address(monkeypatch, raw, approval=approval) == "/ui/topology/history/My%CD%8FVM"

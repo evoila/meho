@@ -353,13 +353,15 @@ async def _sensor_operator(snap: _SensorSnapshot) -> Operator:
 
 
 #: ``reason`` of an ``unknown`` outcome where the call to the target did not
-#: succeed (or did not run). A target that does not resolve also has no
-#: successful call; its outcome carries ``dispatch_error`` in the evidence.
+#: succeed (or did not run, for example because it waits for a person). A
+#: target that does not resolve also has no successful call; its outcome
+#: carries ``dispatch_error`` in the evidence.
 _NO_DISPATCH_OK_REASONS = frozenset(
     {
         "op_descriptor_missing",
         "op_not_safe_at_dispatch",
         "op_is_write_at_dispatch",
+        "op_waits_for_person",
         "evaluation_timeout",
         "dispatch_error",
         "dispatch_not_ok",

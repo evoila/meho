@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Write the end-to-end test cases of the policy plan, from the plan's data file.
+
+The plan's tables are data in ``backend/tests/policy_plan/plan_tables.yaml``.
+This script turns each cell of four tables into one test case:
+
+* the default policy: one case per risk level and kind of caller;
+* the hard limit: one case per kind of caller, and for the agent columns
+  one more case with an agent rule, and for a service agent one more with a
+  standing grant (:data:`HARD_LIMIT_COVERS`);
+* who approves: one case per role, risk level and relation between the
+  approver and the request;
+* the rule table: one case per rule.
+
+Each case holds what MEHO must answer. ``policy_plan_e2e.py`` runs the cases
+against a test install and takes every expected answer from them. This
+script uses no network.
+
+Usage::
+
+    python3 scripts/acceptance/policy_plan_cases.py --out cases.json
+
+How to run the whole test: docs/acceptance/policy-plan-e2e.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+PLAN = ROOT / "backend/tests/policy_plan/plan_tables.yaml"
+
+#: The ways a call of each kind of caller comes in. A person is a person
+#: only in the web console; a person's token used by REST, MCP or the command
+#: line is a personal agent (``backend/src/meho_backplane/auth/caller_kind.py``).
+WAYS: dict[str, list[str]] = {
+    "person": ["console", "explain"],
+    "personal_agent": ["rest", "mcp_call", "mcp_preview", "explain"],
+    "service_agent": ["rest", "mcp_call", "mcp_preview", "explain"],
+}
+
+#: The extra settings under which the hard limit must still hold, per kind
+#: of caller. An agent rule lets agents run more; a standing grant covers a
+#: service agent's call. ``none`` is the call without either.
+HARD_LIMIT_COVERS: dict[str, list[str]] = {
+    "person": ["none"],
+    "personal_agent": ["none", "agent_rule"],
+    "service_agent": ["none", "agent_rule", "standing_grant"],
+}
+
+#: The rule that decides each answer of the default policy, by the names
+#: that ``backend/src/meho_backplane/policy/model.py`` writes on the audit row.
+#: The key is (level, caller is a person, answer). A key that is not here has
+#: no rule name: the case still runs, and only its rule-name check is not covered.
+_DEFAULT_RULES: dict[tuple[str, bool, str], str] = {
+    ("safe", True, "run"): "model:safe_runs",
+    ("safe", False, "run"): "model:safe_runs",
+    ("caution", True, "run"): "model:person_runs_caution",
+    ("caution", False, "run"): "model:agent_cell_runs",
+    ("caution", False, "wait"): "model:waits_for_person",
+    ("dangerous", True, "wait"): "model:waits_for_person",
+    ("dangerous", False, "run"): "model:agent_cell_runs",
+    ("dangerous", False, "wait"): "model:waits_for_person",
+    ("destructive", True, "wait"): "model:destructive_waits",
+    ("destructive", False, "wait"): "model:destructive_waits",
+}
+
+#: The approver group kind of each role. A platform admin approves as an Admin.
+GROUP_OF_ROLE: dict[str, str] = {
+    "Reader": "Readers",
+    "Operator": "Operators",
+    "Admin": "Admins",
+    "Platform Admin": "Admins",
+}
+
+#: The relation between the approver and the request that each kind of
+#: caller's request has for an approver who is someone else.
+_OTHER_RELATION: dict[str, str] = {
+    "person": "other_person",
+    "personal_agent": "any_agent",
+    "service_agent": "any_agent",
+}
+
+
+def load_plan(path: Path) -> dict[str, Any]:
+    """Read the plan's data file."""
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: not a mapping")
+    return data
+
+
+def _rule_of(level: str, caller: str, answer: str) -> str | None:
+    return _DEFAULT_RULES.get((level, caller == "person", answer))
+
+
+def _answer_of(row: dict[str, Any], caller: str) -> str:
+    """The plan's answer for *caller* in *row*; stops the generator when the plan has none."""
+    answer = (row.get(caller) or {}).get("answer")
+    if not isinstance(answer, str) or not answer:
+        raise ValueError(f"the plan has no answer for {caller} at {row.get('level')}")
+    return answer
+
+
+def _approvers(plan: dict[str, Any], level: str, relation: str) -> list[str]:
+    """The group kinds that may approve a request at *level* with *relation*."""
+    kinds = {
+        GROUP_OF_ROLE[row["role"]]
+        for row in plan["approve"]
+        if row["level"] == level and row[relation] == "yes"
+    }
+    return sorted(kinds)
+
+
+def _expect(plan: dict[str, Any], level: str, caller: str, answer: str) -> dict[str, Any]:
+    expect: dict[str, Any] = {
+        "answer": answer,
+        "rule": _rule_of(level, caller, answer),
+        "caller_kind": caller,
+    }
+    if answer == "wait":
+        expect["approvers"] = _approvers(plan, level, _OTHER_RELATION[caller])
+    return expect
+
+
+def default_policy_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case per risk level and kind of caller."""
+    cases = []
+    for row in plan["default_policy"]:
+        level = row["level"]
+        for caller in (c["id"] for c in plan["callers"]):
+            answer = _answer_of(row, caller)
+            cases.append(
+                {
+                    "id": f"default_policy:{level}:{caller}",
+                    "table": "default_policy",
+                    "level": level,
+                    "caller": caller,
+                    "cover": "none",
+                    "ways": WAYS[caller],
+                    "expect": _expect(plan, level, caller, answer),
+                }
+            )
+    return cases
+
+
+def hard_limit_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case per kind of caller and cover of :data:`HARD_LIMIT_COVERS`."""
+    limit = plan["hard_limit"]
+    level = limit["level"]
+    cases = []
+    for caller in limit["callers"]:
+        for cover in HARD_LIMIT_COVERS[caller]:
+            expect = _expect(plan, level, caller, limit["answer"])
+            # A standing grant belongs to one login: explain asks for a login
+            # by its groups, which has no grant, so it cannot ask this case.
+            ways = [w for w in WAYS[caller] if not (cover == "standing_grant" and w == "explain")]
+            cases.append(
+                {
+                    "id": f"hard_limit:{level}:{caller}:{cover}",
+                    "table": "hard_limit",
+                    "level": level,
+                    "caller": caller,
+                    "cover": cover,
+                    "ways": ways,
+                    "expect": expect,
+                }
+            )
+    return cases
+
+
+def approve_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case per role, risk level and relation of the approve table."""
+    cases = []
+    for row in plan["approve"]:
+        for relation in (r["id"] for r in plan["relations"]):
+            cases.append(
+                {
+                    "id": f"approve:{row['role']}:{row['level']}:{relation}",
+                    "table": "approve",
+                    "role": row["role"],
+                    "level": row["level"],
+                    "relation": relation,
+                    "ways": ["approval_read"],
+                    "expect": {"may_approve": row[relation] == "yes"},
+                }
+            )
+    return cases
+
+
+def rule_table_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """One case per rule: an operation that fits it gets at least its level."""
+    return [
+        {
+            "id": f"rule_table:{row['rule']}",
+            "table": "rule_table",
+            "rule": row["rule"],
+            "ways": ["rest_preview"],
+            "expect": {"min_level": row["level"]},
+        }
+        for row in plan["rule_table"]
+    ]
+
+
+def preview_may_be_unavailable(plan: dict[str, Any]) -> dict[str, bool]:
+    """For each level: may its preview answer ``unavailable``?
+
+    Yes, unless the level's row of the default policy says ``preview: true``.
+    A preview that is ``unavailable`` still shows the level and the answer.
+    """
+    return {row["level"]: row.get("preview") is not True for row in plan["default_policy"]}
+
+
+def generate(plan: dict[str, Any]) -> dict[str, Any]:
+    """All cases of *plan*, with the levels in order, lowest first."""
+    cases = (
+        default_policy_cases(plan)
+        + hard_limit_cases(plan)
+        + approve_cases(plan)
+        + rule_table_cases(plan)
+    )
+    return {
+        "levels": list(plan["levels"]),
+        "preview_may_be_unavailable": preview_may_be_unavailable(plan),
+        "cases": cases,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--plan", type=Path, default=PLAN, help="the plan's data file")
+    parser.add_argument("--out", type=Path, help="write the cases here (default: print them)")
+    args = parser.parse_args(argv)
+    try:
+        text = json.dumps(generate(load_plan(args.plan)), indent=2) + "\n"
+    except ValueError as exc:
+        print(f"policy_plan_cases: {exc}", file=sys.stderr)
+        return 2
+    if args.out is None:
+        sys.stdout.write(text)
+    else:
+        args.out.write_text(text, encoding="utf-8")
+        print(f"wrote {len(json.loads(text)['cases'])} cases to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

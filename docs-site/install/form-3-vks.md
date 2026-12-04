@@ -830,15 +830,19 @@ kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret,configmap -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
 kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
+kubectl -n meho get secret -l meho.evoila.com/managed-by=core-bootstrap --no-headers
 ```
 
-You should see `release "meho" uninstalled`, then the two disks, 15
+You should see `release "meho" uninstalled`, then the two disks, the
 Secrets, the ConfigMap `meho-core-ca` (when the install made the
-certificate) and four other objects deleted. The last command shows only
-what the cluster admin made in Step 1 and Step 2: the installer account
-and its RoleBinding, the pull secret and the TLS Secret, plus the
-account `default` and the ConfigMap `kube-root-ca.crt` that every
-namespace has.
+certificate) and four other objects deleted. Each command lists what it
+deletes. The number of Secrets depends on your settings.
+
+The fifth command shows only what the cluster admin made in Step 1 and
+Step 2: the installer account and its RoleBinding, the pull secret and
+the TLS Secret, plus the account `default` and the ConfigMap
+`kube-root-ca.crt` that every namespace has. The last command checks
+the Secrets of the setup Job: it must list no Secret.
 
 The cluster admin can check with `kubectl get pv` that no disk of the
 install is left.

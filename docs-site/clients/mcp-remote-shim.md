@@ -108,9 +108,20 @@ npx -y mcp-remote@0.1.38 https://meho.example.com/mcp 8456 \
 Without it, only `meho_status` works. Why, and how a tenant is chosen, is
 in [Which tenant a session works in](mcp-surface-and-scopes.md#which-tenant-a-session-works-in).
 
-The shim needs Node.js with `npx` on the machine where it runs. With an
-internal or self-signed CA, set `NODE_EXTRA_CA_CERTS` in the environment
-of the shim, as in [Trust the certificate of MEHO](#trust-the-certificate-of-meho).
+The shim needs Node.js 20.18.1 or newer, with `npx`, on the machine
+where it runs. On an older Node.js it stops with an error before the
+sign-in. Check the version with:
+
+```bash
+node --version
+```
+
+Some Linux systems ship an older Node.js: Ubuntu 24.04, for example,
+ships Node.js 18. Then install a current Node.js from
+[nodejs.org](https://nodejs.org/en/download).
+
+With an internal or self-signed CA, set `NODE_EXTRA_CA_CERTS` in the
+environment of the shim, as in [Trust the certificate of MEHO](#trust-the-certificate-of-meho).
 
 The redirect addresses the realm must accept, the CA trust setting for
 Node (`NODE_EXTRA_CA_CERTS`) and the sharp edges of the shim are the same
@@ -128,9 +139,10 @@ headless agent on a jump host. You sign in once from your laptop, through
 an SSH tunnel. After that the shim renews the login by itself.
 
 You need a laptop with a browser and SSH access to the jump host. The
-jump host needs Node.js with `npx`. With an internal or self-signed CA,
-first put the CA file on the jump host and set `NODE_EXTRA_CA_CERTS`, as
-in [Trust the certificate of MEHO](#trust-the-certificate-of-meho). Set it
+jump host needs Node.js 20.18.1 or newer, with `npx` (see above). With
+an internal or self-signed CA, first put the CA file on the jump host
+and set `NODE_EXTRA_CA_CERTS`, as in
+[Trust the certificate of MEHO](#trust-the-certificate-of-meho). Set it
 for every shim run on the jump host: by hand (step 2) and from the client
 (step 6). Without it, the shim fails before it prints a sign-in address.
 

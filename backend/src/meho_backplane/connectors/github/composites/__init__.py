@@ -72,7 +72,6 @@ from meho_backplane.connectors.github.composites._repos import (
 )
 from meho_backplane.connectors.github.composites._sub_issues import (
     sub_issue_add_composite,
-    sub_issue_move_composite,
 )
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
@@ -101,5 +100,4 @@ __all__ = [
     "repo_create_composite",
     "repo_view_composite",
     "sub_issue_add_composite",
-    "sub_issue_move_composite",
 ]

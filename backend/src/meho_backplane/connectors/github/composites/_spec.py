@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, NamedTuple
 
+from meho_backplane.operations._validate import ParamsCheck
+
 __all__ = ["CompositeSpec"]
 
 
@@ -40,3 +42,5 @@ class CompositeSpec(NamedTuple):
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    #: The params check of the op; ``None`` means the shared owner/repo name check.
+    params_check: ParamsCheck | None = None

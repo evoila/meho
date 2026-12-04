@@ -17,7 +17,6 @@ side-effect import wires the registrar onto the lifespan list.
 from __future__ import annotations
 
 import importlib
-import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -26,8 +25,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
-from meho_backplane.auth.permissions import resolve_verdict
 from meho_backplane.connectors.github.composites import (
     branch_commit_files_composite,
     git_ref_view_composite,
@@ -38,13 +35,12 @@ from meho_backplane.connectors.github.composites import (
     project_view_composite,
     register_github_composite_operations,
     sub_issue_add_composite,
-    sub_issue_move_composite,
 )
+from meho_backplane.connectors.github.composites._register import _COMPOSITES
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations import reset_dispatcher_caches
-from meho_backplane.operations.attribute_rules import facts_of, lowest_level
 from meho_backplane.operations.typed_register import (
     _TYPED_OP_REGISTRARS,
     clear_typed_op_registrars,
@@ -58,7 +54,6 @@ _EXPECTED_OP_IDS: tuple[str, ...] = (
     "gh.composite.project_item_add",
     "gh.composite.project_item_set_field",
     "gh.composite.sub_issue_add",
-    "gh.composite.sub_issue_move",
     "gh.composite.repo_view",
     "gh.composite.repo_create",
     "gh.composite.git_ref_view",
@@ -85,9 +80,6 @@ _EXPECTED_HANDLER_REF_BY_OP: dict[str, str] = {
     ),
     "gh.composite.sub_issue_add": (
         "meho_backplane.connectors.github.composites._sub_issues.sub_issue_add_composite"
-    ),
-    "gh.composite.sub_issue_move": (
-        "meho_backplane.connectors.github.composites._sub_issues.sub_issue_move_composite"
     ),
     "gh.composite.repo_view": (
         "meho_backplane.connectors.github.composites._read.repo_view_composite"
@@ -124,7 +116,6 @@ _EXPECTED_GROUP_KEY_BY_OP: dict[str, str] = {
     "gh.composite.project_item_add": "board",
     "gh.composite.project_item_set_field": "board",
     "gh.composite.sub_issue_add": "issues",
-    "gh.composite.sub_issue_move": "issues",
     "gh.composite.repo_view": "repos",
     "gh.composite.repo_create": "repos",
     "gh.composite.git_ref_view": "git",
@@ -141,7 +132,6 @@ _EXPECTED_SAFETY_BY_OP: dict[str, str] = {
     "gh.composite.project_item_add": "safe",
     "gh.composite.project_item_set_field": "safe",
     "gh.composite.sub_issue_add": "safe",
-    "gh.composite.sub_issue_move": "safe",
     "gh.composite.repo_view": "safe",
     "gh.composite.repo_create": "caution",
     "gh.composite.git_ref_view": "safe",
@@ -218,7 +208,7 @@ async def test_register_github_composite_operations_inserts_all_composites(
             .all()
         )
     assert {row.op_id for row in rows} == set(_EXPECTED_OP_IDS)
-    assert stub_embedding_service.encode_one.call_count == len(_EXPECTED_OP_IDS)
+    assert stub_embedding_service.encode_one.call_count == len(_COMPOSITES)
 
 
 @pytest.mark.asyncio
@@ -389,7 +379,7 @@ async def test_register_github_composite_operations_is_idempotent(
     """Running the registrar twice -> N rows persist; embeddings stay at N (skip-re-embed)."""
     await register_github_composite_operations(embedding_service=stub_embedding_service)
     first_count = stub_embedding_service.encode_one.call_count
-    assert first_count == len(_EXPECTED_OP_IDS)
+    assert first_count == len(_COMPOSITES)
 
     await register_github_composite_operations(embedding_service=stub_embedding_service)
     assert stub_embedding_service.encode_one.call_count == first_count, (
@@ -487,7 +477,6 @@ _NEW_OP_IDS: tuple[str, ...] = (
     "gh.composite.project_item_add",
     "gh.composite.project_item_set_field",
     "gh.composite.sub_issue_add",
-    "gh.composite.sub_issue_move",
 )
 
 
@@ -581,79 +570,6 @@ async def test_projectv2_and_sub_issue_ops_carry_discovery_tags(
     assert "projectv2" in rows["gh.composite.project_item_set_field"].tags
     assert "projectv2" in rows["gh.composite.project_view"].tags
     assert "sub_issue" in rows["gh.composite.sub_issue_add"].tags
-    assert "sub_issue" in rows["gh.composite.sub_issue_move"].tags
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "verdict"),
-    [("off", PermissionVerdict.AUTO_EXECUTE), ("on", PermissionVerdict.DENY)],
-)
-async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
-    monkeypatch: pytest.MonkeyPatch,
-    mode: str,
-    verdict: PermissionVerdict,
-    stub_embedding_service: AsyncMock,
-) -> None:
-    """The move keeps what ``sub_issue_add`` with ``replace_parent=true`` had.
-
-    That call was ``safe`` with no approval: an agent with no grant ran it at
-    once, and with ``AGENT_GRANT_REQUIRED=on`` it was refused.
-    """
-    monkeypatch.setenv("AGENT_GRANT_REQUIRED", mode)
-    get_settings.cache_clear()
-    await register_github_composite_operations(embedding_service=stub_embedding_service)
-    async with get_sessionmaker()() as fresh:
-        row = (
-            await fresh.execute(
-                select(EndpointDescriptor).where(
-                    EndpointDescriptor.op_id == "gh.composite.sub_issue_move"
-                )
-            )
-        ).scalar_one()
-        assert (row.safety_level, row.requires_approval) == ("safe", False)
-        agent = Operator(
-            sub="agent-sub-issue-move",
-            name="agent",
-            email=None,
-            raw_jwt="<test-jwt>",
-            tenant_id=uuid.UUID("00000000-0000-0000-0000-00000000c1c1"),
-            tenant_role=TenantRole.OPERATOR,
-            principal_kind=PrincipalKind.AGENT,
-            client_id="agent:sub-issue-move",
-        )
-        got, _ = await resolve_verdict(
-            session=fresh,
-            operator=agent,
-            op_id=row.op_id,
-            safety_level=row.safety_level,
-            target_id=None,
-        )
-    assert got is verdict
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("op_id", "level", "rule"),
-    [
-        ("gh.composite.sub_issue_add", "caution", "change"),
-        ("gh.composite.sub_issue_move", "destructive", "cannot_be_undone"),
-    ],
-)
-async def test_rule_table_gives_caution_for_the_add_and_destructive_for_the_move(
-    op_id: str,
-    level: str,
-    rule: str,
-    stub_embedding_service: AsyncMock,
-) -> None:
-    """Adding a link can be undone; a move can leave an old parent MEHO cannot reach."""
-    await register_github_composite_operations(embedding_service=stub_embedding_service)
-    sessionmaker = get_sessionmaker()
-    async with sessionmaker() as fresh:
-        descriptor = (
-            await fresh.execute(select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id))
-        ).scalar_one()
-    assert lowest_level(facts_of(descriptor)) == (level, rule)
 
 
 @pytest.mark.asyncio
@@ -689,7 +605,6 @@ def test_new_handlers_are_module_level_coroutines() -> None:
         project_item_add_composite,
         project_item_set_field_composite,
         sub_issue_add_composite,
-        sub_issue_move_composite,
         git_ref_view_composite,
         git_tree_view_composite,
         branch_commit_files_composite,

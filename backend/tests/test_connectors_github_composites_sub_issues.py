@@ -29,17 +29,28 @@ Coverage:
 
 from __future__ import annotations
 
+import json
+import uuid
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import httpx
 import pytest
+from sqlalchemy import select
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.permissions import resolve_verdict
+from meho_backplane.connectors.github.composites import (
+    _register,
+    register_github_composite_operations,
+)
 from meho_backplane.connectors.github.composites._scope import TicketWriteScopeError
 from meho_backplane.connectors.github.composites._sub_issues import (
-    SUB_ISSUE_COMPOSITES,
+    COMPOSITES,
+    MOVE_OP_ID,
     SubIssueHasParentError,
     sub_issue_add_composite,
     sub_issue_move_composite,
@@ -47,7 +58,25 @@ from meho_backplane.connectors.github.composites._sub_issues import (
 from meho_backplane.connectors.github.composites.schemas_sub_issues import (
     SUB_ISSUE_ADD_PARAMETER_SCHEMA,
 )
+from meho_backplane.connectors.registry import clear_registry, register_connector_v2
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.op_classes import declared_op_class, is_safe_write
+from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._validate import params_errors, validate_params
+from meho_backplane.operations.attribute_rules import facts_of, lowest_level
+from meho_backplane.runner.satellite_tier import SatelliteMintTier, classify_satellite_tier
+from meho_backplane.settings import get_settings
+from tests.test_connectors_github_composites_issues_register import (
+    _FakeTarget,
+    _StubGitHubConnector,
+)
+from tests.test_connectors_github_composites_register import (
+    _EXPECTED_GROUP_KEY_BY_OP,
+    _EXPECTED_HANDLER_REF_BY_OP,
+    _EXPECTED_OP_IDS,
+    _EXPECTED_SAFETY_BY_OP,
+)
 
 _TARGET = SimpleNamespace(name="gh-acme", host="api.github.com/repos/acme/widgets", extras={})
 _CHILD_PATH = "/repos/acme/widgets/issues/200"
@@ -209,8 +238,12 @@ async def test_sub_issue_add_parent_read_error_propagates_and_writes_nothing() -
 
 
 def test_sub_issue_add_schema_has_no_replace_parent_and_names_the_move() -> None:
-    assert "replace_parent" not in SUB_ISSUE_ADD_PARAMETER_SCHEMA["properties"]
-    (add,) = [spec for spec in SUB_ISSUE_COMPOSITES if spec.op_id == _ADD_OP_ID]
+    """No property, requirement, example or text names the field; one exact pattern lets it in."""
+    schema = SUB_ISSUE_ADD_PARAMETER_SCHEMA
+    assert schema["patternProperties"] == {"^replace_parent$": {}}
+    rest = {key: value for key, value in schema.items() if key != "patternProperties"}
+    assert "replace_parent" not in json.dumps(rest)
+    (add,) = [spec for spec in COMPOSITES if spec.op_id == _ADD_OP_ID]
     assert "To move a child to another parent, use gh.composite.sub_issue_move." in " ".join(
         add.description.split()
     )
@@ -218,13 +251,25 @@ def test_sub_issue_add_schema_has_no_replace_parent_and_names_the_move() -> None
 
 @pytest.mark.parametrize("value", [True, False, None, "yes"])
 def test_sub_issue_add_refuses_replace_parent_as_invalid_params(value: object) -> None:
-    """The schema check refuses the field like any unknown field, before anything is sent."""
+    """The add's own check refuses any value before anything is sent, and names the move."""
     params = _params(replace_parent=value)
     problems = params_errors(
         _ADD_OP_ID, params, validate_params(SUB_ISSUE_ADD_PARAMETER_SCHEMA, params)
     )
-    assert [p["validator"] for p in problems] == ["additionalProperties"]
-    assert "replace_parent" in problems[0]["expected"]
+    assert problems == [
+        {
+            "path": "replace_parent",
+            "validator": "params_check",
+            "expected": (
+                "no replace_parent: gh.composite.sub_issue_add only links a child that has "
+                "no parent"
+            ),
+            "remediation": (
+                "To move a child to another parent, call gh.composite.sub_issue_move with "
+                "the same parameters, without replace_parent. Nothing was sent."
+            ),
+        }
+    ]
 
 
 def test_sub_issue_add_params_check_still_checks_names() -> None:
@@ -359,12 +404,12 @@ async def test_sub_issue_add_propagates_http_error() -> None:
     assert connector.get_calls == [_CHILD_PATH, _PARENT_PATH, _PARENT_PATH]
 
 
-class _LinkedInTheMeantime(_RecordingConnector):
-    """The child has no parent at MEHO's read; another caller links it before the write."""
+class _ParentReads(_RecordingConnector):
+    """The write answers 422; each parent read takes the next answer of *parents*."""
 
-    def __init__(self) -> None:
+    def __init__(self, *parents: Any) -> None:
         super().__init__(_child(), _http_error(422))
-        self.parents: list[Any] = [_http_error(404), _old_parent("acme/widgets")]
+        self.parents: list[Any] = list(parents)
 
     async def _get_json(
         self, target: Any, path: str, *, operator: Operator, params: Any = None
@@ -375,8 +420,19 @@ class _LinkedInTheMeantime(_RecordingConnector):
 
 
 @pytest.mark.asyncio
+async def test_sub_issue_add_keeps_githubs_422_when_the_second_read_fails() -> None:
+    """422 from the write, then 503 from the second parent read: the caller gets the 422."""
+    connector = _ParentReads(_http_error(404), _http_error(503))
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        await _link(connector)
+    assert caught.value.response.status_code == 422
+    assert connector.parents == []
+    assert len(connector.post_calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_sub_issue_add_names_a_parent_linked_in_the_meantime() -> None:
-    connector = _LinkedInTheMeantime()
+    connector = _ParentReads(_http_error(404), _old_parent("acme/widgets"))
     with pytest.raises(SubIssueHasParentError) as caught:
         await _link(connector)
     text = str(caught.value)
@@ -384,3 +440,180 @@ async def test_sub_issue_add_names_a_parent_linked_in_the_meantime() -> None:
     assert "acme/widgets#50" in text
     assert "gh.composite.sub_issue_move" in text
     assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
+
+
+@pytest.mark.parametrize("name", ["replace_parents", "xreplace_parent", "Replace_Parent"])
+def test_sub_issue_add_refuses_a_near_name_as_an_unknown_field(name: str) -> None:
+    """The pattern is exact: any other name is refused by the shared schema check."""
+    params = {**_params(), name: True}
+    problems = params_errors(
+        _ADD_OP_ID, params, validate_params(SUB_ISSUE_ADD_PARAMETER_SCHEMA, params)
+    )
+    assert [p["validator"] for p in problems] == ["additionalProperties"]
+    assert name in problems[0]["expected"]
+
+
+@pytest.mark.asyncio
+async def test_sub_issue_add_handler_never_reads_replace_parent() -> None:
+    connector = _RecordingConnector(_child(), {"number": 100})
+    result = await _link(connector, replace_parent=True)
+    assert connector.post_calls[0]["json"] == {"sub_issue_id": 987654}
+    assert result["status"] == "linked"
+
+
+# ---------------------------------------------------------------------------
+# Registration, through the real registrar and dispatcher
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def registered(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Register the gh-rest composites with a stub embedding service."""
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    get_settings.cache_clear()
+    reset_dispatcher_caches()
+    clear_registry()
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    await register_github_composite_operations(embedding_service=service)
+    yield
+    reset_dispatcher_caches()
+    clear_registry()
+    get_settings.cache_clear()
+
+
+async def _rows() -> dict[str, EndpointDescriptor]:
+    async with get_sessionmaker()() as session:
+        found = await session.execute(
+            select(EndpointDescriptor).where(EndpointDescriptor.op_id.like("gh.composite.%"))
+        )
+        return {row.op_id: row for row in found.scalars()}
+
+
+class _CountingStub(_StubGitHubConnector):
+    """The issues stub, also counting reads."""
+
+    get_calls: ClassVar[list[str]] = []
+
+    async def _get_json(
+        self, target: Any, path: str, *, operator: Operator, params: Any = None
+    ) -> Any:
+        self.get_calls.append(path)
+        return await super()._get_json(target, path, operator=operator, params=params)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, False, None, "yes"])
+async def test_dispatch_refuses_replace_parent_before_any_call_to_github(
+    value: object, registered: None
+) -> None:
+    register_connector_v2(product="gh", version="3", impl_id="gh-rest", cls=_CountingStub)
+    _CountingStub.get_calls.clear()
+    _CountingStub.post_calls.clear()
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="gh-rest-3",
+        op_id=_ADD_OP_ID,
+        target=_FakeTarget(),
+        params=_params(replace_parent=value),
+    )
+    assert result.status == "error"
+    assert str(result.error).startswith("invalid_params")
+    assert "gh.composite.sub_issue_move" in str(result.extras)
+    assert _CountingStub.get_calls == []
+    assert _CountingStub.post_calls == []
+
+
+@pytest.mark.asyncio
+async def test_registered_ops_are_mains_plus_the_move(registered: None) -> None:
+    """Every old row keeps its handler, group and level; the move is the one new row.
+
+    The approval table snapshot pins the attributes of every row. Only
+    sub_issue_add changes there, by the Task's rule 4: no delete, can be undone.
+    """
+    rows = await _rows()
+    assert set(rows) == {*_EXPECTED_OP_IDS, MOVE_OP_ID}
+    for op_id in _EXPECTED_OP_IDS:
+        assert rows[op_id].handler_ref == _EXPECTED_HANDLER_REF_BY_OP[op_id]
+    for op_id, group in _EXPECTED_GROUP_KEY_BY_OP.items():
+        assert rows[op_id].group_id is not None, (op_id, group)
+    for op_id, level in _EXPECTED_SAFETY_BY_OP.items():
+        assert rows[op_id].safety_level == level
+    add = rows[_ADD_OP_ID]
+    assert (add.deletes, add.cannot_be_undone) == (False, False)
+    move = rows[MOVE_OP_ID]
+    assert move.handler_ref.endswith("._sub_issues.sub_issue_move_composite")
+    assert "sub_issue" in move.tags
+
+
+def test_the_package_finds_the_sub_issue_rows_once() -> None:
+    """A row found in its module and a row in the hand list never give two rows."""
+    ids = [row.op_id for row in _register._COMPOSITES]
+    assert [row.op_id for row in _register._feature_rows()] == [_ADD_OP_ID, MOVE_OP_ID]
+    assert ids.count(_ADD_OP_ID) == ids.count(MOVE_OP_ID) == 1
+    with pytest.raises(ValueError, match="two rows"):
+        _register._check_no_double_rows((*_register._COMPOSITES, COMPOSITES[0]))
+
+
+def test_the_move_is_a_safe_write() -> None:
+    """A write with no approval: no health check runs it, no satellite takes it as a read."""
+    assert declared_op_class(MOVE_OP_ID) == "write"
+    assert is_safe_write(MOVE_OP_ID)
+    assert classify_satellite_tier("safe", op_id=MOVE_OP_ID) is SatelliteMintTier.EXCLUDED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "verdict"),
+    [("off", PermissionVerdict.AUTO_EXECUTE), ("on", PermissionVerdict.DENY)],
+)
+async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
+    monkeypatch: pytest.MonkeyPatch, mode: str, verdict: PermissionVerdict, registered: None
+) -> None:
+    """The move keeps what ``sub_issue_add`` with ``replace_parent=true`` had.
+
+    That call was ``safe`` with no approval: an agent with no grant ran it at
+    once, and with ``AGENT_GRANT_REQUIRED=on`` it was refused.
+    """
+    monkeypatch.setenv("AGENT_GRANT_REQUIRED", mode)
+    get_settings.cache_clear()
+    row = (await _rows())[MOVE_OP_ID]
+    assert (row.safety_level, row.requires_approval) == ("safe", False)
+    agent = Operator(
+        sub="agent-sub-issue-move",
+        name="agent",
+        email=None,
+        raw_jwt="<test-jwt>",
+        tenant_id=uuid.UUID("00000000-0000-0000-0000-00000000c1c1"),
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+        client_id="agent:sub-issue-move",
+    )
+    async with get_sessionmaker()() as session:
+        got, _ = await resolve_verdict(
+            session=session,
+            operator=agent,
+            op_id=row.op_id,
+            safety_level=row.safety_level,
+            target_id=None,
+        )
+    assert got is verdict
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op_id", "level", "rule"),
+    [
+        (_ADD_OP_ID, "caution", "change"),
+        (MOVE_OP_ID, "destructive", "cannot_be_undone"),
+    ],
+)
+async def test_rule_table_gives_caution_for_the_add_and_destructive_for_the_move(
+    op_id: str, level: str, rule: str, registered: None
+) -> None:
+    """Adding a link can be undone; a move can leave an old parent MEHO cannot reach."""
+    assert lowest_level(facts_of((await _rows())[op_id])) == (level, rule)

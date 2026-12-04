@@ -65,6 +65,9 @@ is computed elsewhere from method semantics. The registrar passes
 
 from __future__ import annotations
 
+import importlib
+import pkgutil
+
 from meho_backplane.connectors.github.composites._board import (
     project_item_add_composite,
     project_item_set_field_composite,
@@ -90,7 +93,6 @@ from meho_backplane.connectors.github.composites._repos import (
     repo_create_composite,
 )
 from meho_backplane.connectors.github.composites._spec import CompositeSpec as _CompositeSpec
-from meho_backplane.connectors.github.composites._sub_issues import SUB_ISSUE_COMPOSITES
 from meho_backplane.connectors.github.composites.schemas import (
     PR_STATUS_SUMMARY_PARAMETER_SCHEMA,
     PR_STATUS_SUMMARY_RESPONSE_SCHEMA,
@@ -182,10 +184,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "its parent, sub-issues and comments (issue_view), file an issue "
         "(issue_create), add a comment (issue_comment), and link a task "
         "under its parent as a sub-issue (sub_issue_add, by the child's "
-        "number). sub_issue_add refuses a child that has a parent. To move a "
-        "child to another parent, use sub_issue_move. The writes run at once, but only in the "
-        "target's own repository. Search before you file, so you do not "
-        "file twice."
+        "number). The writes run at once, but only in the target's own "
+        "repository. Search before you file, so you do not file twice."
     ),
     "repos": (
         "Use for questions about one repository as a whole: does it "
@@ -205,6 +205,25 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "never forces). Start with git_ref_view, then git_tree_view."
     ),
 }
+
+
+def _feature_rows() -> tuple[_CompositeSpec, ...]:
+    """The ``COMPOSITES`` rows of each module of this package, by module name."""
+    package = __name__.rpartition(".")[0]
+    rows: list[_CompositeSpec] = []
+    found = pkgutil.iter_modules(importlib.import_module(package).__path__)
+    for info in sorted(found, key=lambda m: m.name):
+        module = importlib.import_module(f"{package}.{info.name}")
+        rows.extend(getattr(module, "COMPOSITES", ()))
+    return tuple(rows)
+
+
+def _check_no_double_rows(rows: tuple[_CompositeSpec, ...]) -> None:
+    """Raise :class:`ValueError` when one op id has two rows."""
+    ids = [row.op_id for row in rows]
+    doubles = sorted({op_id for op_id in ids if ids.count(op_id) > 1})
+    if doubles:
+        raise ValueError(f"gh-rest composites with two rows: {doubles}")
 
 
 _COMPOSITES: tuple[_CompositeSpec, ...] = (
@@ -588,9 +607,10 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         interrupts_service=False,
         llm_instructions=BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
     ),
-    # The rows that live in their own feature module.
-    *SUB_ISSUE_COMPOSITES,
+    # The rows of the feature modules (``COMPOSITES``), found by the package itself.
+    *_feature_rows(),
 )
+_check_no_double_rows(_COMPOSITES)
 
 #: The write composites. Each makes its change in calls on the connector's
 #: own session, with no step that MEHO checks on its own: MEHO checks policy
@@ -615,8 +635,9 @@ NAME_CHECKED_OP_IDS: tuple[str, ...] = tuple(
     if {"owner", "repo"} & set(spec.parameter_schema.get("properties", {}))
 )
 
-for _op_id in NAME_CHECKED_OP_IDS:
-    register_params_check(_op_id, owner_repo_params_problem)
+for _spec in _COMPOSITES:
+    if _spec.op_id in NAME_CHECKED_OP_IDS:
+        register_params_check(_spec.op_id, _spec.params_check or owner_repo_params_problem)
 
 
 async def register_github_composite_operations(

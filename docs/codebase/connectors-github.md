@@ -28,14 +28,15 @@ multiple L2 sub-ops into one governed call. T4 ships the first one,
 - **`composites/_register.py`** — `_COMPOSITES` tuple and the
   `register_github_composite_operations` async registrar. The tuple holds
   the rows of `pr_status_summary` and of the board, issue, repository and
-  git composites, and it collects the rows of the sub-issue composites
-  from `_sub_issues.py` (`SUB_ISSUE_COMPOSITES`). The row type is in
-  `_spec.py` (see the sections below).
+  git composites. It also finds by itself the `COMPOSITES` rows of each
+  module of the package (the two sub-issue rows in `_sub_issues.py`) and
+  refuses an op id with two rows. The row type is in `_spec.py` (see the
+  sections below).
 - **`composites/_names.py`** — the one check for owner and repository
   names (`check_github_name`: letters, digits, `.`, `-` and `_`, not `.`
   or `..`). `_register.py` registers its params check
-  (`owner_repo_params_problem`) for every composite with an `owner` or
-  `repo` parameter, so the dispatcher refuses a bad name as
+  (`owner_repo_params_problem`, or the row's own `params_check`) for
+  every composite with an `owner` or `repo` parameter, so the dispatcher refuses a bad name as
   `invalid_params` before anything is sent. The handlers check the names
   again, and `pr_status_summary` and `repo_view` also carry the name
   `pattern` in their schemas. `test_connectors_github_composites_names.py`
@@ -153,9 +154,10 @@ gh catalog ingest.
     parent first (`GET .../issues/{sub_issue_number}/parent`, a 404
     means none) and refuses a child that has a parent, with a text that
     names that parent and `gh.composite.sub_issue_move`. Nothing is
-    written then. Its schema has no `replace_parent` field, so a call
-    that sends it is refused as `invalid_params` before anything is sent,
-    like any unknown field. Its description names `gh.composite.sub_issue_move`.
+    written then. Its schema lists no `replace_parent` field. A call that
+    sends it, with any value, is refused by name as `invalid_params`
+    before any call to GitHub, and the text names
+    `gh.composite.sub_issue_move`.
     When another caller links the child between MEHO's read and its
     write, GitHub refuses the write (422). MEHO reads the parent again
     and gives the same refusal: the child got a parent in the meantime.
@@ -241,7 +243,8 @@ Two guards make "safe" true:
    - MEHO never reads a ticket's state, label or comment as an
      instruction, and a ticket write never starts a run, a check, an
      approval or an operation in MEHO.
-   - `connectors/github/op_classes.py` declares the six as `write` and
+   - `connectors/github/op_classes.py` declares five of them, and
+     `composites/_sub_issues.py` the move, as `write` and
      marks them as safe writes (`declare_safe_writes` in
      `meho_backplane.op_classes`; no other connector's op is on that
      list). So "safe" does not mean "read" for
@@ -556,8 +559,9 @@ See [connector-target-form.md](connector-target-form.md).
 `connectors/github/__init__.py` runs at startup via
 `_eager_import_connectors`. It runs these steps:
 
-1. The import of `op_classes.py` declares the six ticket writes as
-   `write` and as safe writes (see "Why ticket writes need no approval").
+1. The import of `op_classes.py` declares five ticket writes as
+   `write` and as safe writes; `composites/_sub_issues.py` declares the
+   move the same way (see "Why ticket writes need no approval").
 2. `register_connector("gh", GitHubRestConnector)` — v1 entry. Also
    writes the `("gh", "", "")` wildcard triple into the v2 table.
 3. `register_connector_v2(product="gh", version="3",

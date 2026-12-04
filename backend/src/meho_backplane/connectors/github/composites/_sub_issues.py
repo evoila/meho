@@ -54,12 +54,14 @@ before it runs the handler, and each handler makes one write, so no
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
 from meho_backplane.connectors.github.composites._git import GitRepo
 from meho_backplane.connectors.github.composites._issues import current_parent
+from meho_backplane.connectors.github.composites._names import owner_repo_params_problem
 from meho_backplane.connectors.github.composites._scope import (
     TicketWriteScopeError,
     require_target_repo,
@@ -72,6 +74,8 @@ from meho_backplane.connectors.github.composites.schemas_sub_issues import (
     SUB_ISSUE_MOVE_PARAMETER_SCHEMA,
     SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
 )
+from meho_backplane.op_classes import declare_op_classes, declare_safe_writes
+from meho_backplane.operations._validate import params_problem
 from meho_backplane.operations.governed_subops import declare_no_governed_subops
 
 if TYPE_CHECKING:
@@ -79,9 +83,10 @@ if TYPE_CHECKING:
     from meho_backplane.connectors.github.connector import GitHubRestConnector
 
 __all__ = [
+    "COMPOSITES",
     "MOVE_OP_ID",
-    "SUB_ISSUE_COMPOSITES",
     "SubIssueHasParentError",
+    "add_params_problem",
     "sub_issue_add_composite",
     "sub_issue_move_composite",
 ]
@@ -91,6 +96,23 @@ MOVE_OP_ID: Final = "gh.composite.sub_issue_move"
 
 _ISSUE_PATH: Final = "/repos/{owner}/{repo}/issues/{number}"
 _SUB_ISSUES_PATH: Final = "/repos/{owner}/{repo}/issues/{number}/sub_issues"
+
+
+def add_params_problem(params: dict[str, Any]) -> dict[str, Any] | None:
+    """The params check of ``sub_issue_add``: ``replace_parent`` is refused, then the name check.
+
+    A move is its own operation, so ``sub_issue_add`` never takes a child away
+    from its parent. The schema lets the field through only so that this check
+    can name the move.
+    """
+    if "replace_parent" in params:
+        return params_problem(
+            "replace_parent",
+            "no replace_parent: gh.composite.sub_issue_add only links a child that has no parent",
+            f"To move a child to another parent, call {MOVE_OP_ID} with the same "
+            "parameters, without replace_parent. Nothing was sent.",
+        )
+    return owner_repo_params_problem(params)
 
 
 class SubIssueHasParentError(ValueError):
@@ -140,8 +162,11 @@ async def sub_issue_add_composite(
     except httpx.HTTPStatusError as exc:
         # Another caller can link the child between the read and the write.
         # GitHub then refuses the write with 422; any other 422 stays as it is.
-        conflict = exc.response.status_code == httpx.codes.UNPROCESSABLE_ENTITY
-        parent = await current_parent(repo, str(sub_issue_number)) if conflict else None
+        parent = None
+        if exc.response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
+            # A failed second read cannot confirm a parent: GitHub's own 422 stays.
+            with contextlib.suppress(httpx.HTTPError):
+                parent = await current_parent(repo, str(sub_issue_number))
         if parent is None:
             raise
         raise _has_parent(
@@ -241,8 +266,8 @@ async def _link(
     }
 
 
-#: The rows of the two sub-issue composites; the registrar collects them.
-SUB_ISSUE_COMPOSITES: tuple[CompositeSpec, ...] = (
+#: The rows of the two sub-issue composites; the registrar finds them by itself.
+COMPOSITES: tuple[CompositeSpec, ...] = (
     CompositeSpec(
         op_id="gh.composite.sub_issue_add",
         handler=sub_issue_add_composite,
@@ -267,6 +292,7 @@ SUB_ISSUE_COMPOSITES: tuple[CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        params_check=add_params_problem,
     ),
     CompositeSpec(
         op_id="gh.composite.sub_issue_move",
@@ -300,4 +326,6 @@ SUB_ISSUE_COMPOSITES: tuple[CompositeSpec, ...] = (
     ),
 )
 
-declare_no_governed_subops(spec.op_id for spec in SUB_ISSUE_COMPOSITES)
+declare_no_governed_subops(spec.op_id for spec in COMPOSITES)
+declare_op_classes(write=(MOVE_OP_ID,))
+declare_safe_writes((MOVE_OP_ID,))

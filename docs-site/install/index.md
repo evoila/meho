@@ -357,7 +357,11 @@ Then:
 1. Open the web console, `https://meho.example.com/ui/`, in a browser.
    If you left the web console off, open the account page of the login
    system instead: `https://meho.example.com/auth/realms/meho/account`.
-   It asks for the same steps.
+   It asks for the same steps. Open the page only when the browser
+   trusts the certificate of the install. For the self-signed
+   certificate, add `meho-ca.crt` from above to the trust store of your
+   system, as the documentation of your system says. If the browser
+   shows a certificate warning, stop. Do not type the password.
 2. Sign in with the user name and the temporary password.
 3. **Set up the one-time code app.** Scan the QR code with the app and
    type the code that the app shows. Keycloak then shows twelve recovery

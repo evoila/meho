@@ -353,11 +353,13 @@ Have this ready:
 
 Then:
 
-1. Open `https://meho.example.com/ui/` in a browser. With the
-   self-signed certificate, the browser warns first. Add `meho-ca.crt`
-   to the trust store of your workstation (see
-   [TLS and ingress](tls-ingress.md#your-workstation-os-trust-store)),
-   or accept the warning once.
+1. Open `https://meho.example.com/ui/` in a browser. Do this only when
+   the browser trusts the certificate of the install. That is your own
+   certificate from Step 2, or the self-signed one. For the self-signed
+   certificate, add its authority, the file `meho-ca.crt` from Step 5,
+   to the trust store of your system, as the documentation of your
+   system says. If the browser shows a certificate warning, stop. Do
+   not type the password.
 2. Sign in with the user name and the temporary password.
 3. **Set up the one-time code app.** Scan the QR code with the app and
    type the code that the app shows. Keycloak then shows twelve

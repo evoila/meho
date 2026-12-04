@@ -255,7 +255,9 @@ func enabledOpCount(ops []api.ConnectorReviewOp) int {
 // printDeleteReview renders the review report for stored ingested deletes
 // below the destructive risk level (#3827). It prints a count line whenever
 // the report has rows, and a WARNING table of the rows that are weaker than
-// a fresh ingest would make them (stored posture next to the expected one).
+// a fresh ingest would make them (stored posture next to the expected one),
+// each with the server's reason under it. The advice comes only from that
+// reason.
 func printDeleteReview(w io.Writer, r *api.ConnectorReviewPayload) {
 	if r.DeleteOpsBelowDestructive == nil || len(*r.DeleteOpsBelowDestructive) == 0 {
 		return
@@ -272,7 +274,7 @@ func printDeleteReview(w io.Writer, r *api.ConnectorReviewPayload) {
 		fmt.Fprintln(w, "  All of them wait for approval. Use --json for the full list.")
 		return
 	}
-	fmt.Fprintln(w, "WARNING: these stored ops are weaker than a fresh ingest would make them. Ingest the connector again, or fix each one with `connector edit-op <connector_id> <op_id> --safety <expected> --requires-approval`.")
+	fmt.Fprintln(w, "WARNING: these stored ops are weaker than a fresh ingest would make them. What to do is under each op.")
 	fmt.Fprintf(w, "  %-60s %-9s %3s  %-11s %3s\n",
 		"op_id", "stored", "req", "expected", "req",
 	)
@@ -287,6 +289,7 @@ func printDeleteReview(w io.Writer, r *api.ConnectorReviewPayload) {
 			op.ExpectedSafetyLevel,
 			boolFlag(op.ExpectedRequiresApproval),
 		)
+		fmt.Fprintf(w, "      %s\n", op.Reason)
 	}
 }
 

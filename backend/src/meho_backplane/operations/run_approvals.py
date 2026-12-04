@@ -231,7 +231,13 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
             f"op {entry.op_id!r} {ROOT_SHELL_REFUSAL}. A run approval never covers it: "
             "leave it out of the list"
         )
-    if needs_per_call_approval(entry.op_id):
+    product, version, impl_id = parse_connector_id(entry.connector_id)
+    descriptor = await lookup_descriptor(
+        tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=entry.op_id
+    )
+    if needs_per_call_approval(
+        entry.op_id, getattr(descriptor, "product", None), getattr(descriptor, "impl_id", None)
+    ):
         return (
             f"op {entry.op_id!r}: a person approves each call. A run approval never "
             "covers it: leave it out of the list"
@@ -239,10 +245,6 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     credential = credential_refusal(entry.op_id)
     if credential is not None:
         return credential
-    product, version, impl_id = parse_connector_id(entry.connector_id)
-    descriptor = await lookup_descriptor(
-        tenant_id=tenant_id, product=product, version=version, impl_id=impl_id, op_id=entry.op_id
-    )
     credential = credential_refusal(entry.op_id, getattr(descriptor, "op_class", None))
     if credential is not None:
         return credential

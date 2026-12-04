@@ -133,10 +133,12 @@ dispatcher's `connector_error` branch.
    backend; for the Vault backend:
 3. **Fail closed on empty JWT (Vault backend only, #2642).** If
    `operator.raw_jwt` is empty — a system-initiated call: topology
-   scheduler, readiness probe, or the sensor check-runner with no
-   principal configured — raise
+   scheduler, a legacy connector `execute()` shim, or the sensor
+   check-runner with no principal configured — raise
    `OperatorTokenRequiredError` (a `VaultCredentialsReadError`) before any
-   Vault network round-trip. Vault's
+   Vault network round-trip. (The readiness probe never reaches this
+   guard: `/ready` runs the registered backend probes and never reads a
+   target's `secret_ref`.) Vault's
    only auth model here is the operator's JWT, so such a call must error
    rather than silently fall back to a backplane identity (the decision's
    system-call carve-out). Synthetic operators pointed at Vault must carry

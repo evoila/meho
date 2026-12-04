@@ -49,6 +49,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.connectors.policy.apply import PLAN_NOT_THE_SAME, POLICY_APPLY_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
@@ -289,6 +290,39 @@ async def test_export_then_import_of_the_same_file_is_no_change(
     assert asked.status_code == 200, asked.text
     assert asked.json()["message"] == "No change."
     assert await _stored_rows() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_an_edit_removed_while_the_import_waits_refuses_every_click(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    """The plan made now differs from the card: every person's click is refused, nothing stored."""
+    await h.setup_ops(embedding)
+    await _store_tenant_policy()
+    ids = await _edits()
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
+        text = _export(client, _tenant_admin()).text + "description: an unrelated edit\n"
+        asked = h.post(client, "import", _tenant_admin(), text, scope="tenant")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        async with get_sessionmaker()() as session, session.begin():
+            level = delete(OperationPolicyOverride).where(
+                OperationPolicyOverride.id == ids["level"]
+            )
+            await session.execute(level)
+        for sub, platform_admin in (("tenant-admin-b", False), ("platform-admin-b", True)):
+            clicked = await h.console_approve(
+                client, _KEYPAIR, request_id, sub=sub, platform_admin=platform_admin
+            )
+            assert PLAN_NOT_THE_SAME in clicked.text
+            path = f"/ui/approvals/{request_id}/approve"
+            await h.assert_refused_click(path, sub, "RightsChangeApprovalError")
+    (pending,) = await h.pending_requests()
+    assert (pending.id, pending.reviewed_by, pending.decided_at) == (request_id, None, None)
+    assert await h.audit_rows("APPROVAL", "approval.decision") == []
+    assert await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID) == []
 
 
 @pytest.mark.asyncio

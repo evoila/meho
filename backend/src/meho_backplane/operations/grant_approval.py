@@ -99,7 +99,7 @@ needs no second mark for this.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -136,9 +136,11 @@ __all__ = [
     "is_rights_change",
     "is_rights_change_op",
     "may_make_alone",
+    "nobody_approves_reason",
     "platform_admin_reason",
     "register_grant_op",
     "register_harmless_keys_rule",
+    "register_nobody_approves",
     "register_platform_admin_approves",
     "register_rights_change_check",
     "register_rights_change_op",
@@ -308,8 +310,44 @@ def register_platform_admin_approves(
     _PLATFORM_ADMIN_APPROVES[op_id] = check
 
 
-def _platform_admin_approves(request: ApprovalRequest) -> str | None:
-    check = _PLATFORM_ADMIN_APPROVES.get(request.op_id)
+#: A check of a call that may wait: (approval card, params, tenant, whether the card
+#: comes from a stored request) -> why it cannot run, or ``None``.
+CannotRunCheck = Callable[[dict[str, Any], dict[str, Any], uuid.UUID, bool], Awaitable[str | None]]
+
+#: Operations with a check of whether the call can run: op_id -> the check.
+_NOBODY_APPROVES: dict[str, CannotRunCheck] = {}
+
+
+def register_nobody_approves(op_id: str, check: CannotRunCheck) -> None:
+    """Record *check*: why a call of *op_id* cannot run, so nobody approves it.
+
+    It runs on the approval card: before the call waits (the dispatcher), in
+    ``preview_operation``, and at every approve click
+    (``approval_queue._load_pending_for_approval``), for every person.
+    """
+    _NOBODY_APPROVES[op_id] = check
+
+
+async def nobody_approves_reason(
+    op_id: str,
+    proposed_effect: dict[str, Any] | None,
+    params: Any,
+    tenant_id: uuid.UUID,
+    *,
+    stored: bool,
+) -> str | None:
+    """Why a call of *op_id* with this card cannot run, or ``None`` (also with no check)."""
+    check = _NOBODY_APPROVES.get(op_id)
+    if check is None:
+        return None
+    card = (proposed_effect or {}).get("preview")
+    return await check(card if isinstance(card, dict) else {}, params or {}, tenant_id, stored)
+
+
+def _card_check(
+    checks: dict[str, Callable[[dict[str, Any]], str | None]], request: ApprovalRequest
+) -> str | None:
+    check = checks.get(request.op_id)
     if check is None:
         return None
     card = (request.proposed_effect or {}).get("preview")
@@ -435,7 +473,9 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
-    needs_platform_admin = None if operator.platform_admin else _platform_admin_approves(request)
+    needs_platform_admin = (
+        None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
+    )
     if not operator.may_approve_rights_change():
         reason = RIGHTS_CHANGE_REFUSAL
     elif not operator.web_session:

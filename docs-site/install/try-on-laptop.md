@@ -115,6 +115,9 @@ commands need the release tag. Check that your laptop can reach
 only a limited number of lookups per hour. If the network works, wait
 some minutes and run the block again.
 
+If the tenant id after `tenant` is empty, the command `uuidgen` is
+missing. Install it, then run the block above again.
+
 The release tag starts with `v` (for example `v0.49.0`). The chart
 version and the CLI file name leave the `v` out, so those commands use
 `${TAG#v}`. The image tag and the download address keep the `v`, so
@@ -153,7 +156,11 @@ wait until every part is ready. This takes up to 20 minutes, so the
 command waits that long:
 
 ```bash
-if [ -n "$TAG" ]; then
+if [ -z "$TAG" ]; then
+  echo "The release lookup failed, so run the lookup block of step 4 again." >&2
+elif [ -z "$TENANT" ]; then
+  echo "The tenant id is empty, so install uuidgen and run the lookup block of step 4 again." >&2
+else
   helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --version "${TAG#v}" \
   --namespace meho --create-namespace \
@@ -161,8 +168,6 @@ if [ -n "$TAG" ]; then
   --set image.tag="$TAG" \
   --set coreKeycloak.firstTenantId="$TENANT" \
   --wait --wait-for-jobs --timeout 20m
-else
-  echo "The release lookup failed, so run the lookup block of step 4 again." >&2
 fi
 ```
 
@@ -238,15 +243,19 @@ elif [ -z "$TAG" ]; then
   echo "The release lookup failed, so run the lookup block of step 4 again." >&2
 else
   TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
-  curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}"
-  curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"
-  grep " ${TARBALL}\$" SHA256SUMS > meho.sha256
-  if sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
-    tar xzf "$TARBALL" meho
-    sudo install -m 0755 meho /usr/local/bin/meho
-    meho --version
+  if curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}" \
+    && curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"; then
+    if ! grep " ${TARBALL}\$" SHA256SUMS > meho.sha256; then
+      echo "The checksum file does not list ${TARBALL}. Do not install this file." >&2
+    elif sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
+      tar xzf "$TARBALL" meho
+      sudo install -m 0755 meho /usr/local/bin/meho
+      meho --version
+    else
+      echo "The checksum does not match. Do not install this file." >&2
+    fi
   else
-    echo "The checksum does not match. Do not install this file." >&2
+    echo "The download failed. Check the network and run this block again." >&2
   fi
 fi
 ```
@@ -254,8 +263,12 @@ fi
 The CLI has builds for x86-64 and ARM64 only. On another processor
 type, the block prints that there is no build, and installs nothing.
 
-The CLI is installed only when the checksum matches. If it does not
-match, download the file again.
+The CLI is installed only when the download works and the checksum
+matches. If the download fails, the block says so: check that your
+laptop can reach `github.com`, then run the block again. If the
+checksum file does not list the downloaded file, or the checksum does
+not match, the block says so and installs nothing. Then download the
+file again.
 
 ## Step 8: Log in
 
@@ -357,8 +370,20 @@ and remove the old one.
   that Docker has too little memory or CPU. A pod in `ImagePullBackOff`
   means the laptop cannot download an image. Fix it and run the same
   install command again.
-- **`curl` says "Could not resolve host".** The hosts line of Step 3 is
-  missing.
+- **`curl` says "Could not resolve host" or "Failed to connect".** The
+  message names the host. For `meho.localhost`, the hosts line of Step 3
+  may be missing: an older `curl` says "Could not resolve host", a newer
+  one says "Failed to connect". "Failed to connect" also comes when the
+  cluster is not running. Do both checks, in this order. First, run
+  `grep meho.localhost /etc/hosts`. No output: do Step 3. Then, in every
+  case, run `docker ps -a --filter name=meho-control-plane`. Its
+  `STATUS` says `Up ...` when the cluster runs, and `Exited ...` when
+  it is stopped. No container in the list means that the cluster is
+  gone. For a cluster that is not running, this page has one tested way
+  back: [Remove everything](#remove-everything), then start Step 1
+  again. This erases your local install. For
+  `api.github.com` (Step 4) or `github.com` (Step 7), your laptop cannot
+  reach GitHub. Check the network and run the step again.
 - **`meho login` stops with a certificate error.** The file `meho-ca.crt`
   is not in the trust store of your system (Step 6), or it is the file of
   an older install.

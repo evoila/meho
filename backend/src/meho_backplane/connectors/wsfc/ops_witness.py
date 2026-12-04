@@ -46,6 +46,8 @@ Every stop before the write raises :exc:`WitnessChangeRefusedError`: a missing
 or unknown argument, a refused or failed read, and a refused or failed last
 check. Its message is one fixed sentence that says MEHO changed nothing, with a
 short reason code. A failure after the change was sent keeps its own message.
+The errors of the first read that the dispatcher answers by their type pass
+unchanged (:data:`_DISPATCHER_ANSWERS`).
 
 No cloud witness (deliberate)
 -----------------------------
@@ -78,7 +80,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import hvac.exceptions
+
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
+from meho_backplane.connectors._shared.vault_creds import TargetSecretNotFoundError
+from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.wsfc.ops import SSH_TRANSPORT_NOTE, WsfcOp
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
@@ -148,6 +154,18 @@ REASON_LAST_CHECK_FAILED = "last-check-failed"
 REASON_WITNESS_TYPE_UNKNOWN = "witness-type-unknown"
 REASON_RESOURCE_MISSING = "resource-missing"
 REASON_PATH_MISSING = "path-missing"
+
+#: The errors of the first read that the dispatcher answers by their type:
+#: the secret store refuses the read (``hvac.exceptions.Forbidden``, also its
+#: subclass ``TargetSecretForbiddenError``), the sign-in to the target fails
+#: (``ConnectorAuthError``), and the target has no secret
+#: (``TargetSecretNotFoundError``). They pass unchanged, so the caller gets
+#: the same answer as for any other operation. No change is sent either.
+_DISPATCHER_ANSWERS: tuple[type[BaseException], ...] = (
+    hvac.exceptions.Forbidden,
+    ConnectorAuthError,
+    TargetSecretNotFoundError,
+)
 
 
 class WitnessChangeRefusedError(ValueError, ConnectorOwnMessage):
@@ -310,7 +328,9 @@ async def wsfc_witness_set(
     clause = _witness_clause(params)
     try:
         current = await pwsh_run(connector, target, _WITNESS_GET_SCRIPT, operator=operator)
-    except Exception as exc:  # any failed read stops the change before a write
+    except _DISPATCHER_ANSWERS:
+        raise
+    except Exception as exc:  # any other failed read stops the change before a write
         raise WitnessChangeRefusedError(REASON_READ_FAILED) from exc
     _check_current_state(current)
     payload = await pwsh_run(connector, target, _change_script(clause), operator=operator)

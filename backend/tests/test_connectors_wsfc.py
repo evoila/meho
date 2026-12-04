@@ -29,10 +29,16 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncssh
+import hvac.exceptions
 import pytest
 
 import meho_backplane.connectors.wsfc  # noqa: F401 -- registers connector at import
 from meho_backplane.connectors._shared.pwsh import PwshRunError
+from meho_backplane.connectors._shared.vault_creds import (
+    TargetSecretForbiddenError,
+    TargetSecretNotFoundError,
+)
+from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.registry import product_impl_id_round_trips
 from meho_backplane.connectors.wsfc import WSFC_OPS, WsfcConnector
 from meho_backplane.connectors.wsfc.ops import WSFC_WHEN_TO_USE_BY_GROUP
@@ -828,6 +834,40 @@ def test_the_last_check_catches_a_failed_lookup_before_the_change() -> None:
     change_branch = script[script.index("} else {") :]
     assert "Set-ClusterQuorum -NoWitness" in change_branch
     assert "catch" not in change_branch
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(hvac.exceptions.Forbidden("permission denied"), id="secret-store-refuses"),
+        pytest.param(
+            TargetSecretForbiddenError(target_name="wsfc-test", secret_ref="meho/testing/x"),
+            id="secret-store-refuses-target-ref",
+        ),
+        pytest.param(
+            ConnectorAuthError("sign-in refused", status_code=401, cause="credential_refused"),
+            id="sign-in-fails",
+        ),
+        pytest.param(
+            TargetSecretNotFoundError(target_name="wsfc-test", secret_ref="meho/testing/x"),
+            id="target-secret-missing",
+        ),
+    ],
+)
+async def test_witness_set_passes_the_dispatcher_errors_of_the_first_read(
+    error: Exception,
+) -> None:
+    connector = WsfcConnector()
+    run_mock = AsyncMock(side_effect=[error, _completed_process(stdout='{"ok":true}')])
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(type(error)) as raised,
+    ):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert raised.value is error
+    assert not isinstance(raised.value, WitnessChangeRefusedError)
+    assert run_mock.await_count == 1
+    assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
 
 
 async def test_a_failure_after_the_change_was_sent_keeps_its_own_message() -> None:

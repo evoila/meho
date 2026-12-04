@@ -258,6 +258,12 @@ change to the quorum witness (reason: `<code>`)." The codes:
 - `last-check-refused`, `last-check-failed`: the last check in the change
   script.
 
+Three errors of the first read are not turned into `read-failed`, because the
+dispatcher answers them by their type, as for any other operation: the secret
+store refuses the read (`hvac.exceptions.Forbidden`), the sign-in to the target
+fails (`ConnectorAuthError`), and the target has no secret
+(`TargetSecretNotFoundError`). They pass unchanged, and no change is sent.
+
 A failure after the change was sent keeps its own message.
 
 ## `fingerprint(target)` / `probe(target)`

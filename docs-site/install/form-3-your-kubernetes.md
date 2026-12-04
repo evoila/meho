@@ -321,6 +321,57 @@ tar xzf ${TARBALL}
 sudo install -m 0755 meho /usr/local/bin/meho
 ```
 
+### Finish the first sign-in in the web console
+
+Do this before you run `meho login`. At the first sign-in, the login
+system (Keycloak) asks the first admin for three more steps. They can
+take longer than the code of `meho login` is valid (10 minutes). The
+web console uses no such code, so do them there.
+
+Have this ready:
+
+- **A one-time code app** on your phone, for example FreeOTP, Google
+  Authenticator or Microsoft Authenticator.
+- **The admin's login.** The install made one Admin login with a
+  temporary password (`admin`, in `MEHO-Admins` and
+  `MEHO-Platform-Admins`). It is in the Secret `meho-core-first-login`.
+  Read it with:
+
+    ```bash
+    kubectl -n meho get secret meho-core-first-login \
+      -o jsonpath='{.data.admin_username}' | base64 -d; echo
+    kubectl -n meho get secret meho-core-first-login \
+      -o jsonpath='{.data.admin_password}' | base64 -d; echo
+    ```
+
+    The output goes to your screen and not to a file, and no password
+    goes into your shell history.
+
+- **An email address, a first name and a last name** for the admin.
+- **A safe place** for a new password and for twelve recovery codes,
+  for example your own key store.
+
+Then:
+
+1. Open `https://meho.example.com/ui/` in a browser. Do this only when
+   the browser trusts the certificate of the install. That is your own
+   certificate from Step 2, or the self-signed one. For the self-signed
+   certificate, add its authority, the file `meho-ca.crt` from Step 5,
+   to the trust store of your system, as the documentation of your
+   system says. If the browser shows a certificate warning, stop. Do
+   not type the password.
+2. Sign in with the user name and the temporary password.
+3. **Set up the one-time code app.** Scan the QR code with the app and
+   type the code that the app shows. Keycloak then shows twelve
+   recovery codes once. Save them in your safe place.
+4. **Set a new password.** Keep it in your own key store.
+5. **Fill in the profile:** email, first name and last name.
+
+The web console opens. The first sign-in is done, and the temporary
+password no longer works.
+
+### Log in with the CLI
+
 With the self-signed certificate, name its authority when you log in:
 the file `meho-ca.crt` from Step 5. Later commands against this
 backplane keep trusting it:
@@ -342,21 +393,17 @@ to the system trust store instead; see
 
 The CLI prints an address and a short code. Open the address on any
 device with a browser and enter the code. No browser opens on the
-machine where the CLI runs, and nothing comes back to it.
-
-The install made one Admin login with a temporary password
-(`admin`, in `MEHO-Admins` and `MEHO-Platform-Admins`). It is in the
-Secret `meho-core-first-login`. Read the admin's login with:
+machine where the CLI runs, and nothing comes back to it. Sign in with
+the admin's user name, the new password and a code from the app. The
+code of the CLI is valid for 10 minutes. If it runs out, run the whole
+command again, with the address:
 
 ```bash
-kubectl -n meho get secret meho-core-first-login \
-  -o jsonpath='{.data.admin_username}' | base64 -d; echo
-kubectl -n meho get secret meho-core-first-login \
-  -o jsonpath='{.data.admin_password}' | base64 -d; echo
+meho login https://meho.example.com --ca-file meho-ca.crt
 ```
 
-Keep these passwords in your own key store. The output goes to your
-screen and not to a file, and no password goes into your shell history.
+With a certificate your workstation already trusts, leave `--ca-file`
+out here too.
 
 Prove the whole chain:
 
@@ -448,6 +495,50 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 ### k3s
 
+No cluster yet? On a Linux machine, one command starts a k3s cluster
+with one node ([k3s quick start](https://docs.k3s.io/quick-start)):
+
+```bash
+curl -sfL https://get.k3s.io | sh -
+```
+
+Then wait until the node is ready and Traefik has an address:
+
+```bash
+sudo k3s kubectl wait --for=condition=Ready node --all --timeout=5m
+sudo k3s kubectl -n kube-system get svc traefik
+```
+
+Traefik is ready when the second command shows an address under
+`EXTERNAL-IP`. That takes about a minute. If the command says the
+Service is not found, wait a little and run it again.
+
+Helm and `kubectl` need the login file of the cluster,
+`/etc/rancher/k3s/k3s.yaml`. Only root can read it. Point the variable
+`KUBECONFIG` at it. These steps do not touch an existing
+`~/.kube/config`. As root:
+
+```bash
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+```
+
+Or, as your own user, copy the file to a separate private file and point
+`KUBECONFIG` at that file:
+
+```bash
+mkdir -p ~/.kube
+sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/k3s.yaml
+sudo chown "$(id -u):$(id -g)" ~/.kube/k3s.yaml
+chmod 600 ~/.kube/k3s.yaml
+export KUBECONFIG=~/.kube/k3s.yaml
+```
+
+The variable holds only in this shell. Set it again in a new shell.
+
+The file points to `https://127.0.0.1:6443`. To work from another
+machine, copy the file there and change that address to the address of
+the k3s machine.
+
 k3s brings Traefik, in the namespace `kube-system`, and enforces
 network rules. Use the example file
 [`values-k3s.yaml`](https://github.com/evoila/meho/blob/main/deploy/values-examples/values-k3s.yaml).
@@ -497,9 +588,8 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 MEHO's call to its own address works when the name `ingress.host`
 resolves to an address that `kubectl -n kube-system get svc traefik`
 shows under `EXTERNAL-IP`. k3s then sends the call straight to Traefik.
-We read this from the k3s and Kubernetes sources. It is not yet tested on
-a live k3s cluster. [Issue 6922](https://github.com/evoila/meho/issues/6922)
-checks it.
+The install test of MEHO release 0.49.0 on a fresh k3s cluster showed
+that this works.
 If the name resolves to another address (for example a public address
 that a router translates, or a proxy in front), the file's rule does not
 match. Add a rule for that address in `networkPolicy.extraEgress`.
@@ -573,3 +663,44 @@ steps above stay the same, with these differences:
 One message is normal: right after the install, the Pods of PostgreSQL
 and OpenBao show the warning "unbound immediate PersistentVolumeClaims"
 for about 20 seconds. It goes away when vSphere has made the disks.
+
+## Remove the install fully
+
+This part says only what the install test ran: a k3s cluster that was
+made only for MEHO, with the default storage of k3s.
+
+`helm uninstall` leaves three kinds of objects behind: the two disks,
+the Secrets with the passwords and keys, and the objects of the setup
+Jobs. Delete them together, or none of them. New passwords do not match
+old data, and old passwords do not match a new database.
+
+The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release.
+
+```bash
+helm uninstall meho -n meho --wait
+kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
+kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
+```
+
+You should see `release "meho" uninstalled`, then the two disks, the
+Secrets and four other objects deleted. Each command lists what it
+deletes. In the install test, both disks had the reclaim policy
+`Delete`, the policy of the default storage of k3s.
+
+To remove k3s too, run its uninstall script:
+
+```bash
+sudo /usr/local/bin/k3s-uninstall.sh
+```
+
+The script removes all k3s data, also the data of `local-path`.
+
+This part does not cover these cases: a cluster that you keep and share
+with other workloads, a storage class that keeps disks (reclaim policy
+`Retain`), a reinstall over old disks, and a setup Job that failed. In
+those cases, ask your cluster admin before you delete anything.
+
+On VKS, follow
+[Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

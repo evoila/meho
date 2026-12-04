@@ -2200,6 +2200,83 @@ def test_reprobe_failed_secret_read_logs_no_store_text(
     assert not hits, [hit[:40] for hit in hits]
 
 
+class _FirstReadFails:
+    """A made-up store whose first read fails; the next reads work."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        self.reads += 1
+        if self.reads == 1:
+            raise hvac.exceptions.InternalServerError(f"store answer: {_STORE_PASSWORD}")
+        return {"token": "made-up-token"}
+
+
+def test_reprobe_with_a_valid_field_map_keeps_the_connector_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first read fails, the connector's retry works, the map is valid: 200, stored."""
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FirstReadFails()
+    )
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_RetriesTheSecretRead
+    )
+
+    response = _reprobe_target("retry-ok", "made-up:tenants/x/retry-ok", {"token": "token"})
+
+    assert response.status_code == 200, response.text
+    assert "field map" not in response.text
+    stored = _stored_fingerprint("retry-ok")
+    assert stored is not None
+    assert stored["probed_at"] != "2026-05-25T10:00:00+00:00"
+
+
+class _FailsAfterFirstRead:
+    """A made-up store: the first read gives a secret with no ``login`` field, later reads fail."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        self.reads += 1
+        if self.reads == 1:
+            return {"user": "made-up-user"}
+        raise hvac.exceptions.InternalServerError(f"store answer: {_STORE_PASSWORD}")
+
+
+class _ReadsTheSecretTwice(_FakeConnector):
+    """Reads the target's secret twice and lets any error of a read out."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        await load_vault_secret_data(target, operator)
+        await load_vault_secret_data(target, operator)
+        return await super().fingerprint(target, operator)
+
+
+@pytest.mark.parametrize("field_map", [None, {"username": "login"}], ids=["no-map", "wrong-map"])
+def test_reprobe_failed_secret_read_with_a_wrong_map_answers_the_failed_read(
+    monkeypatch: pytest.MonkeyPatch, field_map: dict[str, str] | None
+) -> None:
+    """A failed read in the probe: the failed-read answer, with or without a wrong map."""
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FailsAfterFirstRead()
+    )
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_ReadsTheSecretTwice
+    )
+
+    response = _reprobe_target("read-fails", "made-up:tenants/x/read-fails", field_map)
+
+    assert response.status_code == 500, response.text
+    assert "field map" not in response.text
+    assert _STORE_PASSWORD not in response.text
+    stored = _stored_fingerprint("read-fails")
+    assert stored is not None
+    assert stored["probed_at"] == "2026-05-25T10:00:00+00:00"
+
+
 class _HttpErrorStore:
     """A made-up store that answers an HTTP 503 with a password in its detail."""
 

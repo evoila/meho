@@ -122,26 +122,42 @@ def _render_alert(
     )
 
 
-def _field_map_alert(
-    request: Request, *, target_name: str, exc: HTTPException
+async def _field_map_alert(
+    request: Request, *, target: Any, operator: Operator
 ) -> HTMLResponse | None:
-    """The 422 alert for a field map that names a field the secret lacks.
+    """The 422 alert when the target's field map names a field its secret lacks.
 
-    ``None`` for any other HTTP error: the caller raises it unchanged.
+    Runs after the probe, before its result is stored. The check reads the
+    secret again (a target with no map skips the read). ``None`` in every
+    other case: the map is complete, or this read failed. A failed read here
+    is not an answer, so the re-probe stores and answers as without the check.
     """
-    detail = exc.detail
-    if not isinstance(detail, dict) or detail.get("kind") != "secret_field_map_source_missing":
+    try:
+        await check_secret_field_map_sources(target, operator)
         return None
-    return _render_alert(
-        request,
-        target_name=target_name,
-        title="The target's field map points to a missing field",
-        message=str(
-            detail.get("message")
-            or "The secret has no field that the target's field map points to."
-        ),
-        status_code=422,
+    except HTTPException as exc:
+        detail = exc.detail
+        if isinstance(detail, dict) and detail.get("kind") == "secret_field_map_source_missing":
+            return _render_alert(
+                request,
+                target_name=target.name,
+                title="The target's field map points to a missing field",
+                message=str(
+                    detail.get("message")
+                    or "The secret has no field that the target's field map points to."
+                ),
+                status_code=422,
+            )
+        failed: Exception = exc
+    except Exception as exc:
+        failed = exc
+    # The class name only: the error of a store can hold its text.
+    _log.info(
+        "ui_target_reprobe_field_map_not_checked",
+        target_name=target.name,
+        exception_class=type(failed).__name__,
     )
+    return None
 
 
 def _fingerprint_card(
@@ -195,19 +211,12 @@ async def _probe(
     A failed read of the target's secret leaves as the fixed-message error,
     with no link to the store's error, also after a retry in the connector.
     An HTTP error of the store keeps its status; no other error gives one.
-    The field map check of the shared probe runs first: a mapped source
-    field that the secret lacks raises its 422 here.
     """
     failed: Exception | None = None
     failed_reads: list[SecretReadFailure] = []
     try:
         return await fingerprint_or_unreachable(
-            connector,
-            target,
-            operator,
-            target_errors=target_errors,
-            failed_reads=failed_reads,
-            check_first=lambda: check_secret_field_map_sources(target, operator),
+            connector, target, operator, target_errors=target_errors, failed_reads=failed_reads
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
@@ -290,10 +299,8 @@ async def _do_probe(
             message=str(detail["message"]),
             status_code=422,
         )
-    except HTTPException as http_exc:
-        alert = _field_map_alert(request, target_name=target.name, exc=http_exc)
-        if alert is None:
-            raise
+    alert = await _field_map_alert(request, target=target, operator=operator)
+    if alert is not None:
         return alert
     # ``model_dump(mode='json')`` produces a JSONB-safe dict; plain
     # ``model_dump()`` would leak Python-native types into the JSON

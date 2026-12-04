@@ -630,8 +630,12 @@ path: a 500 `fingerprint_failed`, and the stored result does not change.
 
 The console's "Re-probe" has its own probe code
 (`ui/routes/connectors/probe.py`) and runs the same check
-(`check_secret_field_map_sources`): a missing source field answers 422 with
-an alert, and nothing is stored.
+(`check_secret_field_map_sources`), but after the connector's probe and
+before the result is stored. So the connector's own read and its retries
+come first, as without the check. A missing source field answers 422 with
+an alert, and nothing is stored. When the probe fails, the check does not
+run. When the check's own read fails, the Re-probe stores and answers as
+without the check.
 
 ### SSH `private_key` alias
 

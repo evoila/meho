@@ -46,6 +46,10 @@ newest release only (Actions → docs-site → Run workflow → pick that
 tag). Only the newest release by version number moves the default page.
 A publish from an older tag, or from a patch tag of an older release
 line, publishes only its own version and leaves the default page alone.
+A hand run on a release tag uses the publish script of that tag. A tag
+made before this rule holds a script that always moves the default
+page. So do not start the docs workflow by hand on a tag older than
+this rule.
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until

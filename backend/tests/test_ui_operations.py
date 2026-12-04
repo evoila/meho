@@ -320,6 +320,7 @@ def _client_with_role_and_csrf(
     operator_sub: str,
     role: TenantRole,
     second_sign_in_age: int | None = None,
+    app: FastAPI | None = None,
 ) -> tuple[TestClient, respx.MockRouter, str]:
     """Return a TestClient + respx mock + a minted CSRF token for a POST.
 
@@ -330,7 +331,8 @@ def _client_with_role_and_csrf(
 
     *second_sign_in_age* keeps the console's second sign-in, made that many
     seconds ago, on the session; ``None`` keeps none. A call with
-    ``reveal_secret`` needs one of at most 300 seconds.
+    ``reveal_secret`` needs one of at most 300 seconds. *app* is the app
+    under test; the default is the small app of this module.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -357,7 +359,8 @@ def _client_with_role_and_csrf(
         )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
-    client = TestClient(_build_app(audit=second_sign_in_age is not None), follow_redirects=False)
+    app = app or _build_app(audit=second_sign_in_age is not None)
+    client = TestClient(app, follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     csrf_token = mint_csrf_token(str(session_id))
     client.cookies.set(CSRF_COOKIE_NAME, csrf_token)
@@ -1207,7 +1210,11 @@ _ODD_RESULTS: dict[str, Any] = {
 
 
 def _post_marked_reveal_call(
-    monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any], *, second_sign_in_age: int = 200
+    monkeypatch: pytest.MonkeyPatch,
+    envelope: dict[str, Any],
+    *,
+    second_sign_in_age: int = 200,
+    app: FastAPI | None = None,
 ) -> Any:
     """Post one reveal call whose answer the dispatcher marked; return the response."""
 
@@ -1223,6 +1230,7 @@ def _post_marked_reveal_call(
         operator_sub=_OP_OPERATOR,
         role=TenantRole.OPERATOR,
         second_sign_in_age=second_sign_in_age,
+        app=app,
     )
     with mock:
         return client.post(
@@ -1252,6 +1260,28 @@ def test_operations_ui_reveal_call_with_an_odd_result_writes_the_same_released_r
     assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
     assert "fields" not in rows[0]
     assert _ODD_VALUE not in str(rows)
+
+
+def test_operations_ui_reveal_call_through_the_production_app_says_no_store_and_no_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One call through the real app, with the real order of its middlewares.
+
+    The value goes out with ``Cache-Control: no-store`` and
+    ``Pragma: no-cache``, and the one row says ``released``.
+    """
+    from meho_backplane.main import app as production_app
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    result = {"name": "app", "password": _ODD_VALUE}
+    envelope = {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
+    response = _post_marked_reveal_call(monkeypatch, envelope, app=production_app)
+    assert response.status_code == 200, response.text
+    assert _ODD_VALUE in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
 
 
 def test_operations_ui_marked_reveal_call_that_ended_with_an_error_writes_a_released_row(

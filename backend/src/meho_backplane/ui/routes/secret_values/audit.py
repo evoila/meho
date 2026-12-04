@@ -3,8 +3,8 @@
 
 """The audit row of each try to show a secret value in the web console.
 
-Each value that the console shows writes one row. A refused try writes one
-row too, with no value. The row has the path ``secret_value.web_console``
+Each value that the console releases writes one row. A refused try writes
+one row too, with no value. The row has the path ``secret_value.web_console``
 and says ``shown_in: "web_console"`` in its payload, with or without the
 ``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target and
 the approval request (``None`` for a direct run). It says what MEHO did,
@@ -108,9 +108,9 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
 
 
 def run_reason(status: str, fields: list[str]) -> str | None:
-    """Why a run that asked for a secret value shows none, or ``None`` when it shows one.
+    """Why a run that asked for a secret value releases none, or ``None`` when it releases one.
 
-    A value is shown only when the run ended ``ok`` and the answer has at
+    A value is released only when the run ended ``ok`` and the answer has at
     least one hidden field with a value (*fields*, from :func:`shown_field_names`).
     """
     if status != "ok":

@@ -490,7 +490,7 @@ async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
 @pytest.mark.parametrize(
     ("case", "status_code", "outcome", "reason"),
     [
-        ("shown", 200, "released", None),
+        ("released", 200, "released", None),
         ("sign-in-too-old", 200, "refused", "sign_in_too_old"),
         ("other-tenant", 404, "refused", "not_found"),
         ("unknown-request", 404, "refused", "not_found"),
@@ -528,7 +528,7 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert answer.status_code == status_code, answer.text
     assert (SECRET_VALUE in answer.text) is (outcome == "released")
     # An answer marked as holding a value says no-store, also when it shows none.
-    assert _says_no_store(answer) is (case in ("shown", "run-error", "empty-result"))
+    assert _says_no_store(answer) is (case in ("released", "run-error", "empty-result"))
     rows = _rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert rows[0]["approval_request_id"] == str(asked)
@@ -624,19 +624,52 @@ def test_the_released_row_is_stored_on_in_memory_sqlite(
     assert "fields" not in rows[0]
 
 
-def test_the_rows_have_exactly_three_outcomes() -> None:
-    """A row says ``released``, ``refused`` or ``failed``, and nothing else."""
-    outcomes = {outcome for outcome, _status in REASONS.values()} | {RELEASED}
-    assert outcomes == {"released", "refused", "failed"}
+def test_the_rows_have_exactly_three_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row says ``released``, ``refused`` or ``failed``, and nothing else.
+
+    Three tries write the rows: one value released, one try with a sign-in
+    that is too old, one run with no hidden field. The test reads the stored
+    rows back.
+    """
+    released = asyncio.run(approved_reveal(_requester()))
+    refused = asyncio.run(approved_reveal(_requester()))
+    failed = asyncio.run(approved_reveal(_requester()))
+
+    assert _Console(second_sign_in_age=0).show(released).status_code == 200
+    assert _Console(second_sign_in_age=301).show(refused).status_code == 200
+    monkeypatch.setattr(page_routes, "fetch_approved_reveal", _empty_result)
+    assert _Console(second_sign_in_age=0).show(failed).status_code == 200
+
+    rows = {row["approval_request_id"]: (row["outcome"], row["reason"]) for row in _rows()}
+    assert rows == {
+        str(released): ("released", None),
+        str(refused): ("refused", "sign_in_too_old"),
+        str(failed): ("failed", "no_value"),
+    }
+    stored = {outcome for outcome, _reason in rows.values()}
+    assert stored == {outcome for outcome, _status in REASONS.values()} | {RELEASED}
 
 
-def test_the_production_app_sends_the_three_pages_through_the_audit_middleware() -> None:
-    """The deadline of a released value holds only where the audit middleware sends the answer."""
+def test_the_production_app_sends_a_released_value_with_both_no_store_headers() -> None:
+    """One request through the real app, with the real order of its middlewares.
+
+    The value goes out with ``Cache-Control: no-store`` and
+    ``Pragma: no-cache``, and the one row says ``released``.
+    """
     from meho_backplane.main import app as production_app
 
-    assert AuditMiddleware in [middleware.cls for middleware in production_app.user_middleware]
-    paths = set(production_app.openapi()["paths"])
-    assert {"/ui/secret-values/{request_id}", "/ui/vault/read", "/ui/operations/call"} <= paths
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(second_sign_in_age=0)
+    console.client = TestClient(production_app, follow_redirects=False)
+    console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
+    console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
+
+    answer = console.show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    assert SECRET_VALUE in answer.text
+    assert _says_no_store(answer)
+    assert _outcomes() == [("released", None)]
 
 
 def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, Any]:

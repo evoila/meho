@@ -1038,7 +1038,7 @@ async def _render_call_result(
     (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
     nothing runs and the result shows the link to sign in again. Either way
     one ``secret_value.web_console`` audit row is written when the page
-    refuses or shows a value. A page that shows the values says
+    refuses or releases a value. A page that releases the values says
     ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
     Other pages keep the usual headers.

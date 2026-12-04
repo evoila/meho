@@ -60,7 +60,7 @@ is at most 5 minutes old
 (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it the
 read does not run: the partial shows a link to sign in again, and one
 ``secret_value.web_console`` audit row records the refused try. A read
-that shows the value writes that row too, with ``outcome: "released"``.
+that releases the value writes that row too, with ``outcome: "released"``.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
@@ -422,8 +422,8 @@ async def _render_read(
     """Dispatch ``vault.kv.read`` in-process and render the secret reveal-gated.
 
     The read runs only with a fresh second sign-in; without it the partial
-    shows the link to sign in again and nothing runs. A page that shows the
-    value says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`)
+    shows the link to sign in again and nothing runs. A page that releases
+    the value says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`)
     and writes one ``secret_value.web_console`` audit row; a read that waits
     for approval does neither.
     """

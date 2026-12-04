@@ -30,9 +30,10 @@ The pipeline is broken into work items per Initiative #389:
   Commits **once per register call** — the whole spec is one unit of
   work, so a crash mid-batch rolls the helper-owned session back to
   zero rows instead of stranding retry-blocking debris (#2273); the
-  embed pass runs inside that transaction, and the process-local
-  auto-shim (not part of the DB transaction) survives the rollback as
-  an idempotent zero-op stub.
+  embed pass runs inside that transaction. With a helper-owned
+  session the process-local auto-shim (not part of the DB transaction)
+  is registered only after the commit, so a refused import leaves no
+  new class.
   An import never writes over a row that no import made. When an
   imported operation has the same key as a typed or composite row (for
   example a typed operation with an id of the form `GET:/path`), the
@@ -1673,6 +1674,24 @@ whose imported operations are all named counts as confirmed by
 `pack:<product>/<version>` (`refresh_group_marks` in
 `ingest/group_attributes.py`, called by the pipeline's grouping phase).
 
+**An import of several files is one whole.** The pipeline parses every
+file first. Then it writes the rows of all files in one transaction, which
+commits once after the last file (the pipeline's register phase). So a
+refusal of any file rolls back every file: no row, no cleared mark, and no
+audit row of a cleared mark. The provenance of each file is written after
+that commit. A refusal names its true cause: the import checks that no
+other file owns the op id (`OpIdCollision`) before it checks the overlay
+entry of the row (`attributes_not_confirmable`).
+
+The import first collects, then acts once (`register_ingested_specs` in
+`ingest/register_ingested.py`). While it writes the rows of all files,
+nothing happens outside the transaction. It collects the changed answers
+of all files, and right before the commit it clears each group's mark
+once, with one audit row per group that names every changed operation of
+the whole import. Only after the commit does it register the connector
+class in memory, write the provenance of each file, set up the login
+type, and start the grouping step.
+
 **A new import.** A row whose method, path and parameter schema did not
 change keeps its stored attributes. Any other existing row gets empty
 attributes (or the overlay's, when the overlay names it), and its group
@@ -1696,6 +1715,15 @@ answers would be an answer that nobody gave. An overlay entry with the
 same answers as the person leaves the mark as it is, and so does a change
 in a group the same pack confirmed. An overlay that names every row of
 the group gives the group the pack's mark in place of the person's.
+
+This holds for all nine answers. The credential class and the
+caller-address mark come from the connector's code, not from the stored
+attributes. When a new import changes one of them for an operation of a
+group a person confirmed, the group loses the person's mark too, also
+when the overlay declares the new value. One comparison does this for
+every import: `answer_changes` in `ingest/group_attributes.py` compares
+the nine answers of the row before the import (`stored_answers`) with
+the answers after it.
 
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row
@@ -3033,9 +3061,9 @@ the REST/MCP/CLI entry points:
   `uri="spec:<resource>"`, #1975).
 - `content` set under any other label → `inline` (an operator upload).
 
-The register phase (`IngestionPipeline._register_one_spec`) upserts one
-`spec_provenance` row per accepted spec after its descriptor rows land —
-in its **own** transaction, because provenance is record-and-surface
+The register phase (`IngestionPipeline._run_register_phase`) upserts one
+`spec_provenance` row per accepted spec after the descriptor rows of all
+specs commit — each in its **own** transaction, because provenance is record-and-surface
 metadata and must not roll back the operations it describes. The row is
 keyed on `(tenant_id, product, version, impl_id, uri)` (two partial
 unique indexes, `tenant_id IS NULL` = global, mirroring the descriptor
@@ -3407,7 +3435,7 @@ an operator edited with `meho connector edit-group` stays as it is.
 ### T2 control flow
 
 ```text
-register_ingested_operations
+register_ingested_specs        # register_ingested_operations = one spec
 ├─ _detect_op_id_collisions    # set scan; raise OpIdCollision (within-batch) before DB writes
 ├─ check_version_covered_by_registered_class    # G0.9-T9 (#741) pre-flight
 │  ├─ all_connectors_v2()       # snapshot v2 registry
@@ -3416,21 +3444,22 @@ register_ingested_operations
 │  ├─ no class for (product, impl_id) → log connector_ingest_orphaned_class, proceed
 │  ├─ class(es) exist but none accepts label → raise UncoveredVersionLabel (→ HTTP 422)
 │  └─ at least one accepts → return
-├─ ensure_connector_class_registered
-│  ├─ all_connectors_v2()       # check v2 registry for (product, version, impl_id)
-│  ├─ type(cls_name, ...)       # synthesise GenericRestConnector subclass
-│  └─ register_connector_v2()   # G0.6-T2 entry point
-└─ _register_in_session         # caller-owned or helper-owned session
-   └─ upsert_one_operation      # per proto
-      ├─ build_embedding_text   # canonical text per typed-register parity
-      ├─ compute_embedding_text_hash
-      ├─ natural-key lookup     # (product, version, impl_id, op_id)
-      │                         # + partial tenant_id index match
-      ├─ cross-call collision   # existing row's spec:<src> tag != ctx.spec_source
-      │                         # → raise OpIdCollision (cross-call branch)
-      ├─ skip-re-embed path     # hash matches persisted row
-      ├─ re-embed path          # row exists, embedding text changed
-      └─ first-register path    # brand-new row, embedding computed
+├─ _register_in_session         # caller-owned or helper-owned session, every spec
+│  ├─ upsert_one_operation      # per proto
+│  │  ├─ build_embedding_text   # canonical text per typed-register parity
+│  │  ├─ compute_embedding_text_hash
+│  │  ├─ natural-key lookup     # (product, version, impl_id, op_id)
+│  │  │                         # + partial tenant_id index match
+│  │  ├─ cross-call collision   # existing row's spec:<src> tag != ctx.spec_source
+│  │  │                         # → raise OpIdCollision (cross-call branch)
+│  │  ├─ skip-re-embed path     # hash matches persisted row
+│  │  ├─ re-embed path          # row exists, embedding text changed
+│  │  └─ first-register path    # brand-new row, embedding computed
+│  └─ clear_marks_of_changed_answers  # once, all specs, before the commit
+└─ ensure_connector_class_registered  # after the commit (before it with a caller's session)
+   ├─ all_connectors_v2()       # check v2 registry for (product, version, impl_id)
+   ├─ type(cls_name, ...)       # synthesise GenericRestConnector subclass
+   └─ register_connector_v2()   # G0.6-T2 entry point
 ```
 
 The pre-flight runs **before** `ensure_connector_class_registered`
@@ -3745,11 +3774,11 @@ gets the 503 on `--catalog` grouping until that work lands.
 
 ## Connector deletion (G0.25-T2 #1700)
 
-Aborted ingests leave junk behind: a spec that parses to zero
-operations (or a batch that fails mid-way) has already registered its
-`GenericRestConnector` auto-shim before the upsert loop ran, so the
-catalog shows a permanent `state="registered"` stub with nothing to
-dispatch. The DELETE surface removes it:
+Some ingests leave junk behind: a spec that parses to zero operations
+still registers its `GenericRestConnector` auto-shim after the commit,
+so the catalog shows a permanent `state="registered"` stub with nothing
+to dispatch. (A refused import registers no shim: the shim is
+registered only after the commit.) The DELETE surface removes it:
 
 * **REST** — `DELETE /api/v1/connectors/{connector_id}` → `204 No
   Content` (`409 connector_in_use` while something uses it). `tenant_admin` role. Always scoped to the calling

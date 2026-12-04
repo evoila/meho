@@ -81,6 +81,7 @@ from meho_backplane.checks.auth_park import (
 )
 from meho_backplane.checks.evaluate import evaluate_assertion
 from meho_backplane.checks.events import publish_sensor_changed, publish_sensor_parked
+from meho_backplane.checks.failed_call import apply_failed_call_state
 from meho_backplane.checks.investigate import (
     TransitionClaims,
     claim_transitions,
@@ -299,7 +300,12 @@ def _outcome_for(
         extra: dict[str, object] = {"runner_error": item.error or ""}
         if item.error_code == AUTH_FAILED_ERROR_CODE:
             extra["error_code"] = AUTH_FAILED_ERROR_CODE
-        return _unknown(f"runner_{item.status}", **extra)
+        outcome = _unknown(f"runner_{item.status}", **extra)
+        if item.status != "error":
+            # ``refused``: the runner did not run the call, so it did not fail.
+            return outcome
+        # The runner's call failed: store the state the Sensor chose for it.
+        return apply_failed_call_state(outcome, sensor.failed_call_state)
     try:
         spec = AssertionSpec.model_validate(sensor.assertion)
         return evaluate_assertion(spec, item.result, now=received_at)

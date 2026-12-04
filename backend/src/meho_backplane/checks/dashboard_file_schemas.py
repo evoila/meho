@@ -43,7 +43,7 @@ from meho_backplane.checks.schemas import (
     SensorCreate,
     SensorParams,
 )
-from meho_backplane.db.models import SensorCadenceKind, SensorSeverity
+from meho_backplane.db.models import SensorCadenceKind, SensorFailedCallState, SensorSeverity
 
 __all__ = [
     "DASHBOARD_FILE_FORMAT",
@@ -97,6 +97,7 @@ class DashboardFileSensor(BaseModel):
     cron_expr: Annotated[str | None, Field(max_length=_CRON_EXPR_MAX_LENGTH)] = None
     timezone: Annotated[str, Field(max_length=_TIMEZONE_MAX_LENGTH)] = "UTC"
     severity: SensorSeverity = SensorSeverity.CRITICAL
+    failed_call_state: SensorFailedCallState = SensorFailedCallState.UNKNOWN
     for_seconds: Annotated[int, Field(ge=0)] = 0
     retry_times: Annotated[int, Field(ge=0, le=_RETRY_TIMES_MAX)] = 0
     retry_backoff_seconds: Annotated[
@@ -123,6 +124,7 @@ class DashboardFileSensor(BaseModel):
             cron_expr=self.cron_expr,
             timezone=self.timezone,
             severity=self.severity,
+            failed_call_state=self.failed_call_state,
             for_seconds=self.for_seconds,
             retry_times=self.retry_times,
             retry_backoff_seconds=self.retry_backoff_seconds,

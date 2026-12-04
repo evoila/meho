@@ -30,7 +30,12 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validat
 from pydantic.json_schema import SkipJsonSchema
 
 from meho_backplane.checks.assertions import AssertionSpec, CheckState
-from meho_backplane.db.models import SensorCadenceKind, SensorSeverity, SensorStatus
+from meho_backplane.db.models import (
+    SensorCadenceKind,
+    SensorFailedCallState,
+    SensorSeverity,
+    SensorStatus,
+)
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.operations._secret_values import REVEAL_SECRET_PARAM
 from meho_backplane.scheduler.cron import is_valid_cron_expr, resolve_timezone
@@ -165,6 +170,9 @@ class SensorCreate(BaseModel):
     cron_expr: Annotated[str | None, Field(max_length=_CRON_EXPR_MAX_LENGTH)] = None
     timezone: Annotated[str, Field(max_length=_TIMEZONE_MAX_LENGTH)] = "UTC"
     severity: SensorSeverity = SensorSeverity.CRITICAL
+    #: The state stored when the call fails (refused sign-in, connector
+    #: error, timeout, raised error). ``unknown`` keeps the old behaviour.
+    failed_call_state: SensorFailedCallState = SensorFailedCallState.UNKNOWN
     for_seconds: Annotated[int, Field(ge=0)] = 0
     retry_times: Annotated[int, Field(ge=0, le=_RETRY_TIMES_MAX)] = 0
     retry_backoff_seconds: Annotated[
@@ -271,6 +279,7 @@ class SensorRead(BaseModel):
     timezone: str
     next_fire_at: datetime | None
     severity: SensorSeverity
+    failed_call_state: SensorFailedCallState
     for_seconds: int
     retry_times: int
     retry_backoff_seconds: int

@@ -213,7 +213,7 @@ def _build_source(client: TestClient, headers: dict[str, str]) -> None:
             cron_expr="*/5 * * * *",
             timezone="Europe/Vienna",
         ),
-        _sensor_body("items-c", None, severity="critical", params={}),
+        _sensor_body("items-c", None, severity="critical", params={}, failed_call_state="critical"),
     ):
         resp = client.post("/api/v1/sensors", json=body, headers=headers)
         assert resp.status_code == 201, resp.text
@@ -261,6 +261,7 @@ _COMPARED = (
     "cron_expr",
     "timezone",
     "severity",
+    "failed_call_state",
     "for_seconds",
     "retry_times",
     "retry_backoff_seconds",
@@ -301,6 +302,8 @@ async def test_export_holds_settings_and_placeholders(client: TestClient, key: A
     assert by_name["items-b"]["target"] == "site-a-two"
     assert by_name["items-c"]["target"] is None
     assert by_name["items-b"]["cron_expr"] == "*/5 * * * *"
+    assert by_name["items-a"]["failed_call_state"] == "unknown"
+    assert by_name["items-c"]["failed_call_state"] == "critical"
     # No ids, no state and no mail address in the file.
     text = str(exported)
     assert "ops@example.com" not in text

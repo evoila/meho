@@ -79,6 +79,7 @@ def _sensor_row(**fields: Any) -> Any:
         "cron_expr": None,
         "timezone": "UTC",
         "severity": "critical",
+        "failed_call_state": "unknown",
         "target": None,
         "for_seconds": 0,
         "retry_times": 0,

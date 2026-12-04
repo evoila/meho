@@ -843,6 +843,13 @@ const (
 	SensorCadenceKindInterval SensorCadenceKind = "interval"
 )
 
+// Defines values for SensorFailedCallState.
+const (
+	SensorFailedCallStateCritical SensorFailedCallState = "critical"
+	SensorFailedCallStateDegraded SensorFailedCallState = "degraded"
+	SensorFailedCallStateUnknown  SensorFailedCallState = "unknown"
+)
+
 // Defines values for SensorReadLastState.
 const (
 	SensorReadLastStateCritical SensorReadLastState = "critical"
@@ -5856,9 +5863,17 @@ type DashboardFileSensor struct {
 	// Closed enum: widening it is a coordinated DB + model change so the
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
-	CadenceKind         SensorCadenceKind       `json:"cadence_kind"`
-	ConnectorId         string                  `json:"connector_id"`
-	CronExpr            *string                 `json:"cron_expr"`
+	CadenceKind SensorCadenceKind `json:"cadence_kind"`
+	ConnectorId string            `json:"connector_id"`
+	CronExpr    *string           `json:"cron_expr"`
+
+	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	//
+	// A failed call: the target refused the sign-in, the connector answered
+	// with an error, the call ran out of time, or the call raised an error.
+	// unknown (the default) is what MEHO always stored before this setting.
+	// The Sensor's severity still limits the state on the Dashboard.
+	FailedCallState     *SensorFailedCallState  `json:"failed_call_state,omitempty"`
 	ForSeconds          *int                    `json:"for_seconds,omitempty"`
 	IntervalSeconds     *int                    `json:"interval_seconds"`
 	Name                string                  `json:"name"`
@@ -11558,9 +11573,17 @@ type SensorCreate struct {
 	// Closed enum: widening it is a coordinated DB + model change so the
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
-	CadenceKind         SensorCadenceKind       `json:"cadence_kind"`
-	ConnectorId         string                  `json:"connector_id"`
-	CronExpr            *string                 `json:"cron_expr"`
+	CadenceKind SensorCadenceKind `json:"cadence_kind"`
+	ConnectorId string            `json:"connector_id"`
+	CronExpr    *string           `json:"cron_expr"`
+
+	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	//
+	// A failed call: the target refused the sign-in, the connector answered
+	// with an error, the call ran out of time, or the call raised an error.
+	// unknown (the default) is what MEHO always stored before this setting.
+	// The Sensor's severity still limits the state on the Dashboard.
+	FailedCallState     *SensorFailedCallState  `json:"failed_call_state,omitempty"`
 	ForSeconds          *int                    `json:"for_seconds,omitempty"`
 	Force               *bool                   `json:"force,omitempty"`
 	IdentitySub         *string                 `json:"identity_sub,omitempty"`
@@ -11584,6 +11607,14 @@ type SensorCreate struct {
 	TenantId *openapi_types.UUID     `json:"tenant_id"`
 	Timezone *string                 `json:"timezone,omitempty"`
 }
+
+// SensorFailedCallState The state a Sensor (a check) stores when its call fails.
+//
+// A failed call: the target refused the sign-in, the connector answered
+// with an error, the call ran out of time, or the call raised an error.
+// unknown (the default) is what MEHO always stored before this setting.
+// The Sensor's severity still limits the state on the Dashboard.
+type SensorFailedCallState string
 
 // SensorListResponse Unified list envelope for “GET /api/v1/sensors“.
 //
@@ -11639,11 +11670,19 @@ type SensorRead struct {
 	// or a connector MEHO does not know). Otherwise it says in plain words
 	// what does not match, and ``matching_connector_id`` names the connector
 	// that fits the target, when there is one.
-	ConnectorFit        *SensorConnectorFit     `json:"connector_fit,omitempty"`
-	ConnectorId         string                  `json:"connector_id"`
-	CreatedAt           time.Time               `json:"created_at"`
-	CreatedBySub        string                  `json:"created_by_sub"`
-	CronExpr            *string                 `json:"cron_expr"`
+	ConnectorFit *SensorConnectorFit `json:"connector_fit,omitempty"`
+	ConnectorId  string              `json:"connector_id"`
+	CreatedAt    time.Time           `json:"created_at"`
+	CreatedBySub string              `json:"created_by_sub"`
+	CronExpr     *string             `json:"cron_expr"`
+
+	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	//
+	// A failed call: the target refused the sign-in, the connector answered
+	// with an error, the call ran out of time, or the call raised an error.
+	// unknown (the default) is what MEHO always stored before this setting.
+	// The Sensor's severity still limits the state on the Dashboard.
+	FailedCallState     SensorFailedCallState   `json:"failed_call_state"`
 	ForSeconds          int                     `json:"for_seconds"`
 	Id                  openapi_types.UUID      `json:"id"`
 	IdentitySub         string                  `json:"identity_sub"`
@@ -11819,9 +11858,17 @@ type SensorUpdate struct {
 	// Closed enum: widening it is a coordinated DB + model change so the
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
-	CadenceKind     *SensorCadenceKind      `json:"cadence_kind,omitempty"`
-	ConnectorId     *string                 `json:"connector_id"`
-	CronExpr        *string                 `json:"cron_expr"`
+	CadenceKind *SensorCadenceKind `json:"cadence_kind,omitempty"`
+	ConnectorId *string            `json:"connector_id"`
+	CronExpr    *string            `json:"cron_expr"`
+
+	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	//
+	// A failed call: the target refused the sign-in, the connector answered
+	// with an error, the call ran out of time, or the call raised an error.
+	// unknown (the default) is what MEHO always stored before this setting.
+	// The Sensor's severity still limits the state on the Dashboard.
+	FailedCallState *SensorFailedCallState  `json:"failed_call_state,omitempty"`
 	IntervalSeconds *int                    `json:"interval_seconds"`
 	Name            *string                 `json:"name"`
 	OpId            *string                 `json:"op_id"`

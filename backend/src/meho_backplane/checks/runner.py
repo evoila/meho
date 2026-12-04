@@ -153,6 +153,7 @@ from meho_backplane.checks.auth_park import (
 )
 from meho_backplane.checks.evaluate import evaluate_assertion
 from meho_backplane.checks.events import publish_sensor_changed, publish_sensor_parked
+from meho_backplane.checks.failed_call import apply_failed_call_state
 from meho_backplane.checks.investigate import investigate_on_transition, is_worsening
 from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
 from meho_backplane.checks.repository import (
@@ -291,6 +292,8 @@ class _SensorSnapshot:
     params: dict[str, object]
     assertion: dict[str, object]
     identity_sub: str
+    #: The state stored for a failed call (:mod:`meho_backplane.checks.failed_call`).
+    failed_call_state: str = "unknown"
 
     @classmethod
     def from_row(cls, row: Sensor) -> _SensorSnapshot:
@@ -304,6 +307,7 @@ class _SensorSnapshot:
             params=row.params,
             assertion=row.assertion,
             identity_sub=row.identity_sub,
+            failed_call_state=row.failed_call_state,
         )
 
 
@@ -368,13 +372,25 @@ _NO_DISPATCH_OK_REASONS = frozenset(
 
 
 def _dispatch_was_ok(outcome: AssertionOutcome) -> bool:
-    """Whether *outcome* comes from a call to the target that succeeded."""
-    if outcome.state != "unknown":
-        return True
+    """Whether *outcome* comes from a call to the target that succeeded.
+
+    Read from the reason, not the state: a failed call can be stored as
+    ``degraded`` or ``critical`` (the Sensor's ``failed_call_state``).
+    """
     evidence = outcome.evidence
     return (
         evidence.get("reason") not in _NO_DISPATCH_OK_REASONS and "dispatch_error" not in evidence
     )
+
+
+def _failed_call_outcome(snap: _SensorSnapshot, reason: str, **extra: object) -> AssertionOutcome:
+    """The outcome of a failed call, in the state the Sensor chose for it.
+
+    A failed call: the target or the connector answered with an error (a
+    refused sign-in too, ``dispatch_not_ok``), the call ran out of time
+    (``evaluation_timeout``), or it raised an error (``dispatch_error``).
+    """
+    return apply_failed_call_state(_unknown_outcome(reason, **extra), snap.failed_call_state)
 
 
 def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
@@ -471,9 +487,11 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     off the raw stored dict, so skipping this step mislabelled every
     target-bound sensor ``no_connector`` (#2595). A resolution failure maps to
     ``unknown`` in the #136/#2110 target vocabulary; ``status == "ok"`` routes
-    the payload into #2504's evaluator; any non-``ok`` dispatch status, an
-    evaluation timeout, or a spec/evaluator failure maps to ``unknown`` with the
-    cause in the evidence.
+    the payload into #2504's evaluator; a spec/evaluator failure maps to
+    ``unknown`` with the cause in the evidence. A failed call (any non-``ok``
+    dispatch status, an evaluation timeout, or a raised error) maps to the
+    Sensor's ``failed_call_state`` (``unknown`` by default), with the cause in
+    the evidence too.
     """
     now = datetime.now(UTC)
     try:
@@ -519,7 +537,8 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             finally:
                 full_result_capture_var.reset(token)
     except TimeoutError:
-        return _unknown_outcome(
+        return _failed_call_outcome(
+            snap,
             "evaluation_timeout",
             timeout_seconds=_EVAL_TIMEOUT_SECONDS,
         )
@@ -528,13 +547,14 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         # connector/transport bug must not strand the sensor's projection --
         # map it to ``unknown``, not a crashed task. (asyncio.CancelledError is
         # a BaseException, so cooperative cancellation still propagates.)
-        return _unknown_outcome("dispatch_error", error=str(exc))
+        return _failed_call_outcome(snap, "dispatch_error", error=str(exc))
 
     if result.status != "ok":
         extra: dict[str, object] = {}
         if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:
             extra["error_code"] = AUTH_FAILED_ERROR_CODE
-        return _unknown_outcome(
+        return _failed_call_outcome(
+            snap,
             "dispatch_not_ok",
             dispatch_status=result.status,
             dispatch_error=result.error,

@@ -5018,6 +5018,7 @@ meho sensor create [flags]
 - `--cadence-kind` — cadence kind: interval | cron
 - `--connector-id` — connector id of the operation to evaluate
 - `--cron-expr` — 5-field cron expression (required when --cadence-kind=cron)
+- `--failed-call-state` — state stored when the call fails: unknown | degraded | critical (default unknown)
 - `--for-seconds` — hold-time hysteresis in seconds a failing state must persist (default 0)
 - `--force` — create the sensor even when its connector does not fit the target's product and version
 - `--identity-sub` — identity sub the runner dispatches under (default '__sensor__')
@@ -5059,6 +5060,7 @@ meho sensor edit <sensor_id> [flags]
 - `--cadence-kind` — new cadence kind: interval | cron
 - `--connector-id` — new connector id
 - `--cron-expr` — new 5-field cron expression
+- `--failed-call-state` — new state stored when the call fails: unknown | degraded | critical
 - `--interval-seconds` — new interval in seconds, 5..86400
 - `--json` — emit raw Sensor JSON instead of the human summary
 - `--name` — new sensor name (unique per tenant)

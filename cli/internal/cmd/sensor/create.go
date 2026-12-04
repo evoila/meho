@@ -23,7 +23,8 @@ import (
 //	meho sensor create --name N --connector-id ID --op-id OP
 //	  --assertion @file|<json> --cadence-kind interval|cron
 //	  (--interval-seconds N | --cron-expr E [--timezone TZ])
-//	  [--severity degraded|critical] [--for-seconds N]
+//	  [--severity degraded|critical] [--failed-call-state unknown|degraded|critical]
+//	  [--for-seconds N]
 //	  [--target @file|<json>] [--params @file|<json>] [--identity-sub SUB]
 //	  [--tenant T] [--force] [--json] [--backplane <url>]
 //
@@ -39,6 +40,7 @@ func newCreateCmd() *cobra.Command {
 		cronExpr            string
 		timezone            string
 		severity            string
+		failedCallState     string
 		forSeconds          int
 		retryTimes          int
 		retryBackoffSeconds int
@@ -67,7 +69,11 @@ func newCreateCmd() *cobra.Command {
 			"  --cron-expr <expr>     (kind=cron, 5-field cron)\n" +
 			"--timezone is the IANA zone for cron evaluation (default 'UTC'). " +
 			"--severity is the worst rollup state a failure drives " +
-			"(degraded|critical, default critical). --for-seconds is the " +
+			"(degraded|critical, default critical). --failed-call-state is " +
+			"the state stored when the call fails: a refused sign-in, a " +
+			"connector error, a timeout or a raised error " +
+			"(unknown|degraded|critical, default unknown); --severity still " +
+			"limits it. --for-seconds is the " +
 			"hold-time hysteresis (default 0). --retry-times is the number " +
 			"of consecutive confirming re-checks required before a state " +
 			"change commits + notifies (0..5, default 0 = off; Nagios " +
@@ -103,6 +109,7 @@ func newCreateCmd() *cobra.Command {
 				CronExpr:            cronExpr,
 				Timezone:            timezone,
 				Severity:            severity,
+				FailedCallState:     failedCallState,
 				ForSeconds:          forSeconds,
 				RetryTimes:          retryTimes,
 				RetryBackoffSeconds: retryBackoffSeconds,
@@ -131,6 +138,8 @@ func newCreateCmd() *cobra.Command {
 		"IANA timezone name for cron evaluation (default 'UTC')")
 	cmd.Flags().StringVar(&severity, "severity", "",
 		"worst rollup state a failing assertion drives: degraded | critical (default critical)")
+	cmd.Flags().StringVar(&failedCallState, "failed-call-state", "",
+		"state stored when the call fails: unknown | degraded | critical (default unknown)")
 	cmd.Flags().IntVar(&forSeconds, "for-seconds", 0,
 		"hold-time hysteresis in seconds a failing state must persist (default 0)")
 	cmd.Flags().IntVar(&retryTimes, "retry-times", 0,
@@ -171,6 +180,7 @@ type createOptions struct {
 	CronExpr            string
 	Timezone            string
 	Severity            string
+	FailedCallState     string
 	ForSeconds          int
 	RetryTimes          int
 	RetryBackoffSeconds int
@@ -192,6 +202,10 @@ func runCreate(cmd *cobra.Command, opts createOptions) error {
 	if opts.Severity != "" && !validSeverities[opts.Severity] {
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected("--severity must be one of: degraded, critical"), opts.JSONOut)
+	}
+	if opts.FailedCallState != "" && !validFailedCallStates[opts.FailedCallState] {
+		return output.RenderError(cmd.ErrOrStderr(),
+			output.Unexpected(errFailedCallState), opts.JSONOut)
 	}
 	// Defense-in-depth: reject negative durations before building the
 	// request (the backend validates too). Independent of the cadence
@@ -342,6 +356,10 @@ func buildCreateBody(
 	if opts.Severity != "" {
 		sev := api.SensorSeverity(opts.Severity)
 		body.Severity = &sev
+	}
+	if opts.FailedCallState != "" {
+		state := api.SensorFailedCallState(opts.FailedCallState)
+		body.FailedCallState = &state
 	}
 	if opts.ForSeconds > 0 {
 		fs := opts.ForSeconds

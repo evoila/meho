@@ -9496,6 +9496,20 @@ class SensorSeverity(StrEnum):
     CRITICAL = "critical"
 
 
+class SensorFailedCallState(StrEnum):
+    """The state a Sensor (a check) stores when its call fails.
+
+    A failed call: the target refused the sign-in, the connector answered
+    with an error, the call ran out of time, or the call raised an error.
+    unknown (the default) is what MEHO always stored before this setting.
+    The Sensor's severity still limits the state on the Dashboard.
+    """
+
+    UNKNOWN = "unknown"
+    DEGRADED = "degraded"
+    CRITICAL = "critical"
+
+
 #: Closed ``sensor.cadence_kind`` vocabulary -- derived from
 #: :class:`SensorCadenceKind` so the enum and the DB-layer CHECK cannot
 #: drift. The drift guard in :mod:`tests.test_db_sensor` asserts equality
@@ -9507,6 +9521,10 @@ _SENSOR_STATUSES: tuple[str, ...] = tuple(s.value for s in SensorStatus)
 
 #: Closed ``sensor.severity`` vocabulary -- lock-step with :class:`SensorSeverity`.
 _SENSOR_SEVERITIES: tuple[str, ...] = tuple(s.value for s in SensorSeverity)
+
+#: Closed ``sensor.failed_call_state`` vocabulary -- lock-step with
+#: :class:`SensorFailedCallState`. Migration ``0201`` records its own literal.
+_SENSOR_FAILED_CALL_STATES: tuple[str, ...] = tuple(s.value for s in SensorFailedCallState)
 
 #: Closed ``sensor.last_state`` vocabulary -- the five-state check
 #: vocabulary declared once in #2504's :data:`CheckState`. ``db.models``
@@ -9700,6 +9718,15 @@ class Sensor(Base):
         nullable=False,
         default=SensorSeverity.CRITICAL.value,
     )
+    # The state stored when the call fails (refused sign-in, connector
+    # error, timeout, raised error). ``unknown`` is the behaviour from
+    # before the setting.
+    failed_call_state: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default=SensorFailedCallState.UNKNOWN.value,
+        server_default=SensorFailedCallState.UNKNOWN.value,
+    )
     # ``for:`` hold-time hysteresis input (#2506). Seconds a failing state
     # must persist before it counts; NOT NULL default 0. Stored here
     # because it is per-sensor configuration exactly like ``severity``.
@@ -9858,6 +9885,10 @@ class Sensor(Base):
         sa.CheckConstraint(
             _ck_in("severity", _SENSOR_SEVERITIES),
             name="ck_sensor_severity",
+        ),
+        sa.CheckConstraint(
+            _ck_in("failed_call_state", _SENSOR_FAILED_CALL_STATES),
+            name="ck_sensor_failed_call_state",
         ),
         # ``last_state`` over exactly #2504's ``CheckState`` members. The
         # drift guard asserts this value set equals ``CheckState``.

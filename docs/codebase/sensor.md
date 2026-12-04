@@ -447,7 +447,9 @@ the runs in a row where the dispatcher answered `connector_auth_failed`
 stops calling the target. Only a run whose call to the target succeeded
 sets the count back to 0; a timeout or another failed call leaves it as it
 is. The runner decides this from the stored reason, not from the state, so
-a failed call stored as `critical` (see below) does not reset the count.
+a failed call stored as `critical` (see below) does not reset the count. A
+call that waits for a person (`op_waits_for_person`) is never sent to the
+target, so it does not reset the count either.
 The count,
 the pause and the result commit in one transaction. After the commit, the
 runner mails a warning (reason `target_credential_stale`,
@@ -479,15 +481,22 @@ mail a Dashboard that mails only at `critical`, when a sign-in is refused.
   `failed_call_state=critical` stores `critical` and adds `degraded`. The
   re-check window (`retry_times`), the `for_seconds` hold, the mails and
   the investigator read the stored state as before.
+- Only a dispatch status of `error` or `not_found` counts as a failed
+  call. MEHO's own refusal before it calls the target (its rate limit
+  `rate_limited`, a policy denial `denied`, a wait for approval) stays
+  `unknown`, whatever the setting says.
 - Other `unknown` results stay `unknown`: a target that does not resolve,
   an operation that is no longer a safe read, a rule that cannot read the
   answer, an answer too large to check.
 - A Sensor on a satellite runner (`runner_name`) uses the same setting for
   a result with `status=error` (`reason: runner_error`). A result the runner
   refused to run (`runner_refused`) stays `unknown`.
-- The setting is set at create, at edit, in the Dashboard file, with
-  `meho sensor create|edit --failed-call-state` and in the
-  `meho_sensor_create` admin tool. A Sensor without it keeps `unknown`.
+- The setting is set at create and at edit (REST and the console), in the
+  Dashboard file and with `meho sensor create|edit --failed-call-state`. A
+  Sensor without it keeps `unknown`. The MCP tools do not take or show it.
+- The Dashboard file export leaves the field out when it is `unknown`, so
+  the file still imports on a site whose importer does not know the field.
+  The import reads a missing field as `unknown`.
 
 A claimed evaluation can wait for a free slot (at most 16 run at once). Right
 before it calls the target, it reads the Sensor's status again. A Sensor that

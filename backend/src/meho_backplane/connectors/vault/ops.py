@@ -297,8 +297,10 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Read a single KV v2 secret from HashiCorp Vault. Use when the "
         "operator's question names a specific secret path and needs the "
-        "key names or the version of that secret. The default answer holds "
-        "the key names and hides every value; only a person can pass "
+        "values of that secret. To get only the key names and the version, "
+        "use vault.kv.read_hidden: it never returns a value and needs no "
+        "approval. The default answer of this op holds the key names and "
+        "hides every value; only a person can pass "
         "reveal_secret: true to see the values. Read-only — never "
         "mutates the secret store. Operator identity is forwarded to "
         "Vault via OIDC, so every read shows up in Vault's audit log "
@@ -1500,7 +1502,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "parameter_schema": VAULT_KV_READ_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_READ_RESPONSE_SCHEMA,
         "tags": ["read-only", "secret-read"],
-        "safety_level": "safe",
+        "safety_level": "dangerous",
         "requires_approval": False,
         "llm_instructions": _VAULT_KV_READ_LLM_INSTRUCTIONS,
     },
@@ -1556,7 +1558,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PUT_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "caution",
+        "safety_level": "destructive",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PUT_LLM_INSTRUCTIONS,
     },
@@ -1585,7 +1587,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PATCH_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "caution",
+        "safety_level": "destructive",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PATCH_LLM_INSTRUCTIONS,
     },
@@ -1639,7 +1641,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_DELETE_RESPONSE_SCHEMA,
         "hard_to_undo": "deletes",
         "tags": ["write", "destructive", "reversible"],
-        "safety_level": "dangerous",
+        "safety_level": "destructive",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_DELETE_LLM_INSTRUCTIONS,
     },
@@ -1774,11 +1776,17 @@ async def register_vault_typed_operations(
     from meho_backplane.connectors.vault.ops_kv_generate import (
         register_vault_kv_generate_operation,
     )
+    from meho_backplane.connectors.vault.ops_kv_read_hidden import (
+        register_vault_kv_read_hidden_operation,
+    )
 
     await register_vault_kv_folder_operations(
         when_to_use=kv_when_to_use, embedding_service=embedding_service
     )
     await register_vault_kv_generate_operation(
+        when_to_use=kv_when_to_use, embedding_service=embedding_service
+    )
+    await register_vault_kv_read_hidden_operation(
         when_to_use=kv_when_to_use, embedding_service=embedding_service
     )
     await register_vault_auth_operations(embedding_service=embedding_service)

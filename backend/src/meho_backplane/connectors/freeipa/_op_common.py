@@ -293,7 +293,7 @@ def write_op(
     example: dict[str, Any],
     response: dict[str, Any],
     tags: tuple[str, ...],
-    safety_level: Literal["caution", "dangerous"],
+    safety_level: Literal["caution", "dangerous", "destructive"],
     llm_instructions: dict[str, Any],
     any_of: list[dict[str, Any]] | None = None,
     dependent_required: dict[str, list[str]] | None = None,

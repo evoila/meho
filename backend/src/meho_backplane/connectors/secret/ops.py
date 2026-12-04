@@ -18,8 +18,8 @@ a sink store **server-side**. The agent submits only declarative
 ``<kind>:<ref>`` references; the value is read inside the backplane,
 held in an in-memory :class:`~.endpoints.SecretMaterial`, written to the
 sink, and never returned. The response carries only the move status, the
-value's SHA-256, and its byte length. ``requires_approval=True`` +
-``safety_level="dangerous"`` route the move through the existing
+value's SHA-256, and its byte length. ``requires_approval=True``
+routes the move through the existing
 approval gate (the gate parks an unapproved move at ``awaiting_approval``
 and the handler never runs); the scoped/time-boxed grant wiring is the
 policy task (#1579), not this mechanism.
@@ -266,7 +266,7 @@ async def register_secret_broker_operations(
     after the connector eager-import pass. Idempotent: a re-run against
     unchanged text is a no-op for the embedding pipeline.
 
-    ``requires_approval=True`` + ``safety_level="dangerous"`` make the
+    ``requires_approval=True`` makes the
     move change-class: the existing policy gate parks an unapproved
     dispatch at ``awaiting_approval`` (G11.7-T1 #1401) and the handler
     never runs. The ``embedding_service`` kwarg is the test seam, the
@@ -295,13 +295,12 @@ async def register_secret_broker_operations(
             "and written entirely inside the backplane and never enters "
             "the op params, the response, a log event, or the audit row "
             "— the response carries only status + value SHA-256 + length. "
-            "Change-class: requires_approval=True + safety_level=dangerous "
-            "route the move through the approval gate before it executes."
+            "A person must approve the move before it runs."
         ),
         parameter_schema=SECRET_MOVE_PARAMETER_SCHEMA,
         response_schema=_SECRET_MOVE_RESPONSE_SCHEMA,
         tags=["secret-broker", "write", "change-class"],
-        safety_level="dangerous",
+        safety_level="destructive",
         requires_approval=True,
         hard_to_undo="overwrites",
         changes_rights=True,

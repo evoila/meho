@@ -183,13 +183,12 @@ _OP_MOVE: Final[str] = "secret.move"
 #: is a different connector than ``put`` / ``delete``.
 _SECRET_BROKER_PRODUCT: Final[str] = "secret"
 
-#: ``safety_level`` per write verb, for the confirm modal's banner. ``put`` is
-#: caution (state-changing, replaces the latest version wholesale); ``delete``
-#: and ``move`` are dangerous (destructive / change-class). These mirror the
+#: ``safety_level`` per write verb, for the confirm modal's banner. All three
+#: are destructive: the change cannot be undone with MEHO. These mirror the
 #: backend descriptor specs exactly; rendered, never dispatched.
-_SAFETY_PUT: Final[str] = "caution"
-_SAFETY_DELETE: Final[str] = "dangerous"
-_SAFETY_MOVE: Final[str] = "dangerous"
+_SAFETY_PUT: Final[str] = "destructive"
+_SAFETY_DELETE: Final[str] = "destructive"
+_SAFETY_MOVE: Final[str] = "destructive"
 
 #: Maximum raw ``data`` JSON length accepted on the put form. The secret
 #: key/value object is a free-form JSON textarea; 64 KiB is a comfortable
@@ -272,7 +271,7 @@ def build_vault_writes_router() -> APIRouter:
         mount: str = _DEFAULT_MOUNT,
         path: str = "",
     ) -> HTMLResponse:
-        """Render the ``vault.kv.put`` confirm modal (caution / requires approval).
+        """Render the ``vault.kv.put`` confirm modal (destructive / requires approval).
 
         Mints + re-sets the ``meho_csrf`` cookie so the confirm button's OWN
         ``hx-headers`` echo lines up after the HTMX swap rotated it. Put is
@@ -298,7 +297,7 @@ def build_vault_writes_router() -> APIRouter:
         mount: str = _DEFAULT_MOUNT,
         path: str = "",
     ) -> HTMLResponse:
-        """Render the ``vault.kv.delete`` confirm modal (dangerous / requires approval).
+        """Render the ``vault.kv.delete`` confirm modal (destructive / requires approval).
 
         Soft-delete is reversible, but it stops reads from returning the named
         versions -- a destructive-class op, so the banner gets the loud

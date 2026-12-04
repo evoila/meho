@@ -529,7 +529,7 @@ _HTTP_HEAD_OP = LinuxOp(
     },
     group_key="network",
     tags=("http", "network", "diagnostic", "linux"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     llm_instructions={
         "when_to_call": (

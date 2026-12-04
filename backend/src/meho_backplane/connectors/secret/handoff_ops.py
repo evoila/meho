@@ -4,7 +4,7 @@
 """Registrar for the two handoff steps: ``secret.handoff.export`` / ``.import``.
 
 Both ops live on the synthetic ``secret-broker-1.x`` connector next to
-``secret.move``. Both are ``dangerous`` with ``requires_approval=True``,
+``secret.move``. Both need ``requires_approval=True``,
 so each one waits until a second person approves it on its own instance.
 The handlers are in :mod:`.handoff`.
 """
@@ -239,12 +239,12 @@ async def register_secret_handoff_operations(
         "version": "1.x",
         "impl_id": "secret-broker",
         "group_key": "broker",
-        "safety_level": "dangerous",
         "requires_approval": True,
         "embedding_service": embedding_service,
     }
     await register_typed_operation(
         op_id="secret.handoff.export",
+        safety_level="dangerous",
         effect="change",
         deletes=False,
         cannot_be_undone=False,
@@ -268,6 +268,7 @@ async def register_secret_handoff_operations(
     )
     await register_typed_operation(
         op_id="secret.handoff.import",
+        safety_level="destructive",
         effect="change",
         deletes=True,
         cannot_be_undone=True,

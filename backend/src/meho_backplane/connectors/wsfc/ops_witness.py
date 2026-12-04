@@ -260,7 +260,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="witness",
         tags=("write", "witness", "quorum"),
-        safety_level="caution",
+        safety_level="destructive",
         requires_approval=True,
         effect="change",
         deletes=True,

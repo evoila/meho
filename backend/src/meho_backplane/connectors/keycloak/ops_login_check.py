@@ -196,7 +196,7 @@ LOGIN_CHECK_OPS: tuple[KeycloakOp, ...] = (
         response_schema=_RESPONSE_SCHEMA,
         group_key="user_login_check",
         tags=("user", "login", "keycloak"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         llm_instructions={
             "when_to_call": (

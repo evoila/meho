@@ -565,7 +565,7 @@ async def register_targets_update_operation(
         parameter_schema=TARGETS_UPDATE_PARAMETER_SCHEMA,
         response_schema=TARGETS_UPDATE_RESPONSE_SCHEMA,
         tags=["targets", "write", "registry"],
-        safety_level="caution",
+        safety_level="destructive",
         requires_approval=True,
         changes_rights=True,
         llm_instructions=_LLM_INSTRUCTIONS,

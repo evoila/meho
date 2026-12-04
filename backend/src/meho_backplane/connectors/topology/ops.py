@@ -18,21 +18,13 @@ their audit rows (``audit_log.path``), so the dispatcher's own
 ``method="DISPATCH"`` row and the service's domain row correlate on the
 same ``path`` value.
 
-Approval posture — the load-bearing dial (#2537):
+Approval:
 
-* ``safety_level="caution"`` + ``requires_approval=False`` decides who
-  waits for approval in
-  :func:`~meho_backplane.operations._validate.policy_gate`. The write
-  goes to the durable :class:`~meho_backplane.db.models.ApprovalRequest`
-  queue for:
-
-  - an agent (the AGENT verdict floor, ``_SAFETY_DEFAULT["caution"]`` →
-    ``needs-approval`` in :mod:`meho_backplane.auth.permissions`);
-  - a service login without a standing grant that covers the write;
-  - a person's call made with a token (MCP, the CLI, the REST dispatch
-    route).
-
-  A person in the web interface runs the write at once.
+* Each write declares that it cannot be undone (``cannot_be_undone=True``),
+  so the rule table gives ``safety_level="destructive"`` with
+  ``requires_approval=True``. Every call waits until a person approves it,
+  in the durable :class:`~meho_backplane.db.models.ApprovalRequest` queue
+  (:func:`~meho_backplane.operations._validate.policy_gate`).
 * The REST graph writes in :mod:`meho_backplane.api.v1.topology` do not
   go through this gate. They are for people only: a machine login gets
   403 there and uses these operations instead.
@@ -42,12 +34,6 @@ Approval posture — the load-bearing dial (#2537):
   the policy gate refuses a person with a lower role on every path
   (``call_operation``, the REST dispatch route, the CLI), and the
   approval queue refuses an approver with a lower role.
-* NOT ``requires_approval=True`` — that would park humans too (G11.7-T1
-  #1401), which the task explicitly rejects.
-* NOT ``safety_level="dangerous"`` — that would DENY agents by default
-  rather than park them, defeating the propose-then-approve loop. Graph
-  writes are reversible (unannotate + §6 arbitration + append-only
-  history), unlike credential moves.
 * ``topology.delete_node`` sets ``hard_to_undo="deletes"``: a node made
   again later gets a new id, and the edges of the old node do not come
   back. With the switch ``CUSTOM_POLICY`` on, a service login's call of it
@@ -154,9 +140,8 @@ _GROUP_WHEN_TO_USE = (
     "probes cannot derive, delete a manually-seeded graph_node, assert a "
     "curated graph_edge between existing nodes, or revoke a curated edge. "
     "Use when cross-system structure "
-    "auto-discovery cannot infer needs recording. Agent-principal calls "
-    "park as approval requests for a human operator to approve; human "
-    "tenant_admin calls execute immediately. Graph reads live on "
+    "auto-discovery cannot infer needs recording. Every call waits until "
+    "a person approves it. Graph reads live on "
     "query_topology, not here."
 )
 
@@ -377,9 +362,8 @@ async def topology_bulk_import(
 # ---------------------------------------------------------------------------
 
 #: Per-op registration payloads. The shared coordinates (product /
-#: version / impl_id / group / safety posture) are applied by the
-#: registrar loop below so the agents-park / humans-immediate dial is
-#: set in exactly one place.
+#: version / impl_id / group / risk level) are applied by the
+#: registrar loop below, in one place.
 _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOPOLOGY_ANNOTATE_OP_ID,
@@ -397,9 +381,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "Idempotent on the `(from_name, kind, to_name)` triple. Both "
             "endpoints must already exist as `graph_node` rows in the "
             "tenant — seed them with `topology.create_node` first. "
-            "Tenant-scoped automatically. Agent-principal calls park as "
-            "approval requests; human tenant_admin calls execute "
-            "immediately."
+            "Tenant-scoped automatically. Every call waits until a person "
+            "approves it."
         ),
         "parameter_schema": ANNOTATE_PARAMETER_SCHEMA,
         "response_schema": ANNOTATE_RESPONSE_SCHEMA,
@@ -436,9 +419,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "(vault-role, keycloak-realm, principal, novel kinds like "
             "dns-record) so a subsequent `topology.annotate` can "
             "reference it. Idempotent on the `(tenant, kind, name)` "
-            "triple. Tenant-scoped automatically. Agent-principal calls "
-            "park as approval requests; human tenant_admin calls execute "
-            "immediately."
+            "triple. Tenant-scoped automatically. Every call waits until "
+            "a person approves it."
         ),
         "parameter_schema": CREATE_NODE_PARAMETER_SCHEMA,
         "response_schema": CREATE_NODE_RESPONSE_SCHEMA,
@@ -475,8 +457,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "on the next refresh) and nodes that still have live edges "
             "(unannotate those first). Only `source='curated'`, "
             "target-unbound seeds are deletable. Tenant-scoped "
-            "automatically. Agent-principal calls park as approval "
-            "requests; human tenant_admin calls execute immediately."
+            "automatically. Every call waits until a person approves it."
         ),
         "parameter_schema": DELETE_NODE_PARAMETER_SCHEMA,
         "response_schema": DELETE_NODE_RESPONSE_SCHEMA,
@@ -515,9 +496,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "full `(from_name, kind, to_name)` triple (exactly one "
             "selector form), re-promoting any auto edge it had marked "
             "superseded. Refuses `source='auto'` edges — those resurrect "
-            "on the next refresh. Tenant-scoped automatically. "
-            "Agent-principal calls park as approval requests; human "
-            "tenant_admin calls execute immediately."
+            "on the next refresh. Tenant-scoped automatically. Every call "
+            "waits until a person approves it."
         ),
         "parameter_schema": UNANNOTATE_PARAMETER_SCHEMA,
         "response_schema": UNANNOTATE_RESPONSE_SCHEMA,
@@ -552,9 +532,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "`meho_topology_bulk_import` tool; the free dry-run plan is a "
             "read-shaped service call that never dispatches here. Each "
             "row is one `topology.annotate` (both endpoints must already "
-            "exist). Tenant-scoped automatically. Agent-principal calls "
-            "park the whole batch as one approval request; human "
-            "tenant_admin calls execute immediately."
+            "exist). Tenant-scoped automatically. The whole batch waits "
+            "as one approval request until a person approves it."
         ),
         "parameter_schema": BULK_IMPORT_PARAMETER_SCHEMA,
         "response_schema": BULK_IMPORT_RESPONSE_SCHEMA,
@@ -596,11 +575,8 @@ async def register_topology_graph_operations(
     ``embedding_service`` kwarg is the test seam every connector
     registrar carries.
 
-    ``safety_level="caution"`` + ``requires_approval=False`` makes agents,
-    service logins without a grant and token calls wait, while a person
-    in the web interface runs the write at once — see the module
-    docstring for why neither ``requires_approval=True`` nor
-    ``safety_level="dangerous"`` fits.
+    Every write is ``destructive`` and waits for a person's approval (see
+    the module docstring).
     """
     for spec in _OPERATION_SPECS:
         await register_typed_operation(
@@ -609,8 +585,8 @@ async def register_topology_graph_operations(
             impl_id="topology-graph",
             group_key=_GROUP_KEY,
             when_to_use=_GROUP_WHEN_TO_USE,
-            safety_level="caution",
-            requires_approval=False,
+            safety_level="destructive",
+            requires_approval=True,
             embedding_service=embedding_service,
             **spec,
         )

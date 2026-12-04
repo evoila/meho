@@ -448,7 +448,7 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="cluster",
         tags=("write", "cluster", "validation", "long-running"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,

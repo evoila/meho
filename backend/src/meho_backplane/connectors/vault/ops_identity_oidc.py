@@ -349,7 +349,7 @@ def _delete_spec(op_id: str, handler: Any, summary: str, description: str) -> di
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
-        "safety_level": "dangerous",
+        "safety_level": "destructive",
         "requires_approval": True,
     }
 
@@ -390,7 +390,7 @@ IDENTITY_OIDC_OP_SPECS: tuple[dict[str, Any], ...] = (
             vault_identity_oidc_role_delete,
             "Delete one Vault identity token role.",
             "Deletes one identity token role (DELETE identity/oidc/role/<name>). "
-            "Vault stops issuing tokens for it. Dangerous; needs approval. "
+            "Vault stops issuing tokens for it. Needs approval. "
             "Deleting a missing role also succeeds.",
         ),
         "parameter_schema": VAULT_IDENTITY_OIDC_ROLE_DELETE_PARAMETER_SCHEMA,
@@ -429,7 +429,7 @@ IDENTITY_OIDC_OP_SPECS: tuple[dict[str, Any], ...] = (
             vault_identity_oidc_key_delete,
             "Delete one key that signs Vault identity tokens.",
             "Deletes one identity token key (DELETE identity/oidc/key/<name>). "
-            "Dangerous; needs approval. Vault refuses while a role still uses "
+            "Needs approval. Vault refuses while a role still uses "
             "the key; the error names those roles.",
         ),
         "parameter_schema": VAULT_IDENTITY_OIDC_KEY_DELETE_PARAMETER_SCHEMA,

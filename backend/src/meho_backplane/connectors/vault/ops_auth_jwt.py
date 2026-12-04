@@ -303,7 +303,7 @@ AUTH_JWT_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "overwrites",
         "changes_rights": True,
         "tags": ["write", "auth", "identity", "jwt", "oidc"],
-        "safety_level": "dangerous",
+        "safety_level": "destructive",
         "requires_approval": True,
         "llm_instructions": VAULT_AUTH_JWT_ROLE_WRITE_LLM_INSTRUCTIONS,
     },

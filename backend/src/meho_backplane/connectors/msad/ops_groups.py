@@ -317,6 +317,7 @@ def _member_write_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    safety_level: Literal["dangerous", "destructive"],
 ) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""
     return MsadOp(
@@ -338,7 +339,7 @@ def _member_write_op(
         response_schema=_MEMBER_WRITE_RESPONSE_SCHEMA,
         group_key="groups",
         tags=("write", "group", verb),
-        safety_level="caution",
+        safety_level=safety_level,
         requires_approval=True,
         effect=effect,
         deletes=deletes,
@@ -558,7 +559,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         },
         group_key="groups",
         tags=("write", "group", "create"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -604,6 +605,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        safety_level="dangerous",
     ),
     _member_write_op(
         "msad.group.remove-member",
@@ -617,6 +619,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        safety_level="destructive",
     ),
     MsadOp(
         op_id="msad.group.delete",
@@ -646,7 +649,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         },
         group_key="groups",
         tags=("write", "group", "delete"),
-        safety_level="dangerous",
+        safety_level="destructive",
         requires_approval=True,
         effect="change",
         deletes=True,

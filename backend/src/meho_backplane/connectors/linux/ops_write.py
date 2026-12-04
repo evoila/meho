@@ -1412,7 +1412,7 @@ _FILE_WRITE_OP = LinuxOp(
     },
     group_key="file",
     tags=("write", "config", "linux"),
-    safety_level="dangerous",
+    safety_level="destructive",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,
@@ -1497,8 +1497,8 @@ _SERVICE_CONTROL_OP = LinuxOp(
     },
     group_key="service",
     tags=("write", "service", "linux"),
-    safety_level="caution",
-    requires_approval=False,
+    safety_level="destructive",
+    requires_approval=True,
     llm_instructions={
         "when_to_use": (
             "Call to control a systemd unit -- restart a dead service, enable a "
@@ -1649,7 +1649,7 @@ _SCRIPT_RUN_OP = LinuxOp(
     },
     group_key="exec",
     tags=("write", "exec", "linux"),
-    safety_level="dangerous",
+    safety_level="destructive",
     requires_approval=True,
     hard_to_undo="deletes",
     changes_rights=True,
@@ -1741,7 +1741,7 @@ _SYSCTL_WRITE_OP = LinuxOp(
     },
     group_key="system",
     tags=("write", "sysctl", "linux"),
-    safety_level="dangerous",
+    safety_level="destructive",
     requires_approval=True,
     changes_rights=True,
     llm_instructions={
@@ -1824,7 +1824,7 @@ _FIREWALL_LOAD_OP = LinuxOp(
     },
     group_key="firewall",
     tags=("write", "firewall", "linux"),
-    safety_level="dangerous",
+    safety_level="destructive",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,

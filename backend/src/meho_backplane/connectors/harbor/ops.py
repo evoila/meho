@@ -386,7 +386,7 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
         group_key="robot",
         when_to_use=_HARBOR_ROBOT_WHEN_TO_USE,
         tags=["write", "credential-mint"],
-        safety_level="caution",
+        safety_level="destructive",
         # Four-eyes on privilege issuance (#147). ``harbor.robot.create`` mints
         # a fresh robot credential in its response — a credential_mint op. The
         # non-agent policy gate (``_non_agent_verdict``) keys the verdict solely

@@ -210,8 +210,10 @@ def _action_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    safety_level: Literal["caution", "dangerous", "destructive"],
+    requires_approval: bool = False,
 ) -> WinsrvOp:
-    """Build one caution-tier service lifecycle op (start / stop / restart)."""
+    """Build one service lifecycle op (start / stop / restart)."""
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -232,8 +234,8 @@ def _action_op(
         response_schema=_ACTION_RESPONSE_SCHEMA,
         group_key="services",
         tags=("write", "service", verb),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
         effect=effect,
         deletes=deletes,
         cannot_be_undone=cannot_be_undone,
@@ -340,6 +342,7 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        safety_level="caution",
     ),
     _action_op(
         "winsrv.service.stop",
@@ -352,6 +355,8 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        safety_level="destructive",
+        requires_approval=True,
     ),
     _action_op(
         "winsrv.service.restart",
@@ -364,5 +369,6 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        safety_level="dangerous",
     ),
 )

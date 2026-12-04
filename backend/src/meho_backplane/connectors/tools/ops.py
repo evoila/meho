@@ -414,7 +414,7 @@ async def register_tools_sign_out_operation(
         parameter_schema=TOOLS_SIGN_OUT_PARAMETER_SCHEMA,
         response_schema=TOOLS_SIGN_OUT_RESPONSE_SCHEMA,
         tags=["tools", "write", "logins"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="stops",
         changes_rights=True,

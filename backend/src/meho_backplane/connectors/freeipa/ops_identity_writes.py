@@ -101,7 +101,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         example={"login": "jdoe", "first_name": "Jane", "last_name": "Doe"},
         response={"entry": entry_schema("The new user, with FreeIPA's default attributes.")},
         tags=("user",),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -143,7 +143,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         example={"login": "svc-backup", "expires": "2030-01-01T00:00:00Z"},
         response={"entry": entry_schema("The user after the change, with FreeIPA's attributes.")},
         tags=("user", "expiry"),
-        safety_level="caution",
+        safety_level="destructive",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -183,7 +183,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "disabled": {"type": "string", "description": "The login name of the disabled user."}
         },
         tags=("user",),
-        safety_level="caution",
+        safety_level="destructive",
         hard_to_undo="stops",
         changes_rights=True,
         llm_instructions={
@@ -223,7 +223,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         example={"name": "webadmins", "description": "Administrators of the web servers"},
         response={"entry": entry_schema("The new group, with FreeIPA's default attributes.")},
         tags=("group",),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": "Call to add a new, empty user group to the IPA domain.",
@@ -274,7 +274,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "completed": COMPLETED_SCHEMA,
         },
         tags=("group", "user", "membership"),
-        safety_level="caution",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -368,7 +368,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         example={"login": "jdoe"},
         response=_DELETE_RESPONSE,
         tags=("user", "delete"),
-        safety_level="dangerous",
+        safety_level="destructive",
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={
@@ -404,7 +404,7 @@ IDENTITY_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         example={"name": "Enrollment Administrator"},
         response=_DELETE_RESPONSE,
         tags=("role", "delete"),
-        safety_level="dangerous",
+        safety_level="destructive",
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={

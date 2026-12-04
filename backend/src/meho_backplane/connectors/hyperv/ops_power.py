@@ -205,7 +205,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
         },
         group_key="power",
         tags=("write", "power", "stop"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,

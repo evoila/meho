@@ -48,7 +48,7 @@ _Spec = tuple[
     dict[str, Any],  # response
     dict[str, Any],  # guidance
     list[str],  # tags
-    Literal["safe", "caution"],  # safety level
+    Literal["safe", "caution", "dangerous", "destructive"],  # safety level
     Literal["deletes", "stops", "overwrites"] | None,  # hard to undo
     bool,  # changes rights
     Literal["read", "change"],  # effect
@@ -92,7 +92,7 @@ _SPECS: tuple[_Spec, ...] = (
         s.UNASSIGN_RESPONSE,
         s.UNASSIGN_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
+        "dangerous",
         None,
         False,
         "change",
@@ -112,7 +112,7 @@ _SPECS: tuple[_Spec, ...] = (
         s.REASSIGN_RESPONSE,
         s.REASSIGN_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
+        "dangerous",
         None,
         False,
         "change",
@@ -133,8 +133,8 @@ _SPECS: tuple[_Spec, ...] = (
         s.DISABLE_RESPONSE,
         s.DISABLE_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
-        "stops",
+        "destructive",
+        None,
         False,
         "change",
         True,
@@ -155,7 +155,7 @@ _SPECS: tuple[_Spec, ...] = (
         import_op.IMPORT_RESPONSE,
         import_op.IMPORT_GUIDANCE,
         _WRITE_TAGS,
-        "caution",
+        "destructive",
         "overwrites",
         False,
         "change",

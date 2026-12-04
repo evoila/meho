@@ -230,8 +230,9 @@ def _write(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    safety_level: Literal["caution", "dangerous", "destructive"] = "caution",
 ) -> AzureTypedOp:
-    """One ``caution`` write of the ``migrate`` group. It waits for approval."""
+    """One write of the ``migrate`` group. It waits for approval."""
     return AzureTypedOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -241,7 +242,7 @@ def _write(
         response_schema=response,
         group_key=_GROUP,
         tags=(*_WRITE_TAGS, *tags),
-        safety_level="caution",
+        safety_level=safety_level,
         requires_approval=True,
         effect=effect,
         deletes=deletes,
@@ -273,6 +274,7 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        safety_level="destructive",
     ),
     AzureTypedOp(
         op_id="azure.migrate.job.list",
@@ -313,6 +315,7 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        safety_level="dangerous",
     ),
     _write(
         "azure.migrate.group.update",
@@ -330,6 +333,7 @@ WRITE_OPS: Final[tuple[AzureTypedOp, ...]] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        safety_level="dangerous",
     ),
     _write(
         "azure.migrate.assessment.create",

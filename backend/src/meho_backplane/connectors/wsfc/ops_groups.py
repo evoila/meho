@@ -381,7 +381,7 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="groups",
         tags=("write", "group", "move"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,

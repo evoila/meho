@@ -92,7 +92,7 @@ def _create_op(
         example=example,
         response={"entry": entry_schema(entry)},
         tags=tags,
-        safety_level="caution",
+        safety_level="dangerous",
         llm_instructions=llm_instructions,
         changes_rights=changes_rights,
         effect=effect,
@@ -147,7 +147,7 @@ def _member_add_op(
         example=example,
         response=response,
         tags=tags,
-        safety_level="caution",
+        safety_level="dangerous",
         llm_instructions=llm_instructions,
         changes_rights=changes_rights,
         effect=effect,
@@ -582,7 +582,7 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
             "disabled": {"type": "string", "description": "The name of the rule now disabled."}
         },
         tags=_HBAC_TAGS,
-        safety_level="caution",
+        safety_level="dangerous",
         hard_to_undo="stops",
         changes_rights=True,
         llm_instructions={
@@ -644,7 +644,7 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         # No "password" tag: MEHO would then treat the op as one that sends a
         # secret, and hide FreeIPA's error text from the caller.
         tags=("pwpolicy", "policy"),
-        safety_level="caution",
+        safety_level="destructive",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

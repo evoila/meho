@@ -217,6 +217,7 @@ _WHEN_TO_USE = (
 _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.disable",
+        "safety_level": "destructive",
         "effect": "change",
         "deletes": True,
         "cannot_be_undone": True,
@@ -238,6 +239,7 @@ _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     },
     {
         "op_id": "vault.auth.userpass.enable",
+        "safety_level": "dangerous",
         "effect": "change",
         "deletes": False,
         "cannot_be_undone": False,
@@ -287,7 +289,7 @@ async def register_vault_userpass_lifecycle_operations(
             group_key="auth",
             when_to_use=_WHEN_TO_USE,
             tags=spec["tags"],
-            safety_level="dangerous",
+            safety_level=spec["safety_level"],
             requires_approval=True,
             hard_to_undo=spec.get("hard_to_undo"),
             changes_rights=spec.get("changes_rights", False),

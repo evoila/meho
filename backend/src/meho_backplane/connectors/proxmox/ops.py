@@ -350,8 +350,8 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
         response_schema=None,
         group_key="proxmox-api-read",
         tags=("read", "proxmox", "passthrough"),
-        safety_level="safe",
-        requires_approval=False,
+        safety_level="destructive",
+        requires_approval=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_API_READ,
             "parameter_hints": {

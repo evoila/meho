@@ -105,12 +105,6 @@ class EndpointDescriptorProto(BaseModel):
     also flip it during review (T4) for ops that should pause the
     dispatcher for out-of-band approval."""
 
-    import_deletes: bool = False
-    """The parser's delete decision: ``True`` for a ``DELETE`` and when the
-    ``operationId`` or the last part of the path names a delete. Floors do not
-    change it. Registration stores it on the row, and the suggestion of the
-    nine attributes reads it."""
-
     op_class: str | None = None
     """The class a connector's safety floor gave to this operation, for
     example ``credential_read``. ``None`` from the parser. Only a floor

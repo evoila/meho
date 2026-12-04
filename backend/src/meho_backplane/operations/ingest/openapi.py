@@ -1311,7 +1311,6 @@ def _build_proto(
         response_schema=response_schema,
         safety_level=safety_level,
         requires_approval=requires_approval,
-        import_deletes=requires_approval,
     )
 
 

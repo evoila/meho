@@ -1603,29 +1603,19 @@ person confirms them, one group of operations at a time. Until then the
 stored attributes are empty, and the rule table gives `destructive` for
 the operation.
 
-- **The suggestion.** `suggest_attributes(method, floors, *, path, import_deletes)` in
-  `ingest/attribute_suggestion.py` reads the HTTP verb, the path, the
-  import's delete decision and the marks of the floors. `GET` and `HEAD`:
-  `read`, every yes-or-no attribute no. `POST`, `PUT`, `PATCH`: `change`.
-  `DELETE`: `change`, deletes, cannot be undone. Two more things give
-  "deletes", whatever the verb:
-  - the import's own delete decision, stored on the row as
-    `import_deletes`. The parser sets it for a `DELETE` and when the
-    `operationId` or the last part of the path names a delete (for
-    example `operationId: DeleteItem` on `POST /items/{id}/action`). Each
-    import writes it again. A row imported before the column existed has
-    `NULL`, and then only the path rule below counts.
-  - a path whose name says that it deletes: the import's own rule for
-    delete names (`destructive_action_name_in_path` in `delete_names.py`,
-    for example `POST /VirtualMachine/{moId}/Destroy_Task` or
-    `?action=delete`).
-
-  An operation that deletes is always `change`, also for `GET`: `read`
-  means that a call changes nothing. The credential class and the
-  caller-address mark come from the floors (the op class and
-  `x-meho-caller-address` on the row). MEHO uses the suggestion only to
-  show it, and when a person confirms "as suggested". It is never stored
-  on its own and decides nothing.
+- **The suggestion.** `suggest_attributes(method, floors, *, path)` in
+  `ingest/attribute_suggestion.py` reads the HTTP verb, the path and the
+  marks of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute
+  no. `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot
+  be undone. A path whose name says that it deletes also gives "deletes",
+  whatever the verb: the import's own rule for delete names
+  (`destructive_action_name_in_path` in `delete_names.py`, for example
+  `POST /items/{id}/Destroy` or `?action=delete`). An operation that
+  deletes is always `change`, also for `GET`: `read` means that a call
+  changes nothing. The credential class and the caller-address mark come from the
+  floors (the op class and `x-meho-caller-address` on the row). MEHO uses
+  the suggestion only to show it, and when a person confirms "as
+  suggested". It is never stored on its own and decides nothing.
 - **The confirmation.** `POST /api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes`
   (`api/v1/connectors_group_attributes.py`), the CLI verb
   `meho connector confirm-group <connector_id> <group_key> (--as-suggested | --file <answers.json>)`,

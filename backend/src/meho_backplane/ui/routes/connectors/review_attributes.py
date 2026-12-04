@@ -106,12 +106,7 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         ).scalars()
         suggestions = {
             row.op_id: describe_facts(
-                suggest_attributes(
-                    row.method or "",
-                    floor_marks_of(row),
-                    path=row.path or "",
-                    import_deletes=bool(row.import_deletes),
-                )
+                suggest_attributes(row.method or "", floor_marks_of(row), path=row.path or "")
             )
             for row in rows
         }

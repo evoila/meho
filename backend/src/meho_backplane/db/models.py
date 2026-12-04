@@ -2234,11 +2234,6 @@ class EndpointDescriptor(Base):
     runs_caller_code: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     turns_off_safeguard: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     interrupts_service: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
-    # The import's own delete decision for an imported op: true when the verb
-    # is ``DELETE`` or the ``operationId`` or the path names a delete. The
-    # suggestion of the nine attributes reads it. NULL on a typed op and on
-    # a row imported before the column existed.
-    import_deletes: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

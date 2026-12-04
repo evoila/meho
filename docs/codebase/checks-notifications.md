@@ -227,9 +227,12 @@ good, the Dashboard turns green and the all-clear mail goes out.
 What it cannot tell: MEHO stores every failed call of a check as
 `unknown`, whatever the reason. So with `critical` the Dashboard also
 turns red for a rate limit, a policy refusal, a call that waits for
-approval, a connector error or a timeout. The setting
-says only "this check got no answer". It says nothing about why. The
-result details of the check (`last_evidence`) keep the reason.
+approval, a connector error or a timeout. A satellite runner that is
+away counts too: MEHO stores `unknown` on each active check of that
+runner (reason `runner_stale`), so a Dashboard with `critical` turns red.
+The setting says only "this check got no answer". It says nothing
+about why. The result details of the check (`last_evidence`) keep the
+reason.
 
 Where to set it:
 

@@ -759,8 +759,8 @@ and each register path says so and names the probe:
   (`fingerprint_or_unreachable`); with the switch below off the call
   then answers the `fingerprint_failed` error of v0.49.0, with it on the
   call returns the stored result. An error of MEHO's own read of the
-  target's secret gives an error as on v0.49.0 and keeps the stored
-  result. A failed record holds its `reason` (see "Why a probe failed"
+  target's secret gives an error and keeps the stored result, also when
+  the connector caught it. A failed record holds its `reason` (see "Why a probe failed"
   below); a success record holds neither `reason` nor `refusal`.
 - **Switch `TARGETS_PROBE_REASON`** (off by default, listed under
   `agent_switches` of `GET /version`). Off: the answer, its response schema
@@ -817,11 +817,28 @@ A probe that cannot detect the system stores `reachable: false` and a
     which notes it for the probe) is MEHO's own, whatever its class: it
     is raised again unchanged, nothing is stored, and the stored result
     stays. As a second line, the classes of `SECRET_READ_PATH_ERRORS` and
-    an `HTTPException` are raised again too. When a catch this change
-    added (`released_as_error`, for example the Kubernetes fingerprint's)
-    turned such an error into a result, the noted error is raised again
-    unchanged as well. A catch that v0.49.0 already had, which returns the
-    connector's own result, is stored, as in v0.49.0. A cancel passes too.
+    an `HTTPException` are raised again too. When the connector caught
+    such an error itself and returned `reachable: false` (any catch, also
+    a catch marked `released_as_error`), the connector's result is not
+    stored and the stored result stays. MEHO
+    raises a `CaughtSecretReadError` in place of the store's error. It
+    holds only the kind of the store's error, its HTTP status when the
+    store raised an HTTP error, and a fixed message, with no link to the
+    store's error. So the REST probe and `targets.probe` answer the
+    `fingerprint_failed` error with the error's kind and the fixed
+    message, or, for an HTTP error of the store, its status with the fixed
+    message. No answer, card, stored result or log line holds any text of
+    the store's error, which can hold a secret. A missing secret and one
+    the store refuses keep MEHO's own answer for them. A `reachable: true` result is
+    stored as usual, because the system answered. A read that works later
+    in the same probe (a retry) empties the noted errors
+    (`note_secret_read_success`): the earlier failed read is then not the
+    cause, and the probe's result is the target's. A cancel passes too.
+  - **The "Test connection" card** says "MEHO could not read the secret
+    of the target from the secret store" for every error of that read,
+    also one the store raised as an HTTP error (the card watches the
+    secret reads of its probe itself), not a text about the system. A
+    secret that is missing or that the store refuses keeps its own text.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the
@@ -829,9 +846,9 @@ A probe that cannot detect the system stores `reachable: false` and a
     v0.49.0, nothing is stored, and the stored result stays. With the
     switch off no REST or operation answer holds `reason` or `refusal`.
     With the switch on, both store such a result with its `reason` and
-    answer it. A result that a connector's own catch of v0.49.0 returns is
-    stored in both states, as on the release (with `reason` and the short
-    `extras.error`). The "Test connection" card and the console re-probe
+    answer it. A result that a connector's own catch of v0.49.0 returns for
+    an error of the target is stored in both states, as on the release
+    (with `reason` and the short `extras.error`). The "Test connection" card and the console re-probe
     store no such error in either state, as before this change; the card
     shows its reason from the unstored result. The console re-probe
     answers HTTP 500 as on v0.49.0, but the error it lets out
@@ -845,8 +862,6 @@ A probe that cannot detect the system stores `reachable: false` and a
     `targets.probe`, the card and the console re-probe, in both switch
     states. With the switch off, the `fingerprint_failed` answer of the
     REST probe and `targets.probe` holds the error's text, as on v0.49.0.
-  - The rule for a catch this change added and a noted secret read error
-    (above) matters when the result would be stored: with the switch on.
   - The Vault and OpenBao kinds (`probes_meho_secret_store`) probe MEHO's
     own Vault connection, so they are not under the net: their answer
     and stored result are those of v0.49.0.
@@ -867,6 +882,7 @@ A probe that cannot detect the system stores `reachable: false` and a
   | A connector's own catch returns "not reachable" | the error text of the system | `reason`, and `extras.error` as class name and reason (both switch states) |
   | Kubernetes: a failure of the connection, the login or the read | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
   | Any other error of the target that v0.49.0 answered as an error | HTTP 500, nothing stored | with the switch on: stored `reachable: false` with a reason, answered 200; with the switch off: HTTP 500, nothing stored |
+  | MEHO's own read of the target's secret failed, and the connector caught the error and returned "not reachable" | the connector's "not reachable" stored, answered 200 | the `fingerprint_failed` error with the class of the secret read error and a fixed message (no text of the error); the stored result stays (both switch states) |
   | A probe that worked | no `reason`, no `refusal` | the same |
 
 - Tests: `tests/test_probe_reason_by_kind.py` (every kind and case through

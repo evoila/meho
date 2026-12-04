@@ -101,7 +101,7 @@ part that starts with an underscore is private by its name too.
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
 | Errors | `VaultClientError` | MEHO could not log in to Vault for the caller. |
-| Errors | `OperatorTokenRequiredError` | A call needs a person's sign-in and has none. Raise it when your connector needs the target's secret and the caller is MEHO's own caller, for example a scheduled run. It is a `VaultCredentialsReadError`, for any secret store. Needs kit 1.14 or higher. |
+| Errors | `OperatorTokenRequiredError` | A call needs a person's sign-in and has none. Raise it when your connector needs the target's secret and the caller is MEHO's own caller, for example a scheduled run. It is a `VaultCredentialsReadError`, for any secret store. Needs kit 1.14 or higher: `meho-connector-kit>=1.14,<2`. |
 | Caller | `Operator` | The person or agent who called. Pass it on. |
 | Caller | `synthesise_system_operator` | MEHO's own caller, for checks that run without a person. |
 | Caller | `is_system_operator` | Check if the caller is MEHO's own caller. |

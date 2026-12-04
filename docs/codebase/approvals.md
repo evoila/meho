@@ -1787,17 +1787,29 @@ platform admin on an import for the whole install. MEHO stores no
 approval, the request keeps waiting as it was, and a platform admin can
 still approve it.
 
-**Nobody, when the change cannot run.** An operation can register a check
-of its approval card with `register_nobody_approves`. MEHO runs it twice on
-the same card: in the dispatcher, after the card is built and before the
-request is stored, and at every approve click. When the check gives a
-reason, the call does not wait (`refused_before_approval`, nothing is
-stored), and `check_rights_change_approval` refuses every approver of a
-request that waits already, also a platform admin. A click on Reject still
-clears it. `policy.apply` uses it: a card with no plan ("This import has no
-plan, so it cannot run, ...") or a plan with mistakes ("The policy file has
-mistakes, ... The mistakes: <the planner's text>"). Its run refuses both.
-The plan is built once, for the card.
+**Nobody, when the change cannot run.** An operation can register an
+async check with `register_nobody_approves`: it gets the approval card,
+the call's values and the tenant, and says why the change cannot run, or
+nothing. MEHO runs it in three places: in the dispatcher after the card is
+built and before the request is stored (the call answers
+`refused_before_approval` and nothing is stored), in `preview_operation`
+for a call that would wait (the same refusal), and at every approve click
+in `_load_pending_for_approval`, for every person, also a platform admin,
+before anything is recorded. A click on Reject still clears the request.
+An operation with no registered check takes the same path as without the
+hook.
+
+`policy.apply` registers `import_refusal`, the one answer to "can this
+import run?". Its run calls it first, so nothing the run refuses can pass
+the other three. It refuses, in this order: the import switch is off; the
+card has no plan; the plan has mistakes (it names them); the file does not
+match the call's `file_sha256`; the card was planned with the other
+`CUSTOM_POLICY` value; the stored policy changed after the plan (the call's
+`based_on`); the install's limits or classifications changed after the
+plan of a tenant import. The switch, the `CUSTOM_POLICY` value and a
+changed stored policy depend on the moment, so they can still turn up at
+the run. An admin's run at once in the web console has no card; there the
+import plans the file itself and its own checks refuse it.
 
 **The audit row of a refused click in the web console.** The console
 answers a refused click on Approve or Reject with a page, often with HTTP

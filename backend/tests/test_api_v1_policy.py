@@ -355,9 +355,9 @@ async def test_an_import_planned_on_an_old_policy_does_not_run(
     assert (
         await _approve(uuid.UUID(first["approval_request_id"]), _admin("admin-b"))
     ).status == "ok"
-    result = await _approve(uuid.UUID(second["approval_request_id"]), _admin("admin-b"))
-    assert result.status != "ok"
-    assert POLICY_CHANGED in str(result.error) + str(result.extras)
+    with pytest.raises(RightsChangeApprovalError) as refused:
+        await _approve(uuid.UUID(second["approval_request_id"]), _admin("admin-b"))
+    assert refused.value.reason_text == POLICY_CHANGED
     async with get_sessionmaker()() as session:
         assert len((await session.execute(select(PolicyRevision))).scalars().all()) == 1
 

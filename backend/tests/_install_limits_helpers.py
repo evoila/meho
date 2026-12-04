@@ -278,6 +278,25 @@ async def apply_params(content: str) -> dict[str, Any]:
     }
 
 
+async def tenant_import(tenant_id: uuid.UUID) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A true import for *tenant_id*: the values of the call and its card, from a real plan."""
+    content = "policy: v1\nclassifications: []\n"
+    async with get_sessionmaker()() as session:
+        plan = await build_plan(
+            session,
+            scope="tenant",
+            tenant_id=tenant_id,
+            content=content.encode(),
+            custom_policy=False,
+        )
+    facts = {"file_sha256": plan.file_sha256, "based_on": plan.based_on}
+    return {"scope": "tenant", "file": content, **facts}, {
+        "scope": "tenant",
+        "mistakes": plan.mistakes,
+        **facts,
+    }
+
+
 async def dispatch_apply(operator: Operator, content: str) -> Any:
     return await dispatch(
         operator=operator,

@@ -4284,7 +4284,7 @@ async def _handle_needs_approval(
     )
     # A card that nobody may approve (``register_nobody_approves``), for
     # example a policy import with no plan: the call does not wait.
-    cannot_run = nobody_approves_reason(op_id, proposed_effect)
+    cannot_run = await nobody_approves_reason(op_id, proposed_effect, params, operator.tenant_id)
     if refusal is None and cannot_run is not None:
         refusal = result_park_check_refused(op_id, cannot_run, duration_ms)
     if refusal is not None:

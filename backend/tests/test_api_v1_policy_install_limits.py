@@ -32,6 +32,7 @@ per-test SQLite + ``alembic upgrade head``.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -46,25 +47,35 @@ from sqlalchemy import select
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors.policy.apply import (
+    FILE_HASH_DIFFERS,
     IMPORT_NEEDS_PERSON,
     INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
+    INSTALL_POLICY_CHANGED,
     NO_PLAN_NOBODY_APPROVES,
     PLAN_HAS_MISTAKES,
     POLICY_APPLY_OP_ID,
+    SWITCH_OFF_IMPORT,
+    policy_apply,
 )
+from meho_backplane.connectors.policy.apply_card import PLANNED_WITH_INSTALL_KEY
 from meho_backplane.connectors.policy.op_edit import (
     POLICY_OP_EDIT_OP_ID,
     POLICY_OP_REMOVE_OVERRIDE_OP_ID,
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
-from meho_backplane.operations import _preview
+from meho_backplane.operations import _preview, grant_approval
+from meho_backplane.operations._preview import approved_preview_var
+from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 from meho_backplane.operations.dispatcher import dispatch
-from meho_backplane.operations.typed_register import clear_typed_op_snapshot
+from meho_backplane.operations.typed_register import (
+    clear_typed_op_snapshot,
+    register_typed_operation,
+)
 from meho_backplane.policy.limits import install_personal_agent_limit
-from meho_backplane.policy.service import NO_CHANGE
+from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED
 from meho_backplane.policy.store import connector_id_of, load_classification
 from meho_backplane.settings import get_settings
 from tests.approval_table import build_rows, register_all_descriptors
@@ -378,34 +389,124 @@ async def test_nobody_approves_a_waiting_import_without_a_plan_or_with_mistakes(
     assert await h.stored_install() is None
 
 
+_MISTAKE = "The file must be a mapping that starts with `policy: v1`."
+
+#: Each reason an import cannot run: (a call made now with it, or ``None`` when it
+#: depends on the moment of the run; the change to the card of a waiting request;
+#: the change to its values; the text).
+_CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
+    "no plan": ("card_fails", lambda c: {}, {}, NO_PLAN_NOBODY_APPROVES),
+    "mistakes": (
+        "[]",
+        lambda c: {**c, "mistakes": [_MISTAKE]},
+        {},
+        f"{PLAN_HAS_MISTAKES} {_MISTAKE}",
+    ),
+    "file hash": ({"file_sha256": "a" * 64}, dict, {"file_sha256": "a" * 64}, FILE_HASH_DIFFERS),
+    "policy changed": ({"based_on": "0" * 64}, dict, {"based_on": "0" * 64}, POLICY_CHANGED),
+    "switch changed": (
+        None,
+        lambda c: {**c, "planned_with_custom_policy": False},
+        {},
+        POLICY_CHANGED,
+    ),
+    "install changed": (
+        None,
+        lambda c: {**c, PLANNED_WITH_INSTALL_KEY: "0" * 64},
+        {},
+        INSTALL_POLICY_CHANGED,
+    ),
+    "import off": (None, dict, {}, SWITCH_OFF_IMPORT),
+}
+
+
+async def _card_fails(ctx: Any) -> dict[str, Any]:
+    raise RuntimeError("the card failed")
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_an_import_whose_card_fails_does_not_wait(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("case", sorted(_CANNOT_RUN))
+async def test_each_reason_an_import_cannot_run_gives_one_refusal(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
+    """The store, the preview, every approve click and the run give the same refusal."""
+    now, change_card, change_params, text = _CANNOT_RUN[case]
     await h.setup_ops(embedding)
+    asker = h.person("admin-a", web=False)
+    call = {"operator": asker, "connector_id": h.CONNECTOR, "op_id": POLICY_APPLY_OP_ID}
+    params = await h.apply_params(h.FILE_L)
+    if now is not None:
+        with monkeypatch.context() as m:
+            if now == "card_fails":
+                m.setitem(_preview._PREVIEW_BUILDERS, POLICY_APPLY_OP_ID, _card_fails)
+            asked = (
+                await h.apply_params(now)
+                if now == "[]"
+                else {**params, **(now if isinstance(now, dict) else {})}
+            )
+            preview = await preview_dispatch(**call, target=None, params=asked)
+            result = await dispatch(**call, target=None, params=asked)
+        assert (result.status, (result.extras or {}).get("reason")) == ("denied", text)
+        assert (preview["status"], preview["extras"]["reason"]) == ("error", text)
+        assert await h.requests() == []
 
-    async def _card_fails(ctx: Any) -> dict[str, Any]:
-        raise RuntimeError("the card failed")
-
-    monkeypatch.setitem(_preview._PREVIEW_BUILDERS, POLICY_APPLY_OP_ID, _card_fails)
-    key = make_rsa_keypair("kid-inslim-card-fails")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
-    assert asked.status_code != 202, asked.text
-    assert NO_PLAN_NOBODY_APPROVES in asked.text
-    assert await h.requests() == []
+    assert (await h.dispatch_apply(asker, h.FILE_L)).status == "awaiting_approval"
+    async with get_sessionmaker()() as session, session.begin():
+        (request,) = (await session.execute(select(ApprovalRequest))).scalars()
+        card = change_card(request.proposed_effect["preview"])
+        request.proposed_effect = {**request.proposed_effect, "preview": card}
+        request.params = values = {**request.params, **change_params}
+    if case == "import off":  # the real setting: no CUSTOM_POLICY, no POLICY_CLASSIFICATION
+        monkeypatch.delenv("CUSTOM_POLICY")
+        get_settings.cache_clear()
+    for approver in (h.person("tenant-b", platform_admin=False), h.person("platform-b")):
+        with pytest.raises(RightsChangeApprovalError) as refused:
+            await h.approve(request.id, approver)
+        assert refused.value.reason_text == text
+    assert [r.id for r in await h.pending_requests()] == [request.id]
+    bound = approved_preview_var.set((POLICY_APPLY_OP_ID, card))
+    try:
+        with pytest.raises(ValueError, match=re.escape(text)):
+            await policy_apply(h.person("platform-b"), None, values)
+    finally:
+        approved_preview_var.reset(bound)
+    assert await h.stored_install() is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_an_invalid_file_does_not_wait(embedding: AsyncMock) -> None:
-    await h.setup_ops(embedding)
-    result = await h.dispatch_apply(h.person("admin-a", web=False), "[]")
-    assert result.status == "denied", result
-    assert f"{PLAN_HAS_MISTAKES} The file must be a mapping" in str(result.error)
-    assert await h.requests() == []
+async def test_an_operation_with_no_check_keeps_its_path(embedding: AsyncMock) -> None:
+    """With no registered check, the call waits, the preview says so, and a click approves it."""
+    op_id = "inslim.vm.stop"
+    await register_typed_operation(
+        product="inslim",
+        version="1.x",
+        impl_id="inslim",
+        op_id=op_id,
+        handler=h._handler,
+        summary="Fixture operation.",
+        description="Fixture operation.",
+        parameter_schema={"type": "object", "properties": {}},
+        group_key="compute",
+        when_to_use="Fixture group.",
+        safety_level="dangerous",
+        requires_approval=True,
+        embedding_service=embedding,
+    )
+    assert op_id not in grant_approval._NOBODY_APPROVES
+    call = {
+        "operator": h.person("admin-a", web=False),
+        "connector_id": "inslim-1.x",
+        "op_id": op_id,
+    }
+    preview = await preview_dispatch(**call, target=None, params={})
+    result = await dispatch(**call, target=None, params={})
+    assert (preview["status"], preview["policy_verdict"]) == ("ok", "needs-approval")
+    assert result.status == "awaiting_approval", result
+    (request,) = await h.requests()
+    await h.approve(request.id, h.person("admin-b"))
+    assert [r.status for r in await h.requests()] == ["approved"]
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 
 from meho_backplane.connectors.policy.apply import register_policy_apply_operation
 from meho_backplane.connectors.policy.classify import POLICY_REGISTRY_CONNECTOR_ID
+from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.main import app
 from meho_backplane.operations.approval_queue import NonHumanApprovalError
 from meho_backplane.operations.grant_approval import (
@@ -40,6 +41,7 @@ from meho_backplane.operations.grant_approval import (
     register_grant_op,
     register_rights_change_check,
 )
+from meho_backplane.policy.service import stored_policy_sha256
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import make_rsa_keypair, mock_discovery_and_jwks, public_jwks
@@ -204,12 +206,15 @@ async def test_case_b_a_change_of_the_rights_of_one_login(
 _POLICY_FILE = "policy: v1\nclassifications: []\n"
 
 
-def _policy_params(scope: str) -> dict[str, Any]:
+async def _policy_params(scope: str, tenant_id: uuid.UUID) -> dict[str, Any]:
+    """A true import: the stored policy it is based on is the one MEHO holds now."""
+    async with get_sessionmaker()() as session:
+        based_on = await stored_policy_sha256(session, scope, tenant_id)
     return {
         "scope": scope,
         "file": _POLICY_FILE,
         "file_sha256": hashlib.sha256(_POLICY_FILE.encode()).hexdigest(),
-        "based_on": "0" * 64,
+        "based_on": based_on,
     }
 
 
@@ -241,7 +246,7 @@ async def test_case_c_an_operation_with_a_check_of_who_may_ask(
                         key,
                         caller,
                         "policy.apply",
-                        _policy_params(scope),
+                        await _policy_params(scope, caller.operator().tenant_id),
                         connector_id=POLICY_REGISTRY_CONNECTOR_ID,
                     )
                 )
@@ -255,7 +260,7 @@ async def test_case_c_an_operation_with_a_check_of_who_may_ask(
                 result = await call(
                     machine.operator(),
                     "policy.apply",
-                    _policy_params(scope),
+                    await _policy_params(scope, machine.operator().tenant_id),
                     connector_id=POLICY_REGISTRY_CONNECTOR_ID,
                 )
                 assert result.status != "awaiting_approval", (machine.name, scope, result)

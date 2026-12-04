@@ -99,7 +99,7 @@ needs no second mark for this.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -310,25 +310,33 @@ def register_platform_admin_approves(
     _PLATFORM_ADMIN_APPROVES[op_id] = check
 
 
-#: Operations whose waiting request may be one that nobody approves:
-#: op_id -> a check that reads the approval card and returns why, or ``None``.
-_NOBODY_APPROVES: dict[str, Callable[[dict[str, Any]], str | None]] = {}
+#: A check of a call that may wait: (approval card, params, tenant) -> why it
+#: cannot run, or ``None``.
+CannotRunCheck = Callable[[dict[str, Any], dict[str, Any], uuid.UUID], Awaitable[str | None]]
+
+#: Operations with a check of whether the call can run: op_id -> the check.
+_NOBODY_APPROVES: dict[str, CannotRunCheck] = {}
 
 
-def register_nobody_approves(op_id: str, check: Callable[[dict[str, Any]], str | None]) -> None:
-    """Record *check*: why nobody approves a request of *op_id*, because it cannot run.
+def register_nobody_approves(op_id: str, check: CannotRunCheck) -> None:
+    """Record *check*: why a call of *op_id* cannot run, so nobody approves it.
 
-    The dispatcher refuses such a call before it waits, and
-    :func:`check_rights_change_approval` refuses every approver, also a platform admin.
+    It runs on the approval card: before the call waits (the dispatcher), in
+    ``preview_operation``, and at every approve click
+    (``approval_queue._load_pending_for_approval``), for every person.
     """
     _NOBODY_APPROVES[op_id] = check
 
 
-def nobody_approves_reason(op_id: str, proposed_effect: dict[str, Any] | None) -> str | None:
-    """Why nobody approves a request of *op_id* with this card, or ``None``."""
+async def nobody_approves_reason(
+    op_id: str, proposed_effect: dict[str, Any] | None, params: Any, tenant_id: uuid.UUID
+) -> str | None:
+    """Why a call of *op_id* with this card cannot run, or ``None`` (also with no check)."""
     check = _NOBODY_APPROVES.get(op_id)
+    if check is None:
+        return None
     card = (proposed_effect or {}).get("preview")
-    return None if check is None else check(card if isinstance(card, dict) else {})
+    return await check(card if isinstance(card, dict) else {}, params or {}, tenant_id)
 
 
 def _card_check(
@@ -452,8 +460,7 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
     (:attr:`~meho_backplane.auth.operator.Operator.web_session`). The admin
     may be the person who asked, or a person behind the agent, service or
     runner login that asked. Only a platform admin approves a request whose
-    card needs one (:func:`register_platform_admin_approves`). Nobody approves a
-    request that cannot run (:func:`register_nobody_approves`). In MEHO's own
+    card needs one (:func:`register_platform_admin_approves`). In MEHO's own
     login realm the person who asked approves it only when they asked in the
     web console (:func:`check_grant_approval`).
     """
@@ -461,13 +468,10 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
-    cannot_run = nobody_approves_reason(request.op_id, request.proposed_effect)
     needs_platform_admin = (
         None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
     )
-    if cannot_run is not None:
-        reason = cannot_run
-    elif not operator.may_approve_rights_change():
+    if not operator.may_approve_rights_change():
         reason = RIGHTS_CHANGE_REFUSAL
     elif not operator.web_session:
         reason = RIGHTS_CHANGE_CONSOLE_ONLY

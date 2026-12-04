@@ -102,6 +102,7 @@ __all__ = [
     "export_policy",
     "install_limits_sha256",
     "list_history",
+    "stored_policy_sha256",
 ]
 
 #: The answer to a file that changes nothing.
@@ -184,6 +185,13 @@ async def _stored_document(
     if stored is not None:
         return stored.document
     return builtin_install_document() if scope == "install" else None
+
+
+async def stored_policy_sha256(
+    session: AsyncSession, scope: Scope, tenant_id: uuid.UUID | None
+) -> str:
+    """The hash of the stored policy of *scope*: what a plan made now names as ``based_on``."""
+    return canonical_sha256(await _stored_document(session, scope, tenant_id))
 
 
 async def install_limits_sha256(session: AsyncSession) -> str:

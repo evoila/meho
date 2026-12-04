@@ -102,8 +102,10 @@ Main is ahead of the newest release, so it has its own version.
    main and commits it onto the local `gh-pages` branch. No alias and no
    `set-default`: `latest` and the site root stay on the newest release.
 4. Guards before the plain `git push` (they run again after a retry):
-   - no push when the pages are the same as on the remote branch (the
-     build time line does not count), so no empty commit;
+   - no push when the pages are the same as on the remote branch, so no
+     empty commit. The build time line and the two files `sitemap.xml`
+     and `sitemap.xml.gz` do not count, because each build writes its date
+     there. When a page changed, the push takes the new sitemap files too;
    - no push when a file outside `dev/` would be deleted (the release
      versions, `versions.json`, the site root). Inside `dev/` the pages
      follow main: a page that main moved or removed goes away there, and

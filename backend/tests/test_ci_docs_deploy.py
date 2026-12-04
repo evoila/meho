@@ -22,6 +22,7 @@ into that folder changes ``latest`` without touching the alias.
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import shutil
@@ -78,10 +79,15 @@ def _deploy(site: Path, tag: str, mike: Path = _MIKE) -> subprocess.CompletedPro
     return _run(site, mike, str(_SCRIPT), tag)
 
 
-def _run(site: Path, mike: Path, *command: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    site: Path, mike: Path, *command: str, build_time: int | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Run ``command``; ``build_time`` (Unix seconds) is the date the build writes."""
     output = site / "github_output"
     output.write_text("")
     env = {**_GIT_ENV, "MIKE": str(mike), "GITHUB_OUTPUT": str(output)}
+    if build_time is not None:
+        env["SOURCE_DATE_EPOCH"] = str(build_time)
     return subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", *command],
         cwd=site,
@@ -155,7 +161,7 @@ def test_malformed_tag_publishes_nothing(site: Path) -> None:
 
 
 def _publish_dev(
-    site: Path, page: str | None, mike: Path = _MIKE
+    site: Path, page: str | None, mike: Path = _MIKE, build_time: int | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Commit a page that names ``page`` on main (when given), run the main publish."""
     if page is not None:
@@ -163,7 +169,7 @@ def _publish_dev(
         _git(site, "add", "-A")
         _git(site, "commit", "-q", "-m", page)
         _git(site, "push", "-q", "origin", "main")
-    return _run(site, mike, str(_PUBLISH_DEV))
+    return _run(site, mike, str(_PUBLISH_DEV), build_time=build_time)
 
 
 def _racing_mike(site: Path, before_first_deploy: str) -> Path:
@@ -256,6 +262,50 @@ def test_main_publish_pushes_nothing_when_the_site_is_the_same(site: Path) -> No
     assert "nothing to push" in result.stdout
     assert _pages_head(site) == head
     assert _output_version(site) == ""
+
+
+# Two build days: 2026-12-03 and 2026-12-04 (UTC).
+_DAY_1 = 1_796_256_000
+_DAY_2 = _DAY_1 + 86_400
+
+
+def _with_site_url(site: Path) -> None:
+    """Give the site a URL, so the sitemap lists the pages with their dates."""
+    (site / "mkdocs.yml").write_text("site_name: test\nsite_url: https://example.com/\n")
+
+
+def test_main_publish_pushes_nothing_when_only_the_sitemap_dates_differ(site: Path) -> None:
+    _with_site_url(site)
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _publish_dev(site, "main-fix", build_time=_DAY_1).returncode == 0
+    head = _pages_head(site)
+
+    result = _publish_dev(site, None, build_time=_DAY_2)
+    assert result.returncode == 0, result.stderr
+    # The new build has other dates in both sitemap files.
+    sitemaps = ("dev/sitemap.xml", "dev/sitemap.xml.gz")
+    changed = _git(site, "diff", "--name-only", "origin/gh-pages", "gh-pages", "--", *sitemaps)
+    assert changed.split() == list(sitemaps)
+    assert "nothing to push" in result.stdout
+    assert _pages_head(site) == head
+    assert _output_version(site) == ""
+
+
+def test_main_publish_with_a_changed_page_pushes_the_new_sitemap(site: Path) -> None:
+    _with_site_url(site)
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _publish_dev(site, "main-fix", build_time=_DAY_1).returncode == 0
+    head = _pages_head(site)
+
+    result = _publish_dev(site, "main-fix-2", build_time=_DAY_2)
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=dev"
+    assert _pages_head(site) != head
+    pages = _published(site)
+    assert _shows(pages, "dev", "main-fix-2")
+    assert "<lastmod>2026-12-04</lastmod>" in (pages / "dev" / "sitemap.xml").read_text()
+    with gzip.open(pages / "dev" / "sitemap.xml.gz", "rt") as sitemap:
+        assert "<lastmod>2026-12-04</lastmod>" in sitemap.read()
 
 
 def test_main_publish_tries_again_when_the_push_is_refused(site: Path) -> None:

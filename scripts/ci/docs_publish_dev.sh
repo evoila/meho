@@ -15,7 +15,8 @@
 # Guards on the gh-pages branch:
 #   * mike commits locally first, the script pushes only after its checks;
 #   * it pushes nothing when the site is the same as on the remote branch
-#     (no empty commit; the build time line of the pages does not count);
+#     (no empty commit; the build time line of the pages and the dates in
+#     sitemap.xml and sitemap.xml.gz do not count);
 #   * it refuses to push when a file outside the `dev/` folder would be
 #     deleted (the release versions, versions.json, the site root). Inside
 #     that folder the pages follow main: a page that main moved or removed
@@ -57,9 +58,12 @@ attempt_publish() {
   AFTER_COUNT=$(git ls-tree -r --name-only refs/heads/gh-pages | wc -l) || return 1
   echo "gh-pages file count: ${BEFORE_COUNT} (remote), ${AFTER_COUNT} (new)."
 
-  # The build writes its own build time into the pages ("Build Date UTC"), so
-  # the trees differ on every build. That line does not count as a change.
-  if git diff --quiet -I'^Build Date UTC' refs/remotes/origin/gh-pages refs/heads/gh-pages; then
+  # The build writes its build date into the pages ("Build Date UTC") and
+  # into the sitemap, so the trees differ on every build. That line and the
+  # two sitemap files do not count as a change. When a page changed, the push
+  # takes the new sitemap files with it.
+  if git diff --quiet -I'^Build Date UTC' refs/remotes/origin/gh-pages refs/heads/gh-pages \
+    -- . ":(exclude)${VERSION}/sitemap.xml" ":(exclude)${VERSION}/sitemap.xml.gz"; then
     echo "The published site is already the same — nothing to push."
     NOTHING_PUSHED=1
     return 0

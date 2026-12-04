@@ -18,14 +18,17 @@ import uuid
 from typing import Any
 
 import pytest
+import structlog
 from sqlalchemy import func, select
 from starlette.responses import Response
 
+from meho_backplane import audit as request_audit
 from meho_backplane.auth import fresh_sign_in
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.ui.auth.approval_token_store import store_approval_token
+from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.routes.secret_values import audit
 from tests._oidc_jwt_helpers import mint_token
 
@@ -86,9 +89,12 @@ def time_passes_during(
 
 
 def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str = "flush") -> None:
-    """The ``secret_value.web_console`` audit *step* (``flush`` or ``commit``) takes *seconds*.
+    """The audit middleware's *step* (``flush`` or ``commit``) takes *seconds*.
 
-    The seconds pass for the sign-in check, once, from the first such step on.
+    The middleware flushes the request's own row, decides, and commits both
+    rows. The seconds pass for the sign-in check, once, from the first such
+    step on: a slow ``flush`` passes before the decision, a slow ``commit``
+    after it.
     """
     passed = {"seconds": 0.0}
     monkeypatch.setattr(
@@ -96,7 +102,7 @@ def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str
         "time",
         types.SimpleNamespace(time=lambda: time.time() + passed["seconds"]),
     )
-    maker = audit.get_sessionmaker
+    maker = request_audit.get_sessionmaker
 
     def _slow_maker() -> Any:
         make = maker()
@@ -115,14 +121,15 @@ def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str
 
         return _session
 
-    monkeypatch.setattr(audit, "get_sessionmaker", _slow_maker)
+    monkeypatch.setattr(request_audit, "get_sessionmaker", _slow_maker)
 
 
 async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Write one ``shown`` row as the console does; return the stored rows.
+    """Run one try that shows a value through the audit middleware; return the stored rows.
 
-    Loading the sign-in reads the database, as the real load does; the
-    check itself passes.
+    Each row is ``{"path": ..., **payload}``: the request's own row and the
+    ``shown`` row, written in one commit. Loading the sign-in reads the
+    database, as the real load does; the check itself passes.
     """
 
     async def _load_sign_in(session_id: uuid.UUID) -> object:
@@ -139,17 +146,31 @@ async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
         tenant_role=TenantRole.OPERATOR,
         principal_kind=PrincipalKind.USER,
     )
-    reason = await audit.write_secret_value_row(
-        operator,
-        reason=None,
-        session_id=uuid.uuid4(),
-        op_id="vault.kv.read",
-        fields=["x"],
-        late_answer=Response,
+    session = UISessionContext(
+        session_id=uuid.uuid4(), operator_sub=operator.sub, tenant_id=operator.tenant_id
     )
-    assert reason is None
+
+    async def _route(scope: Any, receive: Any, send: Any) -> None:
+        structlog.contextvars.bind_contextvars(operator_sub=operator.sub)
+        attempt = audit.open_secret_value_try(session, op_id="vault.kv.read")
+        attempt.operator, attempt.reason, attempt.fields = operator, None, ["x"]
+        attempt.stand_in = Response
+        await Response("the answer")(scope, receive, send)
+
+    async def _receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    sent: list[Any] = []
+
+    async def _send(message: Any) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/try", "headers": [], "query_string": b""}
+    try:
+        await request_audit.AuditMiddleware(_route)(scope, _receive, _send)
+    finally:
+        structlog.contextvars.clear_contextvars()
+    assert [m.get("body") for m in sent if m["type"] == "http.response.body"] == [b"the answer"]
     async with get_sessionmaker()() as db:
-        stored = await db.execute(
-            select(AuditLog.payload).where(AuditLog.path == audit.SECRET_VALUE_AUDIT_PATH)
-        )
-        return [dict(row) for row in stored.scalars()]
+        stored = await db.execute(select(AuditLog.path, AuditLog.payload))
+        return [{"path": path, **payload} for path, payload in stored.all()]

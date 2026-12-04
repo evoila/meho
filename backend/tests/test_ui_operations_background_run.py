@@ -85,13 +85,13 @@ class _SlowDispatcher:
         return self.envelope
 
 
-def _seed() -> tuple[TestClient, Any, str]:
+def _seed(*, audit: bool = False) -> tuple[TestClient, Any, str]:
     _seed_tenant(_TENANT_A, "tenant-a")
     _register_recording_gh_connector()
     _seed_ingested_op(tenant_id=None)
     _seed_gh_target(tenant_id=_TENANT_A)
     return _client_with_role_and_csrf(
-        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
+        tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR, audit=audit
     )
 
 
@@ -325,8 +325,11 @@ def test_one_click_is_one_run_and_the_view_locks_the_button(
 def test_a_call_that_reveals_secrets_runs_inline_with_no_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reveal call cannot run in the background: its answer would be stored on the run."""
-    client, mock, csrf = _seed()
+    """A reveal call cannot run in the background: its answer would be stored on the run.
+
+    The app has the audit middleware: it writes the row of the try.
+    """
+    client, mock, csrf = _seed(audit=True)
     dispatcher = _SlowDispatcher(_OK)
     dispatcher.release.set()
     _use(monkeypatch, dispatcher)

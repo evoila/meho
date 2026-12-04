@@ -1289,31 +1289,25 @@ The web console is the one place where MEHO shows a secret value.
   proof is the `auth_time` of its token on the session row. MEHO checks it
   in the request that shows the value, not when the page opens, and it
   checks it twice. The first check runs ahead of the read, so a sign-in
-  that is already too old uses up no value. The `shown` audit row and the
-  later checks go through one helper (`write_secret_value_row`, the same
-  on all three pages). MEHO loads the sign-in first; each later check is a
-  clock compare that opens no database session. MEHO writes the `shown`
-  row, checks the sign-in, and commits. When the sign-in is too old by
-  then, the `shown` row rolls back and the one row says `refused` /
-  `sign_in_too_old_during_read`. After the commit MEHO reads the row back:
-  no value goes out without a stored `shown` row. Then the helper sets
-  the deadline of the answer (`answer_deadline.py`), with the page's
-  "sign in again" answer as its stand-in. The last check runs in one
-  place: the audit middleware's send function, as its very last step,
-  after the request's own audit row. When the sign-in is too old by then,
-  the value is not sent: the stand-in goes out, and it first appends a
-  second row for the same try (the same `try_id`): `refused` /
-  `sign_in_too_old_after_write`. The check runs again right before the
-  body is handed to the server, the last point in the audit middleware
-  (other MEHO middlewares run after it; they do not copy, log or keep the
-  answer): when the sign-in got too old after the headers went out, the body stays in
-  MEHO, the same row is written, and the connection ends without the
-  value. Each request starts with its own empty deadline, and the
-  middleware clears it when the request ends. The production app sends
-  all three pages through this middleware. The audit
-  table is append-only, so this second row is the correction of the
-  first. When the sign-in got too old during the read or the audit
-  write, nothing is shown and the page shows the link to sign in again. On the value page
+  that is already too old uses up no value. The last check runs in one
+  place: the audit middleware (`_finalize` in `audit.py`), the last point
+  in the audit middleware, through the last step of the answer
+  (`answer_deadline.py`). MEHO loads the sign-in first. Then it flushes
+  the request's own audit row, checks the sign-in (a clock compare that
+  opens no database session), adds the try's row, and commits both rows
+  in one commit. MEHO decides once, right before it commits the row. The
+  row is true for the moment of that decision, and the value goes out
+  right after the commit, with no more checks. When the sign-in is too old
+  at that moment, the one row says `refused` /
+  `sign_in_too_old_during_read`, and the page's "sign in again" answer
+  goes out in place of the value. When the commit fails, neither row is
+  stored and MEHO answers `500` with no value. Each request starts with
+  its own empty last step, and the middleware clears it when the request
+  ends. Other MEHO middlewares run after the audit middleware; they do not
+  copy, log or keep the answer. The production app sends all three pages
+  through this middleware. When the sign-in got too old during the read
+  or the audit write, nothing is shown and the page shows the link to sign
+  in again. On the value page
   it also says that the approval of the request was used, so the person
   sends a new request. One fresh sign-in
   covers every value opened inside the 300 seconds. When it is older, the
@@ -1345,14 +1339,24 @@ The web console is the one place where MEHO shows a secret value.
   the names of the fields shown, never a value
   ([`approvals.md`](approvals.md)). On all three pages (the value page,
   the Vault read and a call with `reveal_secret` on the Operations page)
-  each try writes exactly one row, in one place, after the outcome is
-  known; only `sign_in_too_old_after_write` adds a second row to the same
-  try. The pages use one helper for it (`SecretValueTry` and
-  `write_secret_value_row` in `ui/routes/secret_values/audit.py`). A try
-  that stops on an error before its answer is built keeps `error`. A row
+  each try writes exactly one row, in one place. The first step of each
+  route opens the try (`open_secret_value_try` in
+  `ui/routes/secret_values/audit.py`), before the role check and the
+  check of the form and address fields; the route fills it
+  (`SecretValueTry`), and the audit middleware writes its row. So a try
+  that ends early writes its row too: a missing Vault connector, a field
+  that is too long, a failed sign-in check, or a Reader. With
+  `AUDIT_WRAPPER_ROWS_RETIRED=true` the try's row is the request's only
+  row. A request that ends before the first step of the route writes no
+  try row: a request with no console session, a failed CSRF check, and an
+  Operations call whose `params` are not JSON. A try that stops on an
+  error keeps `error`. A row
   says `shown` only when the run ended `ok`, MEHO marked the answer as
   holding a value, and at least one hidden field has a value; so a `shown`
-  row always names at least one field. A row lists `fields` only when it
+  row always names at least one field. A field with the value `null`
+  holds no value. For the Vault read only the fields of the secret
+  (`data.<key>`) count: a deleted version answers `data: null`, and its
+  row says `failed` / `no_value` with no field. A row lists `fields` only when it
   says `shown`. A field that the connector
   marks as caller-only (for example the one-time `handoff_token` of
   `secret.handoff.export`) counts as a hidden field: the page shows it
@@ -1365,8 +1369,10 @@ The web console is the one place where MEHO shows a secret value.
   | `reason` | `outcome` | When |
   |---|---|---|
   | `sign_in_too_old` | `refused` | The second sign-in is too old when the try starts. |
-  | `sign_in_too_old_during_read` | `refused` | The sign-in got too old during the read or the audit write; on the value page the approval is used. |
-  | `sign_in_too_old_after_write` | `refused` | The second row of a try: the sign-in got too old after the `shown` row was stored, and the value was not sent. |
+  | `sign_in_too_old_during_read` | `refused` | The sign-in got too old during the read or the audit write, before the decision; on the value page the approval is used. |
+  | `no_connector` | `failed` | The Vault read found no Vault connector. The row has no `connector_id`. |
+  | `not_allowed` | `refused` | The answer is `401` or `403`: a Reader, or a failed sign-in check. The row has the status code of the answer. |
+  | `bad_request` | `failed` | Another `4xx` answer: a form or address field is not valid, for example a ticket id that is too long. The row has the status code of the answer. |
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
@@ -1375,9 +1381,10 @@ The web console is the one place where MEHO shows a secret value.
   | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
   | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
-  `backend/tests/test_ui_secret_value_rows.py` (one row per try on the
-  Vault and Operations pages, and one request per page through the
-  production app), `backend/tests/test_ui_vault.py`,
+  `backend/tests/test_ui_secret_value_rows.py` (one row per try on all
+  three pages, also for a try that ends early, a failed commit and the
+  decision right before the commit, through the production app),
+  `backend/tests/test_answer_deadline.py`, `backend/tests/test_ui_vault.py`,
   `backend/tests/test_ui_operations.py`.
 
 ## Approval notifications

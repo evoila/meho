@@ -539,26 +539,22 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert SECRET_VALUE not in _all_visible_payloads()
 
 
-@pytest.mark.parametrize("slow", ["read", "audit-write", "audit-commit", "request-audit-write"])
+@pytest.mark.parametrize("slow", ["read", "audit-write"])
 def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the read, the audit write or its commit: nothing is shown.
+    """The limit passes during the read or the audit write, before the decision: nothing is shown.
 
     The page shows the link to sign in again and says that the approval was
-    used. The one row says refused. When the limit passes during the commit,
-    the stored ``shown`` row gets a second row of the same try that says the
-    value was not sent.
+    used. The one row says refused.
     """
     request_id = asyncio.run(approved_reveal(_requester()))
     console = _Console(second_sign_in_age=290)
     if slow == "read":
         time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
-    elif slow == "request-audit-write":
-        # The request's own row, written by the audit middleware after the route.
-        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
     else:
-        audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
+        # The request's own row, flushed by the audit middleware before it decides.
+        audit_write_takes(monkeypatch, 20, "flush")
 
     answer = console.show(request_id)
 
@@ -569,12 +565,7 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     assert "Your sign-in got too old while MEHO read the value" in text
     assert "The approval of this request was used" in text
     assert "send a new request" in text
-    if slow in ("audit-commit", "request-audit-write"):
-        assert _outcomes() == [("shown", None), ("refused", "sign_in_too_old_after_write")]
-        assert len({row["try_id"] for row in _rows()}) == 1
-        assert _rows()[1]["fields"] == []
-    else:
-        assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
+    assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
 
 
 @pytest.mark.parametrize("sign_in", ["fresh", "too-old-during-the-read"])
@@ -609,7 +600,7 @@ def test_a_result_with_no_hidden_field_shows_no_field_at_all(
 
 
 def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On one shared SQLite connection the ``shown`` row is stored and read back."""
+    """On one shared SQLite connection the request's row and the ``shown`` row are stored."""
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
     get_settings.cache_clear()
     reset_engine_for_testing()
@@ -620,11 +611,13 @@ def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyP
         return await write_one_shown_row(monkeypatch)
 
     rows = asyncio.run(_do())
-    assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["x"])]
+    assert sorted(row["path"] for row in rows) == ["/try", "secret_value.web_console"]
+    shown = [row for row in rows if row["path"] == "secret_value.web_console"]
+    assert [(row["outcome"], row["fields"]) for row in shown] == [("shown", ["x"])]
 
 
 def test_the_production_app_sends_the_three_pages_through_the_audit_middleware() -> None:
-    """The deadline of a shown value holds only where the audit middleware sends the answer."""
+    """The last step of a shown value holds only where the audit middleware sends the answer."""
     from meho_backplane.main import app as production_app
 
     assert AuditMiddleware in [middleware.cls for middleware in production_app.user_middleware]
@@ -727,34 +720,54 @@ def test_a_caller_only_field_with_zero_or_false_has_a_value(value: object) -> No
     assert secret_value_audit.shown_field_names("test.counter.read", {"counter": None}) == []
 
 
-@pytest.mark.parametrize("fails", ["the-check", "the-callback"])
-def test_a_failing_deadline_sends_no_value_and_keeps_the_request_row(
+@pytest.mark.parametrize(
+    ("answer", "fields"),
+    [
+        ({"data": {"password": "x", "user": None}, "version": 1}, ["data.password"]),
+        # A deleted version: no field of the secret, so no value.
+        ({"data": None, "version": 3}, []),
+    ],
+)
+def test_a_vault_read_shows_only_the_fields_of_the_secret_that_hold_a_value(
+    answer: dict[str, Any], fields: list[str]
+) -> None:
+    assert secret_value_audit.shown_field_names("vault.kv.read", answer) == fields
+
+
+@pytest.mark.parametrize("fails", ["the-check", "the-commit"])
+def test_a_failing_last_step_sends_no_value_and_stores_no_row(
     monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
-    """When the deadline check or its callback raises, no value goes out; the request row stays."""
+    """When the last check or the one commit fails, no value goes out and no row is stored."""
     request_id = asyncio.run(approved_reveal(_requester()))
     console = _Console()
     console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
     console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
     console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
     if fails == "the-check":
-        checks = {"count": 0}
-        check = secret_value_audit.is_fresh_secret_sign_in
 
         def _check(operator: Any, proof: Any) -> bool:
-            checks["count"] += 1
-            if checks["count"] > 1:
-                raise RuntimeError("the deadline check failed")
-            return check(operator, proof)
+            raise RuntimeError("the last check failed")
 
         monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _check)
     else:
+        maker = request_audit.get_sessionmaker
 
-        async def _broken(*args: Any, **kwargs: Any) -> Any:
-            raise RuntimeError("the correction row failed")
+        def _broken_maker() -> Any:
+            make = maker()
 
-        monkeypatch.setattr(secret_value_audit, "write_secret_value_row", _broken)
-        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 400)
+            def _session() -> Any:
+                session = make()
+
+                async def _commit() -> None:
+                    raise RuntimeError("the audit store refused the write")
+
+                monkeypatch.setattr(session, "commit", _commit)
+                return session
+
+            return _session
+
+        monkeypatch.setattr(request_audit, "get_sessionmaker", _broken_maker)
 
     # The production log setup: no frame locals in a logged error.
     with production_logging():
@@ -767,4 +780,6 @@ def test_a_failing_deadline_sends_no_value_and_keeps_the_request_row(
         async with get_sessionmaker()() as session:
             return list((await session.execute(select(AuditLog.path))).scalars())
 
-    assert f"/ui/secret-values/{request_id}" in asyncio.run(_request_rows())
+    paths = asyncio.run(_request_rows())
+    assert f"/ui/secret-values/{request_id}" not in paths
+    assert "secret_value.web_console" not in paths

@@ -3,8 +3,10 @@
 
 """The audit row of each try to show a secret value in the web console.
 
-Each value that the console shows writes one row. A refused try writes one
-row too, with no value. The row has the path ``secret_value.web_console``
+Each try writes one row, with or without a value. The first step of the
+route opens the try (:func:`open_secret_value_try`); the audit middleware
+decides and writes the row in the commit of the request's own row
+(:mod:`meho_backplane.answer_deadline`). The row has the path ``secret_value.web_console``
 and says ``shown_in: "web_console"`` in its payload, with or without the
 ``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target, the
 approval request (``None`` for a direct run) and the names of the fields
@@ -21,19 +23,21 @@ own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
 from starlette.responses import Response
-from starlette.types import Message
 
-from meho_backplane.answer_deadline import AnswerDeadline, set_answer_deadline
-from meho_backplane.auth.client_identity import apply_client_block
+from meho_backplane.answer_deadline import Settled, last_step, set_last_step
+from meho_backplane.auth.client_identity import (
+    CLIENT_PAYLOAD_KEY,
+    apply_client_block,
+    request_client_block,
+)
 from meho_backplane.auth.operator import Operator
-from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._secret_values import (
     CALLER_ONLY_VALUE_MARK,
@@ -43,20 +47,24 @@ from meho_backplane.operations._secret_values import (
     without_caller_only_fields,
 )
 from meho_backplane.ui.auth.approval_token_store import approval_operator
+from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_in
 
 __all__ = [
+    "BAD_REQUEST",
+    "NOT_ALLOWED",
+    "NO_CONNECTOR",
     "REASONS",
     "SECRET_VALUE_AUDIT_PATH",
     "SHOWN",
     "SHOWN_IN_WEB_CONSOLE",
     "SIGN_IN_TOO_OLD",
-    "SIGN_IN_TOO_OLD_AFTER_WRITE",
     "SIGN_IN_TOO_OLD_DURING_READ",
     "SecretValueTry",
+    "current_secret_value_try",
+    "open_secret_value_try",
     "run_reason",
     "shown_field_names",
-    "write_secret_value_row",
 ]
 
 #: The path of the row.
@@ -72,18 +80,27 @@ FAILED: Final[str] = "failed"
 
 SIGN_IN_TOO_OLD: Final[str] = "sign_in_too_old"
 SIGN_IN_TOO_OLD_DURING_READ: Final[str] = "sign_in_too_old_during_read"
-SIGN_IN_TOO_OLD_AFTER_WRITE: Final[str] = "sign_in_too_old_after_write"
+NO_CONNECTOR: Final[str] = "no_connector"
+NOT_ALLOWED: Final[str] = "not_allowed"
+BAD_REQUEST: Final[str] = "bad_request"
+_ERROR: Final[str] = "error"
+
+#: The Vault read: only the fields of the secret itself count as shown.
+_VAULT_KV_READ: Final[str] = "vault.kv.read"
 
 #: Every reason of a try that showed no value: its outcome and the status
 #: code of its row. ``docs/codebase/ui.md`` has the same list.
 REASONS: Final[dict[str, tuple[str, int]]] = {
     # The second sign-in is too old when the try starts.
     SIGN_IN_TOO_OLD: (REFUSED, 401),
-    # The sign-in got too old while MEHO read the value; the value is used up.
+    # The sign-in got too old before MEHO decided to send the value; on the
+    # value page the value is used up.
     SIGN_IN_TOO_OLD_DURING_READ: (REFUSED, 401),
-    # The second row of a try: the sign-in got too old after its ``shown``
-    # row was stored, so the value was not sent.
-    SIGN_IN_TOO_OLD_AFTER_WRITE: (REFUSED, 401),
+    # No Vault connector for the Vault read.
+    NO_CONNECTOR: (FAILED, 404),
+    # A 401 or 403 answer, or another 4xx answer; the row has its status code.
+    NOT_ALLOWED: (REFUSED, 403),
+    BAD_REQUEST: (FAILED, 422),
     # No such request in the tenant of the person, or one of another tenant.
     "not_found": (REFUSED, 404),
     "not_request_owner": (REFUSED, 403),
@@ -98,10 +115,10 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "run_denied": (REFUSED, 409),
     "run_awaiting_approval": (REFUSED, 409),
     "run_error": (FAILED, 502),
-    # The run ended ``ok`` with no hidden field; the page shows no field.
+    # The run ended ``ok`` with no hidden field that holds a value.
     "no_value": (FAILED, 502),
-    # The read stopped on an error, for example a store error.
-    "error": (FAILED, 500),
+    # The try stopped on an error, for example a store error.
+    _ERROR: (FAILED, 500),
 }
 
 
@@ -119,14 +136,24 @@ def run_reason(status: str, fields: list[str]) -> str | None:
 
 @dataclass
 class SecretValueTry:
-    """What one try to show a secret value did, for its one audit row.
+    """One try to show a secret value, and its one audit row. It never holds a value.
 
-    A page fills it while the try runs and writes the row once, after the
-    outcome is known. A try that stops on an error keeps ``error``.
+    The route fills it; ``reason`` ``None`` asks to show a value. A try left
+    at ``error`` gets ``not_allowed`` for a 401 or 403 answer and
+    ``bad_request`` for another 4xx answer.
     """
 
-    reason: str | None = "error"
+    session: UISessionContext
+    operator: Operator | None = None
+    op_id: str | None = None
+    connector_id: str | None = None
+    target: str | None = None
+    target_id: uuid.UUID | None = None
+    approval_request_id: uuid.UUID | None = None
+    reason: str | None = _ERROR
     fields: list[str] = field(default_factory=list)
+    stand_in: Callable[[], Response] | None = None
+    _proof: Operator | None = None
 
     def ran(self, op_id: str, status: str, answer: Any, *, holds_secret: bool) -> None:
         """Record the end of the run: ``shown`` only when a value is in the answer.
@@ -139,6 +166,93 @@ class SecretValueTry:
         self.fields = shown_field_names(op_id, answer) if holds_secret else []
         self.reason = run_reason(status, self.fields)
 
+    async def prepare(self) -> None:
+        """Load the second sign-in of the console session when the try asks to show a value."""
+        if self.reason is None:
+            self._proof = await approval_operator(self.session.session_id)
+
+    def settle(self, status_code: int, *, failed: bool) -> Settled:
+        """Decide the outcome now, with no database, and build the one row."""
+        reason = _ERROR if failed else self.reason
+        instead = None
+        if reason is None and not (
+            self.operator is not None and is_fresh_secret_sign_in(self.operator, self._proof)
+        ):
+            reason = SIGN_IN_TOO_OLD_DURING_READ
+            instead = self._stand_in()
+        elif reason == _ERROR and not failed and 400 <= status_code < 500:
+            reason = NOT_ALLOWED if status_code in (401, 403) else BAD_REQUEST
+        return Settled(row=self._row(reason, status_code), instead=instead, no_store=reason is None)
+
+    def _stand_in(self) -> list[Any]:
+        if self.stand_in is None:
+            raise RuntimeError("a try that shows a value needs the stand-in page of its route")
+        page = self.stand_in()
+        start = {"type": "http.response.start", "status": page.status_code}
+        body = {"type": "http.response.body", "body": page.body}
+        return [{**start, "headers": page.raw_headers}, body]
+
+    def _row(self, reason: str | None, status_code: int) -> AuditLog:
+        outcome, code = (SHOWN, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
+        if reason in (NOT_ALLOWED, BAD_REQUEST):
+            code = status_code
+        payload: dict[str, Any] = {
+            "shown_in": SHOWN_IN_WEB_CONSOLE,
+            "outcome": outcome,
+            "reason": reason,
+            "op_id": self.op_id,
+            "connector_id": self.connector_id,
+            "target": self.target,
+            "target_id": str(self.target_id) if self.target_id is not None else None,
+            "approval_request_id": (
+                str(self.approval_request_id) if self.approval_request_id is not None else None
+            ),
+            "fields": list(self.fields) if reason is None else [],
+            "try_id": str(uuid.uuid4()),
+        }
+        tenant_id: uuid.UUID | None
+        if self.operator is not None:
+            apply_client_block(payload, self.operator)
+            operator_sub, tenant_id = self.operator.sub, self.operator.tenant_id
+        else:
+            # No checked login yet: the row names the person of the console session.
+            client = request_client_block()
+            if client is not None:
+                payload[CLIENT_PAYLOAD_KEY] = client
+            operator_sub, tenant_id = self.session.operator_sub, self.session.tenant_id
+        return AuditLog(
+            id=uuid.uuid4(),
+            occurred_at=datetime.now(UTC),
+            operator_sub=operator_sub,
+            tenant_id=tenant_id,
+            target_id=self.target_id,
+            event_class=AuditEventClass.SECURITY_EVENT,
+            method="UI",
+            path=SECRET_VALUE_AUDIT_PATH,
+            status_code=code,
+            duration_ms=Decimal("0"),
+            payload=payload,
+        )
+
+
+def open_secret_value_try(session: UISessionContext, **known: Any) -> SecretValueTry:
+    """Open the try of the current request: the first step of its route.
+
+    *known* holds what the request already says (``op_id``,
+    ``connector_id``, ``target``, ``approval_request_id``).
+    """
+    attempt = SecretValueTry(session=session, **known)
+    set_last_step(attempt)
+    return attempt
+
+
+def current_secret_value_try() -> SecretValueTry:
+    """The try that the first step of the route opened. Without one, the route stops."""
+    step = last_step()
+    if not isinstance(step, SecretValueTry):
+        raise RuntimeError("no open try to show a secret value")
+    return step
+
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:
     """The dotted names of the fields of *answer* that hold a secret value.
@@ -148,143 +262,37 @@ def shown_field_names(op_id: str, answer: Any) -> list[str]:
     in the spelling of the redaction manifest (``data.password``,
     ``items.0.token``), and the top-level fields with a value that only the
     caller gets (``register_caller_only_fields``, for example the one-time
-    ``handoff_token``). The values are not kept.
+    ``handoff_token``). A field with the value ``null`` holds no value. For
+    the Vault read only the fields of the secret (``data.<key>``) count: a
+    deleted version answers ``data: null`` and shows no field. The values
+    are not kept.
     """
     if answer is None:
         return []
     hidden = fingerprint_hidden_values(answer, hide_secret_values(op_id, answer, raw=answer))
+    paths = {path for path in fingerprinted_paths(hidden) if _holds_value(answer, path)}
+    if op_id == _VAULT_KV_READ:
+        paths = {path for path in paths if path.startswith("data.")}
     marked = without_caller_only_fields(op_id, answer)
     caller_only = (
         [k for k, v in answer.items() if v is not None and marked[k] is CALLER_ONLY_VALUE_MARK]
         if isinstance(answer, dict)
         else []
     )
-    return sorted({*fingerprinted_paths(hidden), *caller_only})
+    return sorted({*paths, *caller_only})
 
 
-async def write_secret_value_row(
-    operator: Operator,
-    *,
-    reason: str | None,
-    session_id: uuid.UUID,
-    op_id: str | None = None,
-    connector_id: str | None = None,
-    target: str | None = None,
-    target_id: uuid.UUID | None = None,
-    approval_request_id: uuid.UUID | None = None,
-    fields: list[str] | None = None,
-    try_id: uuid.UUID | None = None,
-    late_answer: Callable[[], Response] | None = None,
-) -> str | None:
-    """Write and commit the ``secret_value.web_console`` row of a try.
+def _holds_value(answer: Any, path: str) -> bool:
+    """Whether the field at the dotted *path* is not ``null``.
 
-    *reason* ``None`` asks for a ``shown`` row. MEHO loads the second
-    sign-in of the console session *session_id* first; each check after
-    that is a clock compare with no database. MEHO writes the ``shown``
-    row, checks the sign-in, and commits. When the sign-in is too old by
-    then, the ``shown`` row rolls back and the one row says
-    ``sign_in_too_old_during_read``. After the commit MEHO reads the row
-    back: no value goes out without a stored ``shown`` row. Then MEHO sets
-    the deadline of the answer (:mod:`meho_backplane.answer_deadline`):
-    the audit middleware checks the sign-in once more as its very last
-    step before it sends the answer. When the sign-in is too old by then,
-    the middleware sends *late_answer* instead, and the stand-in first
-    appends a second row for the same try (same ``try_id``):
-    ``sign_in_too_old_after_write``, the value was not sent.
-
-    Returns the reason of the last row, ``None`` for ``shown``: the caller
-    puts the value into its answer only then. A row lists ``fields`` only
-    when it says ``shown``. A reason missing from :data:`REASONS` is a
-    refusal with status code ``409``.
+    A path that cannot be walked (a key with a dot in it) counts as a value.
     """
-    try_id = try_id or uuid.uuid4()
-    outcome, status_code = (SHOWN, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
-    payload: dict[str, Any] = {
-        "shown_in": SHOWN_IN_WEB_CONSOLE,
-        "outcome": outcome,
-        "reason": reason,
-        "op_id": op_id,
-        "connector_id": connector_id,
-        "target": target,
-        "target_id": str(target_id) if target_id is not None else None,
-        "approval_request_id": (
-            str(approval_request_id) if approval_request_id is not None else None
-        ),
-        "fields": list(fields or []) if reason is None else [],
-        "try_id": str(try_id),
-    }
-    apply_client_block(payload, operator)
-    audit_id = uuid.uuid4()
-    proof = None
-    if reason is None:
-        if late_answer is None:
-            raise ValueError("a shown row needs the stand-in answer of its page")
-        stand_in_answer: Callable[[], Response] = late_answer
-        proof = await approval_operator(session_id)
-    async with get_sessionmaker()() as session:
-        session.add(
-            AuditLog(
-                id=audit_id,
-                occurred_at=datetime.now(UTC),
-                operator_sub=operator.sub,
-                tenant_id=operator.tenant_id,
-                target_id=target_id,
-                event_class=AuditEventClass.SECURITY_EVENT,
-                method="UI",
-                path=SECRET_VALUE_AUDIT_PATH,
-                status_code=status_code,
-                duration_ms=Decimal("0"),
-                payload=payload,
-            )
-        )
-        if reason is None:
-            await session.flush()
-            if not is_fresh_secret_sign_in(operator, proof):
-                await session.rollback()
-                return await write_secret_value_row(
-                    operator,
-                    reason=SIGN_IN_TOO_OLD_DURING_READ,
-                    session_id=session_id,
-                    op_id=op_id,
-                    connector_id=connector_id,
-                    target=target,
-                    target_id=target_id,
-                    approval_request_id=approval_request_id,
-                    try_id=try_id,
-                )
-        await session.commit()
-    if reason is None:
-        async with get_sessionmaker()() as session:
-            stored = await session.get(AuditLog, audit_id)
-        if stored is None or stored.payload.get("outcome") != SHOWN:
-            raise RuntimeError("the shown row of a secret value is not stored")
-
-        async def _instead() -> list[Message]:
-            # The middleware holds the value back: the correction row, then the stand-in.
-            await write_secret_value_row(
-                operator,
-                reason=SIGN_IN_TOO_OLD_AFTER_WRITE,
-                session_id=session_id,
-                op_id=op_id,
-                connector_id=connector_id,
-                target=target,
-                target_id=target_id,
-                approval_request_id=approval_request_id,
-                try_id=try_id,
-            )
-            stand_in = stand_in_answer()
-            return [
-                {
-                    "type": "http.response.start",
-                    "status": stand_in.status_code,
-                    "headers": stand_in.raw_headers,
-                },
-                {"type": "http.response.body", "body": stand_in.body},
-            ]
-
-        set_answer_deadline(
-            AnswerDeadline(
-                passed=lambda: not is_fresh_secret_sign_in(operator, proof), instead=_instead
-            )
-        )
-    return reason
+    node = answer
+    for name in path.split("."):
+        if isinstance(node, Mapping) and name in node:
+            node = node[name]
+        elif isinstance(node, list) and name.isdigit() and int(name) < len(node):
+            node = node[int(name)]
+        else:
+            return True
+    return node is not None

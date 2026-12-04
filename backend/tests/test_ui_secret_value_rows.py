@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""One audit row per try to show a secret value, on the Vault and Operations pages.
+"""One audit row per try to show a secret value, on all three console pages.
 
-The Vault read (``GET /ui/vault/read``) and a call with ``reveal_secret`` on
-the Operations page (``POST /ui/operations/call``) are tries to show a
-secret value. Each try writes exactly one ``secret_value.web_console`` row,
-and the row says what really happened: ``shown`` only when a value is in
-the answer, else ``refused`` or ``failed`` with a reason from ``REASONS``.
-A target of another tenant gets the same answer and the same row as a
-target that does not exist. The last tests send one request per page
-through the production app, so the real order of the middlewares is used.
+The Vault read (``GET /ui/vault/read``), a call with ``reveal_secret`` on
+the Operations page (``POST /ui/operations/call``) and the value page
+(``POST /ui/secret-values/{id}``) are tries to show a secret value. Each
+try writes exactly one ``secret_value.web_console`` row, and the row says
+what really happened: ``shown`` only when a value is in the answer, else
+``refused`` or ``failed`` with a reason from ``REASONS``. A try that ends
+early writes its row too. The audit middleware writes the row in the same
+commit as the request's own row. A target of another tenant gets the same
+answer and the same row as a target that does not exist. The last tests
+send each request through the production app, so the real order of the
+middlewares is used.
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ from meho_backplane.ui.routes.vault import routes as vault_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from tests._production_log_lines import production_logging
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
     READ_OP,
@@ -61,6 +65,7 @@ from tests._reveal_fetch_helpers import (
     register_vault_read,
 )
 from tests._secret_value_sign_in import (
+    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
     time_passes_during,
@@ -163,13 +168,13 @@ def _build_app() -> FastAPI:
 class _Console:
     """A console session of the requester, with a second sign-in *age* seconds old."""
 
-    def __init__(self, age: int, app: Any = None) -> None:
-        access = mint_token(_KEYPAIR, sub=_SUB, tenant_id=str(_TENANT), tenant_role="operator")
+    def __init__(self, age: int, app: Any = None, role: str = "operator") -> None:
+        access = mint_token(_KEYPAIR, sub=_SUB, tenant_id=str(_TENANT), tenant_role=role)
         self.session_id = asyncio.run(self._session(access))
         keep_second_sign_in(
             self.session_id,
             second_sign_in_token(
-                _KEYPAIR, sub=_SUB, tenant_id=_TENANT, tenant_role="operator", age_seconds=age
+                _KEYPAIR, sub=_SUB, tenant_id=_TENANT, tenant_role=role, age_seconds=age
             ),
         )
         self.mock = respx.mock(assert_all_called=False)
@@ -202,7 +207,7 @@ class _Console:
                 headers={"HX-Request": "true"} if headers is None else headers,
             )
 
-    def operations_call(self, target: str = "") -> Any:
+    def operations_call(self, target: str = "", **fields: str) -> Any:
         with self.mock:
             return self.client.post(
                 "/ui/operations/call",
@@ -212,10 +217,11 @@ class _Console:
                     "op_id": READ_OP,
                     "target": target,
                     "params": '{"path": "app/db", "reveal_secret": true}',
+                    **fields,
                 },
             )
 
-    def show_value(self, request_id: uuid.UUID) -> Any:
+    def show_value(self, request_id: uuid.UUID | str) -> Any:
         with self.mock:
             return self.client.post(
                 f"/ui/secret-values/{request_id}",
@@ -413,24 +419,236 @@ def test_a_shown_value_through_the_production_app(
 
 
 @pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
-def test_the_production_app_holds_the_value_back_when_the_sign_in_gets_too_old_late(
-    monkeypatch: pytest.MonkeyPatch, page: str
+@pytest.mark.parametrize("slow", ["request-row-flush", "commit"])
+def test_the_last_step_decides_once_right_before_the_commit(
+    monkeypatch: pytest.MonkeyPatch, page: str, slow: str
 ) -> None:
-    """The request's own audit row is slow: the real audit middleware sends no value.
+    """One decision, right before the commit; one row that is true for that moment.
 
-    It is the last middleware that sends the answer, so its last check sees
-    the sign-in after the request's own row is written.
+    The request's own row is slow before the decision: the sign-in is too
+    old by then, so the stand-in goes out and the one row says so. The
+    commit is slow after the decision: the value goes out, and the one row
+    says ``shown``.
     """
-    time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
+    audit_write_takes(monkeypatch, 20, "flush" if slow == "request-row-flush" else "commit")
 
     answer = _ask_through_the_production_app(monkeypatch, page, 290)
 
     assert answer.status_code == 200, answer.text
+    rows = _rows()
+    if slow == "commit":
+        assert SECRET_VALUE in answer.text
+        assert _says_no_store(answer)
+        assert [(row["outcome"], row["reason"]) for row in rows] == [("shown", None)]
+        return
     assert SECRET_VALUE not in answer.text
     assert "Your sign-in got too old while MEHO read the value" in " ".join(answer.text.split())
-    rows = _rows()
-    assert [(row["outcome"], row["reason"]) for row in rows] == [
-        ("shown", None),
-        ("refused", "sign_in_too_old_after_write"),
+    assert [(row["outcome"], row["reason"], row["fields"]) for row in rows] == [
+        ("refused", "sign_in_too_old_during_read", [])
     ]
-    assert len({row["try_id"] for row in rows}) == 1
+
+
+def _commit_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The audit middleware's commit fails: the audit store refuses the write."""
+    maker = request_audit.get_sessionmaker
+
+    def _broken_maker() -> Any:
+        make = maker()
+
+        def _session() -> Any:
+            session = make()
+
+            async def _commit() -> None:
+                raise RuntimeError("the audit store refused the write")
+
+            monkeypatch.setattr(session, "commit", _commit)
+            return session
+
+        return _session
+
+    monkeypatch.setattr(request_audit, "get_sessionmaker", _broken_maker)
+
+
+@pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
+def test_a_failed_commit_sends_no_value_and_leaves_no_shown_row(
+    monkeypatch: pytest.MonkeyPatch, page: str
+) -> None:
+    """The request's row and the try's row share one commit: when it fails, neither is stored.
+
+    MEHO answers the fixed 500 with no value. No row says ``shown``.
+    """
+    _commit_fails(monkeypatch)
+
+    # The production log setup: no frame locals in a logged error.
+    with production_logging():
+        answer = _ask_through_the_production_app(monkeypatch, page, 0)
+
+    assert answer.status_code == 500
+    assert answer.json() == {"detail": "audit_write_failed"}
+    assert SECRET_VALUE not in answer.text
+    assert _rows() == []
+
+
+@pytest.mark.parametrize("page", ["vault", "operations"])
+@pytest.mark.parametrize(
+    "result", [{"data": None, "version": 3}, {"data": {"password": None}, "version": 3}]
+)
+def test_a_deleted_vault_version_shows_no_value(
+    monkeypatch: pytest.MonkeyPatch, page: str, result: dict[str, Any]
+) -> None:
+    """A deleted version (``data: null``) or a field with ``null`` holds no value: ``no_value``."""
+    module = vault_routes if page == "vault" else operations_routes
+    monkeypatch.setattr(module, "call_operation", _marked(_answer("ok", result)))
+
+    _production_console(0).ask(page)
+
+    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
+        ("failed", "no_value", [])
+    ]
+
+
+def _no_vault_connector(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _none(operator: Operator) -> None:
+        return None
+
+    monkeypatch.setattr(vault_routes, "_vault_connector_id", _none)
+
+
+def _sign_in_check_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _gone(session_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(vault_routes, "load_fresh_session", _gone)
+
+
+#: Tries that end early: the case, how to send it, the answer status, the row.
+_EARLY_ENDS: list[tuple[str, Callable[[_Console], Any], int, str, str]] = [
+    ("vault-no-connector", lambda c: c.vault_read(), 200, "failed", "no_connector"),
+    ("vault-target-too-long", lambda c: c.vault_read("t" * 257), 422, "failed", "bad_request"),
+    ("vault-sign-in-check-fails", lambda c: c.vault_read(), 401, "refused", "not_allowed"),
+    (
+        "operations-ticket-id-too-long",
+        lambda c: c.operations_call(work_ref="x" * 257),
+        422,
+        "failed",
+        "bad_request",
+    ),
+    (
+        "value-page-id-not-a-uuid",
+        lambda c: c.show_value("not-a-uuid"),
+        422,
+        "failed",
+        "bad_request",
+    ),
+    ("reader-vault", lambda c: c.vault_read(), 403, "refused", "not_allowed"),
+    ("reader-operations", lambda c: c.operations_call(), 403, "refused", "not_allowed"),
+    ("reader-secret-values", lambda c: c.show_value(uuid.uuid4()), 403, "refused", "not_allowed"),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "send", "status_code", "outcome", "reason"),
+    _EARLY_ENDS,
+    ids=[c[0] for c in _EARLY_ENDS],
+)
+def test_a_try_that_ends_early_keeps_its_answer_and_writes_one_row(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    send: Callable[[_Console], Any],
+    status_code: int,
+    outcome: str,
+    reason: str,
+) -> None:
+    """The first step of the route opens the try, so an early end writes one row.
+
+    The answer stays as it is. A missing Vault connector shows its panel.
+    """
+    console = _Console(
+        0, _production_app(), "read_only" if case.startswith("reader-") else "operator"
+    )
+    if case == "vault-no-connector":
+        _no_vault_connector(monkeypatch)
+    if case == "vault-sign-in-check-fails":
+        _sign_in_check_fails(monkeypatch)
+
+    answer = send(console)
+
+    assert answer.status_code == status_code, answer.text
+    rows = _rows()
+    assert [(row["outcome"], row["reason"], row["fields"]) for row in rows] == [
+        (outcome, reason, [])
+    ]
+    assert reason in REASONS
+    if case == "vault-no-connector":
+        assert 'data-vault-error="no_vault_connector"' in answer.text
+        assert rows[0]["connector_id"] is None
+
+
+@pytest.mark.parametrize("page", ["vault", "operations"])
+def test_a_route_that_raises_writes_one_error_row(
+    monkeypatch: pytest.MonkeyPatch, page: str
+) -> None:
+    """The route stops on an error inside the try: the 500 stays, and one ``error`` row."""
+
+    async def _broken(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("the run broke")
+
+    module = vault_routes if page == "vault" else operations_routes
+    monkeypatch.setattr(module, "call_operation", _broken)
+    console = _Console(0, _production_app())
+    console.client = TestClient(
+        _production_app(), base_url="https://testserver", raise_server_exceptions=False
+    )
+    console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
+    console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
+
+    with production_logging():
+        answer = console.ask(page)
+
+    assert answer.status_code == 500
+    assert [(row["outcome"], row["reason"]) for row in _rows()] == [("failed", "error")]
+
+
+def _rows_of_path(path: str) -> int:
+    """How many audit rows have *path*: the request's own row has the request path."""
+
+    async def _do() -> int:
+        async with get_sessionmaker()() as session:
+            paths = await session.execute(select(AuditLog.id).where(AuditLog.path == path))
+            return len(paths.all())
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
+@pytest.mark.parametrize("retired", [False, True])
+def test_with_the_cutover_the_try_row_is_the_requests_only_row(
+    monkeypatch: pytest.MonkeyPatch, page: str, retired: bool
+) -> None:
+    """``AUDIT_WRAPPER_ROWS_RETIRED=true``: only the try row. Off: the request's row too."""
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+        monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
+        get_settings.cache_clear()
+    answer = _ask_through_the_production_app(monkeypatch, page, 0)
+
+    assert SECRET_VALUE in answer.text
+    assert [(row["outcome"], row["reason"]) for row in _rows()] == [("shown", None)]
+    assert _rows_of_path(answer.request.url.path) == (0 if retired else 1)
+
+
+def test_a_call_that_asks_for_no_value_opens_no_try(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A call without ``reveal_secret``, or with params that are not JSON, writes no try row."""
+    monkeypatch.setattr(operations_routes, "call_operation", _RUNS["shown"])
+    console = _Console(0, _production_app())
+
+    console.operations_call(params='{"path": "app/db"}')
+    console.operations_call(params="not json")
+
+    assert _rows() == []
+
+
+def _production_app() -> Any:
+    from meho_backplane.main import app as production_app
+
+    return production_app

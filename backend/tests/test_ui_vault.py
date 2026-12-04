@@ -52,7 +52,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from meho_backplane import audit as request_audit
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -805,15 +804,11 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert rows[0]["op_id"] == "vault.kv.read"
 
 
-#: The slow steps after the stored ``shown`` row: a correction row follows it.
-_AFTER_WRITE = ("audit-commit", "request-audit-write")
-
-
-@pytest.mark.parametrize("slow", ["read", "audit-write", "audit-commit", "request-audit-write"])
+@pytest.mark.parametrize("slow", ["read", "audit-write"])
 def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_read(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the read, the audit write or its commit: no value is shown."""
+    """The limit passes during the read or the audit write, before the decision: no value."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
 
@@ -828,11 +823,9 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
     if slow == "read":
         time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
-    elif slow == "request-audit-write":
-        # The request's own row, written by the audit middleware after the route.
-        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
     else:
-        audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
+        # The request's own row, flushed by the audit middleware before it decides.
+        audit_write_takes(monkeypatch, 20, "flush")
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -849,9 +842,9 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     assert _SECRET_VALUE not in response.text
     assert "Your sign-in got too old while MEHO read the value" in response.text
     rows = _secret_value_rows()
-    late = "sign_in_too_old_after_write" if slow in _AFTER_WRITE else "sign_in_too_old_during_read"
-    assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
-    assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("refused", "sign_in_too_old_during_read")
+    ]
 
 
 def test_vault_secret_value_does_not_break_out_of_x_data_attr() -> None:

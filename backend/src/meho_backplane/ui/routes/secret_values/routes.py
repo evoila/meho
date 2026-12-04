@@ -21,11 +21,12 @@ The one page that shows the value of an approved request with
 
 A request of another tenant, of another person, or without
 ``reveal_secret`` is a ``404``. Each POST writes exactly one
-``secret_value.web_console`` audit row, in one place, after the outcome is
-known (:mod:`meho_backplane.ui.routes.secret_values.audit`). The value goes
-into the answer only when the second sign-in is still fresh after the
-fetch. MEHO also checks it before the fetch, so a sign-in that is already
-too old uses up no value. The answer that holds the value says
+``secret_value.web_console`` audit row
+(:mod:`meho_backplane.ui.routes.secret_values.audit`): the first step of the
+route opens the try, and the audit middleware writes the row. The value goes
+out only when the second sign-in is still fresh when the middleware decides,
+after the fetch. MEHO also checks it before the fetch, so a sign-in that is
+already too old uses up no value. The answer that holds the value says
 ``Cache-Control: no-store`` and ``Pragma: no-cache``
 (:mod:`meho_backplane.no_store`). MEHO stores no copy of the value, and
 this module never logs one.
@@ -34,7 +35,6 @@ this module never logs one.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
 from typing import Any, Final
 
 import structlog
@@ -56,14 +56,21 @@ from meho_backplane.operations.approved_reveal import (
     is_secret_reveal,
 )
 from meho_backplane.settings import get_settings
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.auth.middleware import (
+    UISessionContext,
+    require_ui_operator,
+    require_ui_session,
+)
 from meho_backplane.ui.auth.refresh import load_fresh_session, verify_access_token_with_refresh
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
     SecretValueTry,
-    write_secret_value_row,
+    current_secret_value_try,
+    open_secret_value_try,
+    run_reason,
+    shown_field_names,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -81,6 +88,17 @@ _DEFAULT_MOUNT: Final[str] = "secret"
 _NO_HIDDEN_VALUE: Final[str] = "This request has no hidden value, so MEHO shows nothing."
 
 _require_operator = Depends(require_ui_operator)
+
+
+async def _open_show_try(
+    request: Request, session: UISessionContext = Depends(require_ui_session)
+) -> None:
+    """The first step of the POST: open its try, before the role and address checks."""
+    try:
+        request_id: uuid.UUID | None = uuid.UUID(str(request.path_params.get("request_id")))
+    except ValueError:
+        request_id = None
+    open_secret_value_try(session, approval_request_id=request_id)
 
 
 def secret_value_page_path(request_id: uuid.UUID | str) -> str:
@@ -104,14 +122,14 @@ def build_secret_values_router() -> APIRouter:
         context = await _context(operator, session, row)
         return _page(request, session, "secret_values/page.html", context)
 
-    @router.post(_PAGE_PATH, response_class=HTMLResponse)
+    @router.post(_PAGE_PATH, response_class=HTMLResponse, dependencies=[Depends(_open_show_try)])
     async def secret_value_show(
         request: Request,
         request_id: uuid.UUID,
         session: UISessionContext = _require_operator,
     ) -> HTMLResponse:
         """Check the sign-in, run the approved request once, and show the value."""
-        operator = await _resolve_operator(session)
+        operator = current_secret_value_try().operator = await _resolve_operator(session)
         return await _show(request, session, operator, request_id)
 
     return router
@@ -178,42 +196,21 @@ async def _context(
 async def _show(
     request: Request, session: UISessionContext, operator: Operator, request_id: uuid.UUID
 ) -> HTMLResponse:
-    """The POST: one try to show the value. Its one audit row is written here, last.
+    """The POST: one try to show the value, opened by the first step of the route.
 
-    The answer holds the value only when the written row says ``shown``.
+    The value goes out only when the audit middleware's row says ``shown``.
     """
-    attempt = _Try()
+    attempt = current_secret_value_try()
+    context: dict[str, Any] = {}
 
     def _late() -> HTMLResponse:
         # No value: the sign-in got too old, and the approval is used.
-        context = {**attempt.context, "envelope": None, "during_read": True, "approval_used": True}
-        context["sign_in_url"] = secret_sign_in_link(secret_value_page_path(request_id))
-        return _page(request, session, "secret_values/_value.html", context)
+        late = {**context, "envelope": None, "during_read": True, "approval_used": True}
+        late["sign_in_url"] = secret_sign_in_link(secret_value_page_path(request_id))
+        return _page(request, session, "secret_values/_value.html", late)
 
-    try:
-        response = await _try_show(request, session, operator, request_id, attempt)
-    finally:
-        row = attempt.row
-        written = await write_secret_value_row(
-            operator,
-            reason=attempt.reason,
-            session_id=session.session_id,
-            op_id=row.op_id if row else None,
-            connector_id=row.connector_id if row else None,
-            target_id=row.target_id if row else None,
-            approval_request_id=request_id,
-            fields=attempt.fields,
-            late_answer=_late,
-        )
-    return response if written == attempt.reason else _late()
-
-
-@dataclass
-class _Try(SecretValueTry):
-    """What one POST did, for its audit row, with the request it found."""
-
-    row: ApprovalRequest | None = None
-    context: dict[str, Any] = field(default_factory=dict)
+    attempt.stand_in = _late
+    return await _try_show(request, session, operator, request_id, attempt, context)
 
 
 async def _try_show(
@@ -221,7 +218,8 @@ async def _try_show(
     session: UISessionContext,
     operator: Operator,
     request_id: uuid.UUID,
-    attempt: _Try,
+    attempt: SecretValueTry,
+    context: dict[str, Any],
 ) -> HTMLResponse:
     try:
         row = await _load(operator, request_id)
@@ -233,11 +231,12 @@ async def _try_show(
     if not is_secret_reveal(row):
         attempt.reason = "not_found"
         raise _not_found()
-    attempt.row = row
+    attempt.op_id, attempt.connector_id = row.op_id, row.connector_id
+    attempt.target_id = row.target_id
     if row.principal_sub != operator.sub:
         attempt.reason = "not_request_owner"
         raise _not_found()
-    context = attempt.context = await _context(operator, session, row)
+    context.update(await _context(operator, session, row))
     # The first sign-in check: a sign-in that is too old uses up no value.
     if context["sign_in_url"] is not None:
         attempt.reason = SIGN_IN_TOO_OLD
@@ -253,15 +252,15 @@ async def _try_show(
         context["refusal"] = exc.message
         return _page(request, session, "secret_values/_value.html", context)
     envelope: dict[str, Any] = result.model_dump(mode="json")
-    outcome = SecretValueTry()
-    outcome.ran(row.op_id, result.status, envelope.get("result"), holds_secret=mark.holds_secret)
-    if outcome.reason == "no_value":
+    fields = shown_field_names(row.op_id, envelope.get("result")) if mark.holds_secret else []
+    reason = run_reason(result.status, fields)
+    if reason == "no_value":
         # No hidden field: the page shows no field of the result at all.
         context["refusal"] = _NO_HIDDEN_VALUE
         response = set_no_store(_page(request, session, "secret_values/_value.html", context))
     else:
         log.info(
-            "ui_secret_value_shown" if outcome.reason is None else "ui_secret_value_not_shown",
+            "ui_secret_value_shown" if reason is None else "ui_secret_value_not_shown",
             approval_request_id=str(row.id),
             op_id=row.op_id,
             status=envelope.get("status"),
@@ -277,7 +276,7 @@ async def _try_show(
         if mark.holds_secret:
             set_no_store(response)
     # Last, once the answer is built: a step that fails before keeps ``error``.
-    attempt.reason, attempt.fields = outcome.reason, outcome.fields
+    attempt.reason, attempt.fields = reason, fields
     return response
 
 

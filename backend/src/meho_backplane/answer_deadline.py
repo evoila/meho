@@ -1,66 +1,78 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A deadline after which an answer does not leave MEHO.
+"""The last step of an answer that may show a secret value.
 
-A route sets the deadline of its own answer (:func:`set_answer_deadline`).
-The audit middleware checks it as the very last step before it sends a
-buffered answer (:func:`meho_backplane.audit._send_buffered`). When the
-deadline has passed, the middleware sends the stand-in answer of
-:attr:`AnswerDeadline.instead` and not the answer of the route. The
-deadline sits in a plain context variable of the request: it reaches no
-log and no client. The middleware does not know why an answer has a
-deadline.
+A route puts its last step into the slot of the request
+(:func:`set_last_step`). The audit middleware runs it in
+:meth:`~meho_backplane.audit.AuditMiddleware._finalize`: the step decides
+right before the commit, and its row commits with the request's own row.
+The slot is a list shared by reference, so a step set in a copied context
+still reaches the middleware. The middleware does not know why an answer
+has a last step.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
+from typing import Protocol
 
 from starlette.types import Message
 
+from meho_backplane.db.models import AuditLog
+
 __all__ = [
-    "AnswerDeadline",
-    "AnswerDeadlinePassedError",
-    "answer_deadline",
-    "close_answer_deadline",
-    "open_answer_deadline",
-    "set_answer_deadline",
+    "LastStep",
+    "Settled",
+    "close_last_step",
+    "last_step",
+    "open_last_step",
+    "set_last_step",
 ]
 
 
 @dataclass(frozen=True)
-class AnswerDeadline:
-    """``passed()`` says whether the deadline has passed; ``instead()`` gives the stand-in."""
+class Settled:
+    """The step's row, the stand-in answer (``None``: the route's), and ``no-store``."""
 
-    passed: Callable[[], bool]
-    instead: Callable[[], Awaitable[list[Message]]]
-
-
-_deadline_var: ContextVar[AnswerDeadline | None] = ContextVar("answer_deadline", default=None)
+    row: AuditLog
+    instead: list[Message] | None
+    no_store: bool
 
 
-class AnswerDeadlinePassedError(RuntimeError):
-    """The deadline passed after the headers were sent: the body stays in MEHO."""
+class LastStep(Protocol):
+    """The last step of the answer of one request."""
+
+    async def prepare(self) -> None:
+        """Load what :meth:`settle` needs; may read the database."""
+
+    def settle(self, status_code: int, *, failed: bool) -> Settled:
+        """Decide, with no database: the route answered *status_code* or *failed*."""
+        ...
 
 
-def open_answer_deadline() -> Token[AnswerDeadline | None]:
-    """Give the current request its own empty deadline; :func:`close_answer_deadline` ends it."""
-    return _deadline_var.set(None)
+_slot_var: ContextVar[list[LastStep] | None] = ContextVar("answer_last_step", default=None)
 
 
-def close_answer_deadline(token: Token[AnswerDeadline | None]) -> None:
-    """Drop the deadline of the request that :func:`open_answer_deadline` started."""
-    _deadline_var.reset(token)
+def open_last_step() -> Token[list[LastStep] | None]:
+    """Give the current request its own empty slot; :func:`close_last_step` ends it."""
+    return _slot_var.set([])
 
 
-def set_answer_deadline(deadline: AnswerDeadline | None) -> None:
-    """Set the deadline of the answer of the current request."""
-    _deadline_var.set(deadline)
+def close_last_step(token: Token[list[LastStep] | None]) -> None:
+    """Drop the slot of the request that :func:`open_last_step` started."""
+    _slot_var.reset(token)
 
 
-def answer_deadline() -> AnswerDeadline | None:
-    """The deadline of the answer of the current request, or ``None``."""
-    return _deadline_var.get()
+def set_last_step(step: LastStep) -> None:
+    """Put *step* into the slot of the current request. Outside a request it does nothing."""
+    slot = _slot_var.get()
+    if slot is not None:
+        slot[:] = [step]
+
+
+def last_step() -> LastStep | None:
+    """The last step of the current request, or ``None``."""
+    slot = _slot_var.get()
+    return slot[0] if slot else None

@@ -48,7 +48,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from meho_backplane import audit as request_audit
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -320,6 +319,7 @@ def _client_with_role_and_csrf(
     operator_sub: str,
     role: TenantRole,
     second_sign_in_age: int | None = None,
+    audit: bool = False,
 ) -> tuple[TestClient, respx.MockRouter, str]:
     """Return a TestClient + respx mock + a minted CSRF token for a POST.
 
@@ -330,7 +330,9 @@ def _client_with_role_and_csrf(
 
     *second_sign_in_age* keeps the console's second sign-in, made that many
     seconds ago, on the session; ``None`` keeps none. A call with
-    ``reveal_secret`` needs one of at most 300 seconds.
+    ``reveal_secret`` needs one of at most 300 seconds. The app has the
+    audit middleware with a second sign-in or with *audit*: it writes the
+    row of a try to show a secret value.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -357,7 +359,9 @@ def _client_with_role_and_csrf(
         )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
-    client = TestClient(_build_app(audit=second_sign_in_age is not None), follow_redirects=False)
+    client = TestClient(
+        _build_app(audit=audit or second_sign_in_age is not None), follow_redirects=False
+    )
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     csrf_token = mint_csrf_token(str(session_id))
     client.cookies.set(CSRF_COOKIE_NAME, csrf_token)
@@ -1123,6 +1127,7 @@ def test_operations_ui_reveal_call_without_fresh_sign_in_runs_nothing(
         operator_sub=_OP_OPERATOR,
         role=TenantRole.OPERATOR,
         second_sign_in_age=second_sign_in_age,
+        audit=True,
     )
     with mock:
         response = client.post(
@@ -1193,15 +1198,11 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert value not in str(rows)
 
 
-#: The slow steps after the stored ``shown`` row: a correction row follows it.
-_AFTER_WRITE = ("audit-commit", "request-audit-write")
-
-
-@pytest.mark.parametrize("slow", ["run", "audit-write", "audit-commit", "request-audit-write"])
+@pytest.mark.parametrize("slow", ["run", "audit-write"])
 def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_during_the_run(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the run, the audit write or its commit: no value is shown."""
+    """The limit passes during the run or the audit write, before the decision: no value."""
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
@@ -1212,11 +1213,9 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     monkeypatch.setattr(operations_routes, "call_operation", _revealing_call)
     if slow == "run":
         time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
-    elif slow == "request-audit-write":
-        # The request's own row, written by the audit middleware after the route.
-        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
     else:
-        audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
+        # The request's own row, flushed by the audit middleware before it decides.
+        audit_write_takes(monkeypatch, 20, "flush")
     client, mock, csrf = _client_with_role_and_csrf(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -1237,9 +1236,9 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     assert value not in response.text
     assert "Your sign-in got too old while MEHO read the value" in response.text
     rows = _secret_value_rows()
-    late = "sign_in_too_old_after_write" if slow in _AFTER_WRITE else "sign_in_too_old_during_read"
-    assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
-    assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("refused", "sign_in_too_old_during_read")
+    ]
 
 
 def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:

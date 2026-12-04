@@ -665,14 +665,15 @@ this stage it exposes:
   middleware buffers the inner app's `http.response.start` /
   `http.response.body` send messages until the audit insert
   completes; on success it forwards them verbatim (`_send_buffered`,
-  the one place where a buffered answer leaves MEHO: as its very last
-  step it checks the answer deadline of the request,
-  `answer_deadline.py`, and after the deadline it sends the stand-in
-  answer of the deadline instead; it checks again right before each
-  body goes to the server, the last point in the audit middleware (other
-  MEHO middlewares run after it; they do not copy, log or keep the
-  answer), and after the deadline it keeps the body and ends the request; each request
-  starts with its own empty deadline), on failure it
+  the one place where a buffered answer leaves MEHO; other MEHO
+  middlewares run after it; they do not copy, log or keep the answer).
+  A route that may show a secret value leaves a last step for the
+  answer (`answer_deadline.py`; each request starts with its own empty
+  one). The last point in the audit middleware is `_finalize`: the step
+  decides right before the commit and its row commits in the same commit
+  as the request's own row (after the cutover it is the only row). Then
+  the answer goes out with no more checks: the route's answer, or the
+  stand-in that the step chose. On failure it
   discards them and emits a fresh 500
   `{"detail": "audit_write_failed"}` (fail-closed contract — an
   unaudited action is an unallowed action). Skip rules: requests

@@ -142,10 +142,11 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from meho_backplane.answer_deadline import (
-    AnswerDeadlinePassedError,
-    answer_deadline,
-    close_answer_deadline,
-    open_answer_deadline,
+    LastStep,
+    Settled,
+    close_last_step,
+    last_step,
+    open_last_step,
 )
 from meho_backplane.audit_cutover import (
     classified_record_id,
@@ -154,6 +155,7 @@ from meho_backplane.audit_cutover import (
     open_classified_record_scope,
     rest_request_is_routine,
     wrapper_row_class,
+    wrapper_rows_retired,
 )
 from meho_backplane.auth.caller_record import reset_request_caller
 from meho_backplane.auth.client_identity import (
@@ -168,6 +170,7 @@ from meho_backplane.broadcast import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
+from meho_backplane.no_store import NO_STORE_HEADERS
 from meho_backplane.operations._audit import (
     client_command_var,
     client_session_id_var,
@@ -505,7 +508,9 @@ async def _write_audit_row(
     request_id: uuid.UUID | None,
     duration_ms: float,
     payload: dict[str, Any],
-) -> None:
+    step: LastStep | None = None,
+    failed: bool = False,
+) -> Settled | None:
     """Open a session and commit one ``AuditLog`` row.
 
     Lifted out of :meth:`AuditMiddleware.__call__` so the call
@@ -531,6 +536,8 @@ async def _write_audit_row(
     With ``AUDIT_CLIENT_IDENTITY`` on, the ``client`` block the login check
     bound for this request (:mod:`meho_backplane.auth.client_identity`) is
     added to *payload*. A request without a checked login has none.
+
+    A last *step* commits its row in the same commit (:func:`_commit_rows`).
     """
     row = _build_audit_row(
         audit_id=audit_id,
@@ -545,9 +552,29 @@ async def _write_audit_row(
         duration_ms=duration_ms,
         payload=payload,
     )
+    return await _commit_rows(row, step, status_code=status_code, failed=failed)
+
+
+async def _commit_rows(
+    row: AuditLog | None, step: LastStep | None, *, status_code: int, failed: bool = False
+) -> Settled | None:
+    """Commit the request's own *row* and the row of the last *step* in one commit.
+
+    The step decides once, after the flush and right before the commit. A
+    failed commit stores neither row.
+    """
+    if step is not None:
+        await step.prepare()
     async with get_sessionmaker()() as session:
-        session.add(row)
+        if row is not None:
+            session.add(row)
+            await session.flush()
+        settled = None
+        if step is not None:
+            settled = step.settle(status_code, failed=failed)
+            session.add(settled.row)
         await session.commit()
+    return settled
 
 
 async def _resolve_request_payload(
@@ -953,34 +980,47 @@ def _add_audit_id_header(buffered: list[Message], audit_id: uuid.UUID | None) ->
         return
 
 
-async def _send_buffered(send: Send, buffered: list[Message], audit_id: uuid.UUID | None) -> None:
+async def _send_buffered(send: Send, buffered: list[Message]) -> None:
     """Send a buffered answer: the one place where it leaves MEHO.
 
-    An answer whose deadline (:mod:`meho_backplane.answer_deadline`) has
-    passed is not sent; its stand-in (no deadline, same ``Meho-Audit-Id``)
-    is. The check runs again right before each body goes to the server, the
-    last point in the audit middleware: after the headers, the body stays
-    here, ``instead()`` runs, and :class:`AnswerDeadlinePassedError` ends the
-    request. Other MEHO middlewares run after it; they do not copy, log or
-    keep the answer.
+    Other MEHO middlewares run after it; they do not copy, log or keep the
+    answer.
     """
-    deadline = answer_deadline()
-    if deadline is not None and deadline.passed():
-        buffered = await deadline.instead()
-        _add_audit_id_header(buffered, audit_id)
-        deadline = None
     for message in buffered:
-        if deadline is not None and message["type"] == "http.response.body" and deadline.passed():
-            await deadline.instead()
-            raise AnswerDeadlinePassedError("the answer deadline passed after the headers")
         await send(message)
+
+
+#: :data:`~meho_backplane.no_store.NO_STORE_HEADERS` as raw ASGI headers.
+_NO_STORE_RAW: Final[list[tuple[bytes, bytes]]] = [
+    (name.lower().encode("latin-1"), value.encode("latin-1"))
+    for name, value in NO_STORE_HEADERS.items()
+]
+_NO_STORE_NAMES: Final[frozenset[bytes]] = frozenset(name for name, _ in _NO_STORE_RAW)
+
+
+def _apply_settled(buffered: list[Message], settled: Settled | None) -> list[Message]:
+    """The stand-in, or the route's answer; with a value it says ``no-store``."""
+    if settled is None:
+        return buffered
+    if settled.instead is not None:
+        return list(settled.instead)
+    if settled.no_store:
+        for index, message in enumerate(buffered):
+            if message["type"] == _RESPONSE_START:
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers") or []
+                    if name.lower() not in _NO_STORE_NAMES
+                ]
+                headers += _NO_STORE_RAW
+                buffered[index] = {**message, "headers": headers}
+    return buffered
 
 
 async def _forward_without_audit_row(
     send: Send,
     buffered: list[Message],
     result: _InnerAppResult,
-    audit_id: uuid.UUID | None = None,
 ) -> None:
     """Finish a request that gets no wrapper audit row.
 
@@ -992,7 +1032,7 @@ async def _forward_without_audit_row(
         return
     if result.handler_exc is not None:
         raise result.handler_exc
-    await _send_buffered(send, buffered, audit_id)
+    await _send_buffered(send, buffered)
 
 
 #: Path prefixes the chassis audit middleware skips entirely. The MCP
@@ -1031,8 +1071,8 @@ class AuditMiddleware:
         # #3757: watch for classified audit rows written inside the request,
         # so the wrapper row is not written twice (see audit_cutover).
         record_scope = open_classified_record_scope()
-        # Each request starts with its own empty answer deadline.
-        deadline_scope = open_answer_deadline()
+        # Each request starts with its own empty last step.
+        last_step_scope = open_last_step()
         try:
             if usage is None:
                 await self._handle_http(scope, receive, send)
@@ -1043,7 +1083,7 @@ class AuditMiddleware:
                 await usage.close(scope)
         finally:
             close_classified_record_scope(record_scope)
-            close_answer_deadline(deadline_scope)
+            close_last_step(last_step_scope)
 
     async def _handle_http(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Audit one HTTP request: bind the work-ref, run the inner app, write the row."""
@@ -1244,12 +1284,16 @@ class AuditMiddleware:
         unchanged) and the already-streamed contract (SSE: bytes are on
         the wire, so the audit row is recorded but the response can no
         longer be replaced or re-forwarded — #1389).
+
+        A last step (:mod:`meho_backplane.answer_deadline`) commits its row
+        with the request's row (after the cutover, alone) and picks the answer.
         """
         status_code = result.status_code
         handler_exc = result.handler_exc
         operator_sub = structlog.contextvars.get_contextvars().get("operator_sub")
+        step = last_step()
 
-        if not isinstance(operator_sub, str) or not operator_sub:
+        if step is None and (not isinstance(operator_sub, str) or not operator_sub):
             # No operator to attribute. Skip the audit write entirely
             # (public surfaces, 401s, and any other unauthenticated
             # path land here).
@@ -1260,18 +1304,24 @@ class AuditMiddleware:
         # #3757: after the cutover, routine requests and requests that
         # already have a classified row get no wrapper row.
         route_template = getattr(scope.get("route"), "path_format", None)
-        event_class = wrapper_row_class(
-            status_code=status_code,
-            routine=rest_request_is_routine(
-                method,
-                route_template if isinstance(route_template, str) else None,
-            ),
-            operator_sub=operator_sub,
+        operator_sub = operator_sub if isinstance(operator_sub, str) else ""
+        # After the cutover the step's row is the request's only record.
+        event_class = (
+            None
+            if not operator_sub or (step is not None and wrapper_rows_retired())
+            else wrapper_row_class(
+                status_code=status_code,
+                routine=rest_request_is_routine(
+                    method,
+                    route_template if isinstance(route_template, str) else None,
+                ),
+                operator_sub=operator_sub,
+            )
         )
-        if event_class is None:
+        if event_class is None and step is None:
             record_id = classified_record_id(operator_sub)
             _add_audit_id_header(buffered, record_id)
-            await _forward_without_audit_row(send, buffered, result, record_id)
+            await _forward_without_audit_row(send, buffered, result)
             return
         log = structlog.get_logger()
         tenant_id = _resolve_tenant_id(
@@ -1290,20 +1340,29 @@ class AuditMiddleware:
 
         # ``work_ref_var`` is bound for the whole request by
         # ``_handle_http`` (#1657 / #3804); ``_write_audit_row`` reads it.
+        # The last point in the audit middleware: the step decides right
+        # before the commit; after it the answer goes out with no more checks.
         try:
-            await _write_audit_row(
-                audit_id=audit_id,
-                event_class=event_class,
-                operator_sub=operator_sub,
-                tenant_id=tenant_id,
-                target_id=target_id,
-                method=method,
-                path=path,
-                status_code=status_code,
-                request_id=request_id,
-                duration_ms=duration_ms,
-                payload=payload,
-            )
+            if event_class is None:
+                settled = await _commit_rows(
+                    None, step, status_code=status_code, failed=handler_exc is not None
+                )
+            else:
+                settled = await _write_audit_row(
+                    audit_id=audit_id,
+                    event_class=event_class,
+                    operator_sub=operator_sub,
+                    tenant_id=tenant_id,
+                    target_id=target_id,
+                    method=method,
+                    path=path,
+                    status_code=status_code,
+                    request_id=request_id,
+                    duration_ms=duration_ms,
+                    payload=payload,
+                    step=step,
+                    failed=handler_exc is not None,
+                )
         except Exception:
             # Fail-closed: discard the buffered handler response and
             # send a fresh 500. The exception class is recorded on
@@ -1360,6 +1419,6 @@ class AuditMiddleware:
         # responses are flushed here.
         if result.streamed:
             return
-        record_id = classified_record_id(operator_sub) or audit_id
-        _add_audit_id_header(buffered, record_id)
-        await _send_buffered(send, buffered, record_id)
+        buffered = _apply_settled(buffered, settled)
+        _add_audit_id_header(buffered, classified_record_id(operator_sub) or audit_id)
+        await _send_buffered(send, buffered)

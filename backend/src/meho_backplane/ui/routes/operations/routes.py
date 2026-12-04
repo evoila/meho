@@ -219,6 +219,7 @@ from meho_backplane.ui.auth.middleware import (
     require_ui_operator,
     require_ui_operator_for_call,
     require_ui_operator_read,
+    require_ui_session,
 )
 from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
@@ -238,7 +239,8 @@ from meho_backplane.ui.routes.operations.run_view import (
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
     SecretValueTry,
-    write_secret_value_row,
+    current_secret_value_try,
+    open_secret_value_try,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -302,6 +304,29 @@ _require_operator = Depends(require_ui_operator)
 _require_operator_for_call = Depends(require_ui_operator_for_call)
 _require_operator_read = Depends(require_ui_operator_read)
 _role_probe_dep = Depends(resolve_role_probe)
+
+
+async def _open_call_try(
+    request: Request, session: UISessionContext = Depends(require_ui_session)
+) -> None:
+    """The first step of a call: a call with ``reveal_secret`` opens its try.
+
+    It runs before the role check and the check of the form fields, on the
+    form that FastAPI already read. ``params`` that are not JSON say nothing
+    about ``reveal_secret``, so they open no try.
+    """
+    form = await request.form()
+    try:
+        asks = asks_reveal(_parse_params_field(str(form.get("params") or "")))
+    except (ValueError, RecursionError):
+        asks = False
+    if asks:
+        open_secret_value_try(
+            session,
+            op_id=str(form.get("op_id") or "")[:_MAX_OP_ID_LENGTH],
+            connector_id=str(form.get("connector_id") or "")[:_MAX_CONNECTOR_ID_LENGTH],
+            target=_form_target(str(form.get("target") or "")[:_MAX_TARGET_LENGTH]),
+        )
 
 
 async def _resolve_operator(session: UISessionContext) -> Operator:
@@ -540,7 +565,9 @@ def build_operations_router() -> APIRouter:
             )
         return await _render_run_state(request, operator, row)
 
-    @router.post("/ui/operations/call", response_class=HTMLResponse)
+    @router.post(
+        "/ui/operations/call", response_class=HTMLResponse, dependencies=[Depends(_open_call_try)]
+    )
     async def operations_call(
         request: Request,
         session: UISessionContext = _require_operator_for_call,
@@ -1070,14 +1097,14 @@ async def _render_call_result(
 async def _render_reveal_call(
     request: Request, session: UISessionContext, operator: Operator, arguments: dict[str, Any]
 ) -> HTMLResponse:
-    """One try to show a secret value. Its one audit row is written here, last.
+    """One try to show a secret value, opened by the first step of the route.
 
     The call runs only when the person's second sign-in is at most 5 minutes
     old (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
     nothing runs and the result shows the link to sign in again. Every try
-    writes exactly one ``secret_value.web_console`` row, after the outcome
-    is known: also a target that does not resolve, and a run that ends with
-    no value. The answer holds the value only when the written row says
+    writes exactly one ``secret_value.web_console`` row: also a target that
+    does not resolve, and a run that ends with no value. The audit
+    middleware writes it, and the value goes out only when that row says
     ``shown``. An answer that MEHO marked as holding a value says
     ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`); a ``shown`` row needs that mark.
@@ -1087,24 +1114,12 @@ async def _render_reveal_call(
         arguments["op_id"],
         arguments["target"],
     )
-    late = partial(
+    attempt = current_secret_value_try()
+    attempt.operator = operator
+    attempt.stand_in = partial(
         _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
     )
-    attempt = SecretValueTry()
-    try:
-        response = await _try_reveal_call(request, session, operator, arguments, attempt)
-    finally:
-        written = await write_secret_value_row(
-            operator,
-            reason=attempt.reason,
-            session_id=session.session_id,
-            op_id=op_id,
-            connector_id=connector_id,
-            target=form_target,
-            fields=attempt.fields,
-            late_answer=late,
-        )
-    return response if written == attempt.reason else late()
+    return await _try_reveal_call(request, session, operator, arguments, attempt)
 
 
 async def _try_reveal_call(

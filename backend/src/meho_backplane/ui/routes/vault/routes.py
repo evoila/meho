@@ -144,16 +144,22 @@ from meho_backplane.no_store import answer_scope, set_no_store
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
+from meho_backplane.ui.auth.middleware import (
+    UISessionContext,
+    require_ui_operator,
+    require_ui_session,
+)
 from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
 )
 from meho_backplane.ui.fragment_guard import is_document_navigation
 from meho_backplane.ui.routes.secret_values.audit import (
+    NO_CONNECTOR,
     SIGN_IN_TOO_OLD,
     SecretValueTry,
-    write_secret_value_row,
+    current_secret_value_try,
+    open_secret_value_try,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -204,6 +210,18 @@ _MAX_TARGET_LENGTH: Final[int] = 256
 #: write confirm modals) declares the ``operator`` floor: a ``read_only``
 #: session gets ``403 operator_required`` before any dispatch.
 _require_operator = Depends(require_ui_operator)
+
+
+async def _open_read_try(
+    request: Request, session: UISessionContext = Depends(require_ui_session)
+) -> None:
+    """The first step of the read: open its try, before the role and field checks.
+
+    A whole-page open runs no read, so it opens no try.
+    """
+    if not is_document_navigation(request.scope):
+        target = request.query_params.get("target", "")[:_MAX_TARGET_LENGTH]
+        open_secret_value_try(session, op_id=_OP_READ, target=target.strip() or None)
 
 
 async def _resolve_operator(session: UISessionContext) -> Operator:
@@ -327,7 +345,9 @@ def build_vault_router() -> APIRouter:
         """
         return await _render_list(request, session, target, mount, path)
 
-    @router.get("/ui/vault/read", response_class=HTMLResponse)
+    @router.get(
+        "/ui/vault/read", response_class=HTMLResponse, dependencies=[Depends(_open_read_try)]
+    )
     async def vault_read(
         request: Request,
         session: UISessionContext = _require_operator,
@@ -427,10 +447,11 @@ async def _render_read(
     Each read is one try to show a secret value. The read runs only with a
     fresh second sign-in; without it the partial shows the link to sign in
     again and nothing runs. Every try writes exactly one
-    ``secret_value.web_console`` audit row, after the outcome is known: also
-    a read that fails or waits for approval. The value goes into the answer
-    only when the written row says ``shown``. An answer that MEHO marked as
-    holding a value says ``Cache-Control: no-store``
+    ``secret_value.web_console`` audit row, also a read with no Vault
+    connector, a read that fails and a read that waits for approval. The
+    audit middleware writes it (:mod:`meho_backplane.ui.routes.secret_values.audit`),
+    and the value goes out only when that row says ``shown``. An answer that
+    MEHO marked as holding a value says ``Cache-Control: no-store``
     (:mod:`meho_backplane.no_store`); a ``shown`` row needs that mark.
 
     A person who opens this address as a whole page gets a redirect to
@@ -438,12 +459,15 @@ async def _render_read(
     """
     if is_document_navigation(request.scope):
         return RedirectResponse("/ui/vault", status_code=status.HTTP_303_SEE_OTHER)
-    operator = await _resolve_operator(session)
+    attempt = current_secret_value_try()
+    operator = attempt.operator = await _resolve_operator(session)
     connector_id = await _vault_connector_id(operator)
     if connector_id is None:
+        attempt.reason = NO_CONNECTOR
         return get_templates().TemplateResponse(
             request, "vault/_secret.html", _no_connector_error_context()
         )
+    attempt.connector_id = connector_id
 
     context: dict[str, Any] = {
         "error": None,
@@ -460,21 +484,8 @@ async def _render_read(
         late_context["sign_in_url"] = secret_sign_in_link("/ui/vault")
         return get_templates().TemplateResponse(request, "vault/_secret.html", late_context)
 
-    attempt = SecretValueTry()
-    try:
-        response = await _try_read(request, session, operator, connector_id, context, attempt)
-    finally:
-        written = await write_secret_value_row(
-            operator,
-            reason=attempt.reason,
-            session_id=session.session_id,
-            op_id=_OP_READ,
-            connector_id=connector_id,
-            target=target.strip() or None,
-            fields=attempt.fields,
-            late_answer=_late,
-        )
-    return response if written == attempt.reason else _late()
+    attempt.stand_in = _late
+    return await _try_read(request, session, operator, connector_id, context, attempt)
 
 
 async def _try_read(

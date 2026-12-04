@@ -3981,6 +3981,17 @@ rules:
       - "golden-core-first-login"
       - "golden-core-console-admin"
       - "golden-core-ci-login"
+  # The CA certificate of the made TLS Secret, which is public, goes into
+  # one ConfigMap. `create` cannot be limited to a name; creating a
+  # ConfigMap that already exists fails with 409 and changes nothing.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+    resourceNames:
+      - "golden-core-ca"
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4370,7 +4381,7 @@ spec:
                   fieldPath: metadata.namespace
             # Names, kinds and hosts only; the values are made in the Job.
             - name: MEHO_CORE_SECRETS_PLAN
-              value: "{\"check\":[],\"make\":[{\"kind\":\"postgres-superuser\",\"name\":\"golden-core-postgres-superuser\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho\",\"name\":\"golden-core-postgres-meho\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho-app\",\"name\":\"golden-core-postgres-meho-app\"},{\"kind\":\"postgres-keycloak\",\"name\":\"golden-core-postgres-keycloak\"},{\"kind\":\"keycloak-bootstrap\",\"name\":\"golden-core-keycloak-bootstrap\"},{\"kind\":\"keycloak-admin\",\"name\":\"golden-core-keycloak-admin\"},{\"kind\":\"ui-auth\",\"name\":\"golden-core-ui-auth\"},{\"kind\":\"check-runner\",\"name\":\"golden-core-check-runner\"},{\"kind\":\"approval-handoff\",\"name\":\"golden-core-approval-handoff\"},{\"kind\":\"params-hash\",\"name\":\"golden-core-params-hash\"},{\"kind\":\"broadcast-auth\",\"name\":\"golden-core-broadcast-auth\"},{\"host\":\"meho.test\",\"kind\":\"tls\",\"name\":\"golden-core-tls\"}]}"
+              value: "{\"check\":[],\"make\":[{\"kind\":\"postgres-superuser\",\"name\":\"golden-core-postgres-superuser\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho\",\"name\":\"golden-core-postgres-meho\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho-app\",\"name\":\"golden-core-postgres-meho-app\"},{\"kind\":\"postgres-keycloak\",\"name\":\"golden-core-postgres-keycloak\"},{\"kind\":\"keycloak-bootstrap\",\"name\":\"golden-core-keycloak-bootstrap\"},{\"kind\":\"keycloak-admin\",\"name\":\"golden-core-keycloak-admin\"},{\"kind\":\"ui-auth\",\"name\":\"golden-core-ui-auth\"},{\"kind\":\"check-runner\",\"name\":\"golden-core-check-runner\"},{\"kind\":\"approval-handoff\",\"name\":\"golden-core-approval-handoff\"},{\"kind\":\"params-hash\",\"name\":\"golden-core-params-hash\"},{\"kind\":\"broadcast-auth\",\"name\":\"golden-core-broadcast-auth\"},{\"ca_config_map\":\"golden-core-ca\",\"host\":\"meho.test\",\"kind\":\"tls\",\"name\":\"golden-core-tls\"}]}"
           resources:
             limits:
               cpu: 500m

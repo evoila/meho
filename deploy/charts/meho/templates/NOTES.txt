@@ -72,7 +72,9 @@ Built-in core: what this install made
     - {{ .Release.Name }}-core-vault-unseal: OpenBao's unseal key (above)
 {{- end }}
 {{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName (printf "%s-core-tls" .Release.Name))) }}
-    - {{ .Release.Name }}-core-tls: the made certificate; give the CLI its ca.crt
+  Certificate: the install made one for {{ .Values.ingress.host }}. Its CA is not secret. Get it from
+  the ConfigMap {{ include "meho.core.caConfigMap" . }} and give it to the CLI and to every client:
+       kubectl -n {{ .Release.Namespace }} get configmap {{ include "meho.core.caConfigMap" . }} -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
 {{- end }}
   First-start checks: after `meho login https://{{ .Values.ingress.host }}`, run
        meho status

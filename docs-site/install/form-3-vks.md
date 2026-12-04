@@ -367,10 +367,11 @@ Secret `meho-core-tls`. That is fine for a first test, but your laptop
 must trust it before Step 5. Otherwise the `curl` lines of Step 5.2
 print nothing, and the install check and `meho login` fail with a
 certificate error. Right after Step 4, save the authority of that
-certificate:
+certificate. It is in the ConfigMap `meho-core-ca`, because it is not
+secret:
 
 ```bash
-kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
+kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
 ```
 
 Then add `meho-ca.crt` to the trust store of your laptop, as in
@@ -819,20 +820,21 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
-The third command below deletes every Secret of the setup Job in the
-namespace. So run it only in a namespace that holds this one release
+The third command below deletes every Secret of the setup Job, and its
+ConfigMap with the CA, in the namespace. So run it only in a namespace that holds this one release
 (see [Another release name](#another-release-name)).
 
 ```bash
 helm uninstall meho -n meho --wait
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
-kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n meho delete secret,configmap -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
 kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 ```
 
 You should see `release "meho" uninstalled`, then the two disks, 15
-Secrets and four other objects deleted. The last command shows only
+Secrets, the ConfigMap `meho-core-ca` (when the install made the
+certificate) and four other objects deleted. The last command shows only
 what the cluster admin made in Step 1 and Step 2: the installer account
 and its RoleBinding, the pull secret and the TLS Secret, plus the
 account `default` and the ConfigMap `kube-root-ca.crt` that every

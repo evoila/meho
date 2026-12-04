@@ -632,10 +632,11 @@ pod (for example `1000750000`). It is never `999` or `1001`.
 
 ### 5.2 Trust the certificate
 
-**With the self-signed certificate**, save its authority:
+**With the self-signed certificate**, save its authority. It is in the
+ConfigMap `$REL-core-ca`, because it is not secret:
 
 ```bash
-kubectl -n $NS get secret $REL-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > $W/meho-ca.crt
+kubectl -n $NS get configmap $REL-core-ca -o jsonpath='{.data.ca\.crt}' > $W/meho-ca.crt
 CA=(--cacert $W/meho-ca.crt)
 ```
 
@@ -864,21 +865,21 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
-The Secrets go by the label of the setup Job, which every MEHO install
-uses. So with two installs in one project, this also deletes the other
-one's Secrets: remove the whole project instead (below).
+The Secrets and the CA ConfigMap go by the label of the setup Job, which
+every MEHO install uses. So with two installs in one project, this also
+deletes the other one's Secrets: remove the whole project instead (below).
 
 ```bash
 helm uninstall $REL -n $NS --wait
 kubectl -n $NS delete pvc -l app.kubernetes.io/instance=$REL
-kubectl -n $NS delete secret -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n $NS delete secret,configmap -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n $NS delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=$REL
 kubectl -n $NS get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 ```
 
 You should see `release "meho" uninstalled` (with your release name),
-then the two disks, the `$REL-core-*` Secrets and the objects of the
-setup Jobs deleted. The
+then the two disks, the `$REL-core-*` Secrets, the ConfigMap
+`$REL-core-ca` and the objects of the setup Jobs deleted. The
 Routes go with the Ingress. The last command shows only:
 
 - what Step 1 and Step 2 made: the installer's RoleBinding (and

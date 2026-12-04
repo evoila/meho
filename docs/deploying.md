@@ -413,11 +413,11 @@ the steps below for another test cluster.
    ([`codebase/core-secrets.md`](codebase/core-secrets.md)). Your
    workstation does not know this CA. So `meho login` stops with a
    certificate error before it prints the address and the code, and the browser warns.
-   Save the CA certificate from the TLS Secret and trust it:
+   Save the CA certificate from the ConfigMap `meho-core-ca` (the
+   install puts it there, because it is not secret) and trust it:
 
    ```bash
-   kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' \
-     | base64 -d > meho-ca.crt
+   kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
    ```
 
    - `meho login` and the browsers Chrome, Edge and Safari use the trust

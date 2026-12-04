@@ -18,6 +18,11 @@ What is true after the Job ran:
 - No value appears in the Job's output, in the rendered chart or in the
   release record. The output holds Secret names and `created`, `kept` or
   `checked`.
+- When the Job makes the TLS Secret `<release>-core-tls`, the CA
+  certificate is also in the ConfigMap `<release>-core-ca` (key `ca.crt`).
+  A CA certificate is public, so a person or an agent gets it with
+  `kubectl get configmap`, without rights on Secrets. See
+  [The CA ConfigMap](#the-ca-configmap).
 
 With every built-in part off (bring-your-own), the chart renders none of the
 new objects, so existing installs render byte for byte as before.
@@ -83,6 +88,29 @@ pair with their own certificate by setting `ingress.tls.secretName`.
 - `METRICS_AUTH_TOKEN`: the chart's own template
   `templates/metrics-auth-secret.yaml` makes `<release>-metrics-auth` on
   every install, built-in core or not (docs/codebase/metrics-ready-access.md).
+
+### The CA ConfigMap
+
+| ConfigMap | Key | Made when | Not made when |
+|---|---|---|---|
+| `-core-ca` | `ca.crt` (PEM, the same value as `ca.crt` of `-core-tls`) | the plan makes `-core-tls` | `ingress.tls.secretName` names the operator's own Secret, or the Ingress or TLS is off |
+
+The `tls` entry of the plan names the ConfigMap (`ca_config_map`). The Job:
+
+- makes it from the certificate it just made, on a fresh install;
+- copies `ca.crt` from the kept `-core-tls` Secret, on an upgrade of an
+  install older than the ConfigMap;
+- keeps an existing ConfigMap and never changes it. When it holds another
+  CA than the kept `-core-tls` (for example after `meho-host certificate`
+  put the customer's certificate there), the output line says so and names
+  the fix: delete the ConfigMap, and the next upgrade makes it again;
+- stops with one sentence, before it creates anything, when the ConfigMap
+  exists but `-core-tls` does not. A new certificate would get a new CA,
+  and the ConfigMap would keep the old one. Delete the ConfigMap and run
+  the upgrade again;
+- makes none when a kept `-core-tls` has an empty `ca.crt`, and says so.
+
+The certificate the server sends does not change.
 
 ## Use your own Secret
 
@@ -176,9 +204,9 @@ one sentence that names the key and the expected Secret
   - `build_data(entry)` — fresh values for one kind. The kind fixes the keys
     and their format.
   - `reconcile(plan, store)` — the rules below.
-  - `KubernetesSecretStore` — `get` and `create` on Secrets through
-    `kubernetes_asyncio`. Made Secrets carry only the label
-    `meho.evoila.com/managed-by: core-bootstrap`.
+  - `KubernetesSecretStore` — `get` and `create` on Secrets and on the CA
+    ConfigMap through `kubernetes_asyncio`. Made Secrets and the ConfigMap
+    carry only the label `meho.evoila.com/managed-by: core-bootstrap`.
 - `backend/src/meho_backplane/core/tls.py` — `self_signed_tls(host)`.
 - `deploy/charts/meho/templates/_core-secrets.tpl` — `meho.core.enabled`,
   the hook account name, the list of `<release>-core-*` names, and the plan.
@@ -208,6 +236,9 @@ Rules of `reconcile`:
    with one sentence. Nothing is created.
 3. **Make what is missing.** One `create` per missing core Secret. HTTP 409
    ("already exists") means kept. Any other create error stops the Job.
+4. **The CA ConfigMap.** It is read in step 1, together with the kept
+   `-core-tls` Secret's `ca.crt` when the ConfigMap is missing. It is made
+   last, after the Secrets.
 
 The Job uses `restartPolicy: Never` (the migration Job uses `OnFailure`):
 with `OnFailure`, Kubernetes removes the pod once `backoffLimit` is reached,
@@ -230,6 +261,9 @@ One namespaced Role, nothing cluster-wide:
   of the realm stage).
 - `get` only on the Secrets the operator named in values, to check their
   keys.
+- Only when the plan makes `-core-tls`: `create` on ConfigMaps (Kubernetes
+  cannot limit `create` to names; an existing ConfigMap answers 409) and
+  `get` only on `<release>-core-ca`.
 - No `list`, no `watch`, no access to the chart's own ServiceAccount.
 
 The ServiceAccount mounts no token by default. Only the Job pods set
@@ -255,8 +289,8 @@ backplane NetworkPolicy allows no egress to the Kubernetes API.
 
 ### Uninstall and reinstall
 
-Hook objects and Job-made Secrets are not part of the release, so
-`helm uninstall` leaves them (the hook account too). A reinstall into the
+Hook objects, Job-made Secrets and the CA ConfigMap are not part of the
+release, so `helm uninstall` leaves them (the hook account too). A reinstall into the
 same namespace keeps every value (409). Delete the Secrets and the data
 volumes together, or neither: new passwords do not match old data.
 
@@ -280,8 +314,10 @@ volumes together, or neither: new passwords do not match old data.
 - The PostgreSQL subchart (#4039) must name its Service `<release>-postgres`;
   the made database URL points there.
 - A kept `-core-tls` keeps the host it was made for. After a change of
-  `ingress.host`, delete `<release>-core-tls` and run `helm upgrade`; the Job
-  makes a new certificate (and a new CA, so give the CLI the new `ca.crt`).
+  `ingress.host`, delete `<release>-core-tls` and the ConfigMap
+  `<release>-core-ca`, and run `helm upgrade`; the Job makes a new
+  certificate and a new CA, so give the CLI and the clients the new
+  `ca.crt`.
 - The kind CI job that installs the full core and checks every made Secret
   (#4051) does not exist yet.
 

@@ -34,9 +34,18 @@ per line: the Secrets this Job makes, then the ones the realm stage (#4043:
 {{- end }}
 
 {{/*
+Name of the ConfigMap that holds the CA certificate (`ca.crt`) of the made
+TLS Secret `<release>-core-tls`. A CA certificate is public, so a person
+reads it without rights on Secrets.
+*/}}
+{{- define "meho.core.caConfigMap" -}}
+{{- printf "%s-core-ca" .Release.Name -}}
+{{- end }}
+
+{{/*
 The Job's plan as JSON: `make` lists the core Secrets to make when missing,
 `check` lists Secrets the operator named in values instead, with the keys
-MEHO reads from them. A values key that is empty, or that holds the
+MEHO reads from them. The `tls` entry names the CA ConfigMap too. A values key that is empty, or that holds the
 `<release>-core-<kind>` name itself, means "make it". A TLS Secret named in
 `ingress.tls.secretName` is never checked: cert-manager may create it after
 the install.
@@ -74,7 +83,7 @@ the install.
 {{- end -}}
 {{- $tlsName := printf "%s-core-tls" $rel -}}
 {{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName $tlsName)) -}}
-{{- $want = append $want (dict "kind" "tls" "host" .Values.ingress.host) -}}
+{{- $want = append $want (dict "kind" "tls" "host" .Values.ingress.host "caConfigMap" (include "meho.core.caConfigMap" $)) -}}
 {{- end -}}
 {{- $make := list -}}
 {{- $check := list -}}
@@ -86,6 +95,9 @@ the install.
 {{- $entry := dict "name" $coreName "kind" .kind -}}
 {{- with .host -}}
 {{- $_ := set $entry "host" . -}}
+{{- end -}}
+{{- with .caConfigMap -}}
+{{- $_ := set $entry "ca_config_map" . -}}
 {{- end -}}
 {{- $make = append $make $entry -}}
 {{- end -}}

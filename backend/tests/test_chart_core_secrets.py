@@ -198,6 +198,27 @@ def test_role_grants_exactly_the_designed_rights() -> None:
     )
 
 
+def test_role_may_create_and_read_only_the_ca_config_map_when_it_makes_the_tls() -> None:
+    """The CA ConfigMap adds exactly one right: create a ConfigMap, read this one."""
+    own_tls = _core_objects(_render(*_CORE_ON))["Role"]["rules"]
+    made_tls = _core_objects(
+        _render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls")
+    )["Role"]["rules"]
+
+    assert all(rule["resources"] == ["secrets"] for rule in own_tls)
+    added = [rule for rule in made_tls if rule not in own_tls]
+    assert added == [
+        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create"]},
+        {
+            "apiGroups": [""],
+            "resources": ["configmaps"],
+            "verbs": ["get"],
+            "resourceNames": [f"{_RELEASE}-core-ca"],
+        },
+    ]
+    assert [rule for rule in made_tls if rule in own_tls] == own_tls
+
+
 def test_role_has_no_operator_rule_when_nothing_is_named() -> None:
     docs = _render(*_CORE_ON, "--set", f"postgres.credentialsSecret={_RELEASE}-core-postgres-meho")
     verbs = [tuple(rule["verbs"]) for rule in _core_objects(docs)["Role"]["rules"]]
@@ -290,10 +311,13 @@ def test_tls_secret_is_made_only_when_the_core_name_is_used() -> None:
     named = _plan(_render(*_CORE_ON))
     assert "tls" not in _made(named).values()
     assert all(entry.name != "meho-tls" for entry in named.check)
+    # With the operator's own TLS Secret, no entry names a CA ConfigMap.
+    assert all(entry.ca_config_map is None for entry in named.make)
 
     core = _plan(_render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls"))
     tls = next(e for e in core.make if e.kind == "tls")
     assert (tls.name, tls.host) == (f"{_RELEASE}-core-tls", "meho.test")
+    assert tls.ca_config_map == f"{_RELEASE}-core-ca"
 
     no_tls = _plan(
         _render(*_CORE_ON, "--set", "ingress.tls.enabled=false", "--set", "ingress.tls.secretName=")

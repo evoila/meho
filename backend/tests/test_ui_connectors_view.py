@@ -70,7 +70,11 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.auth.store_errors import log_holds_store_text
 from meho_backplane.connectors._shared import credential_backend
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.fingerprint import (
+    SECRET_READ_CAUGHT_MESSAGE,
+    CaughtSecretReadError,
+    unreachable_fingerprint,
+)
 from meho_backplane.connectors._shared.vault_creds import load_vault_secret_data
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import (
@@ -2260,6 +2264,84 @@ def test_reprobe_takes_no_status_from_an_error_that_is_not_the_stores(
     assert response.status_code == 500, response.text
     assert _STORE_PASSWORD not in response.text
     assert _stored_fingerprint("own-status")["reachable"] is True
+
+
+class _MadeUpStoreError(Exception):
+    """A made-up error of the secret store; its class name must not leave the re-probe."""
+
+
+class _MadeUpStoreRetryError(Exception):
+    """A made-up error of the secret store on the retry of a read."""
+
+
+#: The part both made-up store error class names share, to find them in a log line.
+_STORE_CLASS_MARK = "_MadeUpStore"
+
+
+class _FaultStore:
+    """A made-up store: each read fails, by turns with one of two made-up errors."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        self.reads += 1
+        if self.reads % 2 == 1:
+            raise _MadeUpStoreError(f"made-up store answer: {_STORE_PASSWORD}")
+        raise _MadeUpStoreRetryError(f"made-up retry answer: {_STORE_PASSWORD}")
+
+
+_FAILED_READ_CONNECTORS: dict[str, type[_FakeConnector]] = {
+    "caught": _CatchesTheSecretRead,
+    "let_out": _LetsTheSecretReadOut,
+    "failed_retry": _RetriesTheSecretRead,
+    "connector_error": type(
+        "_OwnErrorAfterRead",
+        (_RaisesItsOwnStatus,),
+        {"error": _VendorStatusError("made-up connector error")},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_FAILED_READ_CONNECTORS))
+def test_reprobe_lets_out_only_the_fixed_message_after_a_failed_secret_read(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """After a failed secret read only the fixed message leaves the re-probe.
+
+    The error that leaves is :class:`CaughtSecretReadError` with only its fixed
+    message and no link to another error. No answer holds the store's text or
+    the class name of the store's error, and neither does the log line of the
+    error that leaves. No log line holds the store's text.
+    """
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FaultStore())
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FAILED_READ_CONNECTORS[case]
+    )
+    response = _reprobe_target("fixed-message", "made-up:tenants/x/fixed-message")
+    assert response.status_code == 500, response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _STORE_CLASS_MARK not in response.text
+    assert _stored_fingerprint("fixed-message") == _REPROBE_STORED
+
+    # The same request again, now with the error that leaves the app raised here.
+    clear_jwks_cache()  # the new sign-in below has a new key
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    served = TestClient(_app_as_served(), follow_redirects=False, raise_server_exceptions=True)
+    served.cookies = client.cookies
+    try:
+        with marker_check(_STORE_CLASS_MARK) as hits, pytest.raises(Exception) as left:
+            served.post("/ui/connectors/fixed-message/probe", headers=_csrf_headers(csrf))
+    finally:
+        mock.stop()
+    assert type(left.value) is CaughtSecretReadError
+    assert str(left.value) == SECRET_READ_CAUGHT_MESSAGE
+    assert left.value.__cause__ is None
+    assert left.value.__context__ is None
+    assert [hit[:60] for hit in hits if "Exception in ASGI application" in hit] == []
+    assert _stored_fingerprint("fixed-message") == _REPROBE_STORED
 
 
 @pytest.mark.parametrize("field_map", [None, {"username": "user"}], ids=["no-map", "map"])

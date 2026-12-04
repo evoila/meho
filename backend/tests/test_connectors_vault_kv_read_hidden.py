@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -28,15 +29,23 @@ import hvac
 import pytest
 import requests
 from sqlalchemy import select
+from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.store_errors import log_holds_store_text
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
+from meho_backplane.connectors.vault import ops as vault_ops
 from meho_backplane.connectors.vault import ops_kv_read_hidden
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.db.models import AuditLog, EndpointDescriptor
+from meho_backplane.operations import (
+    _secret_values,
+    composite_steps,
+    dispatch,
+    reset_dispatcher_caches,
+)
 from meho_backplane.settings import get_settings
 
 #: A made-up value that looks like a password. It is joined when the test
@@ -444,7 +453,7 @@ async def test_it_registers_as_a_safe_read() -> None:
 
 
 class _NotFoundVault(requests.adapters.BaseAdapter):
-    """A stand-in Vault that answers every request with a 404 and *body*."""
+    """A stand-in Vault that answers every request with a 404 and *body* (bytes as they are)."""
 
     def __init__(self, body: Any) -> None:
         super().__init__()
@@ -454,7 +463,8 @@ class _NotFoundVault(requests.adapters.BaseAdapter):
         response = requests.Response()
         response.status_code = 404
         response.headers["Content-Type"] = "application/json"
-        response._content = json.dumps(self.body).encode()
+        body = self.body
+        response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
         response.url = str(request.url)
         response.request = request
         return response
@@ -539,3 +549,182 @@ async def test_any_other_404_stays_an_error(monkeypatch: pytest.MonkeyPatch, bod
     assert result.status == "error"
     assert result.result is None
     assert _MARKER not in result.model_dump_json()
+
+
+#: A key name that must never leave the handler when Vault's 404 is refused.
+_HIDDEN_KEY = "hidden-key-name"
+
+
+def _refused_body(**metadata: Any) -> dict[str, Any]:
+    """A 404 body with a data map: it does not prove that the version is gone."""
+    return {
+        "request_id": "req-hidden-1",
+        "data": {
+            "data": {_HIDDEN_KEY: _PASSWORD},
+            "metadata": {**_GOOD_METADATA, **metadata},
+        },
+    }
+
+
+async def _audit_row_text(audit_id: UUID | None) -> str:
+    assert audit_id is not None
+    async with get_sessionmaker()() as session:
+        row = (await session.execute(select(AuditLog).where(AuditLog.id == audit_id))).scalar_one()
+    columns = {column.key: getattr(row, column.key) for column in AuditLog.__mapper__.columns}
+    return json.dumps(columns, default=str)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [_refused_body(deletion_time=_FUTURE), _refused_body()],
+    ids=["data-map-delete-later", "data-map-no-deletion-time"],
+)
+async def test_a_refused_404_leaves_no_part_of_its_body_anywhere(
+    monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
+) -> None:
+    assert log_holds_store_text()
+    with capture_logs() as logs:
+        result = await _read_on_404(monkeypatch, body)
+
+    assert result.status == "error"
+    assert result.result is None
+    failed = [event for event in logs if event["event"] == "vault_request_failed"]
+    assert len(failed) == 1, logs
+    assert failed[0]["store_status"] == 404
+    texts = {
+        "log": json.dumps(logs, default=str),
+        "caller": result.model_dump_json(),
+        "audit": await _audit_row_text(result.audit_id),
+    }
+    for where, text in texts.items():
+        assert _PASSWORD not in text, where
+        assert _HIDDEN_KEY not in text, where
+
+
+def test_the_refused_404_has_no_body_and_no_link_to_hvac_error() -> None:
+    def _read(**_kwargs: Any) -> Any:
+        raise hvac.exceptions.InvalidPath(
+            json.dumps(_refused_body()),
+            method="GET",
+            url="http://vault.test/v1/secret/data/app/db",
+            text=json.dumps(_refused_body()),
+            json=_refused_body(),
+        )
+
+    client = SimpleNamespace(
+        secrets=SimpleNamespace(kv=SimpleNamespace(v2=SimpleNamespace(read_secret_version=_read)))
+    )
+    with pytest.raises(hvac.exceptions.InvalidPath) as caught:
+        ops_kv_read_hidden._read_version(client, path="app/db", mount="secret")
+    error = caught.value
+    assert type(error) is hvac.exceptions.InvalidPath
+    assert (error.method, error.url) == ("GET", "http://vault.test/v1/secret/data/app/db")
+    assert (error.text, error.json, error.errors) == (None, None, None)
+    assert error.args == ("",)
+    assert error.__cause__ is None
+    assert error.__context__ is None
+
+
+async def test_a_refused_404_gives_the_error_of_an_empty_404(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same class, status and sentence as ``vault.kv.read`` for a 404 with an empty body.
+
+    ``exception_message`` is compared with the same op on an empty body:
+    ``vault.kv.read`` has a secret tag, so it withholds that text for any error.
+    """
+    with capture_logs() as logs:
+        hidden = await _read_on_404(monkeypatch, _refused_body())
+        clear_registry()
+        empty = await _read_on_404(monkeypatch, b"")
+
+        @asynccontextmanager
+        async def _client(operator: Operator, target: Any) -> AsyncIterator[hvac.Client]:
+            client = hvac.Client(url="http://vault.test", token="stand-in-token")
+            client.adapter.session.mount("http://", _NotFoundVault(b""))
+            yield client
+
+        monkeypatch.setattr(vault_ops, "vault_client_for_target", _client)
+        monkeypatch.setattr(vault_ops, "enforce_tenant_scope", lambda *a, **k: None)
+        embedding = AsyncMock()
+        embedding.encode_one.return_value = [0.1] * 384
+        await vault_ops.register_vault_typed_operations(embedding_service=embedding)
+        plain = await dispatch(
+            operator=_operator(),
+            connector_id="vault-1.x",
+            op_id="vault.kv.read",
+            target=None,
+            params={"path": "app/db"},
+        )
+
+    assert (hidden.status, hidden.error, dict(hidden.extras)) == (
+        empty.status,
+        empty.error,
+        dict(empty.extras),
+    )
+    assert (hidden.status, hidden.error) == (plain.status, plain.error)
+    for key in ("error_code", "exception_class"):
+        assert hidden.extras[key] == plain.extras[key]
+    failed = [
+        (event["op_id"], event["error_class"], event["store_status"], event["store_text"])
+        for event in logs
+        if event["event"] == "vault_request_failed"
+    ]
+    assert failed == [
+        ("vault.kv.read_hidden", "InvalidPath", 404, ""),
+        ("vault.kv.read_hidden", "InvalidPath", 404, ""),
+        ("vault.kv.read", "InvalidPath", 404, ""),
+    ]
+
+
+async def test_the_gone_version_still_answers_with_no_key_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = _refused_body(destroyed=True)
+    body["data"]["data"] = None
+    result = await _read_on_404(monkeypatch, body)
+    assert result.status == "ok", result.error
+    assert result.result == {**_GOOD_ANSWER_METADATA, "destroyed": True, "keys": []}
+
+
+async def test_loading_the_module_refuses_reveal_secret_without_the_registrar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh process: nothing is marked until the module is loaded."""
+    await _register()
+    refused = await _call_with_reveal_secret(monkeypatch)
+
+    monkeypatch.setattr(_secret_values, "_REVEAL_REFUSED", set())
+    spec = importlib.util.spec_from_file_location(
+        "_read_hidden_loaded_again", ops_kv_read_hidden.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+    result = await _call_with_reveal_secret(monkeypatch)
+    assert result.status == "error"
+    assert result.extras["error_code"] == "invalid_params"
+    assert result.error == refused.error
+
+
+async def _call_with_reveal_secret(monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(ops_kv_read_hidden, "vault_client_for_target", _fail_if_vault_is_called)
+    return await dispatch(
+        operator=_operator(),
+        connector_id="vault-1.x",
+        op_id="vault.kv.read_hidden",
+        target=None,
+        params={"path": "app/db", "reveal_secret": True},
+    )
+
+
+@asynccontextmanager
+async def _fail_if_vault_is_called(operator: Operator, target: Any) -> AsyncIterator[Any]:
+    pytest.fail("a call with reveal_secret must not reach Vault")
+    yield
+
+
+def test_a_resume_may_send_the_read_again() -> None:
+    """The op only reads and stores nothing, so a resume may send it again."""
+    assert "vault.kv.read_hidden" in composite_steps._READS_SAFE_TO_SEND_AGAIN
+    assert composite_steps._may_send_again("vault.kv.read_hidden")

@@ -20,7 +20,8 @@ when asked.
   may have no data; it gives no key names. Anything else is an error for
   the whole call that names the part, never a value (:func:`hidden_answer`).
 * A call with ``reveal_secret`` is refused with ``invalid_params``
-  (:func:`~meho_backplane.operations._secret_values.register_reveal_refused`).
+  (:func:`~meho_backplane.operations._secret_values.register_reveal_refused`,
+  called when this module is loaded).
 * The op id is on ``broadcast.events._CREDENTIAL_READ_OPS``, so the flight
   recorder never stores the vendor body (it holds the values), and on
   ``credential_read._VAULT_NO_SECRET_VALUE_OPS``, so the answer counts as one
@@ -58,6 +59,10 @@ __all__ = [
 ]
 
 READ_HIDDEN_OP_ID: Final[str] = "vault.kv.read_hidden"
+
+# Marked when this module is loaded, so the refusal of ``reveal_secret`` does
+# not depend on the order in which a process starts.
+register_reveal_refused(READ_HIDDEN_OP_ID)
 
 #: The metadata fields the answer keeps. Nothing else of Vault's answer is
 #: copied into the answer.
@@ -260,7 +265,12 @@ def _read_version(client: Any, *, path: str, mount: str) -> Any:
     Vault answers a deleted or a destroyed version with a 404 that still
     holds the metadata. hvac raises every 404 here, and the read keeps the
     body only when it proves that the version is gone
-    (:func:`_is_gone_version`). Any other 404 stays an error.
+    (:func:`_is_gone_version`). Any other 404 stays an error, but not the
+    one hvac raised: its text and JSON hold the body, and the body can hold
+    the key names and values. The read raises a new ``InvalidPath`` with
+    the method and address only, as hvac does for a 404 with an empty body,
+    and with no link to the first error. So the body reaches no log, no
+    caller's error, no audit row and no traceback.
     """
     try:
         return client.secrets.kv.v2.read_secret_version(
@@ -269,7 +279,10 @@ def _read_version(client: Any, *, path: str, mount: str) -> Any:
     except hvac.exceptions.InvalidPath as error:
         if _is_gone_version(error.json):
             return error.json
-        raise
+        refused = hvac.exceptions.InvalidPath("", method=error.method, url=error.url)
+    # Raised outside the ``except`` block, so the new error has no
+    # ``__context__`` that leads back to the body either.
+    raise refused from None
 
 
 async def vault_kv_read_hidden(
@@ -296,7 +309,8 @@ async def register_vault_kv_read_hidden_operation(
 ) -> None:
     """Upsert ``vault.kv.read_hidden`` into the ``kv`` group.
 
-    It also marks the op as one that refuses ``reveal_secret``.
+    It also marks the op as one that refuses ``reveal_secret`` (safe to run
+    twice: the module marks it when it is loaded).
     """
     register_reveal_refused(READ_HIDDEN_OP_ID)
     await register_typed_operation(

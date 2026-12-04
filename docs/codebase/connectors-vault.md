@@ -760,7 +760,9 @@ metadata. It never returns a value.
 
 - Params: those of `vault.kv.read`. A call with `reveal_secret` is refused
   with `invalid_params` (`register_reveal_refused` in
-  `operations/_secret_values.py`).
+  `operations/_secret_values.py`). The mark is set when
+  `ops_kv_read_hidden.py` is loaded, so it does not depend on the order in
+  which a process starts.
 - Answer: `{keys, version, created_time, deletion_time, destroyed}`.
   `keys` are the sorted key names of `data.data`. `custom_metadata` is
   left out: a person may have filled it with anything.
@@ -783,7 +785,11 @@ metadata. It never returns a value.
   body only when the body proves that the version is gone: `data.data` is
   missing or null, and `destroyed` is true or `deletion_time` is a valid
   timestamp that has passed. Any other `404` stays an error, also one with
-  a data map or a deletion time in the future.
+  a data map or a deletion time in the future. That error holds nothing of
+  the body: the op raises a new hvac `InvalidPath` with only the method and
+  the address, and no link to hvac's own error. The caller gets the same
+  error as `vault.kv.read` gives for a `404` with an empty body, and the
+  body reaches no log, audit row or traceback.
 - The op id is on `_CREDENTIAL_READ_OPS` and on
   `_VAULT_NO_SECRET_VALUE_OPS`: the backplane gets the values from Vault
   and drops them, so the flight recorder never stores the vendor body.

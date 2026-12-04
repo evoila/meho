@@ -23,8 +23,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
-import hvac.exceptions
+import hvac
 import pytest
+import requests
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -385,42 +386,66 @@ async def test_it_registers_as_a_safe_read() -> None:
     assert (row.safety_level, row.requires_approval, row.effect) == ("safe", False, "read")
 
 
-def _raise_not_found(body: Any) -> Any:
-    def _read(**_: Any) -> Any:
-        raise hvac.exceptions.InvalidPath(json=body)
+class _NotFoundVault(requests.adapters.BaseAdapter):
+    """A stand-in Vault that answers every request with a 404 and *body*."""
 
-    return _read
+    def __init__(self, body: Any) -> None:
+        super().__init__()
+        self.body = body
+
+    def send(self, request: requests.PreparedRequest, **_kwargs: Any) -> requests.Response:
+        response = requests.Response()
+        response.status_code = 404
+        response.headers["Content-Type"] = "application/json"
+        response._content = json.dumps(self.body).encode()
+        response.url = str(request.url)
+        response.request = request
+        return response
+
+    def close(self) -> None:
+        return None
 
 
-def _use_client(monkeypatch: pytest.MonkeyPatch, read: Any) -> None:
-    client = SimpleNamespace(
-        secrets=SimpleNamespace(kv=SimpleNamespace(v2=SimpleNamespace(read_secret_version=read)))
-    )
+async def _read_on_404(monkeypatch: pytest.MonkeyPatch, body: Any) -> Any:
+    """A call whose read gets a 404 with *body* through the real hvac client."""
 
     @asynccontextmanager
-    async def _client(operator: Operator, target: Any) -> AsyncIterator[Any]:
+    async def _client(operator: Operator, target: Any) -> AsyncIterator[hvac.Client]:
+        client = hvac.Client(url="http://vault.test", token="stand-in-token")
+        client.adapter.session.mount("http://", _NotFoundVault(body))
         yield client
 
     monkeypatch.setattr(ops_kv_read_hidden, "vault_client_for_target", _client)
     monkeypatch.setattr(ops_kv_read_hidden, "enforce_tenant_scope", lambda *a, **k: None)
-
-
-async def test_a_destroyed_version_vault_answers_with_404_has_no_key_names(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A destroyed version that was never deleted: Vault sends a 404 with the
-    # metadata, and hvac raises it because its deletion_time is empty.
-    _use_client(monkeypatch, _raise_not_found(_payload(data=None, destroyed=True)))
     await _register()
-    result = await dispatch(
+    return await dispatch(
         operator=_operator(),
         connector_id="vault-1.x",
         op_id="vault.kv.read_hidden",
         target=None,
         params={"path": "app/db"},
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "answer_metadata"),
+    [
+        (_payload(data=None, destroyed=True), {"destroyed": True}),
+        ({"data": {"metadata": {**_GOOD_METADATA, "destroyed": True}}}, {"destroyed": True}),
+        (_payload(data=None, deletion_time=_PAST), {"deletion_time": _PAST}),
+        (
+            _payload(data=None, deletion_time=_PAST, destroyed=True),
+            {"deletion_time": _PAST, "destroyed": True},
+        ),
+    ],
+    ids=["destroyed", "destroyed-no-data-part", "deleted", "deleted-and-destroyed"],
+)
+async def test_a_404_for_a_gone_version_has_no_key_names(
+    monkeypatch: pytest.MonkeyPatch, body: Any, answer_metadata: dict[str, Any]
+) -> None:
+    result = await _read_on_404(monkeypatch, body)
     assert result.status == "ok", result.error
-    assert result.result == {**_GOOD_ANSWER_METADATA, "destroyed": True, "keys": []}
+    assert result.result == {**_GOOD_ANSWER_METADATA, **answer_metadata, "keys": []}
 
 
 @pytest.mark.parametrize(
@@ -430,20 +455,30 @@ async def test_a_destroyed_version_vault_answers_with_404_has_no_key_names(
         {"errors": []},
         _payload(data=None),
         _payload(data=None, destroyed="true"),
+        _payload(data=None, deletion_time=_FUTURE),
+        _payload(data=None, deletion_time=_MARKER),
+        _payload(data=None, deletion_time="2020-01-02T03:04:05+00:60"),
         _payload(),
+        _payload(deletion_time=_FUTURE),
+        _payload(deletion_time=_PAST),
+        _payload(destroyed=True),
     ],
-    ids=["no-body", "no-secret", "not-destroyed", "destroyed-no-bool", "has-data"],
+    ids=[
+        "no-body",
+        "no-secret",
+        "not-gone",
+        "destroyed-no-bool",
+        "delete-later",
+        "deletion-time-no-timestamp",
+        "deletion-time-bad-offset",
+        "has-data",
+        "has-data-delete-later",
+        "has-data-deleted",
+        "has-data-destroyed",
+    ],
 )
 async def test_any_other_404_stays_an_error(monkeypatch: pytest.MonkeyPatch, body: Any) -> None:
-    _use_client(monkeypatch, _raise_not_found(body))
-    await _register()
-    result = await dispatch(
-        operator=_operator(),
-        connector_id="vault-1.x",
-        op_id="vault.kv.read_hidden",
-        target=None,
-        params={"path": "app/db"},
-    )
+    result = await _read_on_404(monkeypatch, body)
     assert result.status == "error"
     assert result.result is None
     assert _MARKER not in result.model_dump_json()

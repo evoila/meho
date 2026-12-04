@@ -229,27 +229,41 @@ def hidden_answer(payload: Any) -> dict[str, Any]:
     }
 
 
-def _is_destroyed(body: Any) -> bool:
+def _is_gone_version(body: Any) -> bool:
+    """Whether the body of a Vault 404 proves that the version is gone.
+
+    It does only when ``data.data`` is missing or null, and the version is
+    destroyed or its ``deletion_time`` is a valid timestamp that has passed.
+    """
     data = body.get("data") if isinstance(body, dict) else None
-    metadata = data.get("metadata") if isinstance(data, dict) else None
-    return isinstance(metadata, dict) and metadata.get("destroyed") is True
+    if not isinstance(data, dict) or data.get("data") is not None:
+        return False
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get("destroyed") is True:
+        return True
+    try:
+        deleted = _deletion_time(metadata.get("deletion_time"))
+    except VaultKvAnswerShapeError:
+        return False
+    return deleted is not None and deleted <= datetime.now(UTC)
 
 
 def _read_version(client: Any, *, path: str, mount: str) -> Any:
     """The answer of Vault to a read of the latest version, also when it is gone.
 
     Vault answers a deleted or a destroyed version with a 404 that still
-    holds the metadata. hvac returns that answer for a deleted version, but
-    raises ``InvalidPath`` for a destroyed version that was never deleted
-    (its ``deletion_time`` is empty). This read keeps that answer too, so a
-    destroyed version gives no key names instead of an error.
+    holds the metadata. hvac raises every 404 here, and the read keeps the
+    body only when it proves that the version is gone
+    (:func:`_is_gone_version`). Any other 404 stays an error.
     """
     try:
         return client.secrets.kv.v2.read_secret_version(
-            path=path, mount_point=mount, raise_on_deleted_version=False
+            path=path, mount_point=mount, raise_on_deleted_version=True
         )
     except hvac.exceptions.InvalidPath as error:
-        if _is_destroyed(error.json):
+        if _is_gone_version(error.json):
             return error.json
         raise
 

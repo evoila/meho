@@ -776,9 +776,11 @@ metadata. It never returns a value.
 - Anything else is an error for the whole call. The error names the part
   (for example `data.metadata.deletion_time`), never a value.
 - Vault answers a deleted or destroyed version with a `404` that still
-  holds the metadata. hvac raises that `404` for a destroyed version that
-  was never deleted, so the op keeps that answer when it marks the version
-  destroyed. Any other `404` stays an error.
+  holds the metadata. The op asks hvac to raise every `404`. It keeps the
+  body only when the body proves that the version is gone: `data.data` is
+  missing or null, and `destroyed` is true or `deletion_time` is a valid
+  timestamp that has passed. Any other `404` stays an error, also one with
+  a data map or a deletion time in the future.
 - The op id is on `_CREDENTIAL_READ_OPS` and on
   `_VAULT_NO_SECRET_VALUE_OPS`: the backplane gets the values from Vault
   and drops them, so the flight recorder never stores the vendor body.

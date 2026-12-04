@@ -249,6 +249,29 @@ def test_published_and_default_page_outputs(site: Path) -> None:
     assert _outputs(site) == ["published=true", "version=1.0", "default_page=kept"]
 
 
+def test_a_patch_of_an_older_line_publishes_its_line_while_a_newer_tag_is_unpublished(
+    site: Path,
+) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    # v1.1.0 is tagged, but its docs publish failed: latest is still on 1.0.
+    (site / "docs" / "index.md").write_text("Docs of v1.1.0 end.\n")
+    _git(site, "commit", "-q", "-am", "v1.1.0")
+    _git(site, "tag", "v1.1.0")
+    _git(site, "push", "-q", "origin", "main", "v1.1.0")
+    _git(site, "checkout", "-q", "-b", "line-1.0", "v1.0.0")
+
+    result = _deploy(site, "v1.0.1")
+    assert result.returncode == 0, result.stderr
+    assert "v1.1.0 is the newest release" in result.stdout
+    assert _outputs(site) == ["published=true", "version=1.0", "default_page=kept"]
+    pages = _published(site)
+    assert _shows(pages, "1.0", "v1.0.1")
+    # The default page stays on line 1.0; it does not move to another line.
+    assert _versions(pages)["1.0"]["aliases"] == ["latest"]
+    assert set(_versions(pages)) == {"1.0"}
+    assert 'href="latest/"' in (pages / "index.html").read_text()
+
+
 def test_a_tag_with_four_numbers_is_not_a_release(site: Path) -> None:
     _git(site, "commit", "-q", "--allow-empty", "-m", "v2.0.0.1")
     _git(site, "tag", "v2.0.0.1")

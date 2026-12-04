@@ -2339,6 +2339,7 @@ _SOA_NUMBERS_HEX = "0000002a00000e100000025800093a8000015180"
 _SOA_43 = "ns1.example.test. admin.example.test. 43 3600 600 604800 86400"
 
 #: The SOA record before and after ``record.add``, in each form a zone may use.
+#: None: the SOA is not in the usual form, so the zone file is written as a whole.
 _SOA_FORMS = {
     "usual": (
         "@ IN SOA ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
@@ -2346,15 +2347,15 @@ _SOA_FORMS = {
     ),
     "type6": (
         "@ 3600 IN TYPE6 ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
-        f"@ 3600 IN TYPE6 {_SOA_43}\n",
+        None,
     ),
     "generic hex": (
         f"@ IN SOA \\# 58 {_SOA_NAMES_HEX}{_SOA_NUMBERS_HEX}\n",
-        f"@ IN SOA {_SOA_43}\n",
+        None,
     ),
     "type6 generic hex in brackets": (
         f"@ IN TYPE6 \\# 58 ( {_SOA_NAMES_HEX} ; names\n    {_SOA_NUMBERS_HEX} )\n",
-        f"@ IN SOA {_SOA_43} ( ; names\n )\n",
+        None,
     ),
     "several lines in brackets": (
         "@ IN SOA ns1.example.test. admin.example.test. (\n    42\n    3600 600 604800 86400 )\n",
@@ -2424,11 +2425,23 @@ class TestRecordAddKeepsExistingRecords:
         assert new.count("2026051801") == 2
         assert "    2026051802 ; serial" in new
 
+    @pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
     @pytest.mark.parametrize(("soa", "expected_soa"), _SOA_FORMS.values(), ids=_SOA_FORMS.keys())
-    def test_only_the_soa_and_the_new_record_change(self, soa: str, expected_soa: str) -> None:
+    @pytest.mark.parametrize("exact_edit_fails", [False, True], ids=["as-is", "forced-fail"])
+    def test_the_zone_after_is_the_zone_before_plus_the_record(
+        self,
+        soa: str,
+        expected_soa: str | None,
+        eol: str,
+        exact_edit_fails: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if exact_edit_fails:
+            # The edit lands on the $TTL value, not on the serial: the check must catch it.
+            monkeypatch.setattr(ops_record_module, "_soa_serial_span", lambda _text: (5, 10))
         head = "$TTL 86400\n"
         tail = '@   IN NS ns1.example.test.\n;  web  ;;  kept\nwww 300 IN TXT "x" ;x\n'
-        before = head + soa + tail
+        before = (head + soa + tail).replace("\n", eol)
         after = _add_record_to_zonefile(
             before,
             zone_name="example.test",
@@ -2436,8 +2449,11 @@ class TestRecordAddKeepsExistingRecords:
             ip="2001:db8::9",
             record_type="AAAA",
         )
-        # Bytes: every line outside the SOA record stays; one line is added at the end.
-        assert after == head + expected_soa + tail + "www.example.test. 3600 IN AAAA 2001:db8::9\n"
+        if expected_soa is not None and not exact_edit_fails:
+            # Bytes: every line outside the SOA serial stays; one line is added at the end.
+            kept = (head + expected_soa + tail).replace("\n", eol)
+            sep = "" if eol.endswith("\n") else "\n"
+            assert after == kept + sep + "www.example.test. 3600 IN AAAA 2001:db8::9\n"
         # Meaning: the zone before, plus the new record, with the serial raised once.
         expected = dns.zone.from_text(before, origin="example.test.", relativize=False)
         _bump_soa_serial(expected)

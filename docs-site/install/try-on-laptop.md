@@ -372,8 +372,12 @@ and remove the old one.
   install command again.
 - **`curl` says "Could not resolve host" or "Failed to connect".** The
   message names the host. For `meho.localhost`, the hosts line of Step 3
-  is missing: an older `curl` says "Could not resolve host", a newer one
-  says "Failed to connect". For
+  may be missing: an older `curl` says "Could not resolve host", a newer
+  one says "Failed to connect". "Failed to connect" also comes when the
+  hosts line is there but the cluster is not running. To tell them
+  apart, run `grep meho.localhost /etc/hosts`. No output: do Step 3.
+  The line is there: run `docker ps --filter name=meho-control-plane`.
+  No container in the list: start Docker, or start again at Step 1. For
   `api.github.com` (Step 4) or `github.com` (Step 7), your laptop cannot
   reach GitHub. Check the network and run the step again.
 - **`meho login` stops with a certificate error.** The file `meho-ca.crt`

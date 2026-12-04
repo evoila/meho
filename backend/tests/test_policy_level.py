@@ -439,24 +439,47 @@ def _answers(answer: LevelInForce) -> set[tuple[str, str]]:
     return found
 
 
-def test_an_imported_destructive_row_with_no_preview_is_dangerous_and_always_waits() -> None:
-    """Every stored level and every level of the facts that make the row ``destructive``."""
+def test_an_imported_row_raised_to_destructive_with_no_preview_is_dangerous_and_waits() -> None:
+    """Every stored level below ``destructive`` whose facts give ``destructive``."""
     checked = 0
-    for stored in _LEVELS:
-        for by_facts in _LEVELS:
-            operation = _imported_row(stored, by_facts)
-            with_preview = level_in_force(operation, high_risk=False, has_preview=True)
-            if with_preview.level != "destructive":
-                continue
-            assert with_preview.always_waits is False
-            assert _answers(with_preview) == {ModelAnswer("wait", "model:destructive_waits")}
-            answer = level_in_force(operation, high_risk=False, has_preview=False)
-            assert answer.level == "dangerous", (stored, by_facts)
-            assert answer.reasons[-1] == "imported_no_preview"
-            assert answer.always_waits is True
-            assert _answers(answer) == {ModelAnswer("wait", "model:always_waits")}
-            checked += 1
-    assert checked == 7
+    for stored in _LEVELS[:3]:
+        operation = _imported_row(stored, "destructive")
+        with_preview = level_in_force(operation, high_risk=False, has_preview=True)
+        assert with_preview.level == "destructive", stored
+        assert with_preview.always_waits is False
+        assert _answers(with_preview) == {ModelAnswer("wait", "model:destructive_waits")}
+        answer = level_in_force(operation, high_risk=False, has_preview=False)
+        assert answer.level == "dangerous", stored
+        assert answer.reasons == ("imported_by_table", "imported_no_preview")
+        assert answer.always_waits is True
+        assert _answers(answer) == {ModelAnswer("wait", "model:always_waits")}
+        checked += 1
+    assert checked == 3
+
+
+def test_an_imported_row_stored_as_destructive_stays_destructive_with_no_preview() -> None:
+    """The stored level is a floor: a row a connector rule stored as ``destructive``.
+
+    With no preview its level stays ``destructive``, so MEHO refuses the call
+    without a preview, as today. Every level of the facts, both previews.
+    """
+    for by_facts in _LEVELS:
+        operation = _imported_row("destructive", by_facts)
+        for has_preview in (True, False):
+            answer = level_in_force(operation, high_risk=False, has_preview=has_preview)
+            assert answer.level == "destructive", (by_facts, has_preview)
+            assert answer.always_waits is False
+            assert "imported_no_preview" not in answer.reasons
+            assert _answers(answer) == {ModelAnswer("wait", "model:destructive_waits")}
+
+
+def test_without_the_preview_argument_both_imported_rows_keep_their_level() -> None:
+    """A caller that does not pass *has_preview* (no caller does yet) gets the answer of main."""
+    stored_destructive = level_in_force(_imported_row("destructive", "safe"), high_risk=False)
+    assert stored_destructive == LevelInForce("destructive", ("imported_stored_level",))
+    for stored in _LEVELS[:3]:
+        raised = level_in_force(_imported_row(stored, "destructive"), high_risk=False)
+        assert raised == LevelInForce("destructive", ("imported_by_table",)), stored
 
 
 def test_the_no_preview_rule_counts_only_for_a_destructive_imported_row() -> None:
@@ -476,16 +499,16 @@ def test_the_no_preview_rule_counts_only_for_a_destructive_imported_row() -> Non
 
 
 def test_a_raise_to_destructive_still_counts_for_an_imported_row_with_no_preview() -> None:
-    operation = _imported_row("destructive", "safe")
+    operation = _imported_row("dangerous", "destructive")
     answer = level_in_force(
         operation, high_risk=False, overrides=[_Override(_TENANT, "destructive")], has_preview=False
     )
     assert answer.level == "destructive"
-    assert answer.reasons == ("imported_stored_level", "imported_no_preview", "raised_by_tenant")
+    assert answer.reasons == ("imported_by_table", "imported_no_preview", "raised_by_tenant")
 
 
 def test_an_imported_step_with_no_preview_keeps_destructive() -> None:
-    step = Step(_imported_row("destructive", "destructive"))
+    step = Step(_imported_row("dangerous", "destructive"))
     answer = level_in_force(
         _row("caution", "lvl.flow.run"),
         high_risk=False,

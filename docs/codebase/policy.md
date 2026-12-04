@@ -321,10 +321,12 @@ passes a real mark yet.
    `destructive`. An empty `changes_rights` of such a row counts as not
    declared, so the row is `destructive`. A stored level that is not one of the four counts as
    `destructive` (`unknown_is_destructive`), for every row.
-   An imported operation that is `destructive` this way, and that has no
-   preview (`has_preview=False`), is `dangerous` (`imported_no_preview`),
+   The stored level is a floor. An imported operation whose stored level is
+   below `destructive`, whose facts raise it to `destructive`, and that has
+   no preview (`has_preview=False`), is `dangerous` (`imported_no_preview`),
    and every call of it waits for a person (`always_waits`); with a preview
-   it stays `destructive`. `has_preview` defaults to true, so a caller that
+   it stays `destructive`. A row stored as `destructive` stays
+   `destructive`, with or without a preview. `has_preview` defaults to true, so a caller that
    does not say it gets the stricter `destructive`. A step keeps its own
    level.
 2. Each raise of the install (`raised_by_install`) and of the tenant
@@ -1050,9 +1052,11 @@ The stored level comes from the import (the HTTP verb, the import's rule for del
 <!-- end policy-plan:imported-level -->
 
 **An imported operation with no preview.** MEHO refuses a `destructive`
-call that has no preview. So an imported operation that is `destructive` by
-its stored level or its facts, and that has no preview, is `dangerous`
-instead, and every call of it waits for a person.
+call that has no preview. The stored level is a floor. So an imported
+operation whose stored level is below `destructive`, whose facts raise it to
+`destructive`, and that has no preview, is `dangerous` instead, and every
+call of it waits for a person. A row stored as `destructive` stays
+`destructive`.
 
 <!-- policy-plan:imported-no-preview -->
 

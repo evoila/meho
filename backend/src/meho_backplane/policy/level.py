@@ -17,12 +17,14 @@ The order:
    declared. A stored level that is not one of the four counts as
    ``destructive``, for every row.
 
-   An imported operation whose code level is ``destructive`` by its stored
-   level or its facts, and that has no preview (*has_preview* false), is
-   ``dangerous`` instead (``imported_no_preview``), and every call of it
-   waits for a person (:attr:`LevelInForce.always_waits`). MEHO refuses a
-   ``destructive`` call with no preview, so the call would never run. With a
-   preview it stays ``destructive``.
+   The stored level is a floor. An imported operation whose stored level is
+   below ``destructive``, whose facts raise it to ``destructive``, and that
+   has no preview (*has_preview* false), is ``dangerous`` instead
+   (``imported_no_preview``), and every call of it waits for a person
+   (:attr:`LevelInForce.always_waits`). MEHO refuses a ``destructive`` call
+   with no preview, so the call would never run. With a preview it stays
+   ``destructive``. A row stored as ``destructive`` stays ``destructive``,
+   with or without a preview.
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
 3. For a multi-step operation, the level in force of each declared step,
@@ -59,9 +61,6 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
 
 __all__ = ["LevelInForce", "Override", "Step", "level_in_force"]
-
-#: The reasons of a code level that comes from an imported row's stored level or facts.
-_IMPORTED_REASONS = ("imported_stored_level", "imported_by_table")
 
 
 class Override(Protocol):
@@ -146,12 +145,14 @@ def level_in_force(
     maps each declared step's op id to its row in the tenant, or to ``None``
     when the tenant has no row for it. *has_preview* is false when *row* has
     no preview that gives a blast-radius statement; it counts only for an
-    imported row, and a step keeps its own level.
+    imported row whose stored level is below ``destructive``, and a step
+    keeps its own level.
     """
     level, reason = _code_level(row)
     reasons = [reason]
     always_waits = False
-    if level == "destructive" and reason in _IMPORTED_REASONS and not has_preview:
+    raised_by_facts = reason == "imported_by_table" and row.safety_level != "destructive"
+    if level == "destructive" and raised_by_facts and not has_preview:
         level, always_waits = "dangerous", True
         reasons.append("imported_no_preview")
     for override in overrides:

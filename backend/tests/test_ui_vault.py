@@ -37,10 +37,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import types
 import uuid
 import warnings
 from collections.abc import Iterator
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -979,8 +981,9 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
 
 
-#: A made-up value, built at run time so no scanner reads it as a credential.
-_TABLE_VALUE = "made-up-" + "value-7769"
+#: A made-up value, joined at run time so no scanner reads it as a credential.
+_TABLE_VALUE_PARTS = ("made-up-", "table-", "value")
+_TABLE_VALUE = "".join(_TABLE_VALUE_PARTS)
 
 _TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
 
@@ -1101,6 +1104,21 @@ def test_vault_ui_read_with_reveal_writes_exactly_one_row(
     assert rows[0]["op_id"] == "vault.kv.read"
     assert rows[0]["target"] == (target or None)
     assert _TABLE_VALUE not in str(rows)
+
+
+def test_no_constant_of_this_module_holds_the_made_up_value() -> None:
+    """The made-up value exists only at run time: no constant of the compiled module holds it."""
+    code = compile(Path(__file__).read_text(encoding="utf-8"), __file__, "exec")
+    constants: list[object] = []
+    todo = [code]
+    while todo:
+        for const in todo.pop().co_consts:
+            if isinstance(const, types.CodeType):
+                todo.append(const)
+            else:
+                constants.append(const)
+    assert constants
+    assert not [const for const in constants if _TABLE_VALUE in repr(const)]
 
 
 def test_vault_secret_value_does_not_break_out_of_x_data_attr() -> None:

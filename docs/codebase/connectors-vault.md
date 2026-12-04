@@ -768,6 +768,8 @@ metadata. It never returns a value.
   `data.data` is a map with text keys, `version` a whole number of 1 or
   more (not true or false), `created_time` an RFC 3339 timestamp,
   `deletion_time` empty or such a timestamp, `destroyed` true or false.
+  A timestamp is a date, a time, and `Z` or an offset with hours 00 to 23
+  and minutes 00 to 59. The offset is checked before the time is read.
   The answer holds the parsed values: times are written again in UTC, and
   an empty `deletion_time` becomes `null`.
 - `data.data` may be missing only when the version is destroyed, or its

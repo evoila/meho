@@ -69,10 +69,12 @@ _METADATA_FIELDS: Final[tuple[str, ...]] = (
 )
 
 #: The RFC 3339 form Vault writes its times in, for example
-#: ``2026-12-01T10:00:00.123456789Z``. ``datetime.fromisoformat`` alone also
-#: takes a date without a time, a time without a zone and other forms.
+#: ``2026-12-01T10:00:00.123456789Z``: a date, a time, and ``Z`` or an
+#: offset with hours 00 to 23 and minutes 00 to 59. ``datetime.fromisoformat``
+#: alone also takes a date without a time, a time without a zone, an offset
+#: with 60 minutes and other forms.
 _TIMESTAMP: Final[re.Pattern[str]] = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})",
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)",
     re.ASCII,
 )
 

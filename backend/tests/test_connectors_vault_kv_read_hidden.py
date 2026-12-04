@@ -156,8 +156,8 @@ _BAD_FORMS: list[Any] = [None, [_MARKER], {"inner": _MARKER}]
 _NOT_A_MAP: list[Any] = [*_BAD_FORMS, 7749, _MARKER]
 
 #: Texts that are no timestamp: a marker, a date only, a time without a
-#: zone, a month 13, a day 30 in February, a space for the ``T``, an
-#: hour 24 offset, digits that are not ASCII.
+#: zone, a month 13, a day 30 in February, a space for the ``T``, offsets
+#: with hour 24 or minute 60, digits that are not ASCII.
 _NO_TIMESTAMPS: list[Any] = [
     _MARKER,
     "2026-12-01",
@@ -166,6 +166,10 @@ _NO_TIMESTAMPS: list[Any] = [
     "2026-02-30T10:00:00Z",
     "2026-12-01 10:00:00Z",
     "2026-12-01T10:00:00+24:00",
+    "2026-12-01T10:00:00-24:00",
+    "2026-12-01T10:00:00+00:60",
+    "2026-12-01T10:00:00-23:60",
+    "2026-12-01T10:00:00z",
     "\u0662\u0660\u0662\u0666-12-01T10:00:00Z",
     "0001-01-01T00:00:00+01:00",
 ]
@@ -235,6 +239,10 @@ def _bad_cases() -> list[Any]:
     cases.append(pytest.param({"data": {"metadata": dict(_GOOD_METADATA)}}, id="data.data-gone"))
     cases.append(
         pytest.param(_payload(data=None, deletion_time=_FUTURE), id="data.data-null-delete-later")
+    )
+    # Without data and not destroyed, the deletion time must be a timestamp.
+    cases.append(
+        pytest.param(_payload(data=None, deletion_time=""), id="deletion_time-empty-where-required")
     )
     for field in _GOOD_METADATA:
         cases += _part_cases(field)

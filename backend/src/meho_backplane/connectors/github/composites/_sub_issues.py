@@ -1,22 +1,33 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Sub-issue linkage ``gh.composite.*`` handler (1 composite, #2081).
+"""Sub-issue linkage ``gh.composite.*`` handlers (2 composites, #2081).
 
 Filing a task under a parent on a board-driven team needs a parent /
 sub-issue link. GitHub exposes this over REST --
 ``POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues`` -- but
 that op is not part of the gh-rest connector's live surface (the
 connector's ``execute`` is a stub; there is no ingested catalog), so
-before this Task a sub-issue link dropped back to the ``gh`` CLI. This
-composite makes the link callable through the connector's own dispatch
+before this Task a sub-issue link dropped back to the ``gh`` CLI. These
+composites make the link callable through the connector's own dispatch
 path.
 
-:func:`sub_issue_add_composite` (``gh.composite.sub_issue_add``) issues
-the write directly on the resolved connector's session
+Two operations, each with one set of attributes (an attribute never
+depends on a parameter):
+
+* :func:`sub_issue_add_composite` (``gh.composite.sub_issue_add``) only
+  adds a link. It refuses a child that already has a parent and names the
+  move operation. The link can be removed again, so it can be undone.
+* :func:`sub_issue_move_composite` (``gh.composite.sub_issue_move``) moves
+  a child that has a parent under a new parent (GitHub's
+  ``replace_parent=true``). The old parent can be in another repository,
+  and MEHO links only inside one repository, so it cannot always link the
+  child back: the move cannot be undone.
+
+Both issue the write directly on the resolved connector's session
 (:meth:`~meho_backplane.connectors.adapters.http.HttpConnector._post_json`
 mounted through ``mount_op_path``), the #2255 direct-session substrate,
-so it works on a fresh deploy with zero gh catalog ingest.
+so they work on a fresh deploy with zero gh catalog ingest.
 
 The child is named by its number
 --------------------------------
@@ -31,13 +42,13 @@ checked: GitHub has no call that finds an issue by it.
 Governance posture
 ------------------
 
-A ticket write: ``safety_level="safe"`` / ``requires_approval=False`` (see
+Ticket writes: ``safety_level="safe"`` / ``requires_approval=False`` (see
 :mod:`._register` and
 ``docs/decisions/2026-11-02-github-ticket-writes-are-safe.md``). The parent
 and the child must both be in the repository the target names
 (:func:`._scope.require_target_repo`); anything else is refused before any
-call to GitHub. The dispatcher gates the composite via ``policy_gate``
-before it runs the handler, and the handler makes one write, so no
+call to GitHub. The dispatcher gates each composite via ``policy_gate``
+before it runs the handler, and each handler makes one write, so no
 ``enforce_subop_policy`` seam is needed.
 """
 
@@ -45,20 +56,72 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final
 
+import httpx
+
+from meho_backplane.connectors.adapters.http import ResponseTooLargeError, SsrfBlockedError
 from meho_backplane.connectors.github.composites._git import GitRepo
+from meho_backplane.connectors.github.composites._issues import current_parent
+from meho_backplane.connectors.github.composites._names import owner_repo_params_problem
 from meho_backplane.connectors.github.composites._scope import (
     TicketWriteScopeError,
     require_target_repo,
 )
+from meho_backplane.connectors.github.composites._spec import CompositeSpec
+from meho_backplane.connectors.github.composites.schemas_sub_issues import (
+    SUB_ISSUE_ADD_PARAMETER_SCHEMA,
+    SUB_ISSUE_ADD_RESPONSE_SCHEMA,
+    SUB_ISSUE_MOVE_LLM_INSTRUCTIONS,
+    SUB_ISSUE_MOVE_PARAMETER_SCHEMA,
+    SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
+)
+from meho_backplane.op_classes import declare_op_classes, declare_safe_writes
+from meho_backplane.operations._validate import params_problem
+from meho_backplane.operations.governed_subops import declare_no_governed_subops
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
     from meho_backplane.connectors.github.connector import GitHubRestConnector
 
-__all__ = ["sub_issue_add_composite"]
+__all__ = [
+    "COMPOSITES",
+    "MOVE_OP_ID",
+    "SubIssueHasParentError",
+    "add_params_problem",
+    "sub_issue_add_composite",
+    "sub_issue_move_composite",
+]
+
+#: The operation that moves a child that already has a parent.
+MOVE_OP_ID: Final = "gh.composite.sub_issue_move"
 
 _ISSUE_PATH: Final = "/repos/{owner}/{repo}/issues/{number}"
 _SUB_ISSUES_PATH: Final = "/repos/{owner}/{repo}/issues/{number}/sub_issues"
+
+
+def add_params_problem(params: dict[str, Any]) -> dict[str, Any] | None:
+    """The params check of ``sub_issue_add``: every undeclared key is refused, then the name check.
+
+    A move is its own operation, so ``sub_issue_add`` never takes a child away
+    from its parent. The schema lets ``replace_parent`` through only so that
+    this check can name the move.
+    """
+    unknown = [key for key in params if key not in SUB_ISSUE_ADD_PARAMETER_SCHEMA["properties"]]
+    if any(key.strip() == "replace_parent" for key in unknown):
+        return params_problem(
+            "replace_parent",
+            "no replace_parent: gh.composite.sub_issue_add only links a child that has no parent",
+            f"To move a child to another parent, call {MOVE_OP_ID} with the same "
+            "parameters, without replace_parent. Nothing was sent.",
+        )
+    if unknown:
+        return params_problem(
+            "$", "no unknown field", "Remove the unknown field. Nothing was sent."
+        )
+    return owner_repo_params_problem(params)
+
+
+class SubIssueHasParentError(ValueError):
+    """``sub_issue_add`` was asked to link a child that already has a parent."""
 
 
 async def sub_issue_add_composite(
@@ -68,13 +131,12 @@ async def sub_issue_add_composite(
     params: dict[str, Any],
     connector: GitHubRestConnector,
 ) -> dict[str, Any]:
-    """Link a sub-issue to a parent issue via ``POST .../sub_issues``.
+    """Link a child that has no parent under a parent via ``POST .../sub_issues``.
 
     Op-id: ``gh.composite.sub_issue_add``. The parent (``issue_number``) and
     the child (``sub_issue_number``) are both issues of ``owner/repo``, which
-    must be the target's repository. ``replace_parent=True`` moves a child
-    that already has another parent; omitted, GitHub uses its default
-    (refuse when the child already has a parent).
+    must be the target's repository. A child that already has a parent is
+    refused before the write; :data:`MOVE_OP_ID` moves it.
 
     Returns
     -------
@@ -87,11 +149,98 @@ async def sub_issue_add_composite(
     TicketWriteScopeError
         ``owner/repo`` is not the target's repository, the target names
         none, or the child is a pull request or has no database id.
+    SubIssueHasParentError
+        The child already has a parent, also when it got one between the
+        read and the write. Nothing was written.
     httpx.HTTPStatusError
-        A non-2xx status from GitHub -- 404 (unknown parent or child), 422
-        (the child already has a parent and ``replace_parent`` was not set).
+        A non-2xx status from GitHub -- 404 (unknown parent or child), 422.
         Propagates for the dispatcher to map.
     """
+    repo, issue_number, sub_issue_number, sub_issue_id = await _read_child(
+        operator, target, params, connector
+    )
+    parent = _parent_of(await current_parent(repo, str(sub_issue_number)))
+    if parent is not None:
+        raise _has_parent(repo, issue_number, sub_issue_number, parent, "already has")
+    try:
+        return await _link(repo, issue_number, sub_issue_number, sub_issue_id, move=False)
+    except httpx.HTTPStatusError as exc:
+        # Another caller can link the child between the read and the write.
+        # GitHub then refuses the write with 422; any other 422 stays as it is.
+        parent = None
+        if exc.response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
+            # The second read can only add the parent's name: any failed or
+            # unreadable answer gives GitHub's own 422. MEHO's own refusals pass.
+            try:
+                parent = _parent_of(await current_parent(repo, str(sub_issue_number)))
+            except (SsrfBlockedError, ResponseTooLargeError):
+                raise
+            except Exception:
+                parent = None
+        if parent is None:
+            raise
+        raise _has_parent(
+            repo, issue_number, sub_issue_number, parent, "got a parent in the meantime:"
+        ) from exc
+
+
+def _parent_of(found: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*found* when it names a parent: a repository name and an issue number above 0."""
+    repository, number = (found or {}).get("repository"), (found or {}).get("number")
+    named = isinstance(repository, str) and repository and type(number) is int and number > 0
+    return found if named else None
+
+
+def _has_parent(
+    repo: GitRepo, issue_number: int, sub_issue_number: int, parent: dict[str, Any], has: str
+) -> SubIssueHasParentError:
+    where = f"{parent['repository']}#{parent['number']}"
+    return SubIssueHasParentError(
+        f"#{sub_issue_number} in {repo.owner}/{repo.repo} {has} the parent "
+        f"{where}. Nothing was changed. To move it under #{issue_number}, "
+        f"call {MOVE_OP_ID} with the same parameters."
+    )
+
+
+async def sub_issue_move_composite(
+    *,
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+    connector: GitHubRestConnector,
+) -> dict[str, Any]:
+    """Move a child under a new parent via ``POST .../sub_issues`` with ``replace_parent``.
+
+    Op-id: ``gh.composite.sub_issue_move``. The new parent and the child are
+    issues of the target's repository, checked as in
+    :func:`sub_issue_add_composite`. The old parent can be in another
+    repository; GitHub takes the child away from it.
+
+    Returns
+    -------
+    dict[str, Any]
+        The shape of :func:`sub_issue_add_composite`, with ``"status": "moved"``.
+
+    Raises
+    ------
+    TicketWriteScopeError
+        As for :func:`sub_issue_add_composite`.
+    httpx.HTTPStatusError
+        A non-2xx status from GitHub. Propagates for the dispatcher to map.
+    """
+    repo, issue_number, sub_issue_number, sub_issue_id = await _read_child(
+        operator, target, params, connector
+    )
+    return await _link(repo, issue_number, sub_issue_number, sub_issue_id, move=True)
+
+
+async def _read_child(
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+    connector: GitHubRestConnector,
+) -> tuple[GitRepo, int, int, int]:
+    """Check the scope, read the child, and return its database id."""
     require_target_repo(target, params.get("owner"), params.get("repo"))
     repo = GitRepo(connector, target, operator, params["owner"], params["repo"])
     issue_number = int(params["issue_number"])
@@ -115,16 +264,85 @@ async def sub_issue_add_composite(
         raise TicketWriteScopeError(
             f"GitHub returned no database id for #{sub_issue_number} in {repo.owner}/{repo.repo}"
         )
+    return repo, issue_number, sub_issue_number, sub_issue_id
 
+
+async def _link(
+    repo: GitRepo, issue_number: int, sub_issue_number: int, sub_issue_id: int, *, move: bool
+) -> dict[str, Any]:
     body: dict[str, Any] = {"sub_issue_id": sub_issue_id}
-    replace_parent = params.get("replace_parent")
-    if replace_parent is not None:
-        body["replace_parent"] = bool(replace_parent)
+    if move:
+        body["replace_parent"] = True
     parent = await repo.send("POST", _SUB_ISSUES_PATH, json=body, number=str(issue_number))
     return {
         "parent": parent,
         "parent_number": issue_number,
         "sub_issue_number": sub_issue_number,
         "sub_issue_id": sub_issue_id,
-        "status": "linked",
+        "status": "moved" if move else "linked",
     }
+
+
+#: The rows of the two sub-issue composites; the registrar finds them by itself.
+COMPOSITES: tuple[CompositeSpec, ...] = (
+    CompositeSpec(
+        op_id="gh.composite.sub_issue_add",
+        handler=sub_issue_add_composite,
+        summary="Link a sub-issue to a parent issue (POST .../sub_issues).",
+        description=(
+            "Links an issue under its parent as a GitHub sub-issue "
+            "(POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues). "
+            "Parent and child are named by number and must both be in the "
+            "target's own repository. A child that has a parent is refused. To "
+            "move a child to another parent, use gh.composite.sub_issue_move. A "
+            "ticket write: runs at once, no approval."
+        ),
+        parameter_schema=SUB_ISSUE_ADD_PARAMETER_SCHEMA,
+        response_schema=SUB_ISSUE_ADD_RESPONSE_SCHEMA,
+        group_key="issues",
+        tags=["composite", "write", "issues", "sub_issue"],
+        safety_level="safe",
+        requires_approval=False,
+        effect="change",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        params_check=add_params_problem,
+    ),
+    CompositeSpec(
+        op_id="gh.composite.sub_issue_move",
+        handler=sub_issue_move_composite,
+        summary="Move an issue that has a parent under another parent issue.",
+        description=(
+            "Moves a sub-issue under a new parent (POST .../sub_issues with "
+            "replace_parent=true). The new parent and the child must be in the "
+            "target's own repository; the old parent can be in another one. The "
+            "child leaves its old parent, and MEHO cannot always link it back."
+        ),
+        parameter_schema=SUB_ISSUE_MOVE_PARAMETER_SCHEMA,
+        response_schema=SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
+        group_key="issues",
+        tags=["composite", "write", "issues", "sub_issue"],
+        # The level stays what a move with sub_issue_add was until now. The
+        # registration step that moves every level up to the rule table makes
+        # it destructive.
+        safety_level="safe",
+        requires_approval=False,
+        effect="change",
+        # The move removes the link to the old parent. That parent can be in
+        # another repository, and MEHO links only inside one repository, so it
+        # cannot always link the child back.
+        deletes=True,
+        cannot_be_undone=True,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+        llm_instructions=SUB_ISSUE_MOVE_LLM_INSTRUCTIONS,
+    ),
+)
+
+declare_no_governed_subops(spec.op_id for spec in COMPOSITES)
+declare_op_classes(write=(MOVE_OP_ID,))
+declare_safe_writes((MOVE_OP_ID,))

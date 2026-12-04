@@ -27,14 +27,16 @@ multiple L2 sub-ops into one governed call. T4 ships the first one,
 
 - **`composites/_register.py`** — `_COMPOSITES` tuple and the
   `register_github_composite_operations` async registrar. The tuple holds
-  14 rows, all on the same pattern: `pr_status_summary`, the board and
-  sub-issue composites, the issue, repository and git composites (see the
+  the rows of `pr_status_summary` and of the board, issue, repository and
+  git composites. It also finds by itself the `COMPOSITES` rows of each
+  module of the package (the two sub-issue rows in `_sub_issues.py`) and
+  refuses an op id with two rows. The row type is in `_spec.py` (see the
   sections below).
 - **`composites/_names.py`** — the one check for owner and repository
   names (`check_github_name`: letters, digits, `.`, `-` and `_`, not `.`
   or `..`). `_register.py` registers its params check
-  (`owner_repo_params_problem`) for every composite with an `owner` or
-  `repo` parameter, so the dispatcher refuses a bad name as
+  (`owner_repo_params_problem`, or the row's own `params_check`) for
+  every composite with an `owner` or `repo` parameter, so the dispatcher refuses a bad name as
   `invalid_params` before anything is sent. The handlers check the names
   again, and `pr_status_summary` and `repo_view` also carry the name
   `pattern` in their schemas. `test_connectors_github_composites_names.py`
@@ -144,9 +146,30 @@ gh catalog ingest.
     is not on the target's board, or whose content is not an issue or
     pull request of the target's repository (a draft issue has no
     repository, so it is refused).
-- **`composites/_sub_issues.py`** — the sub-issue link of the `issues`
-  group, `gh.composite.sub_issue_add` (write), wrapping
-  `POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues`.
+- **`composites/_sub_issues.py`** — the two sub-issue writes of the
+  `issues` group, both wrapping
+  `POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues`
+  (schemas and guidance in `composites/schemas_sub_issues.py`):
+  - `gh.composite.sub_issue_add` only adds a link. It reads the child's
+    parent first (`GET .../issues/{sub_issue_number}/parent`, a 404
+    means none) and refuses a child that has a parent, with a text that
+    names that parent and `gh.composite.sub_issue_move`. Nothing is
+    written then. Its schema lists no `replace_parent` field. A call that
+    sends it, with any value, is refused by name as `invalid_params`
+    before any call to GitHub, and the text names
+    `gh.composite.sub_issue_move`.
+    When another caller links the child between MEHO's read and its
+    write, GitHub refuses the write (422). MEHO reads the parent again
+    and gives the same refusal: the child got a parent in the meantime.
+    Attributes: a change, no delete, can be undone.
+  - `gh.composite.sub_issue_move` moves a child that has a parent under
+    a new parent: it sends `replace_parent=true`. The old parent can be
+    in another repository. MEHO links only inside the target's
+    repository, so it cannot always link the child back. Attributes: a
+    change, deletes the old link, cannot be undone. An agent grant or
+    deny rule for `sub_issue_add` does not cover the move. The rule table gives
+    `destructive`; its stored level stays `safe` until the registration
+    step moves every level up to the table.
   The caller names the parent (`issue_number`) and the child
   (`sub_issue_number`) by number. MEHO reads the child with
   `GET .../issues/{sub_issue_number}`, checks that the answer comes from
@@ -154,12 +177,13 @@ gh catalog ingest.
   that it is not a pull request, and sends GitHub the child's database
   `id` from that read. GitHub has no call that finds an issue by its
   database id, so a database id alone could not be checked.
-- **`composites/_scope.py`** — the guard of the five ticket writes; see
+- **`composites/_scope.py`** — the guard of the six ticket writes; see
   "Why ticket writes need no approval" below.
 
-**Governance posture.** All four are `safety_level="safe"` with
-`requires_approval=False`. `project_view` is a read. The three writes
-(`project_item_add`, `project_item_set_field`, `sub_issue_add`) are
+**Governance posture.** All five are `safety_level="safe"` with
+`requires_approval=False`. `project_view` is a read. The four writes
+(`project_item_add`, `project_item_set_field`, `sub_issue_add`,
+`sub_issue_move`) are
 ticket writes: they run at once for every caller, people and agents,
 but only inside the target's own repository and board. The rules and the
 reasons are in the next section, "Why ticket writes need no approval".
@@ -173,13 +197,14 @@ direct-session composite fans out to).
 Decision record:
 [`docs/decisions/2026-11-02-github-ticket-writes-are-safe.md`](../decisions/2026-11-02-github-ticket-writes-are-safe.md).
 
-Five GitHub writes are `safe` with `requires_approval=False`:
+Six GitHub writes are `safe` with `requires_approval=False`:
 
 | Write | Operation |
 |---|---|
 | File an issue | `gh.composite.issue_create` |
 | Comment on an issue | `gh.composite.issue_comment` |
 | Link a sub-issue | `gh.composite.sub_issue_add` |
+| Move a sub-issue to another parent | `gh.composite.sub_issue_move` |
 | Add an item to a board | `gh.composite.project_item_add` |
 | Set a board field | `gh.composite.project_item_set_field` |
 
@@ -204,8 +229,9 @@ Two guards make "safe" true:
      repository. `project_item_set_field` changes only a board item that
      holds such an issue or pull request; it reads the item first. A
      draft issue has no repository, so its fields cannot be set this
-     way. `sub_issue_add` links only issues of that repository.
-   - A target with no repository cannot run the five writes. A target with
+     way. `sub_issue_add` and `sub_issue_move` link only issues of that
+     repository.
+   - A target with no repository cannot run the six writes. A target with
      no board cannot run the two board writes. The refusal says what to
      set on the target.
    - Each refusal is a `TicketWriteScopeError` (a `ValueError`) raised
@@ -217,7 +243,8 @@ Two guards make "safe" true:
    - MEHO never reads a ticket's state, label or comment as an
      instruction, and a ticket write never starts a run, a check, an
      approval or an operation in MEHO.
-   - `connectors/github/op_classes.py` declares the five as `write` and
+   - `connectors/github/op_classes.py` declares five of them, and
+     `composites/_sub_issues.py` the move, as `write` and
      marks them as safe writes (`declare_safe_writes` in
      `meho_backplane.op_classes`; no other connector's op is on that
      list). So "safe" does not mean "read" for
@@ -532,8 +559,9 @@ See [connector-target-form.md](connector-target-form.md).
 `connectors/github/__init__.py` runs at startup via
 `_eager_import_connectors`. It runs these steps:
 
-1. The import of `op_classes.py` declares the five ticket writes as
-   `write` and as safe writes (see "Why ticket writes need no approval").
+1. The import of `op_classes.py` declares five ticket writes as
+   `write` and as safe writes; `composites/_sub_issues.py` declares the
+   move the same way (see "Why ticket writes need no approval").
 2. `register_connector("gh", GitHubRestConnector)` — v1 entry. Also
    writes the `("gh", "", "")` wildcard triple into the v2 table.
 3. `register_connector_v2(product="gh", version="3",

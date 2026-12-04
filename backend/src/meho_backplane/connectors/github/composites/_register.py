@@ -12,7 +12,7 @@ after the registrar list is populated by the
 
 Per-composite arguments (summary / description / group_key / tags /
 ``parameter_schema`` / ``safety_level`` / ``requires_approval``) live
-in this module so a future shape change touches one file. The helper
+in this module; the sub-issue rows live in :mod:`._sub_issues`. The helper
 :func:`~meho_backplane.operations.typed_register.register_composite_operation`
 handles upsert, body-hash dedupe, embedding pipeline, and
 ``source_kind="composite"`` persistence.
@@ -20,14 +20,15 @@ handles upsert, body-hash dedupe, embedding pipeline, and
 Scope
 -----
 
-Fourteen composites ship. ``gh.composite.pr_status_summary`` (T4 #1224) and
+Fifteen composites ship. ``gh.composite.pr_status_summary`` (T4 #1224) and
 ``gh.composite.repo_view`` (one repository, read) are read-only.
 ``gh.composite.repo_create`` (one repository in an organization) is a
 ``caution`` write that waits for approval (``requires_approval=True``). #2081
 adds four more: ``gh.composite.project_view`` (read),
 ``gh.composite.project_item_add`` /
 ``gh.composite.project_item_set_field`` (Projects-v2 GraphQL writes),
-and ``gh.composite.sub_issue_add`` (sub-issue linkage REST write) --
+and ``gh.composite.sub_issue_add`` (sub-issue linkage REST write;
+``gh.composite.sub_issue_move`` moves a child that has a parent) --
 together the "file a board-complete ticket without a gh CLI fallback"
 surface. The ``git`` group adds ``gh.composite.git_ref_view`` and
 ``gh.composite.git_tree_view`` (reads) and
@@ -39,9 +40,10 @@ see :mod:`._issues`).
 
 The composite-helper's defaults are ``safety_level="dangerous"`` +
 ``requires_approval=True`` (suited to high-blast-radius write
-composites). The reads override to ``safe``. The five ticket writes
+composites). The reads override to ``safe``. The six ticket writes
 (``issue_create``, ``issue_comment``, ``sub_issue_add``,
-``project_item_add``, ``project_item_set_field``) are ``safe`` with
+``sub_issue_move``, ``project_item_add``, ``project_item_set_field``)
+are ``safe`` with
 ``requires_approval=False`` too: they run at once for every caller, but
 only inside the repository and board the target names (:mod:`._scope`).
 ``connectors/github/op_classes.py`` declares them ``write``, so no health
@@ -63,8 +65,8 @@ is computed elsewhere from method semantics. The registrar passes
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from typing import Any, Literal, NamedTuple
+import importlib
+import pkgutil
 
 from meho_backplane.connectors.github.composites._board import (
     project_item_add_composite,
@@ -90,9 +92,7 @@ from meho_backplane.connectors.github.composites._read import (
 from meho_backplane.connectors.github.composites._repos import (
     repo_create_composite,
 )
-from meho_backplane.connectors.github.composites._sub_issues import (
-    sub_issue_add_composite,
-)
+from meho_backplane.connectors.github.composites._spec import CompositeSpec as _CompositeSpec
 from meho_backplane.connectors.github.composites.schemas import (
     PR_STATUS_SUMMARY_PARAMETER_SCHEMA,
     PR_STATUS_SUMMARY_RESPONSE_SCHEMA,
@@ -106,8 +106,6 @@ from meho_backplane.connectors.github.composites.schemas import (
     REPO_CREATE_RESPONSE_SCHEMA,
     REPO_VIEW_PARAMETER_SCHEMA,
     REPO_VIEW_RESPONSE_SCHEMA,
-    SUB_ISSUE_ADD_PARAMETER_SCHEMA,
-    SUB_ISSUE_ADD_RESPONSE_SCHEMA,
 )
 from meho_backplane.connectors.github.composites.schemas_git import (
     BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
@@ -209,35 +207,23 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
 }
 
 
-class _CompositeSpec(NamedTuple):
-    """Per-composite registration arguments.
+def _feature_rows() -> tuple[_CompositeSpec, ...]:
+    """The ``COMPOSITES`` rows of each module of this package, by module name."""
+    package = __name__.rpartition(".")[0]
+    rows: list[_CompositeSpec] = []
+    found = pkgutil.iter_modules(importlib.import_module(package).__path__)
+    for info in sorted(found, key=lambda m: m.name):
+        module = importlib.import_module(f"{package}.{info.name}")
+        rows.extend(getattr(module, "COMPOSITES", ()))
+    return tuple(rows)
 
-    Field-table form rather than per-composite kwargs blocks: keeps the
-    op_id / handler / schemas / group / tags / policy posture adjacent
-    so a future maintainer reading the registrar sees the whole row at
-    a glance. Common fields (``product`` / ``version`` / ``impl_id``)
-    live on the call site below.
-    """
 
-    op_id: str
-    handler: Callable[..., Awaitable[dict[str, Any]]]
-    summary: str
-    description: str
-    parameter_schema: dict[str, Any]
-    response_schema: dict[str, Any]
-    group_key: str
-    tags: list[str]
-    safety_level: Literal["safe", "caution", "dangerous", "destructive"]
-    requires_approval: bool
-    llm_instructions: dict[str, Any] | None = None
-    hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
-    effect: Literal["read", "change"] | None = None
-    deletes: bool | None = None
-    cannot_be_undone: bool | None = None
-    runs_caller_code: bool | None = None
-    turns_off_safeguard: bool | None = None
-    interrupts_service: bool | None = None
+def _check_no_double_rows(rows: tuple[_CompositeSpec, ...]) -> None:
+    """Raise :class:`ValueError` when one op id has two rows."""
+    ids = [row.op_id for row in rows]
+    doubles = sorted({op_id for op_id in ids if ids.count(op_id) > 1})
+    if doubles:
+        raise ValueError(f"gh-rest composites with two rows: {doubles}")
 
 
 _COMPOSITES: tuple[_CompositeSpec, ...] = (
@@ -347,33 +333,6 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         effect="change",
         deletes=False,
         cannot_be_undone=False,
-        runs_caller_code=False,
-        turns_off_safeguard=False,
-        interrupts_service=False,
-    ),
-    _CompositeSpec(
-        op_id="gh.composite.sub_issue_add",
-        handler=sub_issue_add_composite,
-        summary="Link a sub-issue to a parent issue (POST .../sub_issues).",
-        description=(
-            "Links an issue under its parent as a GitHub sub-issue "
-            "(POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues). "
-            "Parent and child are named by number and must both be in the "
-            "target's own repository. Set replace_parent=true to move a child "
-            "that has a parent. A ticket write: runs at once, no approval."
-        ),
-        parameter_schema=SUB_ISSUE_ADD_PARAMETER_SCHEMA,
-        response_schema=SUB_ISSUE_ADD_RESPONSE_SCHEMA,
-        group_key="issues",
-        tags=["composite", "write", "issues", "sub_issue"],
-        safety_level="safe",
-        requires_approval=False,
-        effect="change",
-        # replace_parent=true takes the child out of its old parent. That parent
-        # can be in another repository, and sub_issue_add links only inside one
-        # repository, so it cannot always link the child back.
-        deletes=True,
-        cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
@@ -648,7 +607,10 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         interrupts_service=False,
         llm_instructions=BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
     ),
+    # The rows of the feature modules (``COMPOSITES``), found by the package itself.
+    *_feature_rows(),
 )
+_check_no_double_rows(_COMPOSITES)
 
 #: The write composites. Each makes its change in calls on the connector's
 #: own session, with no step that MEHO checks on its own: MEHO checks policy
@@ -658,7 +620,6 @@ _WRITES_WITHOUT_CHECKED_STEPS: tuple[str, ...] = (
     "gh.composite.branch_commit_files",
     "gh.composite.issue_create",
     "gh.composite.issue_comment",
-    "gh.composite.sub_issue_add",
     "gh.composite.project_item_add",
     "gh.composite.project_item_set_field",
 )
@@ -674,8 +635,9 @@ NAME_CHECKED_OP_IDS: tuple[str, ...] = tuple(
     if {"owner", "repo"} & set(spec.parameter_schema.get("properties", {}))
 )
 
-for _op_id in NAME_CHECKED_OP_IDS:
-    register_params_check(_op_id, owner_repo_params_problem)
+for _spec in _COMPOSITES:
+    if _spec.op_id in NAME_CHECKED_OP_IDS:
+        register_params_check(_spec.op_id, _spec.params_check or owner_repo_params_problem)
 
 
 async def register_github_composite_operations(

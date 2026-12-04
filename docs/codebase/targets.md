@@ -384,48 +384,78 @@ Keycloak target by its login keys (`targets/keycloak_same_login.py`):
    Keycloak connector's client, so the address check and the target's
    TLS settings (`verify_tls`, `tls_ca_pin`, `tls_server_name`) hold. It
    sends no credential.
-3. `same_login_keys(target)` compares the keys: the key id, the key
-   type and the public key itself. The check fails closed. It answers:
-   - `True`: a key is in both lists. `check_login_keys` stores
-     `high_risk=true` and `high_risk_source=meho`. This mark never goes
-     away.
-   - `False`: proved other keys. At least one path gave a well-formed
-     key list with at least one key, none of them MEHO's, and every
-     other path answered 404 or such a list. `check_login_keys` stores
-     the address it checked in `login_keys_other_address`.
-   - `None`: not proved. Every other answer: an error, a 404 at both
-     paths, an empty or broken key list, a key entry without a key id,
-     type or public part. `login_keys_other_address` is cleared.
+3. A key counts only when it is well formed (the key id, the key type
+   and each public part are text; the public parts use base64url
+   characters only) and the login library loads it as a public key. Two
+   keys are the same when their key id and their RFC 7638 thumbprint are
+   the same.
+4. Each path gets a verdict:
+   - `same`: a key of MEHO's is in the list;
+   - `other`: a well-formed list without MEHO's keys, or Keycloak's own
+     answer that the realm does not exist (404 with exactly
+     `{"error": "Realm does not exist"}`);
+   - `absent`: any other 404 (for example a path Keycloak does not serve);
+   - `unknown`: everything else (an error, a timeout, a 5xx, a body that
+     cannot be read, a key that cannot be loaded, a wrong type).
+5. `same_login_keys(target)` combines them and fails closed:
+   - `True` when a path is `same`, also when the other path failed. MEHO
+     stores `high_risk=true` and `high_risk_source=meho`. This mark never
+     goes away.
+   - `False` when a path is `other` and every path is `other` or
+     `absent`. MEHO stores the address it read in
+     `login_keys_other_address` and the time in `login_keys_checked_at`.
+   - `None` (not checked) in every other case. Nothing is stored.
 
 A block of the caller's login is not an answer of the target: the
 refusal goes to the caller, and a register stores no target.
 
-`login_keys_other_address` (migration `0201`) holds the full address the
-proof was made for: the base address (scheme, host, port) and the TLS
-server name. A Keycloak target counts as high risk unless this is its
-address now. So a proof never holds for another address, also when a
-probe ends after a change of the address. The check runs:
+Migration `0201` adds three columns: `login_keys_other_address` (the
+base address, scheme, host and port, and the TLS server name that the
+latest proof of other keys was made for), `login_keys_checked_at` (the
+time of that proof) and `login_keys_check_number` (the number of the
+latest check). A Keycloak target counts as high risk unless
+`login_keys_checked_at` is set and `login_keys_other_address` is its
+address now. Only a Keycloak target builds a login address; a stored
+scheme that is not `http` or `https` gives no address, so such a target
+counts as high risk.
 
-- at register (`create_target`),
-- at a change of the product or the address, also through `extras`
-  (`scheme`) (`apply_target_update`),
-- at every probe (`probe_and_store_fingerprint`: REST probe,
-  `targets.probe`, the console's "Test connection"). It runs before the
-  credential check, so it runs also when that check answers 422. The
-  audit row of the probe names the result in `login_keys`:
-  `same_login_keys`, `other_login_keys` or `not_checked`.
+The check runs:
 
-Each probe path first calls `clear_login_keys_proof`. It removes the
-stored proof in its own committed step, before the path locks the row or
-reads the keys. So the proof stays removed, also when the probe's request
-ends with an error. A new proof is stored with the probe's request. If
-the removal fails, the probe ends with a 503: MEHO could not start the
-login key check, and the probe proves nothing. `probe_and_store_fingerprint`
-refuses to probe a Keycloak target whose path did not call
-`clear_login_keys_proof` first.
+- at register (`create_target`) and at a change of the product, `host`,
+  `port`, `fqdn`, `tls_server_name` or the `scheme` in `extras`
+  (`apply_target_update`), inside that request,
+- at every probe: the REST probe, `targets.probe` and the console's
+  "Test connection".
 
-It never runs inside a call decision. Existing Keycloak rows start at
-`NULL`; their next probe runs the check.
+At register and at a change, the result rides on the same request as the
+new row or the new address it belongs to, and the change raises the
+check number, so a probe that still runs cannot store its result. If such
+a change rolls back, the row keeps its old address, and that address
+keeps its own stored state.
+
+Each probe path runs `probe_login_keys` right after its own permission
+check, before connector selection and the credential check. So a refused
+caller changes nothing, and a 409 or a 422 still has the key result. It
+works in its own committed steps:
+
+1. Start: it reads the row fresh, clears `login_keys_other_address` and
+   `login_keys_checked_at`, and raises the check number. If this step
+   fails, the probe ends with a 503: MEHO could not start the login key
+   check, and the probe proves nothing.
+2. MEHO's keys: it stores the `meho` mark at once. A later error of the
+   probe does not take it back.
+3. Other keys: it stores the address and the time only while the check
+   number is still its own. So of two probes that overlap, only the
+   newest can store a proof.
+
+A probe that cannot reach the target stores nothing, so the target
+counts as high risk. The audit row of the probe names the result in
+`login_keys`: `same_login_keys`, `other_login_keys` or `not_checked`.
+`probe_and_store_fingerprint` refuses to probe a Keycloak target whose
+path did not run `probe_login_keys` first.
+
+It never runs inside a call decision. Existing Keycloak rows start
+without a stored proof; their next probe runs the check.
 
 ## Control flow — listing targets
 

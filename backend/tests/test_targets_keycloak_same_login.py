@@ -164,6 +164,8 @@ def _row(**more: Any) -> TargetORM:
         "high_risk": False,
         "high_risk_source": None,
         "login_keys_other_address": None,
+        "login_keys_checked_at": None,
+        "login_keys_check_number": 0,
     }
     return TargetORM(**{**values, **more})
 
@@ -178,6 +180,15 @@ async def _check(row: TargetORM, routes: Routes) -> str | None:
 
 _LOOK_ALIKE = make_rsa_keypair("meho-login-kid")
 _OTHER_JWK = public_jwks(_OTHER_KEY)["keys"][0]
+#: The three 404 answers of a real Keycloak (the chart's image): a realm it does
+#: not have, a path outside ``KC_HTTP_RELATIVE_PATH``, and ``/auth`` at the root.
+_HTML_404 = _body(404, html="<html><body><h1>Resource not found</h1></body></html>")
+_NO_METHOD_404 = _body(404, json={"error": "Unable to find matching target resource method"})
+
+
+def _one_key(**changed: Any) -> Answer:
+    return _body(200, json={"keys": [{**_OTHER_JWK, **changed}]})
+
 
 #: (what the target answered at the root and at ``/auth``, the result).
 #: Only ``other_login_keys`` is low risk; every other row is high risk.
@@ -191,7 +202,28 @@ _ANSWERS: dict[str, tuple[tuple[Answer, Answer], str]] = {
     "other-keys-at-root": (_OTHER, "other_login_keys"),
     "other-keys-under-auth": ((_NO_REALM, _keys(_OTHER_KEY)), "other_login_keys"),
     "same-key-id-other-key": ((_keys(_LOOK_ALIKE), _NO_REALM), "other_login_keys"),
-    "no-realm-at-either-path": ((_NO_REALM, _NO_REALM), "not_checked"),
+    "no-realm-at-either-path": ((_NO_REALM, _NO_REALM), "other_login_keys"),
+    "no-realm-at-root-plain-404-under-auth": ((_NO_REALM, _NO_METHOD_404), "other_login_keys"),
+    "other-keys-at-root-html-404-under-auth": ((_keys(_OTHER_KEY), _HTML_404), "other_login_keys"),
+    "html-404-at-root-other-keys-under-auth": ((_HTML_404, _keys(_OTHER_KEY)), "other_login_keys"),
+    "plain-404-at-both-paths": ((_HTML_404, _NO_METHOD_404), "not_checked"),
+    "same-keys-at-root-unreadable-body-under-auth": (
+        (_keys(_LOGIN_KEY), _body(200, text="not json")),
+        "same_login_keys",
+    ),
+    "same-keys-at-root-no-connection-under-auth": (
+        (_keys(_LOGIN_KEY), _unreachable),
+        "same_login_keys",
+    ),
+    "key-that-cannot-be-decoded": ((_one_key(n="!!not-base64!!"), _NO_REALM), "not_checked"),
+    "key-too-short": ((_one_key(n="AQAB"), _NO_REALM), "not_checked"),
+    "key-type-is-a-list": ((_one_key(kty=["RSA"]), _NO_REALM), "not_checked"),
+    "key-id-is-a-list": ((_one_key(kid=["other-kid"]), _NO_REALM), "not_checked"),
+    "key-part-is-a-number": ((_one_key(e=65537), _NO_REALM), "not_checked"),
+    "ec-key-off-the-curve": (
+        (_one_key(kty="EC", crv="P-256", x="AQAB", y="AQAB"), _NO_REALM),
+        "not_checked",
+    ),
     "no-connection": (_DOWN, "not_checked"),
     "server-error": ((_body(503), _NO_REALM), "not_checked"),
     "other-keys-and-server-error-under-auth": ((_keys(_OTHER_KEY), _body(503)), "not_checked"),
@@ -222,6 +254,7 @@ async def test_only_proved_other_keys_is_low_risk(
     assert row.high_risk is (result == "same_login_keys")
     proved_for = "https://kc-alias.test" if result == "other_login_keys" else None
     assert row.login_keys_other_address == proved_for
+    assert (row.login_keys_checked_at is not None) is (result == "other_login_keys")
 
 
 async def test_meho_keys_are_read_fresh_not_from_the_login_cache() -> None:
@@ -271,7 +304,11 @@ async def test_a_proof_holds_only_for_the_address_it_was_made_for(change: dict[s
     await _check(row, {_ALIAS: _OTHER})
     assert is_high_risk(row) is False
 
-    moved = _row(**change, login_keys_other_address=row.login_keys_other_address)
+    moved = _row(
+        **change,
+        login_keys_other_address=row.login_keys_other_address,
+        login_keys_checked_at=row.login_keys_checked_at,
+    )
 
     assert is_high_risk(moved) is True
     assert high_risk_view(moved) == (True, "meho")
@@ -353,6 +390,41 @@ async def test_a_change_of_other_fields_keeps_the_proof(client: TestClient) -> N
     row = await _stored("kc")
     assert row is not None
     assert (row.login_keys_other_address, is_high_risk(row)) == ("https://kc-alias.test", False)
+    assert row.login_keys_checked_at is not None
+
+
+async def test_an_fqdn_change_runs_the_check_again(client: TestClient) -> None:
+    _create(client, _keycloak("kc", _ALIAS), _OTHER)
+
+    response, sent = _call(
+        client, "PATCH", "/api/v1/targets/kc", {"fqdn": "kc-other.test"}, {_ALIAS: _SAME}
+    )
+
+    assert response.status_code == 200, response.text
+    assert {request.url.host for request in sent} == {_ALIAS}
+    row = await _stored("kc")
+    assert row is not None
+    assert (row.high_risk, row.high_risk_source) == (True, "meho")
+
+
+async def test_a_stored_scheme_of_the_wrong_type_never_stops_a_change(
+    client: TestClient,
+) -> None:
+    body = {"name": "web", "product": "linux", "host": "web.test", "extras": {"scheme": ["x"]}}
+    created, _ = _call(client, "POST", "/api/v1/targets", body)
+    assert created.status_code == 201, created.text
+
+    response, sent = _call(client, "PATCH", "/api/v1/targets/web", {"notes": "a note"})
+
+    assert response.status_code == 200, response.text
+    assert sent == []
+
+
+async def test_a_keycloak_target_with_a_scheme_of_the_wrong_type_is_high_risk() -> None:
+    row = _row(extras={"scheme": ["x"]})
+
+    assert await _check(row, {_ALIAS: _OTHER}) == "not_checked"
+    assert is_high_risk(row) is True
 
 
 async def test_a_mark_from_the_check_stays_after_a_host_change(client: TestClient) -> None:
@@ -529,16 +601,16 @@ async def test_a_probe_result_never_lands_on_an_address_changed_while_it_ran(
 
 
 @pytest.mark.usefixtures("_probe_op")
-async def test_a_probe_path_that_does_not_remove_the_proof_first_is_refused() -> None:
+async def test_a_probe_path_that_does_not_run_the_key_check_first_is_refused() -> None:
     row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
 
-    with pytest.raises(RuntimeError, match="clear_login_keys_proof"):
+    with pytest.raises(RuntimeError, match="probe_login_keys"):
         await targets_api.probe_and_store_fingerprint(
             AsyncMock(), row, operator=_agent(), store_target_errors=True
         )
 
 
-async def test_a_probe_ends_when_the_proof_cannot_be_removed(
+async def test_a_probe_ends_when_the_key_check_cannot_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _no_database() -> Any:
@@ -547,7 +619,7 @@ async def test_a_probe_ends_when_the_proof_cannot_be_removed(
     monkeypatch.setattr("meho_backplane.db.engine.get_sessionmaker", _no_database)
 
     with pytest.raises(HTTPException) as refused:
-        await keycloak_same_login.clear_login_keys_proof(uuid.UUID(DEFAULT_TENANT_ID), "kc")
+        await keycloak_same_login.probe_login_keys(_row())
 
     assert refused.value.status_code == 503
     assert "could not start the login key check" in str(refused.value.detail)

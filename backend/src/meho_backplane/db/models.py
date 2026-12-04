@@ -1574,11 +1574,16 @@ class Target(Base):
         server_default=sa.false(),
     )
     high_risk_source: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
-    # The address where the last check of a Keycloak target proved other
-    # login keys (:mod:`meho_backplane.targets.keycloak_same_login`). A
-    # Keycloak target counts as high risk unless it is the target's address
-    # now. Added by migration ``0201``.
+    # The login key check of a Keycloak target (migration ``0201``,
+    # :mod:`meho_backplane.targets.keycloak_same_login`): the address of the
+    # latest proof of other login keys, its time, and the latest check number.
     login_keys_other_address: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    login_keys_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    login_keys_check_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

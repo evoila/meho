@@ -219,9 +219,8 @@ from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, m
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.keycloak_same_login import (
     check_login_keys,
-    clear_login_keys_proof,
-    login_address,
-    require_cleared,
+    probe_login_keys,
+    require_probe_check,
 )
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -1607,7 +1606,6 @@ async def probe_target(
     The work is done by :func:`probe_and_store_fingerprint`, which the
     ``targets.probe`` operation calls too.
     """
-    await clear_login_keys_proof(operator.tenant_id, name)
     t = await resolve_route_target(session, operator.tenant_id, name)
     if not is_human_principal(operator):
         # Imported here: the targets connector package imports this module.
@@ -1626,6 +1624,7 @@ async def probe_target(
                     "message": f"{refusal}. Nothing was probed or stored.",
                 },
             )
+    await probe_login_keys(t)
     # Imported here: the targets connector package imports this module.
     from meho_backplane.connectors.targets.probe import probe_reason_on
 
@@ -1677,12 +1676,11 @@ async def probe_and_store_fingerprint(
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
 
-    For a Keycloak target the probe also checks whether the target serves
-    the login keys of MEHO's own login realm
-    (:func:`~meho_backplane.targets.keycloak_same_login.check_login_keys`).
-    The audit row names the result as ``login_keys``. It runs before the
-    credential check, so it runs also when that check answers 422.
+    For a Keycloak target the caller runs the login key check first
+    (:func:`~meho_backplane.targets.keycloak_same_login.probe_login_keys`),
+    right after its permission check; a target whose path did not is refused.
     """
+    require_probe_check(t)
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
         raise HTTPException(
@@ -1700,10 +1698,6 @@ async def probe_and_store_fingerprint(
         )
     # label is None ⇒ cls is set (contract of resolve_connector_or_label).
     assert cls is not None
-    require_cleared(t)
-    login_keys = await check_login_keys(t)
-    if login_keys is not None:
-        structlog.contextvars.bind_contextvars(audit_login_keys=login_keys)
     try:
         # Forward the route operator so the connector's fingerprint reads
         # per-target Vault credentials under the operator's identity, the
@@ -2092,6 +2086,12 @@ async def update_target(
     return _with_warnings(await apply_target_update(t, body, operator, session))
 
 
+def _login_key_fields(t: TargetORM) -> tuple[Any, ...]:
+    """The stored fields whose change runs the login key check again (scheme as stored)."""
+    scheme = t.extras.get("scheme") if isinstance(t.extras, dict) else None
+    return (t.product, t.host, t.port, t.fqdn, t.tls_server_name, repr(scheme))
+
+
 async def apply_target_update(
     t: TargetORM, body: TargetUpdate, operator: Operator, session: AsyncSession
 ) -> Target:
@@ -2135,7 +2135,7 @@ async def apply_target_update(
         _bind_extras_changes_audit(extras_changes)
     # A row from before the mark keeps MEHO's mark when its address changes.
     mark_meho_own(t)
-    keys_before = (t.product, login_address(t))
+    keys_before = _login_key_fields(t)
     for k, v in updates.items():
         setattr(t, k, v)
     if "extras" in updates:
@@ -2186,7 +2186,7 @@ async def apply_target_update(
             t, tenant_id=operator.tenant_id, before=fr_capture_before
         )
     await mark_after_write(session, t)
-    if (t.product, login_address(t)) != keys_before:
+    if _login_key_fields(t) != keys_before:
         await check_login_keys(t)
     await _drop_kept_logins_on_connection_change(session, t, updates)
     return _to_full(t)

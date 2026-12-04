@@ -202,7 +202,8 @@ def _login_keys_unchecked(target: Any) -> bool:
     if not is_keycloak(target):
         return False
     proved_for = getattr(target, "login_keys_other_address", None)
-    return proved_for is None or proved_for != login_address(target)
+    checked = getattr(target, "login_keys_checked_at", None)
+    return checked is None or proved_for is None or proved_for != login_address(target)
 
 
 def meho_own_reason(target: Any, settings: Settings | None) -> MehoOwnReason | None:

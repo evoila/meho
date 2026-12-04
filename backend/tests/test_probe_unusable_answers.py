@@ -74,9 +74,12 @@ from meho_backplane.connectors.adapters.ssh import SshConnector
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.schemas import ProbeFailureReason
+from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.settings import get_settings
 from meho_backplane.targets import keycloak_same_login
 
+from ._oidc_jwt_helpers import AUDIENCE, ISSUER
 from .test_probe_reason_by_kind import _self_signed
 
 _TENANT = UUID("00000000-0000-0000-0000-00000000bbbb")
@@ -378,10 +381,19 @@ def test_an_unusable_answer_is_stored_with_a_reason(
     monkeypatch: pytest.MonkeyPatch, stand_ins: _StandIns, product: str, answer: str
 ) -> None:
     target, operator = _prepare(monkeypatch, stand_ins, product, answer, _FakeStore(stand_ins))
+    if product == "keycloak":
+        # Each probe path runs the login key check first; it reads MEHO's login settings.
+        monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
+        monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
+        monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+        monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+        get_settings.cache_clear()
 
     async def _probe() -> None:
-        # Each probe path first removes the stored login key proof of the target.
-        keycloak_same_login._cleared_for.set(target.id)
+        if product == "keycloak":
+            async with get_sessionmaker()() as session, session.begin():
+                session.add(target)
+        await keycloak_same_login.probe_login_keys(target)
         # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
         await targets_api.probe_and_store_fingerprint(
             _Session(), target, operator=operator, store_target_errors=True

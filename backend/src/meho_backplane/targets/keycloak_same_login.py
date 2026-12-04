@@ -14,16 +14,12 @@ does not find it. This module finds it by its login keys:
   root and at ``/auth`` (where MEHO's chart serves Keycloak). Both lists
   are public: no credential is sent.
 * A key in both lists (the same key id and the same key) means the same
-  login system.
+  login system. A key counts only when it is well formed and loads.
 
-The check fails closed. :func:`same_login_keys` gives ``True`` (same keys),
-``False`` (proved other keys: a well-formed list with at least one key,
-none of them MEHO's, and every other path answers 404 or other keys) or
-``None`` (not proved). :func:`check_login_keys` stores the answer on a
-target row: ``True`` sets the ``meho`` mark, ``False`` stores the address
-it checked in ``login_keys_other_address``, and anything else clears it.
-A Keycloak target counts as high risk unless that address is its address
-now (:func:`~meho_backplane.targets.high_risk.is_high_risk`).
+The check fails closed (:func:`same_login_keys`, :func:`_path_verdict`).
+``True`` sets the ``meho`` mark. ``False`` stores the address and the time.
+A Keycloak target counts as high risk unless both are set and the address
+is its address now (:func:`~meho_backplane.targets.high_risk.is_high_risk`).
 
 The check runs at register, at a change of the target's address, and at a
 probe. It never runs inside a call decision.
@@ -32,8 +28,11 @@ probe. It never runs inside a call decision.
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from collections.abc import Sequence
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
@@ -48,8 +47,9 @@ if TYPE_CHECKING:
 __all__ = [
     "LoginKeysResult",
     "check_login_keys",
-    "clear_login_keys_proof",
     "login_address",
+    "probe_login_keys",
+    "require_probe_check",
     "same_login_keys",
 ]
 
@@ -57,6 +57,7 @@ _log = structlog.get_logger(__name__)
 
 #: The result a probe's audit row names.
 LoginKeysResult = Literal["same_login_keys", "other_login_keys", "not_checked"]
+PathVerdict = Literal["same", "other", "absent", "unknown"]
 
 #: The paths a realm's key list is read from: the root, and ``/auth``, where
 #: MEHO's chart serves Keycloak (``KC_HTTP_RELATIVE_PATH``).
@@ -70,58 +71,43 @@ _PUBLIC_PARTS: Final[dict[str, tuple[str, ...]]] = {
     "OKP": ("crv", "x"),
 }
 
+_BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
+
+#: Keycloak's own answer (with a 404) for a realm it does not have.
+_NO_SUCH_REALM: Final = {"error": "Realm does not exist"}
+
 _NOT_FOUND: Final = 404
 _OK: Final = 200
 
-#: The target whose proof this probe removed first (:func:`clear_login_keys_proof`).
-_cleared_for: ContextVar[uuid.UUID | None] = ContextVar("login_keys_cleared_for", default=None)
-
-
-async def clear_login_keys_proof(tenant_id: uuid.UUID, name: str) -> None:
-    """Remove the stored proof of the target *name* in its own committed step.
-
-    Each probe path calls it first, before any row lock. A failure ends the probe."""
-    from fastapi import HTTPException
-
-    from meho_backplane.api.v1.targets import resolve_route_target
-    from meho_backplane.db.engine import get_sessionmaker
-
-    try:
-        async with get_sessionmaker()() as session, session.begin():
-            row = await resolve_route_target(session, tenant_id, name)
-            row.login_keys_other_address = None
-    except HTTPException:
-        raise
-    except Exception as exc:
-        detail = "MEHO could not start the login key check, so the probe proved nothing."
-        raise HTTPException(status_code=503, detail=detail) from exc
-    _cleared_for.set(row.id)
-
-
-def require_cleared(row: Any) -> None:
-    """Refuse to probe a Keycloak *row* whose path did not run :func:`clear_login_keys_proof`."""
-    if is_keycloak(row) and _cleared_for.get() != row.id:
-        raise RuntimeError("a probe path must call clear_login_keys_proof first")
+#: The target whose probe check ran in this request (:func:`probe_login_keys`).
+_checked_for: ContextVar[uuid.UUID | None] = ContextVar("login_keys_checked_for", default=None)
 
 
 def _key_set(jwks: object) -> set[tuple[str, ...]] | None:
-    """The keys of a well-formed public key list, each as its key id, type and public parts.
+    """The keys of a well-formed public key list, each as its key id and thumbprint.
 
     ``None`` unless the list has at least one key and every entry is a key
-    with a key id, a known type and all its public parts.
+    with a key id, a known type and all its public parts, which load.
     """
+    from authlib.jose import JsonWebKey
+
     keys = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(keys, list) or not keys:
         return None
     found: set[tuple[str, ...]] = set()
     for key in keys:
         kid, kty = (key.get("kid"), key.get("kty")) if isinstance(key, dict) else (None, None)
-        if not isinstance(kid, str) or not kid or kty not in _PUBLIC_PARTS:
+        if not isinstance(kid, str) or not kid or not isinstance(kty, str):
             return None
-        values = [key.get(name) for name in _PUBLIC_PARTS[kty]]
-        if not all(isinstance(value, str) and value for value in values):
+        values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
+        if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
             return None
-        found.add((kid, kty, *values))
+        try:
+            loaded = JsonWebKey.import_key(key)
+            loaded.get_public_key()
+            found.add((kid, loaded.thumbprint()))
+        except Exception:
+            return None
     return found
 
 
@@ -136,13 +122,17 @@ async def _own_login_keys() -> set[tuple[str, ...]] | None:
 def login_address(target: Any) -> str | None:
     """The full address the check reads for *target*: base address and TLS server name.
 
-    ``None`` when MEHO cannot build it.
+    ``None`` when MEHO cannot build it, and for a target of another product.
     """
     from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 
+    extras = getattr(target, "extras", None)
+    scheme = extras.get("scheme", "https") if isinstance(extras, dict) else "https"
+    if not is_keycloak(target) or scheme not in ("http", "https"):
+        return None
     try:
         base = KeycloakConnector()._base_url(target)
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, TypeError):
         return None
     return f"{base} {getattr(target, 'tls_server_name', None) or ''}".strip()
 
@@ -167,9 +157,36 @@ async def _target_key_list(target: Any, realm: str, path: str) -> tuple[int, obj
             f"{path}/realms/{quote_segment(realm)}/protocol/openid-connect/certs",
             extensions=connector._request_extensions(target),
         )
-    if response.status_code != _OK:
+    try:
+        return response.status_code, json.loads(response.content)
+    except ValueError:
         return response.status_code, None
-    return response.status_code, json.loads(response.content)
+
+
+async def _path_verdict(target: Any, realm: str, path: str, own: set[Any]) -> PathVerdict:
+    """The verdict of one path. A block refusal is raised; every other error is ``unknown``."""
+    try:
+        status, body = await _target_key_list(target, realm, path)
+    except PrincipalBlockedStepError:
+        raise
+    except Exception as exc:
+        _log.info("login_keys_path_unknown", path=path or "/", error=type(exc).__name__)
+        return "unknown"
+    if status == _NOT_FOUND:
+        return "other" if body == _NO_SUCH_REALM else "absent"
+    keys = _key_set(body) if status == _OK else None
+    if keys is None:
+        return "unknown"
+    return "same" if own & keys else "other"
+
+
+def _combined(verdicts: Sequence[PathVerdict]) -> bool | None:
+    """Any ``same``: ``True``. Any ``other``, with only ``other`` or ``absent``: ``False``."""
+    if "same" in verdicts:
+        return True
+    if "other" in verdicts and all(verdict in ("other", "absent") for verdict in verdicts):
+        return False
+    return None
 
 
 async def same_login_keys(target: Any) -> bool | None:
@@ -184,43 +201,86 @@ async def same_login_keys(target: Any) -> bool | None:
         return None
     try:
         own = await _own_login_keys()
-        if not own:
-            return None
-        answers = [await _target_key_list(target, realm, path) for path in _KEY_LIST_PATHS]
-    except PrincipalBlockedStepError:
-        raise
     except Exception as exc:
-        _log.info(
-            "login_keys_not_checked",
-            target_id=str(getattr(target, "id", "")),
-            error=type(exc).__name__,
-        )
+        _log.info("login_keys_not_checked", error=type(exc).__name__)
         return None
-    lists = [(status, _key_set(body) if status == _OK else None) for status, body in answers]
-    if any(keys and own & keys for _, keys in lists):
-        return True
-    if any(keys is None and status != _NOT_FOUND for status, keys in lists):
+    if not own:
         return None
-    return False if any(keys is not None for _, keys in lists) else None
+    return _combined([await _path_verdict(target, realm, path, own) for path in _KEY_LIST_PATHS])
+
+
+def _result(same: bool | None) -> LoginKeysResult:
+    if same is None:
+        return "not_checked"
+    return "same_login_keys" if same else "other_login_keys"
 
 
 async def check_login_keys(row: TargetORM) -> LoginKeysResult | None:
-    """Run :func:`same_login_keys` on a Keycloak target *row* and store the answer.
+    """Run :func:`same_login_keys` on *row* and store the answer in the caller's request.
 
-    ``None`` for a target of another product: nothing runs. The address is
-    taken before the read, so a result is stored only for the address it
-    was made for. A ``meho`` mark set here never goes away.
+    For register and a change: the result rides with the row or address it
+    is for. The check number goes up, so a running probe cannot store.
     """
     row.login_keys_other_address = None
+    row.login_keys_checked_at = None
+    row.login_keys_check_number = (row.login_keys_check_number or 0) + 1
     if not is_keycloak(row):
         return None
     address = login_address(row)
     same = await same_login_keys(row)
-    if same is None:
-        return "not_checked"
-    if not same:
+    if same is True:
+        row.high_risk = True
+        row.high_risk_source = SOURCE_MEHO
+    elif same is False:
         row.login_keys_other_address = address
-        return "other_login_keys"
-    row.high_risk = True
-    row.high_risk_source = SOURCE_MEHO
-    return "same_login_keys"
+        row.login_keys_checked_at = datetime.now(UTC)
+    return _result(same)
+
+
+async def probe_login_keys(row: TargetORM) -> LoginKeysResult | None:
+    """The key check of a probe in own committed steps, run right after the permission check.
+
+    Start (clear, new check number), then the mark, or the address and time
+    only while the number is still this one. A failed start ends with a 503.
+    """
+    from fastapi import HTTPException
+    from sqlalchemy import update
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import Target
+
+    _checked_for.set(row.id)
+    if not is_keycloak(row):
+        return None
+    try:
+        async with get_sessionmaker()() as session, session.begin():
+            now = await session.get(Target, row.id, with_for_update=True)
+            assert now is not None
+            now.login_keys_other_address = None
+            now.login_keys_checked_at = None
+            now.login_keys_check_number += 1
+            mine = now.login_keys_check_number
+    except Exception as exc:
+        detail = "MEHO could not start the login key check, so the probe proved nothing."
+        raise HTTPException(status_code=503, detail=detail) from exc
+    address = login_address(now)
+    same = await same_login_keys(now)
+    found = update(Target).where(Target.id == row.id)
+    if same is True:
+        found = found.values(high_risk=True, high_risk_source=SOURCE_MEHO)
+    elif same is False:
+        found = found.where(Target.login_keys_check_number == mine)
+        stored = {"login_keys_other_address": address, "login_keys_checked_at": datetime.now(UTC)}
+        found = found.values(**stored)
+    if same is not None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(found)
+    result = _result(same)
+    structlog.contextvars.bind_contextvars(audit_login_keys=result)
+    return result
+
+
+def require_probe_check(row: Any) -> None:
+    """Refuse to probe a Keycloak *row* whose path did not run :func:`probe_login_keys`."""
+    if is_keycloak(row) and _checked_for.get() != row.id:
+        raise RuntimeError("a probe path must call probe_login_keys first")

@@ -510,9 +510,17 @@ def test_a_failed_secret_read_says_meho_could_not_read_the_secret(
         ("no-such-kind:tenants/x/tc-1", "not in a form MEHO can read"),
         ("secret/data/tenants/x/tc-1", "not in a form MEHO can read"),
         ("gsm:example-project", "not in a form MEHO can read"),
+        ("gsm:/login", "not in a form MEHO can read"),
         ("gsm:other-project/login", "list of allowed projects"),
     ],
-    ids=["no_path", "unknown_kind", "vault_api_form", "gsm_no_secret_name", "gsm_not_allowed"],
+    ids=[
+        "no_path",
+        "unknown_kind",
+        "vault_api_form",
+        "gsm_no_secret_name",
+        "gsm_no_project",
+        "gsm_not_allowed",
+    ],
 )
 def test_a_secret_read_that_never_called_the_store_says_so(
     monkeypatch: pytest.MonkeyPatch, secret_ref: str | None, expected: str, catches: bool
@@ -532,6 +540,30 @@ def test_a_secret_read_that_never_called_the_store_says_so(
     assert "MEHO did not call the secret store." in response.text
     assert "from the secret store" not in response.text
     assert "Check that the secret store works" not in response.text
+    assert _PING not in _audit_op_ids()
+
+
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+def test_a_vault_path_outside_the_tenant_says_so_without_the_folder(
+    monkeypatch: pytest.MonkeyPatch, catches: bool
+) -> None:
+    """MEHO's own tenant check refused the Vault path: the card does not blame the store."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", f"{_TENANT_A}=tenant-a-role")
+    monkeypatch.delenv("VAULT_KV_TENANT_SCOPE_PREFIX", raising=False)
+    get_settings.cache_clear()
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("_Reads", (_ReadsSecret,), {"catches": catches}))
+    _seed_op(_PING)
+    _seed_target(secret_ref="tenants/another-tenant/tc-1")
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "outside what this tenant may read" in response.text
+    assert "Check the target&#39;s secret path" in response.text
+    assert "MEHO did not call the secret store." in response.text
+    assert "Check that the secret store works" not in response.text
+    assert "list of allowed projects" not in response.text
+    assert str(_TENANT_A) not in response.text
     assert _PING not in _audit_op_ids()
 
 

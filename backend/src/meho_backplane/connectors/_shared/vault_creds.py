@@ -105,19 +105,23 @@ from meho_backplane.auth.secret_read_as import record_caller_kv_read
 from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.vault import VaultClientError, vault_client_for_operator
 from meho_backplane.connectors._shared.credential_backend import (
+    CREDENTIAL_BACKEND_REGISTRY,
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
     SecretReadFailure,
     SecretReadFault,
+    is_refused_before_store,
     note_secret_read_failure,
     note_secret_read_success,
     parse_credential_scheme,
+    refused_before_store,
     register_credential_backend,
     resolve_credential_backend,
     split_credential_ref,
 )
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
+    GcpSecretManagerReadError,
     check_gsm_target_ref,
     gsm_project_of,
     gsm_secret_place,
@@ -589,10 +593,12 @@ class VaultCredentialBackend:
         # operator's JWT, so fail closed before any network round-trip
         # rather than reaching for a backplane identity.
         if not operator.raw_jwt:
-            raise OperatorTokenRequiredError(
-                "operator-context credential read requires an authenticated operator; "
-                f"target={target_name!r} has no operator JWT (system-initiated calls "
-                "cannot read per-target vendor credentials)"
+            raise refused_before_store(
+                OperatorTokenRequiredError(
+                    "operator-context credential read requires an authenticated operator; "
+                    f"target={target_name!r} has no operator JWT (system-initiated calls "
+                    "cannot read per-target vendor credentials)"
+                )
             )
         if _is_api_path_shaped(secret_ref):
             raise VaultCredentialsReadError(
@@ -607,7 +613,11 @@ class VaultCredentialBackend:
             # The check runner reads for every tenant with one Vault login,
             # so each of its reads must stay inside the sensor's tenant. A
             # tenant with its own Vault login role gets the same check.
-            _enforce_vault_tenant_scope(operator, mount=mount, path=secret_ref)
+            try:
+                _enforce_vault_tenant_scope(operator, mount=mount, path=secret_ref)
+            except Exception as exc:
+                refused_before_store(exc)
+                raise
 
         async with vault_client_for_operator(operator) as client:
             # The block check of the running call runs right before the read.
@@ -664,6 +674,34 @@ class _ReadStep:
     place: tuple[str, ...] = ()
 
 
+def _place_and_form_fault(
+    kind: str, store_ref: str, *, mount: str, target_name: str
+) -> tuple[tuple[str, ...], SecretReadFault | None]:
+    """The place of a secret, and the reason when MEHO cannot read the form of its path.
+
+    The place is the Vault mount and path, or the Google project, secret
+    name and version. The reason is ``unknown_kind`` for a store kind MEHO
+    does not have, ``wrong_form`` for a Vault path in the store's API form or
+    a Google path the parser refuses (also one with no project), else
+    ``None``. A place is a name or a path, never a value: a wrapped
+    credential has no place.
+    """
+    if kind == "vault":
+        return (mount, store_ref), "wrong_form" if _is_api_path_shaped(store_ref) else None
+    if kind == "gsm":
+        try:
+            return gsm_secret_place(store_ref, target_name=target_name), None
+        except GcpSecretManagerReadError:
+            return (store_ref,), "wrong_form"
+    form_fault: SecretReadFault | None = (
+        None if kind in CREDENTIAL_BACKEND_REGISTRY else "unknown_kind"
+    )
+    if kind == WRAPPED_CREDENTIAL_SCHEME:
+        # The ref of a wrapped credential is a single-use token, a value, not a place.
+        return (), form_fault
+    return (store_ref,), form_fault
+
+
 async def _resolve_and_load(
     target: BasicCredentialsTargetLike,
     operator: Operator,
@@ -702,7 +740,11 @@ async def _resolve_and_load(
     except BaseException as exc:
         # The place decides: every error that leaves this read is MEHO's own,
         # whatever its class (a probe does not store it as the target's).
-        note_secret_read_failure(SecretReadFailure(exc, step.fault, step.kind, step.place))
+        fault = step.fault
+        if fault == "store_error" and is_refused_before_store(exc):
+            # The backend's own check refused the read before it called the store.
+            fault = "refused"
+        note_secret_read_failure(SecretReadFailure(exc, fault, step.kind, step.place))
         raise
     note_secret_read_success(kind=step.kind, place=step.place)
     return read
@@ -715,7 +757,14 @@ async def _read_target_secret(
     mount: str,
     step: _ReadStep,
 ) -> tuple[str, dict[str, object]]:
-    """The body of :func:`_resolve_and_load`; *step* follows each step."""
+    """The body of :func:`_resolve_and_load`; *step* follows each step.
+
+    The reason of a failed read has one order: no path, then a path in a
+    wrong form, then a refusal by MEHO's own check, then an error of the
+    store. The form is judged before any allow check, so a path in a wrong
+    form keeps that reason whichever check raises first. The error that is
+    raised stays the one of the check that ran first.
+    """
     ref = _require_secret_ref(target)
     # Resolve the deployment-default backend lazily: an explicit ``<kind>:``
     # ref (notably the satellite runner's single-use ``wrapped:`` token) never
@@ -725,29 +774,28 @@ async def _read_target_secret(
     scheme = parse_credential_scheme(ref)
     default_backend = scheme if scheme is not None else get_settings().credential_backend
     kind, store_ref = split_credential_ref(ref, default_backend=default_backend)
-    # The place of the secret: a Vault mount and path, or the parsed Google one.
-    step.kind, step.place = kind, (mount, store_ref) if kind == "vault" else (store_ref,)
-    step.fault = "store_error"
+    step.kind = kind
+    step.place, form_fault = _place_and_form_fault(
+        kind, store_ref, mount=mount, target_name=target.name
+    )
+    step.fault = form_fault or "refused"
     if kind == "gsm":
         # A target's own gsm: login is read only from an allowed project, as
         # a gsm: ref in a parameter is. Checked here, not in the backend, so
         # the readiness probe's own probe secret stays outside the rule.
-        step.fault = "refused"
         check_gsm_target_ref(store_ref, target_name=target.name)
-        # A path the parser refuses (no secret name) fails before any Google call.
-        step.fault = "wrong_form"
-        step.place = gsm_secret_place(store_ref, target_name=target.name)
+        if form_fault:
+            # The parser's own error for the path (no secret name), before any Google call.
+            gsm_secret_place(store_ref, target_name=target.name)
     if kind == "vault" and operator.raw_jwt and not _is_api_path_shaped(store_ref):
         # The warning is for a read MEHO goes on to make: the store backend
         # refuses a call with no operator token and a path in the store's
         # API form first, and those reads write no folder warning.
         _warn_if_outside_tenant_folder(target, operator, store_ref=store_ref, mount=mount)
-    step.fault = "unknown_kind"
     backend = resolve_credential_backend(kind)
-    # With a token, the Vault backend refuses a path in the API form before
-    # it calls the store. Without one it fails first for the missing token.
-    api_form = kind == "vault" and bool(operator.raw_jwt) and _is_api_path_shaped(store_ref)
-    step.fault = "wrong_form" if api_form else "store_error"
+    # The backend marks the errors of its own checks before the store call
+    # (``refused_before_store``); :func:`_resolve_and_load` reads the mark.
+    step.fault = form_fault or "store_error"
     try:
         secret_data = await backend.load_secret_data(
             store_ref, operator, target_name=target.name, mount=mount

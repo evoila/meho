@@ -390,8 +390,11 @@ async def fingerprint_or_unreachable(
     A cancel passes too (it is not an :class:`Exception`).
 
     A kind whose probe checks MEHO's own Vault connection
-    (``probes_meho_secret_store``: the Vault and OpenBao kinds) is not under
-    the net: its answer and stored result are those of v0.49.0.
+    (``probes_meho_secret_store``: the Vault and OpenBao kinds) has no net
+    under its fingerprint: an error it lets out is raised again unchanged,
+    and a result it returns is stored as it is. Its failed secret reads are
+    noted all the same, so the caller builds the answer from them as for
+    every kind.
 
     *target_errors* gets each error of the target that v0.49.0 answered as an
     error: one the connector let out, and one of a catch this change added

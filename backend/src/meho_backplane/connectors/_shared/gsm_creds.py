@@ -127,6 +127,7 @@ from meho_backplane.auth.secret_read_as import (
 )
 from meho_backplane.connectors._shared.credential_backend import (
     CredentialsReadError,
+    refused_before_store,
     register_credential_backend,
 )
 from meho_backplane.settings import get_settings
@@ -491,16 +492,20 @@ def _assert_wif_audience_consistent(wif_config: _WifConfig, target_name: str) ->
     audience = wif_config.audience
     pool_marker = f"/workloadIdentityPools/{wif_config.pool_id}/providers/"
     if wif_config.pool_id and pool_marker not in audience:
-        raise GcpSecretManagerReadError(
-            f"gsm WIF config for target {target_name!r} is inconsistent: "
-            f"GSM_WIF_POOL_ID={wif_config.pool_id!r} is not the pool named in "
-            "GSM_WIF_AUDIENCE; the audience and the declared pool must match"
+        raise refused_before_store(
+            GcpSecretManagerReadError(
+                f"gsm WIF config for target {target_name!r} is inconsistent: "
+                f"GSM_WIF_POOL_ID={wif_config.pool_id!r} is not the pool named in "
+                "GSM_WIF_AUDIENCE; the audience and the declared pool must match"
+            )
         )
     if wif_config.provider_id and not audience.endswith(f"/providers/{wif_config.provider_id}"):
-        raise GcpSecretManagerReadError(
-            f"gsm WIF config for target {target_name!r} is inconsistent: "
-            f"GSM_WIF_PROVIDER_ID={wif_config.provider_id!r} is not the provider named "
-            "in GSM_WIF_AUDIENCE; the audience and the declared provider must match"
+        raise refused_before_store(
+            GcpSecretManagerReadError(
+                f"gsm WIF config for target {target_name!r} is inconsistent: "
+                f"GSM_WIF_PROVIDER_ID={wif_config.provider_id!r} is not the provider named "
+                "in GSM_WIF_AUDIENCE; the audience and the declared provider must match"
+            )
         )
 
 
@@ -743,10 +748,12 @@ class GcpSecretManagerBackend:
         external-account config — never a bare ``google.auth`` exception.
         """
         if not operator_jwt:
-            raise GcpSecretManagerReadError(
-                f"WIF operator-context read for target {target_name!r} has no operator "
-                "JWT to exchange; a system-initiated call cannot federate to GCP "
-                "(the empty-raw_jwt guard should have failed this upstream)"
+            raise refused_before_store(
+                GcpSecretManagerReadError(
+                    f"WIF operator-context read for target {target_name!r} has no operator "
+                    "JWT to exchange; a system-initiated call cannot federate to GCP "
+                    "(the empty-raw_jwt guard should have failed this upstream)"
+                )
             )
         _assert_wif_audience_consistent(wif_config, target_name)
 

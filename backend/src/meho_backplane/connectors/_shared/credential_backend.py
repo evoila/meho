@@ -74,9 +74,11 @@ __all__ = [
     "SecretReadFailure",
     "SecretReadFault",
     "UnknownCredentialBackendError",
+    "is_refused_before_store",
     "note_secret_read_failure",
     "note_secret_read_success",
     "parse_credential_scheme",
+    "refused_before_store",
     "register_credential_backend",
     "resolve_credential_backend",
     "split_credential_ref",
@@ -87,6 +89,28 @@ __all__ = [
 #: wrong form, no store of that kind, a refusal by MEHO's own check before
 #: any call to the store, or the store failed or was not reached.
 SecretReadFault = Literal["missing", "wrong_form", "unknown_kind", "refused", "store_error"]
+
+
+#: The attribute that marks an error of a check MEHO makes itself before it
+#: calls the store. An attribute, not a class: the class name of the error
+#: is part of an agent's answer and stays as it is.
+_REFUSED_BEFORE_STORE_ATTR = "meho_refused_before_store"
+
+
+def refused_before_store[E: BaseException](error: E) -> E:
+    """Mark *error* as raised by a check MEHO makes itself before any call to the store.
+
+    A store backend marks each such error, so the read gets the reason
+    ``refused`` and not ``store_error``. It returns *error*, for
+    ``raise refused_before_store(SomeError(...))``.
+    """
+    setattr(error, _REFUSED_BEFORE_STORE_ATTR, True)
+    return error
+
+
+def is_refused_before_store(error: BaseException) -> bool:
+    """Whether :func:`refused_before_store` marked *error*."""
+    return getattr(error, _REFUSED_BEFORE_STORE_ATTR, False) is True
 
 
 @dataclasses.dataclass(frozen=True)

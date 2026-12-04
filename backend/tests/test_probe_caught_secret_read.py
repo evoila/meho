@@ -33,9 +33,11 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.credential_backend import (
+    CredentialsReadError,
     SecretReadFailure,
     note_secret_read_failure,
     note_secret_read_success,
+    refused_before_store,
     watch_secret_reads,
 )
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
@@ -487,6 +489,34 @@ async def test_a_store_error_with_no_status_answers_without_its_text(
     assert _PASSWORD not in str(answer)
     assert not hits, [hit[:40] for hit in hits]
     assert await _stored("rest-t") == _GOOD
+
+
+async def test_a_read_that_meho_refused_itself_keeps_meho_s_own_sentence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MEHO's own check refused the read before it called the store: no text
+    # of the store exists, so the answer keeps MEHO's own sentence.
+    monkeypatch.setattr(
+        targets_api,
+        "resolve_connector_or_label",
+        lambda t, for_probe=False: (_LetsTheReadOut, None, None),
+    )
+    own = "MEHO refused this made-up read with its own check."
+    _use_store(monkeypatch, refused_before_store(CredentialsReadError(own)))
+    await _target("rest-t")
+    await _target("op-t")
+
+    status, detail = await _rest("rest-t")
+    answer = await _operation("op-t")
+
+    assert status == 500
+    assert detail["exception_class"] == "CredentialsReadError"
+    assert detail["exception_message"] == own
+    assert answer["status"] == "error"
+    assert own in str(answer)
+    assert _FIXED not in str(answer)
+    assert await _stored("rest-t") == _GOOD
+    assert await _stored("op-t") == _GOOD
 
 
 @pytest.mark.parametrize(

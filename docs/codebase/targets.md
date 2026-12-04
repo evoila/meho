@@ -848,13 +848,34 @@ A probe that cannot detect the system stores `reachable: false` and a
     When MEHO did not call the store at all, the card says so: the target
     has no secret path, or its path is in a wrong form (a kind of store
     that MEHO does not have, or a Vault path that starts with
-    `secret/data/`, or a Google path with no secret name). A Google project
-    that is not on MEHO's list of allowed projects gets its own text, which
-    names the project setting. Each failed read is noted once, as a
-    `SecretReadFailure` record: the store kind and the parsed place, and the
-    reason, set at the step where the read failed. The card shows the text
-    for the reason of the read that ended the probe: the newest failed read
-    that no good read cleared. The answer carries that reason.
+    `secret/data/`, or a Google path with no project or no secret name),
+    or MEHO's own check refused the read. For a refused Vault path the card
+    says that the path is outside what this tenant may read, and to check
+    the target's secret path; it does not print the tenant's folder. A
+    valid Google path in a project that is not on MEHO's list of allowed
+    projects gets its own text, which names the project setting. Another
+    refusal by MEHO's own check (for example Google sign-in settings that
+    do not match) gets a text that names MEHO's settings for the store.
+    Each failed read is noted once, as a `SecretReadFailure` record: the
+    store kind, the parsed place and the reason. The place is a name or a
+    path, never a value: a wrapped credential (`wrapped:<token>`) has no
+    place. The reason has one order, set in one place
+    (`_read_target_secret` in `connectors/_shared/vault_creds.py`): no path
+    (`missing`), then a path in a wrong form (`wrong_form`,
+    `unknown_kind`), then a refusal by MEHO's own check before any call to
+    the store (`refused`), then an error of the store (`store_error`). The
+    form is judged before any allow check, so a path in a wrong form keeps
+    that reason whichever check raises first; the raised error does not
+    change. A store backend marks the errors of its own checks before the
+    store call with `refused_before_store`
+    (`connectors/_shared/credential_backend.py`): the Vault backend for a
+    call with no person's token and a path outside the tenant, the Google
+    backend for its sign-in settings. The card shows the text for the
+    reason of the read that ended the probe: the newest failed read that no
+    good read cleared. The answer carries that reason. The REST probe and
+    `targets.probe` answer a read with the reason `refused` that the
+    connector lets out with MEHO's own sentence, as for a missing path or a
+    wrong form: the store was not called, so no text of the store exists.
   - **The REST probe, `targets.probe` and the console re-probe** read the
     same records: `fingerprint_or_unreachable` gives them to its caller.
     The read of the target's field map (`check_secret_field_map_sources`)

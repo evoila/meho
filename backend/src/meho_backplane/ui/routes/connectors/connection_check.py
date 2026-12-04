@@ -64,6 +64,7 @@ from meho_backplane.connectors._shared.fingerprint import (
     address_refusal,
     failure_reason,
 )
+from meho_backplane.connectors._shared.gsm_creds import is_gsm_project_allowed
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
@@ -353,26 +354,56 @@ _SECRET_REF_FAULTS: Final[dict[str, Step]] = {
     ),
     "wrong_form": _WRONG_FORM,
     "unknown_kind": _WRONG_FORM,
-    "refused": Step(
-        _TITLE_PRODUCT,
-        "failed",
-        "MEHO refused to read a secret of the probe: its Google Cloud project is not on "
-        "MEHO's list of allowed projects. MEHO did not call the secret store.",
-        "Check the project setting GSM_PARAM_ALLOWED_PROJECTS: add the project, or move the "
-        "secret to a listed project. Then test again.",
-    ),
 }
+#: MEHO's own check refused the read (the reason ``refused``), by the kind of store.
+_VAULT_PATH_REFUSED: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "MEHO refused to read a secret of the probe: its path is outside what this tenant may "
+    "read. MEHO did not call the secret store.",
+    "Check the target's secret path on its edit page, then test again.",
+)
+_GSM_PROJECT_REFUSED: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "MEHO refused to read a secret of the probe: its Google Cloud project is not on "
+    "MEHO's list of allowed projects. MEHO did not call the secret store.",
+    "Check the project setting GSM_PARAM_ALLOWED_PROJECTS: add the project, or move the "
+    "secret to a listed project. Then test again.",
+)
+_OWN_CHECK_REFUSED: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "MEHO's own check refused to read a secret of the probe. MEHO did not call the secret store.",
+    "Check MEHO's settings for the secret store, then test again.",
+)
 
 
-def _ending_fault(exc: HTTPException, failures: list[SecretReadFailure]) -> str:
-    """The reason of the failed read that ended the probe: carried, or of the noted error."""
+def _ending_failure(
+    exc: HTTPException, failures: list[SecretReadFailure]
+) -> SecretReadFailure | None:
+    """The record of the failed read that ended the probe, or ``None``."""
     for error in (exc, exc.__cause__):
         if isinstance(error, (SecretReadAnswer, CaughtSecretReadError)):
-            return error.fault
+            # It holds only the reason, no link to the record: the newest record of it.
+            return next((f for f in reversed(failures) if f.fault == error.fault), None)
         for failure in failures:
             if failure.error is error:
-                return failure.fault
-    return ""
+                return failure
+    return None
+
+
+def _secret_read_step(failure: SecretReadFailure | None) -> Step:
+    """The card text for the reason of the failed read that ended the probe."""
+    if failure is None:
+        return _SECRET_READ_FAILED
+    if failure.fault != "refused":
+        return _SECRET_REF_FAULTS.get(failure.fault, _SECRET_READ_FAILED)
+    if failure.kind == "vault":
+        return _VAULT_PATH_REFUSED
+    if failure.kind == "gsm" and not is_gsm_project_allowed(failure.place[0]):
+        return _GSM_PROJECT_REFUSED
+    return _OWN_CHECK_REFUSED
 
 
 def _refused_step(refusal: str | None) -> Step:
@@ -409,8 +440,7 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
         if secret_read_failures:
             # MEHO's own read of a secret failed, and no later read of it
             # worked: the text for the fault of the read that ended the probe.
-            fault = _ending_fault(exc, secret_read_failures)
-            return _SECRET_REF_FAULTS.get(fault, _SECRET_READ_FAILED)
+            return _secret_read_step(_ending_failure(exc, secret_read_failures))
         if isinstance(exc, FingerprintFailed) and exc.probe_result is not None:
             # An error of the target, not stored: the reason the probe found.
             return _reason_step(exc.probe_result.reason, exc.probe_result.refusal)

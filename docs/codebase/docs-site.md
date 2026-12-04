@@ -114,8 +114,10 @@ Main is ahead of the newest release, so it has its own version.
 
 A guide fix for a released version goes public with the next release,
 or with a patch tag (a patch tag publishes its minor again in place).
-To publish a released version again from its tag (for example after a
-failed run), run the workflow by hand on that tag.
+To publish the docs of the newest release again (for example after a
+failed run), run the workflow by hand on the tag of the newest release
+only. A run on an older tag publishes that tag's pages and moves the
+default page to the older release.
 
 A tag deploy keeps the `docs-site-gh-pages`
 concurrency group and is never cancelled. The main publish has its own

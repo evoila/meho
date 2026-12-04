@@ -40,9 +40,11 @@ person reads comes from the same commit as the release they install. A
 docs merge on main goes to the version `dev` ("next release (not
 released yet)"), which is never the default. So a guide fix for a
 released version goes public with the next release, or with a patch
-tag. To publish a released version again from its tag, run
-`docs-site.yml` by hand on that tag (Actions → docs-site → Run
-workflow → pick the tag).
+tag. To publish the docs of the newest release again (for example
+after a failed run), run `docs-site.yml` by hand on the tag of the
+newest release only (Actions → docs-site → Run workflow → pick that
+tag). A run on an older tag publishes that tag's pages and moves the
+default page to the older release.
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until

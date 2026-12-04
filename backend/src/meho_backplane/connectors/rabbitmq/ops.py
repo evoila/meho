@@ -9,7 +9,9 @@ for ``rabbitmqctl`` or the management UI: cluster identity + health,
 messaging topology, live connectivity, cross-site shovel / federation
 topology, and the full broker definitions export. Every op is a single
 ``GET`` against the ``/api`` surface — :class:`RabbitMqConnector`'s method
-gate guarantees no other verb reaches the wire.
+gate guarantees no other verb reaches the wire. The ``rabbitmq.request``
+passthrough is the one op declared as a change: a GET of this API can
+change the broker.
 
 Each op's ``tags`` carry the RabbitMQ **user tag** the broker user needs
 to read that surface (the second load-bearing nuance beside redaction):
@@ -139,12 +141,16 @@ RABBITMQ_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "redacted. Needs the 'administrator' user tag."
     ),
     "rabbitmq-raw": (
-        "Use as an escape hatch to GET (or HEAD) an arbitrary read-only "
-        "RabbitMQ Management API path the curated ops do not cover "
-        "(rabbitmq.request) — e.g. a per-object detail endpoint like "
-        "'/api/queues/{vhost}/{name}'. The connector refuses any method "
-        "other than GET/HEAD before the request leaves the process. The "
-        "required user tag depends on the path."
+        "Use to GET (or HEAD) a RabbitMQ Management API path the curated "
+        "ops do not cover (rabbitmq.request) — e.g. a per-object detail "
+        "endpoint like '/api/queues/{vhost}/{name}'. A GET of this API can "
+        "change the broker (on RabbitMQ 3.x the aliveness test declares a "
+        "queue and sends a message), so MEHO declares this op as a change, "
+        "not a read: a policy that makes changes wait for approval holds an "
+        "agent's call for a person. Use the curated ops for reads. The "
+        "connector refuses any method other than GET/HEAD before the "
+        "request leaves the process. The required user tag depends on the "
+        "path."
     ),
 }
 
@@ -180,8 +186,8 @@ _VHOST_OPTIONAL_PARAMS: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-#: The passthrough op's schema: a required read-only path plus an optional
-#: method (GET/HEAD only) and query object.
+#: The passthrough op's schema: a required path plus an optional method
+#: (GET/HEAD only) and query object.
 _PASSTHROUGH_PARAMS: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -190,7 +196,7 @@ _PASSTHROUGH_PARAMS: dict[str, Any] = {
             "minLength": 1,
             "pattern": "^/",
             "description": (
-                "The Management API path to read, e.g. "
+                "The Management API path to call, e.g. "
                 "'/api/queues/%2F/my-queue'. Must start with '/'. Percent-"
                 "encode any '/' inside a vhost or name segment."
             ),
@@ -198,7 +204,7 @@ _PASSTHROUGH_PARAMS: dict[str, Any] = {
         "method": {
             "type": "string",
             "enum": ["GET", "HEAD"],
-            "description": "Read verb; defaults to GET. Any other verb is refused.",
+            "description": "GET or HEAD; defaults to GET. Any other verb is refused.",
         },
         "query": {
             "type": "object",
@@ -644,19 +650,23 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
             "policies, queues, exchanges, bindings}."
         ),
     ),
-    # --- read-only escape hatch (path-dependent tag) ----------------------
+    # --- GET/HEAD passthrough (path-dependent tag) -------------------------
     _op(
         op_id="rabbitmq.request",
         handler_attr="request_passthrough",
-        summary="GET/HEAD an arbitrary read-only Management API path (redacted).",
+        summary="GET/HEAD a Management API path the curated ops do not cover (redacted).",
         description=(
-            "Reads an arbitrary Management API path the curated ops do not "
-            "cover — e.g. a per-object detail endpoint "
-            "'/api/queues/%2F/my-queue'. Only GET and HEAD are permitted; the "
-            "connector refuses any other method before the request leaves the "
-            "process. The response is passed through the same credential "
-            "redaction as the shovel/definitions ops. safety_level=safe, "
-            "read-only."
+            "Sends a GET or HEAD to a Management API path the curated ops do "
+            "not cover — e.g. a per-object detail endpoint "
+            "'/api/queues/%2F/my-queue'. A GET of this API can change the "
+            "broker: on RabbitMQ 3.x the aliveness test declares a queue and "
+            "sends a message. So MEHO declares this op as a change, not a "
+            "read: a policy that makes changes wait for approval holds an "
+            "agent's call for a person. Use the curated ops for reads. Only "
+            "GET and HEAD are permitted; the connector refuses any other "
+            "method before the request leaves the process. The response is "
+            "passed through the same credential redaction as the "
+            "shovel/definitions ops."
         ),
         group_key="rabbitmq-raw",
         user_tag="monitoring",
@@ -672,7 +682,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         interrupts_service=False,
         when_to_use=(
             "Call only when no curated op covers the needed path; supply the full "
-            "'/api/...' path. Non-GET/HEAD methods are refused."
+            "'/api/...' path. Use the curated ops for reads: a GET of this API "
+            "can change the broker, so this op is declared as a change. "
+            "Non-GET/HEAD methods are refused."
         ),
         output_shape="The endpoint's JSON (object or array) for GET; a status summary for HEAD.",
         parameter_schema=_PASSTHROUGH_PARAMS,

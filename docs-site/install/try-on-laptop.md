@@ -101,9 +101,19 @@ id: an upgrade of this install needs the same one.
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/evoila/meho/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
-TENANT=$(uuidgen | tr 'A-Z' 'a-z')
-echo "MEHO $TAG, tenant $TENANT"
+if [ -z "$TAG" ]; then
+  echo "The release lookup failed. Check the network and run this step again." >&2
+else
+  TENANT=$(uuidgen | tr 'A-Z' 'a-z')
+  echo "MEHO $TAG, tenant $TENANT"
+fi
 ```
+
+If it prints that the release lookup failed, stop here. The next
+commands need the release tag. Check that your laptop can reach
+`api.github.com`, then run the block above again. GitHub also answers
+only a limited number of lookups per hour. If the network works, wait
+some minutes and run the block again.
 
 The release tag starts with `v` (for example `v0.49.0`). The chart
 version and the CLI file name leave the `v` out, so those commands use
@@ -216,19 +226,27 @@ OS=$(uname -s | tr 'A-Z' 'a-z')
 case "$(uname -m)" in
   x86_64|amd64) ARCH=amd64 ;;
   arm64|aarch64) ARCH=arm64 ;;
+  *) ARCH="" ;;
 esac
-TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
-curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}"
-curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"
-grep " ${TARBALL}\$" SHA256SUMS > meho.sha256
-if sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
-  tar xzf "$TARBALL" meho
-  sudo install -m 0755 meho /usr/local/bin/meho
-  meho --version
+if [ -z "$ARCH" ]; then
+  echo "The meho CLI has no build for this processor type: $(uname -m)." >&2
 else
-  echo "The checksum does not match. Do not install this file." >&2
+  TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
+  curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}"
+  curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"
+  grep " ${TARBALL}\$" SHA256SUMS > meho.sha256
+  if sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
+    tar xzf "$TARBALL" meho
+    sudo install -m 0755 meho /usr/local/bin/meho
+    meho --version
+  else
+    echo "The checksum does not match. Do not install this file." >&2
+  fi
 fi
 ```
+
+The CLI has builds for x86-64 and ARM64 only. On another processor
+type, the block prints that there is no build, and installs nothing.
 
 The CLI is installed only when the checksum matches. If it does not
 match, download the file again.

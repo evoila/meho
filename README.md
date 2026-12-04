@@ -288,7 +288,7 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --version <chart-version> \
   -n meho --create-namespace \
   -f your-values.yaml \
-  --wait --timeout 20m
+  --wait --wait-for-jobs --timeout 20m
 ```
 
 The first start takes up to 15 minutes, so give Helm 20 minutes. The

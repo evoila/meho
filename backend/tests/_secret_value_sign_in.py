@@ -18,9 +18,12 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import func, select
 
 from meho_backplane.auth import fresh_sign_in
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditLog
 from meho_backplane.ui.auth.approval_token_store import store_approval_token
 from meho_backplane.ui.routes.secret_values import audit
 from tests._oidc_jwt_helpers import mint_token
@@ -81,8 +84,17 @@ def time_passes_during(
     return passed
 
 
-def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
-    """Each ``secret_value.web_console`` audit write takes *seconds* for the sign-in check."""
+def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str = "flush") -> None:
+    """The ``secret_value.web_console`` audit *step* (``flush`` or ``commit``) takes *seconds*.
+
+    The seconds pass for the sign-in check, once, from the first such step on.
+    """
+    passed = {"seconds": 0.0}
+    monkeypatch.setattr(
+        fresh_sign_in,
+        "time",
+        types.SimpleNamespace(time=lambda: time.time() + passed["seconds"]),
+    )
     maker = audit.get_sessionmaker
 
     def _slow_maker() -> Any:
@@ -90,9 +102,48 @@ def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
 
         def _session() -> Any:
             session = make()
-            time_passes_during(monkeypatch, session, "flush", seconds)
+            run = getattr(session, step)
+
+            async def _slow(*args: Any, **kwargs: Any) -> Any:
+                answer = await run(*args, **kwargs)
+                passed["seconds"] = seconds
+                return answer
+
+            monkeypatch.setattr(session, step, _slow)
             return session
 
         return _session
 
     monkeypatch.setattr(audit, "get_sessionmaker", _slow_maker)
+
+
+async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Write one ``shown`` row as the console does; return the stored rows.
+
+    Loading the sign-in reads the database, as the real load does; the
+    check itself passes.
+    """
+
+    async def _load_sign_in(session_id: uuid.UUID) -> object:
+        async with get_sessionmaker()() as db:
+            await db.execute(select(func.count()).select_from(AuditLog))
+        return object()
+
+    monkeypatch.setattr(audit, "approval_operator", _load_sign_in)
+    monkeypatch.setattr(audit, "is_fresh_secret_sign_in", lambda operator, proof: True)
+    operator = Operator(
+        sub="requester-7616",
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.USER,
+    )
+    reason = await audit.write_secret_value_row(
+        operator, reason=None, session_id=uuid.uuid4(), op_id="vault.kv.read", fields=["x"]
+    )
+    assert reason is None
+    async with get_sessionmaker()() as db:
+        stored = await db.execute(
+            select(AuditLog.payload).where(AuditLog.path == audit.SECRET_VALUE_AUDIT_PATH)
+        )
+        return [dict(row) for row in stored.scalars()]

@@ -1289,14 +1289,20 @@ The web console is the one place where MEHO shows a secret value.
   proof is the `auth_time` of its token on the session row. MEHO checks it
   in the request that shows the value, not when the page opens, and it
   checks it twice. The first check runs ahead of the read, so a sign-in
-  that is already too old uses up no value. The last check and the
-  `shown` audit row are one act (`write_secret_value_row`, the same on all
-  three pages): MEHO writes the `shown` row, checks the sign-in, and
-  commits. When the sign-in is too old by then, the `shown` row rolls back
-  and the one row says `refused` / `sign_in_too_old_during_read`. The
-  answer holds the value only when the written row says `shown`. When the
-  sign-in got too old during the read or the audit write, nothing is
-  shown and the page shows the link to sign in again. On the value page
+  that is already too old uses up no value. The `shown` audit row and the
+  later checks go through one helper (`write_secret_value_row`, the same
+  on all three pages). MEHO loads the sign-in first; each later check is a
+  clock compare that opens no database session. MEHO writes the `shown`
+  row, checks the sign-in, and commits. When the sign-in is too old by
+  then, the `shown` row rolls back and the one row says `refused` /
+  `sign_in_too_old_during_read`. After the commit MEHO reads the row back:
+  no value goes out without a stored `shown` row. The last check runs
+  when the answer is released. When the sign-in is too old by then, the
+  value is not sent, and MEHO appends a second row for the same try (the
+  same `try_id`): `refused` / `sign_in_too_old_after_write`. The audit
+  table is append-only, so this second row is the correction of the
+  first. When the sign-in got too old during the read or the audit
+  write, nothing is shown and the page shows the link to sign in again. On the value page
   it also says that the approval of the request was used, so the person
   sends a new request. One fresh sign-in
   covers every value opened inside the 300 seconds. When it is older, the
@@ -1321,7 +1327,10 @@ The web console is the one place where MEHO shows a secret value.
   `shown_in: "web_console"`, the operation, the target, the request id and
   the names of the fields shown, never a value
   ([`approvals.md`](approvals.md)). On the value page each try writes
-  exactly one row, in one place, after the outcome is known. On the Vault
+  exactly one row, in one place, after the outcome is known; only
+  `sign_in_too_old_after_write` adds a second row to the same try. A row
+  lists `fields` only when it says `shown`. The value page shows no field
+  of a result unless its stored row says `shown`. On the Vault
   and Operations pages a try refused for the sign-in and a shown value
   write one row each. `outcome` is `shown`, `refused` or `failed`;
   `reason` says why no value was shown (`REASONS` in
@@ -1331,12 +1340,13 @@ The web console is the one place where MEHO shows a secret value.
   |---|---|---|
   | `sign_in_too_old` | `refused` | The second sign-in is too old when the try starts. |
   | `sign_in_too_old_during_read` | `refused` | The sign-in got too old during the read or the audit write; on the value page the approval is used. |
+  | `sign_in_too_old_after_write` | `refused` | The second row of a try: the sign-in got too old after the `shown` row was stored, and the value was not sent. |
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
   | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
   | `run_error` | `failed` | The run ended with an error. |
-  | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. |
+  | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
   | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.

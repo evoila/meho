@@ -34,8 +34,8 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.connectors.schemas import OperationResult
-from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
-from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
+from meho_backplane.db.engine import get_engine, get_sessionmaker, reset_engine_for_testing
+from meho_backplane.db.models import ApprovalRequest, AuditLog, Base, Tenant
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
@@ -65,6 +65,7 @@ from tests._secret_value_sign_in import (
     keep_second_sign_in,
     second_sign_in_token,
     time_passes_during,
+    write_one_shown_row,
 )
 
 _TENANT = uuid.UUID("76167616-7616-7616-7616-761676167616")
@@ -467,9 +468,15 @@ async def _empty_result(*args: Any, **kwargs: Any) -> OperationResult:
 
 
 async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
-    """A run that marks its answer as holding a value and still ends with an error."""
+    """A run that marks its answer as holding a value and ends with an error and a result."""
     mark_answer_holds_secret()
-    return OperationResult(status="error", op_id="vault.kv.read", error="step 2", duration_ms=1.0)
+    return OperationResult(
+        status="error",
+        op_id="vault.kv.read",
+        result={"issues": ["step 2"]},
+        error="step 2",
+        duration_ms=1.0,
+    )
 
 
 @pytest.mark.parametrize(
@@ -517,27 +524,31 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     rows = _rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert rows[0]["approval_request_id"] == str(asked)
+    # A row lists fields only when it says shown.
+    assert (rows[0]["fields"] != []) is (outcome == "shown")
     if reason == "not_found":
         assert answer.json() == {"detail": "approval_request_not_found"}
         assert (rows[0]["op_id"], rows[0]["connector_id"], rows[0]["target_id"]) == (None,) * 3
     assert SECRET_VALUE not in _all_visible_payloads()
 
 
-@pytest.mark.parametrize("slow", ["read", "audit-write"])
+@pytest.mark.parametrize("slow", ["read", "audit-write", "audit-commit"])
 def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the read or the audit write: nothing is shown.
+    """The limit passes during the read, the audit write or its commit: nothing is shown.
 
     The page shows the link to sign in again and says that the approval was
-    used. The one row says refused.
+    used. The one row says refused. When the limit passes during the commit,
+    the stored ``shown`` row gets a second row of the same try that says the
+    value was not sent.
     """
     request_id = asyncio.run(approved_reveal(_requester()))
     console = _Console(second_sign_in_age=290)
     if slow == "read":
         time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
     else:
-        audit_write_takes(monkeypatch, 20)
+        audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
 
     answer = console.show(request_id)
 
@@ -548,4 +559,55 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     assert "Your sign-in got too old while MEHO read the value" in text
     assert "The approval of this request was used" in text
     assert "send a new request" in text
-    assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
+    if slow == "audit-commit":
+        assert _outcomes() == [("shown", None), ("refused", "sign_in_too_old_after_write")]
+        assert len({row["try_id"] for row in _rows()}) == 1
+        assert _rows()[1]["fields"] == []
+    else:
+        assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
+
+
+@pytest.mark.parametrize("sign_in", ["fresh", "too-old-during-the-read"])
+def test_a_result_with_no_hidden_field_shows_no_field_at_all(
+    monkeypatch: pytest.MonkeyPatch, sign_in: str
+) -> None:
+    """A one-time token in a plain field is not shown: the page shows no field of the result."""
+    request_id = asyncio.run(_approved_other_op())
+    token = "one-time-" + "handoff-7616"
+
+    async def _plain_field(*args: Any, **kwargs: Any) -> OperationResult:
+        mark_answer_holds_secret()
+        return OperationResult(
+            status="ok", op_id=_OTHER_OP, result={"name": token}, duration_ms=1.0
+        )
+
+    monkeypatch.setattr(page_routes, "fetch_approved_reveal", _plain_field)
+    console = _Console(second_sign_in_age=290)
+    if sign_in != "fresh":
+        time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
+
+    answer = console.show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    assert token not in answer.text
+    assert "This request has no hidden value, so MEHO shows nothing." in answer.text
+    assert "showed this value once" not in answer.text
+    assert _says_no_store(answer)
+    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
+        ("failed", "no_value", [])
+    ]
+
+
+def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On one shared SQLite connection the ``shown`` row is stored and read back."""
+    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+    get_settings.cache_clear()
+    reset_engine_for_testing()
+
+    async def _do() -> list[dict[str, Any]]:
+        async with get_engine().begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        return await write_one_shown_row(monkeypatch)
+
+    rows = asyncio.run(_do())
+    assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["x"])]

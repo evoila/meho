@@ -1188,11 +1188,11 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert value not in str(rows)
 
 
-@pytest.mark.parametrize("slow", ["run", "audit-write"])
+@pytest.mark.parametrize("slow", ["run", "audit-write", "audit-commit"])
 def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_during_the_run(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the run or the audit write: no value, and the page says so."""
+    """The limit passes during the run, the audit write or its commit: no value is shown."""
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
@@ -1204,7 +1204,7 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     if slow == "run":
         time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
     else:
-        audit_write_takes(monkeypatch, 20)
+        audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
     client, mock, csrf = _client_with_role_and_csrf(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -1225,9 +1225,11 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     assert value not in response.text
     assert "Your sign-in got too old while MEHO read the value" in response.text
     rows = _secret_value_rows()
-    assert [(row["outcome"], row["reason"]) for row in rows] == [
-        ("refused", "sign_in_too_old_during_read")
-    ]
+    late = (
+        "sign_in_too_old_after_write" if slow == "audit-commit" else "sign_in_too_old_during_read"
+    )
+    assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
+    assert len(rows) == (2 if slow == "audit-commit" else 1)
 
 
 def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:

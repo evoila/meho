@@ -2898,10 +2898,11 @@ for the person who asked, not a run. The code is in
   on the session row, checked with `has_fresh_sign_in(...,
   max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
   the `POST` that shows the value, not when the page opens: once ahead of
-  the read, and once more in the same act as the `shown` audit row. The
-  answer holds the value only when the written row says `shown`; a
-  sign-in that got too old during the read or the audit write shows
-  nothing.
+  the read, once more in the same act as the `shown` audit row, and last
+  when the answer is released, after the row is stored and read back.
+  The answer holds the value only when the stored row says `shown`. A
+  sign-in that got too old after the row was stored adds a second row for
+  the same try, `sign_in_too_old_after_write`, and shows nothing.
   One fresh
   sign-in covers every value opened inside the 300 seconds. When it is
   older, the console shows no value and a link to
@@ -2916,7 +2917,8 @@ for the person who asked, not a run. The code is in
   run) and `fields`: the names of the fields shown, never a value.
   `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
   value was shown; the list of reasons is in [`ui.md`](ui.md). On the
-  value page each try writes exactly one row, after the outcome is known.
+  value page each try writes exactly one row, after the outcome is known
+  (plus that one correction row).
   The fetch and the run keep their own rows. Tests:
   `tests/test_ui_secret_values.py`.
 - **No cache keeps the answer with the value.** An answer that holds the

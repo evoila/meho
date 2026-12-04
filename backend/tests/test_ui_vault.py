@@ -801,11 +801,11 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert rows[0]["op_id"] == "vault.kv.read"
 
 
-@pytest.mark.parametrize("slow", ["read", "audit-write"])
+@pytest.mark.parametrize("slow", ["read", "audit-write", "audit-commit"])
 def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_read(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the read or the audit write: no value, and the partial says so."""
+    """The limit passes during the read, the audit write or its commit: no value is shown."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
 
@@ -821,7 +821,7 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     if slow == "read":
         time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
     else:
-        audit_write_takes(monkeypatch, 20)
+        audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
@@ -838,9 +838,11 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     assert _SECRET_VALUE not in response.text
     assert "Your sign-in got too old while MEHO read the value" in response.text
     rows = _secret_value_rows()
-    assert [(row["outcome"], row["reason"]) for row in rows] == [
-        ("refused", "sign_in_too_old_during_read")
-    ]
+    late = (
+        "sign_in_too_old_after_write" if slow == "audit-commit" else "sign_in_too_old_during_read"
+    )
+    assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
+    assert len(rows) == (2 if slow == "audit-commit" else 1)
 
 
 def test_vault_secret_value_does_not_break_out_of_x_data_attr() -> None:

@@ -34,7 +34,8 @@ from meho_backplane.operations._secret_values import (
     fingerprinted_paths,
     hide_secret_values,
 )
-from meho_backplane.ui.routes.secret_values.sign_in import has_fresh_secret_sign_in
+from meho_backplane.ui.auth.approval_token_store import approval_operator
+from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_in
 
 __all__ = [
     "REASONS",
@@ -42,6 +43,7 @@ __all__ = [
     "SHOWN",
     "SHOWN_IN_WEB_CONSOLE",
     "SIGN_IN_TOO_OLD",
+    "SIGN_IN_TOO_OLD_AFTER_WRITE",
     "SIGN_IN_TOO_OLD_DURING_READ",
     "run_reason",
     "shown_field_names",
@@ -61,6 +63,7 @@ FAILED: Final[str] = "failed"
 
 SIGN_IN_TOO_OLD: Final[str] = "sign_in_too_old"
 SIGN_IN_TOO_OLD_DURING_READ: Final[str] = "sign_in_too_old_during_read"
+SIGN_IN_TOO_OLD_AFTER_WRITE: Final[str] = "sign_in_too_old_after_write"
 
 #: Every reason of a try that showed no value: its outcome and the status
 #: code of its row. ``docs/codebase/ui.md`` has the same list.
@@ -69,6 +72,9 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     SIGN_IN_TOO_OLD: (REFUSED, 401),
     # The sign-in got too old while MEHO read the value; the value is used up.
     SIGN_IN_TOO_OLD_DURING_READ: (REFUSED, 401),
+    # The second row of a try: the sign-in got too old after its ``shown``
+    # row was stored, so the value was not sent.
+    SIGN_IN_TOO_OLD_AFTER_WRITE: (REFUSED, 401),
     # No such request in the tenant of the person, or one of another tenant.
     "not_found": (REFUSED, 404),
     "not_request_owner": (REFUSED, 403),
@@ -83,7 +89,7 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "run_denied": (REFUSED, 409),
     "run_awaiting_approval": (REFUSED, 409),
     "run_error": (FAILED, 502),
-    # The run ended ``ok`` with no hidden field.
+    # The run ended ``ok`` with no hidden field; the page shows no field.
     "no_value": (FAILED, 502),
     # The read stopped on an error, for example a store error.
     "error": (FAILED, 500),
@@ -126,18 +132,27 @@ async def write_secret_value_row(
     target_id: uuid.UUID | None = None,
     approval_request_id: uuid.UUID | None = None,
     fields: list[str] | None = None,
+    try_id: uuid.UUID | None = None,
 ) -> str | None:
-    """Write and commit the one ``secret_value.web_console`` row of a try.
+    """Write and commit the ``secret_value.web_console`` row of a try.
 
-    *reason* ``None`` asks for a ``shown`` row. That row and the last check
-    of the second sign-in of the console session *session_id* are one act:
-    MEHO writes the ``shown`` row, then checks the sign-in, and commits.
-    When the sign-in is too old by then, the ``shown`` row rolls back and
-    the one row says ``sign_in_too_old_during_read``. Returns the reason
-    the row says, ``None`` for ``shown``: the caller puts the value into
-    its answer only then. A reason missing from :data:`REASONS` is a
+    *reason* ``None`` asks for a ``shown`` row. MEHO loads the second
+    sign-in of the console session *session_id* first; each check after
+    that is a clock compare with no database. MEHO writes the ``shown``
+    row, checks the sign-in, and commits. When the sign-in is too old by
+    then, the ``shown`` row rolls back and the one row says
+    ``sign_in_too_old_during_read``. After the commit MEHO reads the row
+    back: no value goes out without a stored ``shown`` row. Then the last
+    check runs, when the answer is released. When the sign-in is too old
+    by then, MEHO appends a second row for the same try (same
+    ``try_id``): ``sign_in_too_old_after_write``, the value was not sent.
+
+    Returns the reason of the last row, ``None`` for ``shown``: the caller
+    puts the value into its answer only then. A row lists ``fields`` only
+    when it says ``shown``. A reason missing from :data:`REASONS` is a
     refusal with status code ``409``.
     """
+    try_id = try_id or uuid.uuid4()
     outcome, status_code = (SHOWN, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
     payload: dict[str, Any] = {
         "shown_in": SHOWN_IN_WEB_CONSOLE,
@@ -150,10 +165,12 @@ async def write_secret_value_row(
         "approval_request_id": (
             str(approval_request_id) if approval_request_id is not None else None
         ),
-        "fields": list(fields or []),
+        "fields": list(fields or []) if reason is None else [],
+        "try_id": str(try_id),
     }
     apply_client_block(payload, operator)
     audit_id = uuid.uuid4()
+    proof = await approval_operator(session_id) if reason is None else None
     async with get_sessionmaker()() as session:
         session.add(
             AuditLog(
@@ -172,7 +189,7 @@ async def write_secret_value_row(
         )
         if reason is None:
             await session.flush()
-            if not await has_fresh_secret_sign_in(operator, session_id):
+            if not is_fresh_secret_sign_in(operator, proof):
                 await session.rollback()
                 return await write_secret_value_row(
                     operator,
@@ -183,6 +200,24 @@ async def write_secret_value_row(
                     target=target,
                     target_id=target_id,
                     approval_request_id=approval_request_id,
+                    try_id=try_id,
                 )
         await session.commit()
+    if reason is None:
+        async with get_sessionmaker()() as session:
+            stored = await session.get(AuditLog, audit_id)
+        if stored is None or stored.payload.get("outcome") != SHOWN:
+            raise RuntimeError("the shown row of a secret value is not stored")
+        if not is_fresh_secret_sign_in(operator, proof):
+            return await write_secret_value_row(
+                operator,
+                reason=SIGN_IN_TOO_OLD_AFTER_WRITE,
+                session_id=session_id,
+                op_id=op_id,
+                connector_id=connector_id,
+                target=target,
+                target_id=target_id,
+                approval_request_id=approval_request_id,
+                try_id=try_id,
+            )
     return reason

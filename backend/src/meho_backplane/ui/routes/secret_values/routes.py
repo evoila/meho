@@ -79,6 +79,7 @@ log = structlog.get_logger(__name__)
 _PAGE_PATH: Final[str] = "/ui/secret-values/{request_id}"
 _VAULT_READ: Final[str] = "vault.kv.read"
 _DEFAULT_MOUNT: Final[str] = "secret"
+_NO_HIDDEN_VALUE: Final[str] = "This request has no hidden value, so MEHO shows nothing."
 
 _require_operator = Depends(require_ui_operator)
 
@@ -254,6 +255,10 @@ async def _try_show(
     envelope: dict[str, Any] = result.model_dump(mode="json")
     attempt.fields = shown_field_names(row.op_id, envelope.get("result"))
     attempt.reason = run_reason(result.status, attempt.fields)
+    if attempt.reason == "no_value":
+        # No hidden field: the page shows no field of the result at all.
+        context["refusal"] = _NO_HIDDEN_VALUE
+        return set_no_store(_page(request, session, "secret_values/_value.html", context))
     log.info(
         "ui_secret_value_shown" if attempt.reason is None else "ui_secret_value_not_shown",
         approval_request_id=str(row.id),

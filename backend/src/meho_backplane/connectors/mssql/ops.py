@@ -100,7 +100,7 @@ MSSQL_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to read backup history and (governed) back up / restore a "
         "database: recent backup history newest-first "
         "(``mssql.backup.history``, read-only), ``mssql.backup.database`` "
-        "(``caution`` -- creates a backup file), and "
+        "(creates a backup file), and "
         "``mssql.backup.restore`` (``dangerous`` + ``requires_approval`` -- "
         "OVERWRITES the target database, so a dispatch parks for approval). "
         "Backup/restore is the migration data-movement primitive."

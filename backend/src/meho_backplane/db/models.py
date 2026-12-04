@@ -2156,6 +2156,12 @@ class EndpointDescriptor(Base):
     #: before a switch hides a field from ``parameter_schema``. ``None`` on a
     #: row they did not return: ``parameter_schema`` is then the stored one.
     code_parameter_schema = cast("dict[str, object] | None", None)
+    #: Not a column. On a row that ``apply_effective_policy`` returned for an
+    #: op of ``operations/preview_needs_switch.LEVEL_MOVE_OPS``: a copy with
+    #: the code's approval mark from before the level move, with its own
+    #: effective values. While ``PREVIEW_TYPED_WRITES`` is off, the agent
+    #: preview is judged on it. ``None`` for every other row.
+    preview_row_before_move = cast("EndpointDescriptor | None", None)
     is_enabled: Mapped[bool] = mapped_column(
         sa.Boolean(),
         nullable=False,

@@ -61,8 +61,6 @@ _VAULT_NO_SECRET_VALUE_OPS: Final[frozenset[str]] = frozenset(
         "vault.kv.list",
         # Reads the values inside MEHO and returns only "same" or "different".
         "vault.kv.compare",
-        # Returns key names and metadata only, and refuses reveal_secret.
-        "vault.kv.read_hidden",
     }
 )
 

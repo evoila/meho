@@ -70,7 +70,6 @@ __all__ = [
     "register_caller_only_fields",
     "register_caller_only_inputs",
     "register_plain_fields",
-    "register_reveal_refused",
     "reveal_hidden_values",
     "reveal_requested",
     "split_reveal_secret",
@@ -189,33 +188,14 @@ _CALLER_ONLY_FIELDS: Final[dict[str, frozenset[str]]] = {}
 _CALLER_ONLY_INPUTS: Final[dict[str, frozenset[str]]] = {}
 
 
-#: The operations that never show a value, so a call may not ask for one
-#: (:func:`register_reveal_refused`).
-_REVEAL_REFUSED: set[str] = set()
-
-
-def register_reveal_refused(op_id: str) -> None:
-    """Declare that *op_id* never shows a value: a ``reveal_secret`` call is refused.
-
-    For such an op, :func:`split_reveal_secret` leaves the flag in the
-    params, so the op's schema (``additionalProperties: false``) refuses the
-    call with ``invalid_params``.
-    """
-    _REVEAL_REFUSED.add(op_id)
-
-
-def split_reveal_secret(
-    params: dict[str, Any], op_id: str | None = None
-) -> tuple[dict[str, Any], bool]:
+def split_reveal_secret(params: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Return *params* without ``reveal_secret``, and whether it was set.
 
     The flag is not a parameter of the operation: it stays off the params
     hash, off the schema check and off the connector call. Without the
-    flag *params* is returned as is. For an *op_id* that never shows a
-    value (:func:`register_reveal_refused`) the flag stays in *params* and
-    counts as not set, so the schema check refuses it.
+    flag *params* is returned as is.
     """
-    if REVEAL_SECRET_PARAM not in params or op_id in _REVEAL_REFUSED:
+    if REVEAL_SECRET_PARAM not in params:
         return params, False
     reveal_secret = bool(params[REVEAL_SECRET_PARAM])
     without = {key: value for key, value in params.items() if key != REVEAL_SECRET_PARAM}

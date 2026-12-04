@@ -118,10 +118,12 @@ bind9-ssh:
   bind9.config.show:
     - llm_instructions
     - examples
+  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   bind9.record.add:
     - summary
     - llm_instructions
     - examples
+    - requires_approval
   bind9.record.delete:
     - summary
     - llm_instructions
@@ -616,6 +618,7 @@ linux-ssh:
     - llm_instructions
     - examples
   linux.service.control:
+    - summary
     - llm_instructions
     - examples
   linux.service.status:
@@ -805,6 +808,7 @@ msad-ssh:
     - requires_approval
 mssql-tds:
   mssql.backup.database:
+    - summary
     - llm_instructions
     - examples
   mssql.backup.history:

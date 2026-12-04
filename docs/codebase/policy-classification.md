@@ -653,19 +653,23 @@ gives. So the same declaration gives the same result as before, and a raise
 by the table never leaves an operation out.
 
 An operation that got `requires_approval=True` in its code from the move
-up is in `operations/preview_needs_switch.py` (`LEVEL_MOVE_OPS`). While the
-switch `PREVIEW_TYPED_WRITES` is off (the default), that mark opens no agent
-preview, as before the move. A wait for another reason opens it, as before:
-a change of rights with `CUSTOM_POLICY` on, a credential call, an address
-the caller gives, or a classification that always waits
-(`op_policy.approval_without_code_mark`). The call still waits for approval.
+up is in `operations/preview_needs_switch.py` (`LEVEL_MOVE_OPS`); before the
+move its code had no approval mark. While the switch `PREVIEW_TYPED_WRITES`
+is off (the default), its agent preview is the answer of the same rule for
+a copy of the operation with the code's mark from before the move. Every
+other input is the operation's own: a stored override of the install or the
+tenant, the classification and the floors
+(`EndpointDescriptor.preview_row_before_move`, set by
+`apply_effective_policy`). The call still waits for approval.
 `tests/test_level_fit_exceptions.py` compares an agent's preview answer of
-every operation, for all four pairs of `CUSTOM_POLICY` and
-`PREVIEW_TYPED_WRITES`, with the answers of `main` before the move
-(`tests/data/agent_preview_on_main.json`). Two operations differ, with the
-switch on only: `gh.composite.sub_issue_move` and `proxmox.api.get`. They
-were `safe` reads and now wait, so they preview like every waiting
-operation; their preview sends nothing to the target.
+every operation with the answers of `main` before the move
+(`tests/data/agent_preview_answers_on_main.json`): for no stored override,
+for an approval override set to true or false for the tenant or for the
+install, and for all four pairs of `CUSTOM_POLICY` and
+`PREVIEW_TYPED_WRITES`. One operation differs, with the switch on only, and
+only where `main` gave no preview: `gh.composite.sub_issue_move`. It was a
+`safe` read and waits after the move, so it previews like every waiting
+operation; its preview sends nothing to the target.
 
 A level **above** the table registers as it is, with one
 `operation_level_above_table` warning. The optional keyword `level_reason`

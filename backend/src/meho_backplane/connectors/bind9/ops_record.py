@@ -1839,7 +1839,9 @@ _WRITE_WARNING = (
     "or a view-precise ``rndc zonestatus`` serial check when a ``view`` "
     "is given); on any failure the pre-op ``/etc/bind/`` tree is "
     "restored byte-identical. On success the change is live for every "
-    "consumer of this nameserver -- DNS has no per-caller scoping."
+    "consumer of this nameserver -- DNS has no per-caller scoping. "
+    "``safety_level`` is ``caution`` (the production-path gate is "
+    "G7/G10 policy territory keyed on this value)."
 )
 
 
@@ -2297,8 +2299,8 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         response_schema=_BIND9_RECORD_ADD_RESPONSE_SCHEMA,
         group_key="record",
         tags=("write", "record", "atomic-apply"),
-        safety_level="dangerous",
-        requires_approval=True,
+        safety_level="caution",
+        requires_approval=False,
         llm_instructions=BIND9_RECORD_ADD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=False,

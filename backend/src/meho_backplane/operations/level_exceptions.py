@@ -44,7 +44,6 @@ NO_BLAST_RADIUS_PREVIEW_YET: Final[frozenset[str]] = frozenset(
         # bind9-ssh-9.x
         "bind9.config.apply_file",
         "bind9.config.apply_views",
-        "bind9.record.add",
         # freeipa-jsonrpc-4.x
         "freeipa.host.delete",
         "freeipa.hostgroup.delete",
@@ -112,7 +111,6 @@ NO_BLAST_RADIUS_PREVIEW_YET: Final[frozenset[str]] = frozenset(
         "policy.apply",
         "policy.classify",
         # proxmox-api-8.x
-        "proxmox.api.get",
         "proxmox.api.write",
         # rke2-ssh-1.x
         "rke2.node.config.update",

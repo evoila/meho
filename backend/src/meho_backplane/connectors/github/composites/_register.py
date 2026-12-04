@@ -184,7 +184,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "its parent, sub-issues and comments (issue_view), file an issue "
         "(issue_create), add a comment (issue_comment), and link a task "
         "under its parent as a sub-issue (sub_issue_add, by the child's "
-        "number). The writes run at once, but only in the target's own "
+        "number). gh.composite.issue_create, gh.composite.issue_comment and "
+        "gh.composite.sub_issue_add run at once, but only in the target's own "
         "repository. Search before you file, so you do not file twice."
     ),
     "repos": (

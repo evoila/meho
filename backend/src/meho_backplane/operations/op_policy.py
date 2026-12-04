@@ -98,6 +98,7 @@ from typing import Any, Final, Literal
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select, text
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
@@ -116,6 +117,7 @@ from meho_backplane.operations.caller_address import (
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.credential_read import raise_for_credential_read
 from meho_backplane.operations.grant_approval import is_rights_change_op
+from meho_backplane.operations.preview_needs_switch import LEVEL_MOVE_OPS
 from meho_backplane.operations.switch_params import (
     checked_parameter_schema,
     visible_llm_instructions,
@@ -152,7 +154,6 @@ __all__ = [
     "apply_policy_edit",
     "apply_step_policy",
     "approval_classification",
-    "approval_without_code_mark",
     "effective_policy",
     "effective_policy_map",
     "has_plain_mark",
@@ -596,19 +597,6 @@ def _with_floors(row: EndpointDescriptor, policy: EffectivePolicy) -> EffectiveP
     return replace(policy, safety_level=safety_level, requires_approval=requires_approval)
 
 
-def approval_without_code_mark(row: EndpointDescriptor) -> bool:
-    """Whether *row* waits for a reason other than the approval mark in its code.
-
-    The reasons are the floors of :func:`_with_floors` (a credential call, a
-    caller-address parameter, a change of rights), a classification that
-    makes it always wait (``row.policy_always_wait``), and the
-    ``destructive`` level.
-    """
-    waits = bool(getattr(row, "policy_always_wait", False)) or row.safety_level == "destructive"
-    base = EffectivePolicy(safety_level=row.safety_level, requires_approval=waits)
-    return _with_floors(row, base).requires_approval
-
-
 def _target_rights_waits(row: EndpointDescriptor) -> bool:
     """True when the switch ``CUSTOM_POLICY`` is on and *row* changes rights in a target system."""
     return changes_rights_in_force(row) and custom_policy_on(get_settings())
@@ -636,6 +624,11 @@ async def apply_effective_policy(
     checked against, and ``row.llm_instructions`` loses the examples and
     hints that name a hidden parameter (``operations/switch_params.py``).
     """
+    before = None
+    if row.op_id in LEVEL_MOVE_OPS:
+        before = await _copy_with_mark_before_move(
+            session, tenant_id=tenant_id, row=row, group_keys=group_keys
+        )
     policies = await effective_policy_map(
         session, tenant_id=tenant_id, rows=[row], group_keys=group_keys
     )
@@ -648,7 +641,37 @@ async def apply_effective_policy(
     row.llm_instructions = visible_llm_instructions(row.llm_instructions, row.parameter_schema)
     row.parameter_schema = visible_parameter_schema(row.parameter_schema)
     _set_classification(row, policy)
+    row.preview_row_before_move = before
     return row
+
+
+async def _copy_with_mark_before_move(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID | None,
+    row: EndpointDescriptor,
+    group_keys: Mapping[UUID, str | None] | None,
+) -> EndpointDescriptor:
+    """A copy of *row* with the code's approval mark from before the level move, and its policy.
+
+    The copy is never added to *session*. Its code has no approval mark (the
+    ops of :data:`~meho_backplane.operations.preview_needs_switch.LEVEL_MOVE_OPS`
+    had none), and every other input is the row's: the overrides, the
+    classification and the floors give its effective values, as for the row.
+    """
+    copy = EndpointDescriptor(
+        **{attr.key: getattr(row, attr.key) for attr in sa_inspect(EndpointDescriptor).column_attrs}
+    )
+    copy.requires_approval = False
+    policies = await effective_policy_map(
+        session, tenant_id=tenant_id, rows=[copy], group_keys=group_keys
+    )
+    policy = policies[OpKey.of(copy)]
+    _keep_code_values(copy)
+    copy.safety_level = policy.safety_level
+    copy.requires_approval = policy.requires_approval
+    _set_classification(copy, policy)
+    return copy
 
 
 async def apply_step_policy(

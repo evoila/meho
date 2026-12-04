@@ -118,10 +118,6 @@ _CREDENTIAL_READ_OPS: Final[frozenset[str]] = frozenset(
         # recorder drop the vendor bodies of the read (they carry the
         # values) and collapses the broadcast to aggregate-only.
         "vault.kv.compare",
-        # The read that returns only key names and metadata. The backplane
-        # gets the values from Vault and drops them, so the pin keeps the
-        # vendor bodies out of the flight recorder.
-        "vault.kv.read_hidden",
     }
 )
 

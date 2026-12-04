@@ -4605,7 +4605,7 @@ async def _dispatch_now(
     # and out of ``params_hash`` -- so a hidden answer and its reveal share
     # one hash (the reveal choice is recorded separately on the audit row,
     # and a call that waits for approval keeps it on the approval request).
-    params, reveal_secret = split_reveal_secret(params, op_id)
+    params, reveal_secret = split_reveal_secret(params)
     # The hash every audit row of this dispatch carries: keyed, with
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).

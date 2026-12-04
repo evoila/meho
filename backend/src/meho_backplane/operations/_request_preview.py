@@ -126,14 +126,8 @@ from meho_backplane.operations.credential_read import raise_descriptor_for_revea
 from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
-from meho_backplane.operations.op_policy import (
-    approval_without_code_mark,
-    plain_mark_counts_as_level,
-)
-from meho_backplane.operations.preview_needs_switch import (
-    code_mark_opens_preview,
-    preview_needs_switch,
-)
+from meho_backplane.operations.op_policy import plain_mark_counts_as_level
+from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.stamp import take_rule
@@ -310,9 +304,9 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     is on. Off (the default), a typed op previews as before: when it is
     destructive, or when it carries ``requires_approval``, is not a
     credential-class op and is not listed in
-    :mod:`~meho_backplane.operations.preview_needs_switch`; for an op of
-    its ``LEVEL_MOVE_OPS`` the code's own approval mark does not count
-    (:func:`_waits_with_switch_off`). With
+    :mod:`~meho_backplane.operations.preview_needs_switch`; an op of its
+    ``LEVEL_MOVE_OPS`` is judged as its copy with the code's approval mark
+    from before the level move (``preview_row_before_move``). With
     ``CUSTOM_POLICY`` on, the code's plain approval mark counts here too,
     although the effective flag no longer carries it
     (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`).
@@ -323,28 +317,19 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     if descriptor.safety_level == "destructive":
         return True
     if not get_settings().preview_typed_writes:
+        # An op whose code got its approval mark from the level move is judged
+        # as the copy with the mark from before the move (preview_needs_switch).
+        before = descriptor.preview_row_before_move
+        if before is not None:
+            descriptor = before
         return (
-            _waits_with_switch_off(descriptor)
+            (descriptor.requires_approval or plain_mark_counts_as_level(descriptor))
             and descriptor_op_class(descriptor) not in _SENSITIVE_CLASSES
             and not preview_needs_switch(descriptor.op_id)
         )
     if descriptor_op_class(descriptor) in _SENSITIVE_CLASSES:
         return has_preview_builder(descriptor.op_id)
     return descriptor.requires_approval or _is_mutating(descriptor)
-
-
-def _waits_with_switch_off(descriptor: EndpointDescriptor) -> bool:
-    """Whether the wait of *descriptor* opens the agent preview with ``PREVIEW_TYPED_WRITES`` off.
-
-    The effective approval flag opens it, and with ``CUSTOM_POLICY`` on the
-    code's plain mark too. For an op of
-    :data:`~meho_backplane.operations.preview_needs_switch.LEVEL_MOVE_OPS`
-    the approval mark in its code does not: only a wait for another reason
-    opens it (:func:`~meho_backplane.operations.op_policy.approval_without_code_mark`).
-    """
-    if code_mark_opens_preview(descriptor.op_id):
-        return bool(descriptor.requires_approval) or plain_mark_counts_as_level(descriptor)
-    return approval_without_code_mark(descriptor)
 
 
 def _refused_envelope(
@@ -1046,7 +1031,7 @@ async def preview_dispatch(
     # ``reveal_secret`` is a dispatch control, not an op param: the
     # dispatcher strips it before the schema check and the hash, and a call
     # that asks for the hidden values of a secret read gets the floor.
-    params, reveal_secret = split_reveal_secret(params, descriptor.op_id)
+    params, reveal_secret = split_reveal_secret(params)
     raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
     # A param that makes the call wait does not open the preview: whether
     # the agent sees one follows the op and PREVIEW_TYPED_WRITES alone.

@@ -13,14 +13,18 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 import respx
+from sqlalchemy import delete
 
 from meho_backplane.auth.operator import PrincipalKind
-from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, TenantPolicy
+from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._request_preview import _is_previewable, preview_dispatch
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
@@ -37,7 +41,7 @@ from tests.test_operations_request_preview import _FakeTarget, _make_operator
 
 #: The size of each list when it was made. Lower these numbers when an
 #: operation leaves a list; never raise them.
-_MOST_NO_PREVIEW = 112
+_MOST_NO_PREVIEW = 110
 _MOST_MOVES_WITH_SWITCH = 8
 
 
@@ -91,15 +95,24 @@ async def test_the_mark_of_the_level_move_opens_no_agent_preview_while_the_switc
     for switch, previewable in (("false", False), ("true", True)):
         monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
         get_settings.cache_clear()
+        reset_dispatcher_caches()
         for op_id in sorted(LEVEL_MOVE_OPS):
-            row = rows[op_id]
+            stored = rows[op_id]
+            row = await lookup_descriptor(
+                tenant_id=_TENANT,
+                product=stored.product,
+                version=stored.version,
+                impl_id=stored.impl_id,
+                op_id=op_id,
+            )
+            assert row is not None, op_id
             assert row.requires_approval, op_id
             assert row.safety_level != "destructive", op_id
             assert _is_previewable(row) is previewable, (op_id, switch)
 
 
-#: The two operations that preview with ``PREVIEW_TYPED_WRITES`` on and did
-#: not before the level move: they were ``safe`` reads and now wait.
+#: The operation that previews with ``PREVIEW_TYPED_WRITES`` on and did
+#: not before the level move: it was a ``safe`` read and waits after the move.
 _NEW_PREVIEW_WITH_SWITCH_ON = [
     (
         "gh-rest-3",
@@ -111,12 +124,6 @@ _NEW_PREVIEW_WITH_SWITCH_ON = [
             "issue_number": 80,
             "sub_issue_number": 88,
         },
-    ),
-    (
-        "proxmox-api-8.x",
-        "proxmox.api.get",
-        _FakeTarget(product="proxmox", version="8.2", name="pve-target", host="pve.test"),
-        {"path": "nodes"},
     ),
 ]
 
@@ -152,60 +159,171 @@ async def test_the_new_preview_with_the_switch_on_sends_nothing_to_the_target(
     assert router.calls.call_count == 0
 
 
-_ON_MAIN = Path(__file__).parent / "data" / "agent_preview_on_main.json"
+_ON_MAIN = Path(__file__).parent / "data" / "agent_preview_answers_on_main.json"
+_TENANT = uuid.UUID("00000000-0000-0000-0000-000000007749")
 
-#: The pairs of ``CUSTOM_POLICY`` and ``PREVIEW_TYPED_WRITES``, in the column order of the file.
+#: The stored overrides, in the group order of the file: none, then
+#: ``requires_approval`` true or false, stored for the tenant or for the install.
+_OVERRIDES: tuple[tuple[str, bool | None, bool], ...] = (
+    ("none", None, False),
+    ("tenant_true", True, True),
+    ("tenant_false", False, True),
+    ("install_true", True, False),
+    ("install_false", False, False),
+)
+
+#: The pairs of ``CUSTOM_POLICY`` and ``PREVIEW_TYPED_WRITES``, in the column order of a group.
 _SWITCHES = (("false", "false"), ("true", "false"), ("false", "true"), ("true", "true"))
 
-#: The only answers that may differ from the file, with the reason.
+#: The operation whose answer may differ from the file, and why. It was a
+#: ``safe`` read before the level move and waits after it; with the switch on,
+#: a waiting operation previews. So it differs exactly where main gave no
+#: preview with the switch on.
 _ALLOWED = {
-    ("gh-rest-3 gh.composite.sub_issue_move", "true"): (
-        "a safe read before the level move; it now waits, and with the switch on a "
-        "waiting operation previews"
-    ),
-    ("proxmox-api-8.x proxmox.api.get", "true"): (
-        "a safe read before the level move; it now waits, and with the switch on a "
-        "waiting operation previews"
-    ),
+    "gh-rest-3 gh.composite.sub_issue_move": "a safe read before the move; it waits after it",
 }
+_ALLOWED_DIFFERENCES = {
+    (key, override, custom_policy, "true")
+    for key in _ALLOWED
+    for override in ("none", "tenant_false", "install_false")
+    for custom_policy in ("false", "true")
+}
+
+
+async def _store_overrides(
+    rows: list[EndpointDescriptor], value: bool | None, tenant: bool
+) -> None:
+    """Replace every stored override with one per row (none when *value* is ``None``)."""
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(delete(OperationPolicyOverride))
+        if value is None:
+            return
+        for row in rows:
+            session.add(
+                OperationPolicyOverride(
+                    tenant_id=_TENANT if tenant else None,
+                    product=row.product,
+                    version=row.version,
+                    impl_id=row.impl_id,
+                    op_id=row.op_id,
+                    requires_approval=value,
+                    reason="compare with main",
+                    set_by_sub="test",
+                    set_at=datetime.now(UTC),
+                )
+            )
 
 
 @pytest.mark.asyncio
 async def test_an_agent_gets_the_preview_answer_it_got_before_the_level_move(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Every operation, all four switch pairs, against the answers of main.
+    """Every operation, five stored overrides, four switch pairs, against main's answers.
 
     An operation that the file does not name is not judged, and one that the
     file names but that is gone is passed over, so the file never blocks a
-    later change. Only the rows of ``_ALLOWED`` may differ.
+    later change. Only ``_ALLOWED_DIFFERENCES`` may differ, and all of them do.
     """
     on_main = json.loads(_ON_MAIN.read_text(encoding="utf-8"))["answers"]
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
-    tenant = uuid.UUID("00000000-0000-0000-0000-000000007749")
-    differ: dict[tuple[str, str], tuple[bool, bool]] = {}
-    for column, (custom_policy, switch) in enumerate(_SWITCHES):
-        monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
-        monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
-        get_settings.cache_clear()
-        for row in rows:
-            key = f"{connector_id_of(row)} {row.op_id}"
-            if key not in on_main:
-                continue
-            seen = await lookup_descriptor(
-                tenant_id=tenant,
-                product=row.product,
-                version=row.version,
-                impl_id=row.impl_id,
-                op_id=row.op_id,
+    differ: set[tuple[str, str, str, str]] = set()
+    for group, (override, value, tenant) in enumerate(_OVERRIDES):
+        await _store_overrides(rows, value, tenant)
+        for column, (custom_policy, switch) in enumerate(_SWITCHES):
+            monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
+            monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+            get_settings.cache_clear()
+            reset_dispatcher_caches()
+            for row in rows:
+                key = f"{connector_id_of(row)} {row.op_id}"
+                if key not in on_main:
+                    continue
+                seen = await lookup_descriptor(
+                    tenant_id=_TENANT,
+                    product=row.product,
+                    version=row.version,
+                    impl_id=row.impl_id,
+                    op_id=row.op_id,
+                )
+                assert seen is not None, key
+                expected = on_main[key].split()[group][column] == "1"
+                if _is_previewable(seen) is not expected:
+                    differ.add((key, override, custom_policy, switch))
+    await _store_overrides(rows, None, False)
+    assert differ == _ALLOWED_DIFFERENCES, sorted(differ ^ _ALLOWED_DIFFERENCES)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "status"), [(None, "unavailable"), (True, "ok")])
+async def test_a_stored_tenant_override_opens_the_preview_of_a_moved_operation(
+    monkeypatch: pytest.MonkeyPatch, value: bool | None, status: str
+) -> None:
+    """``bind9.config.reload`` with both switches off: a stored approval override opens it."""
+    rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
+    reload_row = next(row for row in rows if row.op_id == "bind9.config.reload")
+    monkeypatch.setenv("CUSTOM_POLICY", "false")
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
+    get_settings.cache_clear()
+    reset_dispatcher_caches()
+    await _store_overrides([reload_row], value, True)
+    agent = _make_operator(
+        sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
+    )
+    agent = agent.model_copy(update={"tenant_id": _TENANT})
+    try:
+        with respx.mock(assert_all_called=False) as router:
+            answer = await preview_dispatch(
+                operator=agent,
+                connector_id=connector_id_of(reload_row),
+                op_id="bind9.config.reload",
+                target=_FakeTarget(
+                    product="bind9", version="9.18", name="dns-target", host="dns.test"
+                ),
+                params={},
             )
-            assert seen is not None, key
-            answer = _is_previewable(seen)
-            if answer != on_main[key][column]:
-                differ[(key, f"{custom_policy}/{switch}")] = (on_main[key][column], answer)
-    allowed = {
-        (key, f"{custom_policy}/{switch}")
-        for key, switch in _ALLOWED
-        for custom_policy in ("false", "true")
+        assert answer["status"] == status, (answer.get("error"), answer.get("extras"))
+        assert router.calls.call_count == 0
+        if status == "ok":
+            assert answer["preview_hash"]
+    finally:
+        await _store_overrides([reload_row], None, True)
+
+
+@pytest.mark.asyncio
+async def test_a_stored_always_wait_gives_the_moved_operations_main_s_preview_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 16 moved operations, with a stored classification that makes each always wait."""
+    on_main = json.loads(_ON_MAIN.read_text(encoding="utf-8"))["answers_always_wait"]
+    rows = {
+        f"{connector_id_of(d)} {d.op_id}": d
+        for d in await register_all_descriptors()
+        if d.tenant_id is None and d.op_id in LEVEL_MOVE_OPS
     }
-    assert set(differ) == allowed, differ
+    assert set(rows) == set(on_main)
+    document = {
+        "classifications": [
+            {"match": {"op": op_id}, "always_wait": True} for op_id in sorted(LEVEL_MOVE_OPS)
+        ]
+    }
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(TenantPolicy(tenant_id=None, document=document, set_by_sub="test"))
+    try:
+        for column, (custom_policy, switch) in enumerate(_SWITCHES):
+            monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
+            monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+            get_settings.cache_clear()
+            reset_dispatcher_caches()
+            for key, row in rows.items():
+                seen = await lookup_descriptor(
+                    tenant_id=_TENANT,
+                    product=row.product,
+                    version=row.version,
+                    impl_id=row.impl_id,
+                    op_id=row.op_id,
+                )
+                assert seen is not None and seen.policy_always_wait, key
+                assert _is_previewable(seen) is (on_main[key][column] == "1"), (key, column)
+    finally:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(delete(TenantPolicy))

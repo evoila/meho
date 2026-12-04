@@ -467,15 +467,26 @@ Traefik is ready when the second command shows an address under
 Service is not found, wait a little and run it again.
 
 Helm and `kubectl` need the login file of the cluster,
-`/etc/rancher/k3s/k3s.yaml`. Only root can read it. Copy it for your
-user:
+`/etc/rancher/k3s/k3s.yaml`. Only root can read it. Point the variable
+`KUBECONFIG` at it. These steps do not touch an existing
+`~/.kube/config`. As root:
+
+```bash
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+```
+
+Or, as your own user, copy the file to a separate private file and point
+`KUBECONFIG` at that file:
 
 ```bash
 mkdir -p ~/.kube
-sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-sudo chown "$(id -u):$(id -g)" ~/.kube/config
-chmod 600 ~/.kube/config
+sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/k3s.yaml
+sudo chown "$(id -u):$(id -g)" ~/.kube/k3s.yaml
+chmod 600 ~/.kube/k3s.yaml
+export KUBECONFIG=~/.kube/k3s.yaml
 ```
+
+The variable holds only in this shell. Set it again in a new shell.
 
 The file points to `https://127.0.0.1:6443`. To work from another
 machine, copy the file there and change that address to the address of
@@ -621,26 +632,44 @@ helm uninstall meho -n meho --wait
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
 kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
-kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 ```
 
 You should see `release "meho" uninstalled`, then the two disks, the
-Secrets and four other objects deleted. The last command shows only the
-account `default` and the ConfigMap `kube-root-ca.crt` that every
-namespace has, plus what you made yourself (for example your own TLS
-Secret).
+Secrets and four other objects deleted. Each command lists what it
+deletes.
+
+Then check:
+
+```bash
+kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,jobs,ingress
+kubectl -n meho get pvc,secrets,roles,rolebindings,networkpolicies,jobs --no-headers | wc -l
+```
+
+The first command shows only the account `default` and the ConfigMap
+`kube-root-ca.crt` that every namespace has. The MEHO Pod can show for a
+short time while it stops. The second command must print `0`: nothing
+of the install is left. Objects you made in the namespace yourself (for
+example your own TLS Secret) count too.
 
 If Step 4 made the namespace only for MEHO, delete it too:
 
 ```bash
-kubectl delete namespace meho
+kubectl delete namespace meho --wait=true --timeout=120s
 ```
 
-Check with `kubectl get pv` that no disk of the install is left. A
-storage class that keeps its disks after the claim is gone (reclaim
-policy `Retain`) leaves them there. Delete them by hand with
-`kubectl delete pv <name>`. The default class of k3s, `local-path`,
-deletes them by itself.
+To remove k3s too, run its uninstall script:
+
+```bash
+/usr/local/bin/k3s-uninstall.sh
+```
+
+The data on disk: in the test run on k3s, `kubectl get pv` showed both
+disks with the reclaim policy `Delete`. The k3s uninstall script then
+removed all k3s data, also the data of the default local storage.
+
+With another storage and the reclaim policy `Retain`, deleting the
+disk's record in Kubernetes does not delete its data. Remove the data
+with the tool of your storage.
 
 On VKS, follow
 [Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

@@ -779,7 +779,7 @@ The rule lives in one place, `operations/credential_read.py`
   link to the request and a "Show value" link to the console's value page
   (`/ui/secret-values/{id}`). The view sends the read only after a fresh
   second sign-in ([approvals.md](approvals.md)). `meho secret read
-  --approval <id>` answers with the link to that page.
+  --approval <id>` sends no call and prints the link to that page.
 
 #### Caller-address floor
 

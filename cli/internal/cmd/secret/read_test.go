@@ -5,9 +5,11 @@ package secret
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,96 +83,130 @@ func TestReadFieldRequired(t *testing.T) {
 	}
 }
 
-// ---------- no value on stdout ----------
+// ---------- no call, no value ----------
 
-// TestSecretReadWritesNoValue — a backplane that still answers a read
-// with the value: the command throws the value away, stdout stays empty,
-// and stderr holds the sentence and the link to the web console.
-func TestSecretReadWritesNoValue(t *testing.T) {
-	const field = "password"
-	const value = "s3cr3t-p@ss"
+// madeUpPassword is a made-up value a backplane would send in its answer.
+const madeUpPassword = "made-up-pw-7703"
 
-	var captured callRequestBody
+// valueBackplane is a backplane that would answer every call with
+// madeUpPassword, as a JSON body or as plain text. It counts the calls.
+func valueBackplane(t *testing.T, contentType string) (*httptest.Server, *int) {
+	t.Helper()
+	calls := 0
 	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
-				t.Errorf("decode body: %v", err)
-				w.WriteHeader(400)
-				return
-			}
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: "ok", OpID: opKVRead, DurationMs: 4,
-				Result: json.RawMessage(`{"data":{"password":"s3cr3t-p@ss","other":"x"},"version":3}`),
-			})
+		"": func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", contentType)
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"approval_request_id":"` + approvalStubID +
+				`","status":"ok","op_id":"vault.kv.read","result":{"data":{"password":"` +
+				madeUpPassword + `"},"version":1}}`))
 		},
 	})
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	primeToken(t, srv.URL)
+	return srv, &calls
+}
+
+// TestSecretReadSendsNoCallAndWritesNoValue — a read sends no call to a
+// backplane that would answer with a value. stdout stays empty, and
+// stderr holds the sentence and the link to the read on the Operations
+// page, with no part of the value.
+func TestSecretReadSendsNoCallAndWritesNoValue(t *testing.T) {
+	srv, calls := valueBackplane(t, "application/json")
 	withStdoutTTY(t, false)
 
-	cmd := newReadCmd()
-	var out, errBuf bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{
-		"--target", "vault-lab", "--field", field,
-		"--backplane", srv.URL, "secret", "app/db",
-	})
-	if err := cmd.Execute(); !errors.Is(err, dispatch.ErrOpError) {
-		t.Fatalf("a read must exit 1 via dispatch.ErrOpError; got %v (stderr=%s)", err, errBuf.String())
+	out, errOut, err := runReadCmd(t,
+		"--target", "vault-lab", "--field", "password", "--backplane", srv.URL, "secret", "app/db")
+
+	if !errors.Is(err, dispatch.ErrOpError) {
+		t.Fatalf("a read must exit 1 via dispatch.ErrOpError; got %v (stderr=%s)", err, errOut)
 	}
-	if out.Len() != 0 {
-		t.Errorf("stdout must be empty; got %q", out.String())
+	if *calls != 0 {
+		t.Errorf("a read must send no call; got %d", *calls)
+	}
+	if out != "" {
+		t.Errorf("stdout must be empty; got %q", out)
 	}
 	link := srv.URL + "/ui/operations?connector_id=vault-1.x&op=vault.kv.read&target=vault-lab"
-	if !strings.Contains(errBuf.String(), consoleOnlyText+" "+link) {
-		t.Errorf("stderr must hold the sentence and the link; got %q", errBuf.String())
+	if !strings.Contains(errOut, consoleOnlyText+" "+link) {
+		t.Errorf("stderr must hold the sentence and the link; got %q", errOut)
 	}
-	if strings.Contains(errBuf.String(), value) {
-		t.Errorf("stderr must hold no value; got %q", errBuf.String())
+	if strings.Contains(errOut, madeUpPassword) {
+		t.Errorf("stderr must hold no part of the value; got %q", errOut)
 	}
-	// The verb dispatches vault.kv.read against vault-1.x, not the broker.
-	if captured.ConnectorID != vaultConnectorID {
-		t.Errorf("connector_id: got %q want %q", captured.ConnectorID, vaultConnectorID)
+}
+
+// TestSecretReadApprovedSendsNoCall — the two answers a backplane could
+// give to the one-time fetch of an approved read: a JSON body and the same
+// body as plain text. The command sends no call, so the approval is not
+// used and the value page can still give the value once. stdout stays
+// empty and stderr holds the sentence and the link, with no part of the
+// value.
+func TestSecretReadApprovedSendsNoCall(t *testing.T) {
+	for _, contentType := range []string{"application/json", "text/plain"} {
+		t.Run(contentType, func(t *testing.T) {
+			srv, calls := valueBackplane(t, contentType)
+			withStdoutTTY(t, false)
+
+			out, errOut, err := runReadCmd(t,
+				"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
+
+			if exitCodeOf(err) != 4 {
+				t.Fatalf("an approved read must exit 4; got %v (stderr %q)", err, errOut)
+			}
+			if *calls != 0 {
+				t.Errorf("the approval must not be used: no call; got %d", *calls)
+			}
+			if out != "" {
+				t.Errorf("stdout must be empty; got %q", out)
+			}
+			link := srv.URL + "/ui/secret-values/" + approvalStubID
+			if !strings.Contains(errOut, consoleOnlyText+" "+link) {
+				t.Errorf("stderr must hold the sentence and the link; got %q", errOut)
+			}
+			if strings.Contains(errOut, madeUpPassword) {
+				t.Errorf("stderr must hold no part of the value; got %q", errOut)
+			}
+		})
 	}
-	if captured.OpID != opKVRead {
-		t.Errorf("op_id: got %q want %q", captured.OpID, opKVRead)
+}
+
+// TestSecretReadSourceHoldsNoValueCall — the package source holds no call
+// to the approved-fetch route and no reveal_secret parameter, and read.go
+// sends no operation call at all.
+func TestSecretReadSourceHoldsNoValueCall(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatalf("glob: %v", err)
 	}
-	// The target slug rides in the standard {"name": …} dict.
-	if captured.Target == nil || captured.Target["name"] != "vault-lab" {
-		t.Errorf("target should carry name=vault-lab; got %v", captured.Target)
-	}
-	// mount + path cross the wire; --field is client-side only.
-	if captured.Params["mount"] != "secret" || captured.Params["path"] != "app/db" {
-		t.Errorf("params should carry mount+path; got %v", captured.Params)
-	}
-	// The read asks for the values, so the backplane answers with the link.
-	if captured.Params["reveal_secret"] != true {
-		t.Errorf("params should carry reveal_secret=true; got %v", captured.Params)
-	}
-	if _, leaked := captured.Params["field"]; leaked {
-		t.Errorf("field must NOT cross the wire (client-side extraction); got %v", captured.Params)
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		banned := []string{"RevealApprovedRequest", "/reveal", "reveal_secret"}
+		if name == "read.go" {
+			banned = append(banned, ".Call(", "NewAuthedClient")
+		}
+		for _, word := range banned {
+			if strings.Contains(string(raw), word) {
+				t.Errorf("%s holds %q: meho secret read sends no call that can return a value", name, word)
+			}
+		}
 	}
 }
 
 // ---------- TTY-refuse guardrail ----------
 
 // TestSecretReadRefusesTTY — with stdout a real terminal, the verb writes
-// NOTHING to stdout, writes a refusal to stderr, and exits non-zero. It
-// must refuse BEFORE any dispatch (no credential is even fetched).
+// NOTHING to stdout, writes a refusal to stderr, exits non-zero, and sends
+// no call.
 func TestSecretReadRefusesTTY(t *testing.T) {
-	dispatched := false
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			dispatched = true
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: "ok", OpID: opKVRead,
-				Result: json.RawMessage(`{"data":{"password":"leak"},"version":1}`),
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
+	srv, calls := valueBackplane(t, "application/json")
 	withStdoutTTY(t, true) // stdout is a terminal → must refuse
 
 	cmd := newReadCmd()
@@ -190,44 +226,8 @@ func TestSecretReadRefusesTTY(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "pipe-only") {
 		t.Errorf("stderr should carry the pipe-only refusal; got %q", errBuf.String())
 	}
-	if dispatched {
-		t.Errorf("the verb must refuse BEFORE dispatching — no credential should be fetched")
-	}
-}
-
-// ---------- error isolation ----------
-
-// TestSecretReadDispatchError — a status=error dispatch writes NOTHING to
-// stdout, the connector error to stderr, and exits non-zero. A piped
-// consumer must never receive the error string as a secret.
-func TestSecretReadDispatchError(t *testing.T) {
-	errMsg := "vault: permission denied"
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: "error", OpID: opKVRead, Error: &errMsg,
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	cmd := newReadCmd()
-	var out, errBuf bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{
-		"--target", "v", "--field", "password", "--backplane", srv.URL, "secret", "p",
-	})
-	if err := cmd.Execute(); err == nil {
-		t.Fatalf("a status=error dispatch must be a non-zero exit")
-	}
-	if out.Len() != 0 {
-		t.Errorf("stdout must be empty on a dispatch error; got %q", out.String())
-	}
-	if !strings.Contains(errBuf.String(), "permission denied") {
-		t.Errorf("stderr should carry the connector error; got %q", errBuf.String())
+	if *calls != 0 {
+		t.Errorf("the verb must send no call; got %d", *calls)
 	}
 }
 
@@ -238,47 +238,6 @@ func TestVaultConnectorFrozen(t *testing.T) {
 	}
 	if opKVRead != "vault.kv.read" {
 		t.Fatalf("opKVRead drifted: got %q want vault.kv.read", opKVRead)
-	}
-}
-
-// TestSecretReadNotFoundExitsOne — a status=not_found dispatch (#3591,
-// #4986) is a known failed read: the envelope goes to stderr, stdout
-// stays empty, and the exit is 1 via the shared sentinel (not exit 4).
-func TestSecretReadNotFoundExitsOne(t *testing.T) {
-	errMsg := "not_found: secret/p does not exist"
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: dispatch.StatusNotFound, OpID: opKVRead, Error: &errMsg,
-				Extras: json.RawMessage(`{"error_code":"not_found","resource_ids":["secret/p"]}`),
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	cmd := newReadCmd()
-	var out, errBuf bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{
-		"--target", "v", "--field", "password", "--backplane", srv.URL, "secret", "p",
-	})
-	err := cmd.Execute()
-	if !errors.Is(err, dispatch.ErrOpError) {
-		t.Fatalf("not_found must exit 1 via dispatch.ErrOpError; got %v", err)
-	}
-	if out.Len() != 0 {
-		t.Errorf("stdout must be empty on not_found; got %q", out.String())
-	}
-	for _, want := range []string{"not found: secret/p", "does not exist"} {
-		if !strings.Contains(errBuf.String(), want) {
-			t.Errorf("stderr missing %q; got %q", want, errBuf.String())
-		}
-	}
-	if strings.Contains(errBuf.String(), "upgrade") {
-		t.Errorf("not_found must not ask for a CLI upgrade; got %q", errBuf.String())
 	}
 }
 
@@ -306,182 +265,6 @@ func runReadCmd(t *testing.T, args ...string) (string, string, error) {
 	cmd.SetArgs(args)
 	err := cmd.Execute()
 	return out.String(), errBuf.String(), err
-}
-
-// TestSecretReadParkedNamesTheValuePage — a read that waits for
-// approval writes no value and names the value page in the web console.
-func TestSecretReadParkedNamesTheValuePage(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: dispatch.StatusAwaitingApproval, OpID: opKVRead,
-				Extras: json.RawMessage(`{"approval_request_id":"` + approvalStubID + `"}`),
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	out, errOut, err := runReadCmd(t,
-		"--field", "password", "--backplane", srv.URL, "secret", "app/db")
-	if err == nil {
-		t.Fatalf("a waiting read must exit non-zero")
-	}
-	if out != "" {
-		t.Errorf("stdout must be empty while the read waits; got %q", out)
-	}
-	want := "the value page in the web console: /ui/secret-values/" + approvalStubID
-	if !strings.Contains(errOut, want) {
-		t.Errorf("stderr must name %q; got %q", want, errOut)
-	}
-	if strings.Contains(errOut, "--approval") {
-		t.Errorf("stderr must name no command that gives the value; got %q", errOut)
-	}
-}
-
-// TestSecretReadApprovedWritesNoValue — a backplane that still answers
-// an approved read with the value: the command throws the value away,
-// stdout stays empty, and stderr holds the sentence and the link to the
-// value page of the request.
-func TestSecretReadApprovedWritesNoValue(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/approvals/" + approvalStubID + "/reveal": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, map[string]any{
-				"approval_request_id": approvalStubID,
-				"status":              "ok",
-				"op_id":               opKVRead,
-				"error":               nil,
-				"audit_id":            nil,
-				"result": map[string]any{
-					"data":    map[string]any{"password": "s3cr3t-p@ss", "user": "root"},
-					"version": 2,
-				},
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	out, errOut, err := runReadCmd(t,
-		"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
-	if exitCodeOf(err) != 4 {
-		t.Fatalf("an approved read must exit 4; got %v (stderr %q)", err, errOut)
-	}
-	if out != "" {
-		t.Errorf("stdout must be empty; got %q", out)
-	}
-	if !strings.Contains(errOut, consoleOnlyText+" "+srv.URL+"/ui/secret-values/"+approvalStubID) {
-		t.Errorf("stderr must hold the sentence and the link; got %q", errOut)
-	}
-	if strings.Contains(errOut, "s3cr3t-p@ss") {
-		t.Errorf("stderr must hold no value; got %q", errOut)
-	}
-}
-
-// TestSecretReadApprovedStillWaiting — not approved yet: the route
-// refuses (409), no value, the reason on stderr, exit 4.
-func TestSecretReadApprovedStillWaiting(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/approvals/" + approvalStubID + "/reveal": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 409, map[string]any{
-				"detail": "reveal_not_approved: The request is pending. " +
-					"The value can be fetched only after the approval.",
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	out, errOut, err := runReadCmd(t,
-		"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
-	if exitCodeOf(err) != 4 {
-		t.Fatalf("a request that still waits must exit 4; got %v", err)
-	}
-	if out != "" {
-		t.Errorf("stdout must be empty; got %q", out)
-	}
-	if !strings.Contains(errOut, "no value: reveal_not_approved: The request is pending") {
-		t.Errorf("stderr must say the request still waits; got %q", errOut)
-	}
-}
-
-// TestSecretReadApprovedUsedOnce — the second fetch is refused with a
-// clear reason and no value: the approval works once.
-func TestSecretReadApprovedUsedOnce(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/approvals/" + approvalStubID + "/reveal": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 409, map[string]any{
-				"detail": "reveal_already_used: The value of this request was already fetched. " +
-					"Send a new read to see it again.",
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	out, errOut, err := runReadCmd(t,
-		"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
-	if exitCodeOf(err) != 4 {
-		t.Fatalf("a used approval must exit 4; got %v", err)
-	}
-	if out != "" {
-		t.Errorf("stdout must be empty; got %q", out)
-	}
-	if !strings.Contains(errOut, "already fetched") {
-		t.Errorf("stderr must say the value was already fetched; got %q", errOut)
-	}
-}
-
-// TestSecretReadApprovedNotOwner — another person gets exit 5, no value.
-func TestSecretReadApprovedNotOwner(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/approvals/" + approvalStubID + "/reveal": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 403, map[string]any{"detail": "not_request_owner"})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	out, _, err := runReadCmd(t,
-		"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
-	if exitCodeOf(err) != 5 {
-		t.Fatalf("not the sender must exit 5; got %v", err)
-	}
-	if out != "" {
-		t.Errorf("stdout must be empty; got %q", out)
-	}
-}
-
-// TestSecretReadApprovedRejectsOtherOps — the result of another
-// operation is not written as a secret value.
-func TestSecretReadApprovedRejectsOtherOps(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/approvals/" + approvalStubID + "/reveal": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, map[string]any{
-				"approval_request_id": approvalStubID,
-				"status":              "ok",
-				"op_id":               "vault.kv.put",
-				"result":              map[string]any{"data": map[string]any{"password": "x"}},
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	out, errOut, err := runReadCmd(t,
-		"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
-	if err == nil || out != "" {
-		t.Fatalf("another op's result must not be written; out=%q err=%v", out, err)
-	}
-	if !strings.Contains(errOut, "is not a secret read") {
-		t.Errorf("stderr must say why; got %q", errOut)
-	}
 }
 
 // TestSecretReadApprovalTakesNoArgs — with --approval the mount and path

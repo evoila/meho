@@ -2934,11 +2934,13 @@ for the person who asked, not a run. The code is in
   runs the operation through
   `resume_dispatch_after_approval(..., requester_fetch=True,
   console_value_page=True)` and gives the value only in that one answer.
-  `POST /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`),
-  `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
-  `call_operation` with `approval_request_id` on MCP
+  `POST /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`)
+  and, with `MCP_REVEAL_FETCH` on, `call_operation` with
+  `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
-  carry no mark. The state of the request is answered first, read only:
+  carry no mark. `meho secret read --approval <id>` sends no call: it
+  builds the link to the value page itself and prints it with the fixed
+  sentence, so the approval is not used. The state of the request is answered first, read only:
   not approved yet, `already_used`, `window_passed`. A fetch that would
   get the value is refused with `console_only` (REST: `409
   reveal_console_only`), the fixed sentence and the link to the value

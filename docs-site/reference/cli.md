@@ -4981,7 +4981,7 @@ meho secret read <mount> <path> | read --approval <id> [flags]
 - `--approval` — id of an approved read request: prints the link to its value page in the web console; writes no value
 - `--backplane` — backplane URL (defaults to the URL from the most recent `meho login`)
 - `--field` — key within the secret's data map (required); no value is written
-- `--target` — Vault target slug to dispatch against (resolved server-side)
+- `--target` — Vault target slug, named in the console link
 
 ## `meho sensor`
 

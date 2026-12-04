@@ -291,6 +291,24 @@ async def test_every_earlier_bad_step_is_named_oldest_first(session: AsyncSessio
 
 
 @pytest.mark.asyncio
+async def test_a_ticket_with_nothing_waiting_is_not_read(session: AsyncSession) -> None:
+    """Only a pending request can be reported, so a finished ticket is skipped.
+
+    Finished requests never leave the queue. Reading them all on every list
+    render would grow with every decision the tenant has ever made, so the
+    read is bounded to the tickets that still have a waiting step -- and a
+    ticket with none contributes nothing either way.
+    """
+    await _add(
+        session,
+        _row(minute=1, status=ApprovalRequestStatus.REJECTED.value),
+        _row(minute=2, status=ApprovalRequestStatus.REJECTED.value),
+    )
+
+    assert await pending_chain_blocks(session, tenant_id=_TENANT) == {}
+
+
+@pytest.mark.asyncio
 async def test_another_ticket_does_not_block(session: AsyncSession) -> None:
     """A change ticket is the whole grouping; an older refusal elsewhere is
     not a prerequisite of this one."""

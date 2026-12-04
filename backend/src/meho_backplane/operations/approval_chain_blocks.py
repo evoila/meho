@@ -151,12 +151,18 @@ async def pending_chain_blocks(
 ) -> dict[uuid.UUID, tuple[ChainBlock, ...]]:
     """Name the earlier steps that did not run OK, per pending request.
 
-    Reads every request of *tenant_id* that has a ``work_ref`` (only that
-    ``work_ref`` when one is given), groups them by ``work_ref`` and
-    walks each group oldest first (``created_at``, then ``id`` -- the
-    order the step numbers use). A pending request is in the answer only
-    when at least one **earlier** request of its ticket did not run OK;
-    its blocks are in the same oldest-first order.
+    Reads the requests of *tenant_id* that belong to a change ticket with
+    at least one pending request (only the given ``work_ref`` when one is
+    given), groups them by ``work_ref`` and walks each group oldest first
+    (``created_at``, then ``id`` -- the order the step numbers use). A
+    pending request is in the answer only when at least one **earlier**
+    request of its ticket did not run OK; its blocks are in the same
+    oldest-first order.
+
+    Finished requests never leave the queue, so the first read names the
+    tickets that still have something waiting and the second reads only
+    those: the work is bounded by the open chains, not by every decision
+    the tenant has ever made.
 
     Unlike the step numbers, this does not need two pending requests: one
     pending request after one refused one is the whole failure this
@@ -166,16 +172,32 @@ async def pending_chain_blocks(
     one ticket stored in two forms are one group -- the same rows the
     filtered list shows.
     """
+    # Only a pending request can be reported, so only a ticket that has one
+    # is worth reading -- and that keeps the read bounded by the open work
+    # rather than by every decision the tenant has ever made.
+    if work_ref is not None:
+        refs: tuple[str, ...] = work_ref_filter_values(work_ref)
+    else:
+        pending_refs = await session.execute(
+            select(ApprovalRequest.work_ref)
+            .where(
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+                ApprovalRequest.work_ref.is_not(None),
+            )
+            .distinct()
+        )
+        refs = tuple(ref for ref in pending_refs.scalars() if ref is not None)
+    if not refs:
+        return {}
     stmt = (
         select(ApprovalRequest)
         .where(
             ApprovalRequest.tenant_id == tenant_id,
-            ApprovalRequest.work_ref.is_not(None),
+            ApprovalRequest.work_ref.in_(refs),
         )
         .order_by(ApprovalRequest.created_at.asc(), ApprovalRequest.id.asc())
     )
-    if work_ref is not None:
-        stmt = stmt.where(ApprovalRequest.work_ref.in_(work_ref_filter_values(work_ref)))
     groups: dict[str, list[ApprovalRequest]] = {}
     for row in (await session.execute(stmt)).scalars():
         # The WHERE above already drops rows without a ticket; the column is

@@ -1341,7 +1341,8 @@ The web console is the one place where MEHO shows a secret value.
   and `Pragma: no-cache` (`no_store.py`). MEHO stores no copy. The page
   part that shows a value has `hx-history="false"`: `vault/_secret.html`,
   `secret_values/_value.html`, and `operations/_result.html` when the
-  result holds a value. htmx (2.0.9) then saves no page-history copy of
+  result holds a value. On the Operations and Vault pages every view of
+  an answer that the dispatcher marked has it, also the error views. htmx (2.0.9) then saves no page-history copy of
   the page in the browser's storage. There is no browser test for this;
   the tests check the mark in each answer that shows a value.
 - **Audit.** A `secret_value.web_console` row has

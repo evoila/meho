@@ -882,6 +882,48 @@ def test_vault_ui_marked_read_that_ended_with_an_error_writes_a_released_row(
     assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
 
 
+@pytest.mark.parametrize("status", ["error", "denied"])
+def test_vault_ui_error_view_of_a_marked_read_has_no_history(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The error view of a marked answer says ``hx-history="false"``, as the good view does."""
+    envelope = {"status": status, "op_id": "vault.kv.read", "error": "the store failed"}
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert f'data-vault-error="{status}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_vault_ui_error_view_of_an_unmarked_read_keeps_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error answer without the mark keeps the usual view and headers."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+
+    async def _failed_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "op_id": "vault.kv.read", "error": "the store failed"}
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _failed_read)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock:
+        response = client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="error"' in response.text
+    assert 'hx-history="false"' not in response.text
+    assert _secret_value_rows() == []
+
+
 #: The slow steps after the stored ``released`` row: a correction row follows it.
 _AFTER_WRITE = ("audit-commit", "request-audit-write")
 

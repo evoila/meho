@@ -481,6 +481,7 @@ async def _render_read(
     if written is not None:
         return _late()
     context["envelope"] = envelope
+    context["holds_secret"] = True
     response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
     return set_no_store(response)
 

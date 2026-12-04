@@ -42,12 +42,14 @@
                      request is step k of N in its change ticket (#3596)
     sign_in_url   -- str (optional): set when a call with ``reveal_secret``
                      did not run for want of a fresh second sign-in
-    holds_secret  -- bool (optional): the result shows a secret value; it is
-                     marked ``hx-history="false"``, so htmx keeps no
-                     page-history copy of the page
+    holds_secret  -- bool (optional): the answer carries secret values; every
+                     view of it, also an error view, is marked
+                     ``hx-history="false"``, so htmx keeps no page-history
+                     copy of the page
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
+{%- set no_history = ' hx-history="false"' | safe if holds_secret is defined and holds_secret else '' -%}
 
 {% if sign_in_url is defined and sign_in_url %}
   {#- A call with ``reveal_secret`` did not run: the second sign-in is
@@ -56,7 +58,7 @@
 {% elif error_message %}
   {#- Inline form error (400): malformed params or a missing target name.
       The op was never dispatched. -#}
-  <div role="alert" class="alert alert-error" data-run-status="form_error">
+  <div role="alert" class="alert alert-error" data-run-status="form_error"{{ no_history }}>
     <div>
       <h4 class="text-sm font-semibold">Cannot run</h4>
       <p class="text-xs [overflow-wrap:anywhere]">{{ error_message }}</p>
@@ -69,7 +71,7 @@
       the approvals surface (#1778). -#}
   {%- set extras = envelope.get("extras") or {} -%}
   {%- set approval_id = extras.get("approval_request_id") -%}
-  <div role="alert" class="alert alert-info items-start" data-run-status="awaiting_approval">
+  <div role="alert" class="alert alert-info items-start" data-run-status="awaiting_approval"{{ no_history }}>
     {{ icon("clock", class="size-5 shrink-0") }}
     <div>
       <h4 class="text-sm font-semibold">Awaiting approval</h4>
@@ -160,7 +162,7 @@
   </div>
 {% elif envelope.status == "ok" %}
   {%- set handle = envelope.get("handle") -%}
-  <div class="space-y-3" data-run-status="ok"{% if holds_secret is defined and holds_secret %} hx-history="false"{% endif %}>
+  <div class="space-y-3" data-run-status="ok"{{ no_history }}>
     <div class="flex items-center gap-2">
       {{ badge("executed", variant="success") }}
       {% if envelope.get("duration_ms") is not none %}
@@ -224,7 +226,7 @@
   <div
     role="alert"
     class="alert {{ 'alert-warning' if envelope.status == 'denied' else 'alert-error' }} items-start"
-    data-run-status="{{ envelope.status }}"
+    data-run-status="{{ envelope.status }}"{{ no_history }}
   >
     {{ icon("ban", class="size-5 shrink-0") }}
     <div>

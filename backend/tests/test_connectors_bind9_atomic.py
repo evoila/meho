@@ -2415,4 +2415,58 @@ class TestRecordAddKeepsExistingRecords:
                 _TARGET,
                 {"fqdn": "www.example.test", "ip": "198.51.100.9", "zone": "example.test"},
             )
-        assert staged == [self._add(_ZONE_WITH_TTL_AND_COMMENT).encode("utf-8")]
+        expected = (
+            _ZONE_WITH_TTL_AND_COMMENT.replace("2026051801", "2026051802")
+            + "www.example.test. 300 IN A 198.51.100.9\n"
+        )
+        assert staged == [expected.encode("utf-8")]
+
+    def test_an_unquoted_text_that_looks_like_an_soa_is_not_changed(self) -> None:
+        # An unquoted TXT before the SOA record, with the serial as its last word.
+        text = _ZONE_WITH_TTL_AND_COMMENT.replace(
+            "@ IN SOA", "tag IN TXT SOA a b 2026051801\n@ IN SOA"
+        )
+        new = self._add(text)
+        assert "tag IN TXT SOA a b 2026051801\n" in new
+        assert "    2026051802 ; serial" in new
+
+    def test_a_serial_with_leading_zeros_goes_up_by_one(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT.replace("2026051801", "00042"))
+        assert "    43 ; serial" in new
+
+    def test_a_name_outside_the_zone_is_refused(self) -> None:
+        with pytest.raises(KeyError, match="subdomain of the zone origin"):
+            _add_record_to_zonefile(
+                _ZONE_WITH_TTL_AND_COMMENT,
+                zone_name="example.test",
+                fqdn="www.other.test",
+                ip="198.51.100.9",
+                record_type="A",
+            )
+
+    async def test_a_name_outside_the_zone_stages_nothing_with_zone_and_view(self) -> None:
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_MULTIVIEW_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(
+            side_effect=[
+                _completed_process(stdout=_ZONE_WITH_TTL_AND_COMMENT),
+                _completed_process(stdout=_SUDO_SUCCESS),
+            ]
+        )
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            pytest.raises(KeyError, match="subdomain of the zone origin"),
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {
+                    "fqdn": "www.other.test",
+                    "ip": "198.51.100.9",
+                    "zone": "example.test",
+                    "view": "internal",
+                },
+            )
+        # Only the zonefile read ran; nothing was staged.
+        assert sudo_mock.await_count == 1

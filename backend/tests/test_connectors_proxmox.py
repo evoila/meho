@@ -742,3 +742,20 @@ async def test_api_get_handler_refuses_exec_status_too() -> None:
 def test_api_get_declares_a_read() -> None:
     op = next(o for o in PROXMOX_READ_OPS if o.op_id == "proxmox.api.get")
     assert (op.effect, op.deletes, op.cannot_be_undone) == ("read", False, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaf", ["list", "download"])
+async def test_api_get_refuses_file_restore_before_any_request(
+    proxmox_dispatch: ProxmoxConnector, leaf: str
+) -> None:
+    """Reading files from a backup can start a restore VM, so it is refused."""
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"data": []})
+        result = await _dispatch(
+            "proxmox.api.get",
+            {"path": f"nodes/pve/storage/backup/file-restore/{leaf}", "query": {"filepath": "/"}},
+        )
+    assert result["status"] != "ok", result
+    assert result["extras"]["error_code"] == "invalid_params", result
+    assert route.call_count == 0

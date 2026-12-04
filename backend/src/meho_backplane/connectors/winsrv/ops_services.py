@@ -3,9 +3,8 @@
 
 """winsrv service ops — reads (``list`` / ``get`` safe) + lifecycle writes.
 
-``start`` / ``stop`` / ``restart`` are ``caution`` (service-state changes;
-``stop`` declares ``cannot_be_undone``, since stopping the SSH service cuts
-MEHO's own way into the host — satellite-executable only through the Stage-3 composed write gate,
+``start`` / ``stop`` / ``restart`` are ``caution`` (recoverable service-state
+changes — satellite-executable only through the Stage-3 composed write gate,
 per the Initiative #3259 satellite table). Windows services are driven by the
 ``Microsoft.PowerShell.Management`` cmdlets (``Get-Service`` /
 ``Start-Service`` / ``Stop-Service`` / ``Restart-Service``) over the shared
@@ -213,12 +212,6 @@ def _action_op(
     interrupts_service: bool,
 ) -> WinsrvOp:
     """Build one caution-tier service lifecycle op (start / stop / restart)."""
-    _stop_note = (
-        " Stopping the SSH service cuts MEHO's own way into the host, and MEHO "
-        "cannot start it again."
-        if cannot_be_undone
-        else ""
-    )
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -226,7 +219,7 @@ def _action_op(
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            f"service status. safety_level=caution (a service-state "
+            f"service status. safety_level=caution (a recoverable service-state "
             "change; the production-path gate is policy territory keyed on this "
             "value)."
         ),
@@ -250,10 +243,8 @@ def _action_op(
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
-                "``MSSQLSERVER`` after a config change). safety_level=caution."
-                + _stop_note
-                + " "
-                + SSH_TRANSPORT_NOTE
+                "``MSSQLSERVER`` after a config change). Recoverable; "
+                "safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"name": "Required. The service short name."},
             "output_shape": "{'name', 'action', 'status', 'op_class': 'write'}.",

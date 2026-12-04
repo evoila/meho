@@ -176,17 +176,20 @@ def join_api_path(path: str) -> str:
 
 
 #: The API paths whose GET changes something on the target, each with the
-#: reason ``proxmox.api.get`` refuses it. Every GET path of the Proxmox VE 8.4
-#: API description was checked; this is the one that changes state. The
-#: guest agent's ``guest-exec-status`` removes the saved output of a command
-#: once it has finished, so a second read finds nothing. No typed operation
-#: reads it.
+#: reason ``proxmox.api.get`` refuses it. A hand list: the Proxmox VE 8.4 API
+#: description marks no GET as one that changes something. No typed
+#: operation reads these paths.
 STATE_CHANGING_READS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (
         re.compile(r"\Anodes/[^/]+/qemu/[^/]+/agent/exec-status\Z", re.IGNORECASE),
         "Reading the status of a finished guest agent command removes its saved "
         "output in the guest, so proxmox.api.get does not send this read. No typed "
         "operation reads it.",
+    ),
+    (
+        re.compile(r"\Anodes/[^/]+/storage/[^/]+/file-restore/(?:list|download)\Z", re.IGNORECASE),
+        "Reading files from a backup can start a temporary restore VM on the node, "
+        "so proxmox.api.get does not send this read. No typed operation reads it.",
     ),
 )
 

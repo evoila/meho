@@ -79,6 +79,7 @@ References
 from __future__ import annotations
 
 import hashlib
+import io
 import ipaddress
 import re
 import shlex
@@ -90,6 +91,7 @@ import dns.name
 import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
+import dns.tokenizer
 import dns.zone
 import structlog.contextvars
 
@@ -671,30 +673,43 @@ def _zonefile_text(zone: dns.zone.Zone) -> str:
     return zone.to_text(relativize=False, want_origin=True)
 
 
-#: One token of zonefile text: a quoted string, a comment, a parenthesis, or a
-#: run of other characters. Used only to find the SOA serial in the text.
-_ZONE_TOKEN_RE = re.compile(r'"(?:[^"\\]|\\.)*"|;[^\n]*|[()]|[^\s;()"]+')
+def _is_ttl_or_class(value: str) -> bool:
+    """Whether a record field before the type is a TTL or a class."""
+    if value[:1].isdigit():
+        return True
+    try:
+        dns.rdataclass.from_text(value)
+    except dns.rdataclass.UnknownRdataclass:
+        return False
+    return True
 
 
-def _bump_soa_serial_in_text(zonefile_text: str, serial: int) -> str:
-    """Return *zonefile_text* with the SOA serial *serial* raised by one.
+def _soa_serial_span(zonefile_text: str) -> tuple[int, int]:
+    """Return the start and end of the SOA serial in *zonefile_text*.
 
-    Only the digits of the serial change; every other byte stays. The serial
-    is the third data token after the ``SOA`` type (owner and class come
-    before it; comments and parentheses do not count). Raises
-    :class:`ValueError` when the text has no SOA with that serial.
+    Reads the text record by record with the dnspython tokenizer, so a
+    comment, a quoted text or another record never counts. The serial is
+    the third field after the type of the one SOA record.
     """
-    tokens = [
-        match for match in _ZONE_TOKEN_RE.finditer(zonefile_text) if match.group()[0] not in ";()"
-    ]
-    for index, token in enumerate(tokens[:-3]):
-        if token.group().upper() != "SOA":
-            continue
-        serial_token = tokens[index + 3]
-        if serial_token.group() == str(serial):
-            start, end = serial_token.span()
-            return f"{zonefile_text[:start]}{serial + 1}{zonefile_text[end:]}"
-    raise ValueError(f"the SOA serial {serial} was not found in the zonefile text")
+    stream = io.StringIO(zonefile_text)
+    tok = dns.tokenizer.Tokenizer(stream)
+    spans: list[tuple[int, int]] = []
+    while not (token := tok.get(want_leading=True)).is_eof():
+        if not token.is_eol() and not token.value.startswith("$"):
+            token = tok.get()  # the field after the owner
+            while token.is_identifier() and _is_ttl_or_class(token.value):
+                token = tok.get()
+            if token.is_identifier() and token.value.upper() == "SOA":
+                tok.get()
+                tok.get()
+                token = tok.get()
+                end = stream.tell() - len(tok.ungotten_char or "")
+                spans.append((end - len(token.value), end))
+        while not token.is_eol_or_eof():
+            token = tok.get()
+    if len(spans) != 1:
+        raise ValueError(f"the zonefile text has {len(spans)} SOA records, not one")
+    return spans[0]
 
 
 def _add_record_to_zonefile(
@@ -708,16 +723,11 @@ def _add_record_to_zonefile(
 ) -> str:
     """Return new zonefile text with the requested record added.
 
-    Pure transformation, used by :func:`bind9_record_add`. It changes only
-    two things in the text: the SOA serial goes up by one, and one line with
-    the new record is added at the end. Every other byte stays as it was, so
-    the records that already exist keep their TTL and their comments.
-
-    The new record takes the TTL of the records of the same name and type
-    that exist already (BIND gives one TTL to a set of records), else
-    *default_ttl*. If the exact record exists, no line is added and only the
-    serial goes up. The new text is parsed again, so a text that dnspython
-    cannot read raises :class:`dns.exception.DNSException`.
+    Pure transformation, used by :func:`bind9_record_add`. Only the SOA
+    serial changes, and one record line is added at the end, so the records
+    that exist keep their TTL and comments. The new record takes the TTL of
+    the records of the same name and type, else *default_ttl*. If the exact
+    record exists, only the serial goes up.
     """
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     zone = dns.zone.from_text(
@@ -728,13 +738,19 @@ def _add_record_to_zonefile(
     )
     zone_origin = zone.origin
     assert zone_origin is not None, "zone parsed from text must carry an origin"
-    serial = int(zone.find_rdataset(zone_origin, dns.rdatatype.SOA)[0].serial)
     name = dns.name.from_text(fqdn if fqdn.endswith(".") else fqdn + ".")
+    if not name.is_subdomain(zone_origin):
+        raise KeyError("name parameter must be a subdomain of the zone origin")
     rdtype = dns.rdatatype.from_text(record_type)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
     existing = zone.get_rdataset(name, rdtype)
 
-    new_text = _bump_soa_serial_in_text(zonefile_text, serial)
+    start, end = _soa_serial_span(zonefile_text)
+    soa = zone.find_rdataset(zone_origin, dns.rdatatype.SOA)
+    if int(zonefile_text[start:end]) != soa[0].serial:
+        raise ValueError("the SOA serial in the zonefile text is not the serial of the zone")
+    _bump_soa_serial(zone)
+    new_text = f"{zonefile_text[:start]}{soa[0].serial}{zonefile_text[end:]}"
     if existing is None or rdata not in existing:
         ttl = existing.ttl if existing is not None else default_ttl
         if new_text and not new_text.endswith("\n"):

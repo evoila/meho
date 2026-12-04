@@ -27,11 +27,9 @@ No cloud witness (deliberate)
 account key). That secret would land in the ``-EncodedCommand`` script — a
 violation of the shared transport's secret-hygiene contract (see
 :mod:`~meho_backplane.connectors._shared.pwsh`, the same reason winsrv's
-``iscsi.connect`` has no CHAP). So ``wsfc.witness.set`` cannot set a cloud
-witness, and for the same reason it refuses to replace one: the script reads
-the current witness first and stops, before ``Set-ClusterQuorum``, when it is
-a cloud witness. So every witness this op replaces can be set again by a later
-call.
+``iscsi.connect`` has no CHAP). A cloud witness is therefore out of scope for
+this cut; a Vault-brokered flow (mint-and-stash, so no secret enters the
+script) is a follow-up.
 
 PowerShell injection safety
 ---------------------------
@@ -89,17 +87,6 @@ _WITNESS_GET_SCRIPT: str = (
 #: (its access key cannot ride the transport — see the module docstring).
 _WITNESS_TYPES: frozenset[str] = frozenset({"node_majority", "disk", "file_share"})
 
-#: Stops the set script before ``Set-ClusterQuorum`` when the current witness
-#: is a cloud witness, which this op could not set again.
-_REFUSE_CLOUD_WITNESS: str = (
-    "$cur = Get-ClusterQuorum; "
-    "if ($cur.QuorumResource) { "
-    '$cr = Get-ClusterResource -Name "$($cur.QuorumResource)" -ErrorAction SilentlyContinue; '
-    "if ($cr -and \"$($cr.ResourceType)\" -eq 'Cloud Witness') { "
-    "throw 'The cluster has a cloud witness. wsfc.witness.set cannot set a cloud "
-    "witness again, so it does not replace it. Change it in Failover Cluster Manager.' } }; "
-)
-
 
 async def wsfc_witness_get(
     connector: WsfcConnector,
@@ -152,14 +139,13 @@ async def wsfc_witness_set(
 
     ``witness_type`` selects the witness model: ``disk`` (needs ``resource``),
     ``file_share`` (needs ``path``), or ``node_majority`` (no witness). Reads
-    back the resulting quorum model. It neither sets nor replaces a cloud
-    witness (see the module docstring).
+    back the resulting quorum model. No cloud witness (see the module
+    docstring).
     """
     clause = _witness_clause(params)
     script = (
         "$ErrorActionPreference = 'Stop'; "
-        + _REFUSE_CLOUD_WITNESS
-        + f"Set-ClusterQuorum {clause} | Out-Null; "
+        f"Set-ClusterQuorum {clause} | Out-Null; "
         "$q = Get-ClusterQuorum; "
         "ConvertTo-Json -Compress -InputObject @{ ok = $true; "
         'quorum_type = "$($q.QuorumType)"; '
@@ -235,9 +221,9 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
             "the model: ``disk`` (``-DiskWitness <resource>``, needs "
             "``resource``), ``file_share`` (``-FileShareWitness <UNC path>``, "
             "needs ``path``), or ``node_majority`` (``-NoWitness``). No cloud "
-            "witness — its access key cannot ride the pwsh transport — and a "
-            "current cloud witness is never replaced, so a later call can set "
-            "back any witness this call replaces."
+            "witness — its access key cannot ride the pwsh transport (a "
+            "Vault-brokered flow is a follow-up). safety_level=caution — a "
+            "recoverable quorum reconfiguration."
         ),
         parameter_schema={
             "type": "object",
@@ -278,16 +264,16 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         requires_approval=True,
         effect="change",
         deletes=True,
-        cannot_be_undone=False,
+        cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
         llm_instructions={
             "when_to_use": (
                 "Reconfigure the quorum witness (disk / file-share / node "
-                "majority). A later call can set the old witness back. Each "
-                "call waits until a person approves it. It neither sets nor "
-                "replaces a cloud witness. " + SSH_TRANSPORT_NOTE
+                "majority). Recoverable; safety_level=caution. Each call waits "
+                "until a person approves it. No cloud "
+                "witness in this cut. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "witness_type": "Required. disk / file_share / node_majority.",

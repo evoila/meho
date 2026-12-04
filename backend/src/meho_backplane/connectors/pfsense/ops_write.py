@@ -1063,10 +1063,10 @@ _ROUTE_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
 }
 
 #: The write ops :class:`PfSenseConnector` registers alongside the read
-#: surface. Each op declares its own attributes: ``pfsense.gateway.add``
-#: can be undone. ``pfsense.route.static.add`` declares
-#: ``cannot_be_undone``: a route works at once, so it can send MEHO's own SSH
-#: answers away, and then MEHO cannot remove it.
+#: surface. Both are additive config mutations classified
+#: ``safety_level='caution'`` / ``requires_approval=False`` -- the same
+#: posture ``bind9.record.add`` / ``windns.record.add`` carry for an
+#: additive, recoverable, idempotent write.
 WRITE_OPS: tuple[PfSenseOp, ...] = (
     PfSenseOp(
         op_id="pfsense.gateway.add",

@@ -724,12 +724,11 @@ VAULT_KV_PATCH_PARAMETER_SCHEMA: dict[str, Any] = {
             "additionalProperties": _NON_NULL_JSON_VALUE_REF,
             "description": (
                 "Fields to merge onto the current version. Unlike "
-                "kv.put this is a partial — top-level keys present here are "
-                "added or overwritten; top-level keys absent here are kept "
-                "from the current version. A value that is an object "
-                "replaces the whole object, so keys inside it that are not "
-                "sent are removed. Values may not be null at any depth "
-                "(use kv.put or kv.delete to remove data on purpose). The "
+                "kv.put this is a partial — keys present here are added "
+                "or overwritten; keys absent here are preserved from the "
+                "current version. Values may not be null at any depth: "
+                "this op only adds or overwrites fields and never deletes "
+                "one (use kv.put or kv.delete to remove data). The "
                 "secret must already exist."
             ),
         },
@@ -810,13 +809,10 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
     :data:`VAULT_KV_PATCH_PARAMETER_SCHEMA` constrains each ``data`` value
     to a recursive non-null JSON subschema, so a ``null`` anywhere in the
     payload is rejected as ``invalid_params`` before reaching Vault. This
-    keeps a ``null`` from removing a key: a ``null`` is what a native merge
-    patch (RFC 7396) reads as "delete this key". Only top-level keys are
-    merged, so a value that is an object replaces the whole stored object, and
-    keys inside it that are not sent are removed (the op declares
-    ``deletes``). Removing a field on purpose goes through
-    :func:`vault_kv_put` (wholesale replace) or :func:`vault_kv_delete`
-    (version soft-delete).
+    keeps the op add/overwrite-only at every depth: a ``null`` is what a
+    native merge patch (RFC 7396) reads as "delete this key", and this op
+    never deletes. Field removal goes through :func:`vault_kv_put`
+    (wholesale replace) or :func:`vault_kv_delete` (version soft-delete).
     """
     # Shared mount/path extraction + path-shape pre-flight (#1755).
     mount, path = _extract_mount_and_path("vault.kv.patch", params)
@@ -1578,9 +1574,8 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "Merges the supplied fields onto the current version of the "
             "secret at the KV v2 path via the operator's OIDC-forwarded "
             "JWT, writing the result as a new version. Mutating partial "
-            "write — top-level keys absent from the request are kept (unlike "
-            "kv.put, which replaces wholesale), but a value that is an object "
-            "replaces the whole stored object. The secret must already "
+            "write — keys absent from the request are preserved (unlike "
+            "kv.put, which replaces wholesale). The secret must already "
             "exist. safety_level=caution; requires_approval=True routes "
             "humans to the approval queue (G11.7-T1 #1401). Failures "
             "land as a connector_error OperationResult with "

@@ -215,11 +215,7 @@ witness.** `Set-ClusterQuorum -CloudWitness` needs `-AccessKey` (an Azure storag
 account key) — a secret that would enter the script. Cloud witness is therefore
 out of scope for this cut (`witness_type` is `disk` / `file_share` /
 `node_majority` only); a Vault-brokered mint-and-stash flow is a follow-up, the
-same pattern by which winsrv's `iscsi.connect` defers CHAP. For the same reason
-`witness.set` never replaces a cloud witness: its script reads the current
-witness first and throws, before `Set-ClusterQuorum`, when the resource type is
-`Cloud Witness`. So every witness it replaces can be set again, and the op
-declares that it can be undone. A unit test
+same pattern by which winsrv's `iscsi.connect` defers CHAP. A unit test
 (`test_no_write_op_exposes_a_secret_value_field`) pins this at the schema level:
 no op declares a `password` / `secret` / `access_key` parameter.
 

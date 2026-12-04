@@ -112,12 +112,22 @@ The approval card says in one line why the call waits.
 `proxmox.api.get` declares a read (`effect="read"`, no delete, can be
 undone). So it refuses the API paths whose `GET` changes something on the
 target, with `invalid_params`, before any request is sent. The list is
-`STATE_CHANGING_READS` in `ops.py`; every `GET` path of the Proxmox VE 8.4
-API description was checked. It holds one path:
-`nodes/<node>/qemu/<vmid>/agent/exec-status`. The guest agent removes the
-saved output of a finished command when its status is read, so a second
-read finds nothing. No typed operation reads it. The check is registered
-with `register_params_check`, and the handler checks the path again.
+`STATE_CHANGING_READS` in `ops.py`.
+
+How the list was made: all 304 `GET` paths of the Proxmox VE 8.4 API
+description were read. The API description marks no `GET` as one that
+changes something, so the list is a hand list, with a source for each path.
+Three paths are refused:
+
+| Path | What the read changes | Source |
+|---|---|---|
+| `nodes/<node>/qemu/<vmid>/agent/exec-status` | The guest agent removes the saved output of a finished command when its status is read. | QEMU guest agent reference, `guest-exec-status`: "Reap the process and associated metadata if it has exited." |
+| `nodes/<node>/storage/<storage>/file-restore/list` | It can start a temporary restore VM on the node. | Proxmox VE admin guide, "Single File Restore": "a temporary VM (not visible as a guest) is started." |
+| `nodes/<node>/storage/<storage>/file-restore/download` | Same as `list`. | Same as `list`. |
+
+No typed operation reads these paths. The check is registered with
+`register_params_check`. The handler checks the path again, because the
+satellite runner calls the handler without the dispatcher's check.
 
 ### Reads that wait for a person
 
@@ -133,12 +143,10 @@ the path (`path_reads_guest_or_secret`, registered with
   `nodes/<node>/qemu/<vmid>/agent/`, except the reads in
   `PLAIN_AGENT_READS` (`get-osinfo`, `get-fsinfo`, `get-host-name`,
   `get-users`, `network-get-interfaces`, `info` and the other `get-*`
-  reads of the system state). So `file-read` (a file in the guest),
-  `exec-status` (the output of a command in the guest) and any read MEHO
-  does not know wait. The list itself (`.../agent`) runs at once;
+  reads of the system state). So `file-read` (a file in the guest) and any
+  read MEHO does not know wait. The list itself (`.../agent`) runs at once;
 - the cloud-init data of a VM: `nodes/<node>/qemu/<vmid>/cloudinit` and
   everything under it (`cloudinit/dump`);
-- a file from a backup: `nodes/<node>/storage/<storage>/file-restore/...`;
 - a console or a tunnel: any path with a `vncwebsocket`,
   `mtunnelwebsocket`, `vncproxy`, `termproxy` or `spiceproxy` segment;
 - a path whose answer can hold a stored secret: `cluster/acme/plugins`

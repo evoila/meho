@@ -5,7 +5,7 @@
 
 ``join-prestage`` (create a computer account so a machine can join the domain)
 and ``unjoin`` (disable a computer account so it can no longer authenticate,
-while the object is retained) are ``caution``; ``delete`` is
+while the object is retained) are ``caution`` / recoverable; ``delete`` is
 ``dangerous`` + ``requires_approval``. Computers are driven by the
 ``ActiveDirectory`` module cmdlets (``Get-ADComputer`` / ``New-ADComputer`` /
 ``Disable-ADAccount`` / ``Remove-ADComputer``) over the shared
@@ -14,13 +14,12 @@ PowerShell-over-SSH transport.
 Why ``unjoin`` disables rather than removes
 -------------------------------------------
 
-The inverse of a live domain join, from the directory side, is
+The recoverable inverse of a live domain join, from the directory side, is
 ``Disable-ADAccount`` — the computer can no longer authenticate to the domain,
 but its account object is retained and re-enabling it restores the trust. A full
-object removal is the separate ``dangerous`` ``msad.computer.delete`` op.
-``unjoin`` still declares ``cannot_be_undone``: any identity is accepted, so a
-call can disable the account MEHO signs in with, and then MEHO cannot enable it
-again.
+object removal is the separate ``dangerous`` ``msad.computer.delete`` op. This
+mirrors the winsrv tier doctrine (recoverable = ``caution``, destructive =
+``dangerous`` + approval).
 
 PowerShell injection safety
 ---------------------------
@@ -159,7 +158,7 @@ async def msad_computer_unjoin(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.computer.unjoin`` (caution) — ``Disable-ADAccount``.
+    """Handler for ``msad.computer.unjoin`` (caution) — ``Disable-ADAccount`` (recoverable).
 
     Disables the computer account so the machine can no longer authenticate to
     the domain while the object is retained (re-enable to restore trust). A full
@@ -388,12 +387,13 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.unjoin",
         handler_attr="msad_computer_unjoin",
-        summary="Disable an AD computer account via ``Disable-ADAccount`` (caution).",
+        summary="Disable an AD computer account via ``Disable-ADAccount`` (caution, recoverable).",
         description=(
             "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
             "no longer authenticate to the domain, but the account object is "
-            "retained (re-enable to restore trust). The object removal is "
-            "``msad.computer.delete``. safety_level=caution."
+            "retained (re-enable to restore trust). Recoverable; the "
+            "destructive object removal is ``msad.computer.delete``. "
+            "safety_level=caution."
         ),
         parameter_schema={
             "type": "object",
@@ -416,8 +416,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Disable a computer account so the machine leaves the domain's "
-                "trust while the object is retained. Disabling the account MEHO "
-                "signs in with cannot be undone by MEHO. For "
+                "trust while the object is retained (recoverable). For "
                 "irreversible removal use ``msad.computer.delete``. "
                 "safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),

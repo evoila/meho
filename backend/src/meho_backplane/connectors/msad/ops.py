@@ -15,9 +15,8 @@ JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops.
 
 Op surface (35 ops across six groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, writes ``caution``, deletes
-``dangerous`` + ``requires_approval``; each op also declares its own
-attributes, and some ``caution`` writes declare ``cannot_be_undone``):
+satellite table — reads ``safe``, recoverable writes ``caution``, destructive
+``dangerous`` + ``requires_approval``):
 
 * ``msad.about``                  [safe]      identity canary (Get-ADDomain minimal).
 * ``msad.domain.info``            [safe]      Get-ADDomain (FSMO PDC/RID/Infra, mode).
@@ -47,7 +46,7 @@ attributes, and some ``caution`` writes declare ``cannot_be_undone``):
 * ``msad.computer.list``          [safe]      Get-ADComputer -Filter * (list).
 * ``msad.computer.get``           [safe]      Get-ADComputer -Identity.
 * ``msad.computer.join-prestage`` [caution]   New-ADComputer.
-* ``msad.computer.unjoin``        [caution]   Disable-ADAccount.
+* ``msad.computer.unjoin``        [caution]   Disable-ADAccount (recoverable).
 * ``msad.computer.delete``        [dangerous+approval]  Remove-ADComputer.
 * ``msad.ou.list``                [safe]      Get-ADOrganizationalUnit -Filter * (list).
 * ``msad.ou.create``              [caution]   New-ADOrganizationalUnit.
@@ -119,8 +118,7 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "(read-only, ``safe``); password-expiry (read-only, ``safe`` — when "
         "one account's password was last set and when it expires, with the "
         "whole days left for a sensor); create / set-attributes / enable / disable "
-        "(``caution``; a disable of the account MEHO signs in with cannot be "
-        "undone by MEHO); delete (``dangerous`` + "
+        "(``caution`` — recoverable); delete (``dangerous`` + "
         "``requires_approval`` — parks for a human). ``create`` makes a "
         "**disabled, passwordless** account; give it a password and enable it "
         "with ``set-password`` (``caution``, waits for a person to approve it), "
@@ -131,9 +129,7 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to inventory and manage AD groups and their membership: list / "
         "get / members (read-only, ``safe``); create a group (``caution``, "
         "waits for a person to approve it); add-member / remove-member "
-        "(``caution``, waits for a person to approve it; removing MEHO's own "
-        "account from the group that lets it sign in cannot be undone by "
-        "MEHO); delete "
+        "(``caution`` — recoverable, waits for a person to approve it); delete "
         "the group (``dangerous`` + ``requires_approval``). The right group to "
         "grant a service account into a role group (e.g. add ``svc-sql`` to a SQL admins group)."
     ),
@@ -142,8 +138,7 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "(read-only, ``safe``); prestage a computer account so a machine can "
         "join the domain (``join-prestage``) and disable a computer account so "
         "it can no longer authenticate while the object is retained "
-        "(``unjoin``) — both ``caution``; an unjoin of the account MEHO "
-        "signs in with cannot be undone by MEHO; delete the account "
+        "(``unjoin``) — both ``caution`` / recoverable; delete the account "
         "(``dangerous`` + ``requires_approval`` — irreversible)."
     ),
     "ou": (

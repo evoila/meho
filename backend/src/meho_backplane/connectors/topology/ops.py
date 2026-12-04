@@ -45,10 +45,9 @@ Approval posture — the load-bearing dial (#2537):
 * NOT ``requires_approval=True`` — that would park humans too (G11.7-T1
   #1401), which the task explicitly rejects.
 * NOT ``safety_level="dangerous"`` — that would DENY agents by default
-  rather than park them, defeating the propose-then-approve loop. The
-  graph writes still declare ``cannot_be_undone``: for example
-  ``topology.create_node`` makes a discovered node curated, with a new
-  owner, and no operation sets that back.
+  rather than park them, defeating the propose-then-approve loop. Graph
+  writes are reversible (unannotate + §6 arbitration + append-only
+  history), unlike credential moves.
 * ``topology.delete_node`` sets ``hard_to_undo="deletes"``: a node made
   again later gets a new id, and the edges of the old node do not come
   back. With the switch ``CUSTOM_POLICY`` on, a service login's call of it

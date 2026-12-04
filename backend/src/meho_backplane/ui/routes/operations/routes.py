@@ -1087,12 +1087,52 @@ async def _render_call_result(
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
         envelope = await call_operation(operator, arguments)
+    if mark.holds_secret:
+        # The released row and the last sign-in check are one act, at every
+        # exit of a marked answer; the answer goes out only when the written
+        # row says ``released``.
+        late = partial(
+            _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
+        )
+        written = await write_secret_value_row(
+            operator,
+            reason=None,
+            session_id=session.session_id,
+            op_id=op_id,
+            connector_id=connector_id,
+            target=form_target,
+            late_answer=late,
+        )
+        if written is not None:
+            return late()
+    response = await _render_call_envelope(
+        request, operator, connector_id, op_id, envelope, holds_secret=mark.holds_secret
+    )
+    return set_no_store(response) if mark.holds_secret else response
+
+
+async def _render_call_envelope(
+    request: Request,
+    operator: Operator,
+    connector_id: str,
+    op_id: str,
+    envelope: dict[str, Any],
+    *,
+    holds_secret: bool,
+) -> HTMLResponse:
+    """The result region of an inline call: the envelope, or the form error.
+
+    *holds_secret* marks every view with ``hx-history="false"``, so htmx
+    keeps no page-history copy of it.
+    """
     # #136: target-resolution failures ride the envelope (``target_required`` /
     # ``no_target``) instead of raising; render them as the inline form error,
     # preserving the pre-#136 UX. Every other envelope status renders normally.
     resolution_error = _target_resolution_error_message(envelope)
     if resolution_error is not None:
-        return _render_call_form_error(request, connector_id, op_id, resolution_error)
+        return _render_call_form_error(
+            request, connector_id, op_id, resolution_error, holds_secret=holds_secret
+        )
 
     context: dict[str, Any] = {
         "envelope": envelope,
@@ -1104,28 +1144,9 @@ async def _render_call_result(
         # the ticket's oldest-first view.
         "chain": await parked_request_chain(operator.tenant_id, envelope),
         # A result with a value: htmx keeps no page-history copy of it.
-        "holds_secret": mark.holds_secret,
+        "holds_secret": holds_secret,
     }
-    response = get_templates().TemplateResponse(request, "operations/_result.html", context)
-    if not mark.holds_secret:
-        return response
-    # The released row and the last sign-in check are one act; the value
-    # goes out only when the written row says ``released``.
-    late = partial(
-        _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
-    )
-    written = await write_secret_value_row(
-        operator,
-        reason=None,
-        session_id=session.session_id,
-        op_id=op_id,
-        connector_id=connector_id,
-        target=form_target,
-        late_answer=late,
-    )
-    if written is not None:
-        return late()
-    return set_no_store(response)
+    return get_templates().TemplateResponse(request, "operations/_result.html", context)
 
 
 def _render_sign_in_needed(
@@ -1216,6 +1237,8 @@ def _render_call_form_error(
     connector_id: str,
     op_id: str,
     message: str,
+    *,
+    holds_secret: bool = False,
 ) -> HTMLResponse:
     """Render the result fragment with an inline form error (HTTP 400).
 
@@ -1231,6 +1254,7 @@ def _render_call_form_error(
         "connector_id": connector_id,
         "op_id": op_id,
         "chain": None,
+        "holds_secret": holds_secret,
     }
     return get_templates().TemplateResponse(
         request,

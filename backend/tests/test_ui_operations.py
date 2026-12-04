@@ -1206,7 +1206,9 @@ _ODD_RESULTS: dict[str, Any] = {
 }
 
 
-def _post_marked_reveal_call(monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any]) -> Any:
+def _post_marked_reveal_call(
+    monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any], *, second_sign_in_age: int = 200
+) -> Any:
     """Post one reveal call whose answer the dispatcher marked; return the response."""
 
     async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1220,7 +1222,7 @@ def _post_marked_reveal_call(monkeypatch: pytest.MonkeyPatch, envelope: dict[str
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,
         role=TenantRole.OPERATOR,
-        second_sign_in_age=200,
+        second_sign_in_age=second_sign_in_age,
     )
     with mock:
         return client.post(
@@ -1269,6 +1271,71 @@ def test_operations_ui_marked_reveal_call_that_ended_with_an_error_writes_a_rele
     assert response.headers["cache-control"] == "no-store"
     rows = _secret_value_rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+#: A marked answer of a multi-step operation whose target did not resolve.
+_MARKED_NO_TARGET: dict[str, Any] = {
+    "status": "no_target",
+    "op_id": "GET:/user",
+    "result": None,
+    "error": "no target named gh-prod",
+    "extras": {"error_code": "no_target"},
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "view"), [("error", 400, "form_error"), ("no_target", 200, "no_target")]
+)
+def test_operations_ui_marked_no_target_answer_writes_a_released_row(
+    monkeypatch: pytest.MonkeyPatch, status: str, code: int, view: str
+) -> None:
+    """A marked ``no_target`` answer gets its ``released`` row before its view."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    envelope = {**_MARKED_NO_TARGET, "status": status}
+    response = _post_marked_reveal_call(monkeypatch, envelope)
+    assert response.status_code == code, response.text
+    assert f'data-run-status="{view}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert "no target named gh-prod" in response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+@pytest.mark.parametrize("status", ["error", "no_target"])
+def test_operations_ui_marked_no_target_answer_gets_the_last_sign_in_check(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The sign-in gets too old after the ``released`` row: the last check holds the answer."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
+    envelope = {**_MARKED_NO_TARGET, "status": status}
+    response = _post_marked_reveal_call(monkeypatch, envelope, second_sign_in_age=290)
+    assert response.status_code == 200, response.text
+    assert "no target named gh-prod" not in response.text
+    assert "Your sign-in got too old while MEHO read the value" in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("released", None),
+        ("refused", "sign_in_too_old_after_write"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "view"),
+    [("error", "error"), ("denied", "denied"), ("awaiting_approval", "awaiting_approval")],
+)
+def test_operations_ui_every_view_of_a_marked_answer_has_no_history(
+    monkeypatch: pytest.MonkeyPatch, status: str, view: str
+) -> None:
+    """Each view of a marked answer, also an error view, says ``hx-history="false"``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    envelope = {"status": status, "op_id": "GET:/user", "error": "it failed", "extras": {}}
+    response = _post_marked_reveal_call(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert f'data-run-status="{view}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert response.headers["cache-control"] == "no-store"
 
 
 #: The slow steps after the stored ``released`` row: a correction row follows it.

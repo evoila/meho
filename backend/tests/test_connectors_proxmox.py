@@ -954,3 +954,67 @@ async def test_other_proxmox_reads_follow_a_redirect_on_the_same_host(
         result = await _dispatch("proxmox.about", {})
     assert followed.call_count == 1
     assert result["status"] == "ok", result
+
+
+_OTHER_PVE_HOST = "other-pve.test.invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "text"),
+    [
+        (
+            f"https://{_OTHER_PVE_HOST}:{_PVE_PORT}{_OTHER_PATH}",
+            f"Redirect response 302 from {_PVE_HOST} to {_OTHER_PVE_HOST}, not followed.",
+        ),
+        (
+            f"https://{_PVE_HOST}:{_PVE_PORT + 1}{_OTHER_PATH}",
+            f"Redirect response 302 from {_PVE_HOST} to {_PVE_HOST}, not followed.",
+        ),
+        (None, f"Redirect response 302 from {_PVE_HOST}, with no Location header."),
+    ],
+    ids=["other-host", "other-port", "no-location"],
+)
+async def test_api_get_reads_no_body_of_any_redirect_answer(
+    proxmox_dispatch: ProxmoxConnector, location: str | None, text: str
+) -> None:
+    """Every redirect answer that proxmox.api.get does not follow gives one request."""
+    headers = {} if location is None else {"Location": location}
+    with respx.mock(assert_all_called=False) as mock:
+        first = mock.get(f"{_PVE_BASE_URL}{_FIRST_PATH}").mock(
+            side_effect=lambda _request: httpx.Response(302, headers=headers, stream=_FailingBody())
+        )
+        rest = mock.route().respond(200, json={"data": {}})
+        result = await _dispatch("proxmox.api.get", {"path": "cluster/resources"})
+    assert first.call_count == 1
+    assert rest.call_count == 0
+    assert result["status"] == "error", result
+    assert result["extras"]["error_code"] == "connector_error", result
+    assert result["extras"]["http_status"] == 302, result
+    assert result["extras"]["exception_message"] == text
+
+
+@pytest.mark.asyncio
+async def test_api_get_keeps_the_refusal_of_a_location_that_is_not_plain_ascii(
+    proxmox_dispatch: ProxmoxConnector, meho_logs: MehoLogs
+) -> None:
+    """A Location with UTF-8 bytes in its path gives the status and the host-only text."""
+    word = "zq" + secrets.token_hex(12)
+    location = f"{_OTHER_PATH}/{word}é".encode()
+    with respx.mock(assert_all_called=False) as mock:
+        first = mock.get(f"{_PVE_BASE_URL}{_FIRST_PATH}").mock(
+            side_effect=lambda _request: httpx.Response(302, headers=[(b"Location", location)])
+        )
+        rest = mock.route().respond(200, json={"data": {}})
+        result = await _dispatch("proxmox.api.get", {"path": "cluster/resources"})
+    assert first.call_count == 1
+    assert rest.call_count == 0
+    assert result["status"] == "error", result
+    assert result["extras"]["error_code"] == "connector_error", result
+    assert result["extras"]["http_status"] == 302, result
+    assert result["extras"]["exception_message"] == (
+        f"Redirect response 302 from {_PVE_HOST} to {_PVE_HOST}, not followed."
+    )
+    places = {"answer": json.dumps(result), "audit": await _audit_text(), "log": meho_logs.text()}
+    for place, text in places.items():
+        assert word not in text, f"the made-up path is in the {place}"

@@ -551,18 +551,24 @@ async def test_runner_result_and_log_name_host_names_of_a_refused_redirect(
                 302, headers={"Location": f"/next/{path_mark}?mark={query_mark}"}
             )
             other = mock.route(host=host, path__startswith="/next").respond(200, json={})
-            result = await execute_work_item(item)
+            with capture_logs() as logs:
+                result = await execute_work_item(item)
     finally:
         await proxmox.aclose()
         get_settings.cache_clear()
 
+    text = f"HTTPStatusError: Redirect response 302 from {host} to {host}, not followed."
+    raised = [e for e in logs if e["event"] == "runner_item_handler_raised"]
     assert first.call_count == 1
     assert other.call_count == 0
     assert result.status == "error"
-    assert result.error == (
-        f"HTTPStatusError: Redirect response 302 from {host} to {host}, not followed."
-    )
-    places = {"result": result.model_dump_json(), "log": meho_logs.text()}
-    for place, text in places.items():
+    assert result.error == text
+    assert [e["error"] for e in raised] == [text]
+    places = {
+        "result": result.model_dump_json(),
+        "log": meho_logs.text(),
+        "log entries": repr(logs),
+    }
+    for place, logged in places.items():
         for mark in (path_mark, query_mark):
-            assert mark not in text, f"a mark of the address is in the {place}"
+            assert mark not in logged, f"a mark of the address is in the {place}"

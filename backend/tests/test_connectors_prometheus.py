@@ -881,3 +881,42 @@ async def test_reads_without_a_redirect_return_the_answer(
     assert result.status == "ok", result.error
     assert route.call_count == 1
     assert result.result["data"] == _LABELS_FIXTURE["data"]
+
+
+_OTHER_HOST = "other-prometheus.test.invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "text"),
+    [
+        (
+            f"https://{_OTHER_HOST}/api/v1/status/next",
+            f"Redirect response 302 from {_HOST} to {_OTHER_HOST}, not followed.",
+        ),
+        (
+            f"https://{_HOST}:9443/api/v1/status/next",
+            f"Redirect response 302 from {_HOST} to {_HOST}, not followed.",
+        ),
+        (None, f"Redirect response 302 from {_HOST}, with no Location header."),
+    ],
+    ids=["other-host", "other-port", "no-location"],
+)
+async def test_get_reads_no_body_of_any_redirect_answer(
+    _prometheus_dispatch: None, location: str | None, text: str
+) -> None:
+    """Every redirect answer that prometheus.get does not follow gives one request."""
+    headers = {} if location is None else {"Location": location}
+    with respx.mock(assert_all_called=False) as mock:
+        first = mock.get(f"{_BASE}/api/v1/labels").mock(
+            side_effect=lambda _request: httpx.Response(302, headers=headers, stream=_FailingBody())
+        )
+        rest = mock.route().respond(200, json=_LABELS_FIXTURE)
+        result = await _dispatch_prometheus("prometheus.get", {"path": "/api/v1/labels"})
+
+    assert first.call_count == 1
+    assert rest.call_count == 0
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_error"
+    assert result.extras["http_status"] == 302
+    assert result.extras["exception_message"] == text

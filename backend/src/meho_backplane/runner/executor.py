@@ -308,21 +308,22 @@ async def _invoke(handler: Callable[..., Awaitable[Any]], item: RunnerWorkItem) 
         payload = await handler(operator, item.target_descriptor, dict(item.params))
     except Exception as exc:  # a failed check is a result, never a crashed tick
         # A redirect answer MEHO did not follow is named by host names only,
-        # as in a central call.
-        text = redirect_status_text(exc) or str(exc)
+        # as in a central call. The result and the log hold the same text.
+        redirect = redirect_status_text(exc)
+        error = f"{type(exc).__name__}: {redirect or exc}"
         # Only the cleaned text goes to the log: the error of a call can hold a secret.
         _log.warning(
             "runner_item_handler_raised",
             op_id=item.op_id,
             check_ref=item.check_ref,
             error_type=type(exc).__name__,
-            error=clean_error_text(text),
+            error=clean_error_text(error if redirect else str(exc)),
         )
         return _result(
             item,
             "error",
             payload=None,
-            error=f"{type(exc).__name__}: {text}",
+            error=error,
             error_code=AUTH_FAILED_ERROR_CODE if _is_refused_login(exc) else None,
         )
     if isinstance(payload, dict) or (isinstance(payload, list) and item.next_due_at is not None):

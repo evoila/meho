@@ -115,6 +115,7 @@ from meho_backplane.connectors._shared.log_host import (
     UNPARSEABLE_ADDRESS,
     UNREADABLE_LOCATION_ERRORS,
     host_for_log,
+    is_redirect_status,
     unreadable_location_error,
 )
 from meho_backplane.connectors._shared.login_mark import (
@@ -930,12 +931,17 @@ async def _refused_answer_without_body(response: httpx.Response) -> httpx.Respon
     """Close *response* unread; return its status and ``Location`` with no body.
 
     MEHO reads no body of a redirect answer that it does not follow. The
-    caller gets one answer with the status and the ``Location`` only.
+    caller gets one answer with the status and the ``Location`` only, if the
+    answer has one. The ``Location`` keeps the bytes it came with, also when
+    they are not plain ASCII.
     """
     await response.aclose()
+    location = [
+        (name, value) for name, value in response.headers.raw if name.lower() == b"location"
+    ]
     refused = httpx.Response(
         status_code=response.status_code,
-        headers={"Location": response.headers["Location"]},
+        headers=location,
         content=b"",
         request=response.request,
     )
@@ -1132,9 +1138,14 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         history: list[httpx.Response] = []
         hop_start = self._hop_span_start()
         response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
+        # An operation that reads only the path it sent follows no redirect.
+        # MEHO closes each 3xx answer of it unread; the caller ends the call.
+        follows_none = _follow_no_redirect.get() and not is_login
         while True:
             response.history = list(history)
             if not response.has_redirect_location:
+                if follows_none and is_redirect_status(response.status_code):
+                    return await _refused_answer_without_body(response)
                 return response
             # ``next_request`` is httpx's own correctly-built follow-up
             # request (method downgrade on 301/302, body/headers carried on
@@ -1153,8 +1164,10 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
                         request.url, next_request.url if next_request is not None else None
                     ),
                 )
+                if follows_none:
+                    return await _refused_answer_without_body(response)
                 return response
-            if _follow_no_redirect.get() and not is_login:
+            if follows_none:
                 # The operation reads only the path it sent; the caller ends
                 # the call on this answer. Host names only, as above.
                 logger.warning(

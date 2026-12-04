@@ -466,7 +466,9 @@ be read is the fixed mark `<unparseable-location>`. `extras.http_status`
 holds the status code. The text comes from `redirect_status_text` in
 `connectors/_shared/log_host.py`. The satellite runner uses the same text
 in its result and its log line, after the name of the error type
-(`HTTPStatusError: Redirect response 302 from ...`). The Proxmox fingerprint uses it too, so
+(`HTTPStatusError: Redirect response 302 from ...`). A `304` there gives
+`HTTPStatusError: Redirect response 304 from <host>, with no Location
+header.` The Proxmox fingerprint uses it too, so
 the error text of `proxmox.about` names only host names when the ticket
 login gets a redirect. When httpx cannot read the `Location` address, the
 HTTP client raises an error of the exact class httpx raised, whose text

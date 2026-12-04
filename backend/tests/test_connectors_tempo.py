@@ -818,3 +818,53 @@ async def test_get_passthrough_ends_on_a_redirect_answer(
             assert mark not in text, f"a mark of the address is in the {place}"
     assert first.call_count == 1
     assert other.call_count == 0
+
+
+_OTHER_TEMPO_HOST = "other-tempo.test.invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("location", "text"),
+    [
+        (
+            f"http://{_OTHER_TEMPO_HOST}:{_TEMPO_PORT}/api/v2/traces/next",
+            f"Redirect response 302 from {_TEMPO_HOST} to {_OTHER_TEMPO_HOST}, not followed.",
+        ),
+        (
+            f"http://{_TEMPO_HOST}:{_TEMPO_PORT + 1}/api/v2/traces/next",
+            f"Redirect response 302 from {_TEMPO_HOST} to {_TEMPO_HOST}, not followed.",
+        ),
+        (None, f"Redirect response 302 from {_TEMPO_HOST}, with no Location header."),
+    ],
+    ids=["other-host", "other-port", "no-location"],
+)
+async def test_get_passthrough_reads_no_body_of_any_redirect_answer(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    location: str | None,
+    text: str,
+) -> None:
+    """Every redirect answer that tempo.get does not follow gives one request."""
+    await _register_ops(_stub_embedding)
+    headers = {} if location is None else {"Location": location}
+
+    async with respx.mock(assert_all_called=False) as mock:
+        first = mock.get(f"{_TEMPO_BASE_URL}/api/search").mock(
+            side_effect=lambda _request: httpx.Response(302, headers=headers, stream=_FailingBody())
+        )
+        rest = mock.route().respond(200, json=_TRACE_RESPONSE)
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id="tempo.get",
+            target=_TempoTarget(),
+            params={"path": "/api/search"},
+        )
+
+    assert first.call_count == 1
+    assert rest.call_count == 0
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_error"
+    assert result.extras["http_status"] == 302
+    assert result.extras["exception_message"] == text

@@ -137,7 +137,9 @@ When the target answers with a redirect (`301`, `302`, `303`, `307` or
 call ends with `connector_error`, and `extras.exception_message` is
 `Redirect response <code> from <host> to <host>, not followed.` Both are host
 names only, with no path and no query. A relative `Location` names the
-node's own host. On a satellite runner, the result and the log line give the
+node's own host. A redirect to another host names that host. A `3xx` answer with no
+`Location` gives `Redirect response <code> from <host>, with no Location
+header.` MEHO reads no body of these answers either. On a satellite runner, the result and the log line give the
 same text after `HTTPStatusError: `. The `GET` and the `HEAD` work the same
 way. A ticket login inside the call follows a redirect on the same host, as
 everywhere.

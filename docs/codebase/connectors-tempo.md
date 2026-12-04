@@ -102,7 +102,9 @@ body of that answer. The call ends with `connector_error`, and
 `extras.exception_message` is
 `Redirect response <code> from <host> to <host>, not followed.` Both are host
 names only, with no path and no query. A relative `Location` names the
-target's own host. On a satellite runner, the result and the log line give
+target's own host. A redirect to another host names that host. A `3xx` answer with no
+`Location` gives `Redirect response <code> from <host>, with no Location
+header.` MEHO reads no body of these answers either. On a satellite runner, the result and the log line give
 the same text after `HTTPStatusError: `. The handler sends its request inside
 `follow_no_redirect()` from `connectors/adapters/http.py`. The curated Tempo
 operations keep the shared rule: a read follows a redirect on the same

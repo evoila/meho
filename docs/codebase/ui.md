@@ -300,10 +300,12 @@ Round-trip shape:
    `UISessionMiddleware` finds no usable session and 302s to
    `/ui/auth/login?return_to=<original-path>`.
    `_safe_return_to` in `ui/auth/routes.py` checks the value. It is the
-   one check for the console login and the approval sign-in. It keeps
-   only a page under `/ui/`, judged on the path as a browser resolves
-   it (dot parts, percent-encoded dots and slashes, backslashes). Any
-   other value becomes `/ui/`.
+   one check for the console login and the approval sign-in. It uses
+   the address only when its path is a plain path under `/ui/`: no `.`
+   or `..` part, no empty part, no part that starts or ends with a
+   space, no backslash or control character, and no percent-encoded
+   slash, backslash, dot or percent sign. The query is kept; a
+   fragment is dropped. Any other value becomes `/ui/`.
 2. **`/ui/auth/login`.** `build_authorization_request` generates a
    per-flow PKCE `code_verifier` **and an independent per-flow
    `browser_binding` secret** (login-CSRF defence, F10 #272), asks

@@ -685,9 +685,12 @@ kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernet
 ```
 
 You should see `release "meho" uninstalled`, then the two disks, the
-Secrets and four other objects deleted. Each command lists what it
-deletes. In the install test, both disks had the reclaim policy
-`Delete`, the policy of the default storage of k3s.
+Secrets, the ConfigMap `meho-core-ca` (when the install made the
+certificate) and four other objects deleted. The ConfigMap
+`meho-core-ca` goes with the fourth command, by the release label.
+Each command lists what it deletes. In the install test, both disks
+had the reclaim policy `Delete`, the policy of the default storage of
+k3s.
 
 To remove k3s too, run its uninstall script:
 

@@ -865,14 +865,15 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
-The Secrets and the CA ConfigMap go by the label of the setup Job, which
-every MEHO install uses. So with two installs in one project, this also
-deletes the other one's Secrets: remove the whole project instead (below).
+The Secrets go by the label of the setup Job, which every MEHO install
+uses. So with two installs in one project, this also deletes the other
+one's Secrets: remove the whole project instead (below). The ConfigMap
+`$REL-core-ca` goes by the release label, with the fourth command.
 
 ```bash
 helm uninstall $REL -n $NS --wait
 kubectl -n $NS delete pvc -l app.kubernetes.io/instance=$REL
-kubectl -n $NS delete secret,configmap -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n $NS delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n $NS delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=$REL
 kubectl -n $NS get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 ```

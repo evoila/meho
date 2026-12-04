@@ -820,14 +820,14 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
-The third command below deletes every Secret of the setup Job, and its
-ConfigMap with the CA, in the namespace. So run it only in a namespace that holds this one release
+The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release
 (see [Another release name](#another-release-name)).
 
 ```bash
 helm uninstall meho -n meho --wait
 kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
-kubectl -n meho delete secret,configmap -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
 kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
 kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 kubectl -n meho get secret -l meho.evoila.com/managed-by=core-bootstrap --no-headers
@@ -836,7 +836,8 @@ kubectl -n meho get secret -l meho.evoila.com/managed-by=core-bootstrap --no-hea
 You should see `release "meho" uninstalled`, then the two disks, the
 Secrets, the ConfigMap `meho-core-ca` (when the install made the
 certificate) and four other objects deleted. Each command lists what it
-deletes. The number of Secrets depends on your settings.
+deletes. The number of Secrets depends on your settings. The ConfigMap
+`meho-core-ca` goes with the fourth command, by the release label.
 
 The fifth command shows only what the cluster admin made in Step 1 and
 Step 2: the installer account and its RoleBinding, the pull secret and

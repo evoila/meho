@@ -72,9 +72,14 @@ _SENSOR_OP_IDS: Final[dict[str, str]] = {
 }
 
 
-def _row_to_dict(entry: SensorRead) -> dict[str, Any]:
+#: Sensor fields the MCP tools neither take nor show. The REST routes, the
+#: CLI, the console and the Dashboard file have them.
+_NOT_ON_MCP: frozenset[str] = frozenset({"failed_call_state"})
+
+
+def sensor_mcp_dict(entry: SensorRead) -> dict[str, Any]:
     """Serialise a :class:`SensorRead` to the MCP wire dict."""
-    return entry.model_dump(mode="json")
+    return entry.model_dump(mode="json", exclude=set(_NOT_ON_MCP))
 
 
 def _require_sensor_id(arguments: dict[str, Any]) -> uuid.UUID:
@@ -118,7 +123,7 @@ async def _list_handler(
         offset=offset,
     )
     structlog.contextvars.bind_contextvars(audit_row_count=len(sensors))
-    return {"sensors": [_row_to_dict(s) for s in sensors]}
+    return {"sensors": [sensor_mcp_dict(s) for s in sensors]}
 
 
 register_mcp_tool(
@@ -187,6 +192,13 @@ async def _create_handler(
     # syntax check, the assertion spec parse, and the size cap all run for
     # MCP as for REST. The inputSchema does first-pass shape checks.
     try:
+        hidden = sorted(_NOT_ON_MCP.intersection(arguments))
+        if hidden:
+            # The same refusal as any other field the tool does not take.
+            raise ValidationError.from_exception_data(
+                SensorCreate.__name__,
+                [{"type": "extra_forbidden", "loc": (k,), "input": arguments[k]} for k in hidden],
+            )
         payload = SensorCreate.model_validate(arguments)
     except ValidationError as exc:
         raise McpInvalidParamsError(f"invalid arguments: {refusal_text(exc)}") from exc
@@ -233,7 +245,7 @@ async def _create_handler(
     except SensorNameConflictError as exc:
         raise McpInvalidParamsError(exc.error_code) from exc
     structlog.contextvars.bind_contextvars(audit_sensor_id=str(entry.id))
-    return {"sensor_id": str(entry.id), "sensor": _row_to_dict(entry)}
+    return {"sensor_id": str(entry.id), "sensor": sensor_mcp_dict(entry)}
 
 
 _RUNNER_NAME_PROPERTY: Final[dict[str, Any]] = {

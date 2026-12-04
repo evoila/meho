@@ -30,6 +30,7 @@ from meho_backplane.mcp.registry import (
     register_mcp_tool,
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.tools.sensors import sensor_mcp_dict
 
 _OP_IDS: Final[dict[str, str]] = {"pause": "sensor.pause", "resume": "sensor.resume"}
 
@@ -56,7 +57,7 @@ def _status_handler(verb: str, status: SensorStatus) -> ToolHandler:
         if result is None:
             raise McpInvalidParamsError("sensor_not_found")
         structlog.contextvars.bind_contextvars(audit_before=result.before, audit_after=result.after)
-        return result.sensor.model_dump(mode="json")
+        return sensor_mcp_dict(result.sensor)
 
     return _handler
 

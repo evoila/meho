@@ -1776,11 +1776,17 @@ async def register_vault_typed_operations(
     from meho_backplane.connectors.vault.ops_kv_generate import (
         register_vault_kv_generate_operation,
     )
+    from meho_backplane.connectors.vault.ops_kv_read_hidden import (
+        register_vault_kv_read_hidden_operation,
+    )
 
     await register_vault_kv_folder_operations(
         when_to_use=kv_when_to_use, embedding_service=embedding_service
     )
     await register_vault_kv_generate_operation(
+        when_to_use=kv_when_to_use, embedding_service=embedding_service
+    )
+    await register_vault_kv_read_hidden_operation(
         when_to_use=kv_when_to_use, embedding_service=embedding_service
     )
     await register_vault_auth_operations(embedding_service=embedding_service)

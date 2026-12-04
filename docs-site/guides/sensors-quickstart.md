@@ -213,10 +213,11 @@ with these rules:
   contribute as `degraded` — a sensor that cannot evaluate is a
   problem, not a pass.
 - A dashboard created or edited with `--no-answer-state critical`
-  counts a member without an answer as `critical` instead: a member
-  whose last result is `unknown`, a late member, and a member that MEHO
-  paused after refused sign-ins. A member that never ran, and a member
-  a person paused, count as before.
+  counts a member as `critical` in two cases: its last confirmed result
+  is `unknown` (after its hold time), or MEHO paused it after refused
+  sign-ins (at once). A late member, a member that never ran, and a
+  member a person paused count as before. The stored state and the
+  mails change only when a member check posts a result.
 - Each member's contribution is capped at its `severity`.
 - A failing state inside its `for:` window contributes `ok` and shows
   as *pending* in the member breakdown.

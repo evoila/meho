@@ -58,11 +58,13 @@ func newCreateCmd() *cobra.Command {
 			"degraded stays silent. `meho dashboard edit` changes both " +
 			"later.\n\n" +
 			"--no-answer-state is what a check without an answer counts as: " +
-			"degraded (default) or critical. With critical, a check whose last " +
-			"result is unknown, a late check, and a check that MEHO paused " +
-			"after refused sign-ins count as critical (the check's severity " +
-			"still limits this). A check that never ran, and a check a person " +
-			"paused, count as before.\n\n" +
+			"degraded (default) or critical. With critical, a check counts as " +
+			"critical in two cases: its last confirmed result is unknown (after " +
+			"its hold time), or MEHO paused it after refused sign-ins (at once). " +
+			"The check's severity still limits this. A late check, a check that " +
+			"never ran, and a check a person paused count as before. The stored " +
+			"state and the mails change only when a member check posts a " +
+			"result.\n\n" +
 			"--investigator-prompt adds operator context to the briefing the " +
 			"diagnose-only investigator receives when this dashboard goes " +
 			"non-green: what this dashboard means, where to look first, what is " +

@@ -181,17 +181,30 @@ rule is in `checks/rollup.py` (`evaluate_member`); both the read path
 (`checks/dashboard_service.py`) and the alert path
 (`checks/investigate.py`) pass the Dashboard's value to it.
 
-With `critical`:
+With `critical`, a check counts as `critical` only in two cases:
 
-- A check whose last result is `unknown`, and a check that is late (past
-  `next_fire_at` plus 60 seconds), count as `critical`.
-- A check that MEHO paused after refused sign-ins
-  (`status_reason = 'auth_failed:ConnectorAuthError'`) counts as
-  `critical`. It is not left out of the Dashboard. A check that a person
-  paused is still left out (`skip`).
-- A check that never ran counts as `degraded`, as with the default.
-- The check's own `severity` still limits what it adds, and its
-  `for_seconds` hold time still applies.
+- Its last confirmed result is `unknown` (`last_state = 'unknown'` and
+  `state_since` is set). Its `for_seconds` hold time applies, as for
+  every failing result.
+- MEHO paused it after refused sign-ins
+  (`status_reason = 'auth_failed:ConnectorAuthError'`). It counts as
+  `critical` at once, with no hold time: MEHO does not run it again, so
+  no later result could end a hold. It is not left out of the Dashboard.
+
+In every other case a check counts as with the default:
+
+- A late check (past `next_fire_at` plus 60 seconds) counts as
+  `degraded`.
+- A check that never ran, and a first reading that still waits for its
+  confirmation (`state_since` not set), count as `degraded`.
+- A check that a person paused is still left out (`skip`).
+- The check's own `severity` still limits what it adds.
+
+The stored state and the mails change only when a member check posts a
+result. Every `critical` that the setting causes starts with such a
+result (the `unknown` result, or the result that made MEHO pause the
+check), so the stored state and the mails match what the Dashboard
+shows. No timer is needed.
 
 With `degraded` the Dashboard works as before: `unknown` counts as
 `degraded`, and every paused check is left out.
@@ -206,7 +219,7 @@ good, the Dashboard turns green and the all-clear mail goes out.
 What it cannot tell: MEHO stores every failed call of a check as
 `unknown`, whatever the reason. So with `critical` the Dashboard also
 turns red for a rate limit, a policy refusal, a call that waits for
-approval, a connector error, a timeout or a stalled runner. The setting
+approval, a connector error or a timeout. The setting
 says only "this check got no answer". It says nothing about why. The
 result details of the check (`last_evidence`) keep the reason.
 

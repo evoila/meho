@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""An answer that carries a revealed secret value says ``Cache-Control: no-store`` (#6273).
+"""A REST answer says ``Cache-Control: no-store`` only when it carries a value (#6273).
 
-``POST /api/v1/approvals/{id}/reveal`` runs an approved reveal once and
-answers with the value. ``POST /api/v1/operations/call`` with
-``reveal_secret: true`` on a plain read answers with the value at once.
-Those answers must not be kept by a browser or a proxy. The answers that
-carry no value (a refused fetch, the stored run result, the same call
-without ``reveal_secret``) keep their usual headers. A reveal call cannot
+``POST /api/v1/approvals/{id}/reveal`` runs nothing: it answers ``409
+reveal_console_only`` with the fixed sentence and the address of the web
+console, and uses up nothing. The answers that carry no value (a refused
+fetch, the stored run result, every ``POST /api/v1/operations/call``: with
+``reveal_secret`` it is refused) keep their usual headers. A reveal call cannot
 run in the background: ``reveal_secret: true`` with ``async: true`` is
 refused, and no run starts.
 """
@@ -30,6 +29,7 @@ from meho_backplane.main import app
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.no_store import NO_STORE_HEADERS, answer_scope, mark_answer_holds_secret
 from meho_backplane.operations import _validate, reset_dispatcher_caches
+from meho_backplane.operations.reveal_console_only import reveal_refusal_text
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
@@ -37,6 +37,7 @@ from tests._reveal_fetch_helpers import (
     PLAIN_OP,
     SECRET_VALUE,
     approved_reveal,
+    fetch_on_value_page,
     register_mint_op,
     register_plain_read,
     register_vault_read,
@@ -98,20 +99,21 @@ def _says_no_store(response: Any) -> bool:
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_rest_reveal_answer_with_the_value_says_no_store(client: TestClient) -> None:
-    """The one answer with the value says no-store; the answers without it do not."""
+async def test_rest_reveal_is_refused_and_uses_up_nothing(client: TestClient) -> None:
+    """Each REST fetch is refused with no value; the value page still gives the value."""
     request_id = await approved_reveal(_REQUESTER)
+    refusal = f"reveal_console_only: {reveal_refusal_text()}"
 
-    shown = client.post(f"/api/v1/approvals/{request_id}/reveal")
-    assert shown.status_code == 200, shown.text
-    assert shown.json()["result"]["data"]["password"] == SECRET_VALUE
-    assert shown.headers["cache-control"] == "no-store"
-    assert shown.headers["pragma"] == "no-cache"
+    for _ in range(2):
+        answer = client.post(f"/api/v1/approvals/{request_id}/reveal")
+        assert answer.status_code == 409, answer.text
+        assert answer.json()["detail"] == refusal
+        assert SECRET_VALUE not in answer.text
+        assert not _says_no_store(answer)
 
-    again = client.post(f"/api/v1/approvals/{request_id}/reveal")
-    assert again.status_code == 409, again.text
-    assert SECRET_VALUE not in again.text
-    assert not _says_no_store(again)
+    shown = await fetch_on_value_page(_REQUESTER, request_id)
+    assert shown.result is not None
+    assert shown.result["data"]["password"] == SECRET_VALUE
 
     stored = client.get(f"/api/v1/approvals/{request_id}/result")
     assert stored.status_code == 200, stored.text
@@ -123,14 +125,14 @@ async def test_rest_reveal_answer_with_the_value_says_no_store(client: TestClien
 async def test_rest_reveal_of_a_new_credential_shows_no_value(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An approved reveal of an operation that makes a new credential shows no value."""
+    """An approved reveal of an operation that makes a new credential is refused too."""
     # The stand-in takes no store place: the real operation's params check is not under test.
     monkeypatch.delitem(_validate._PARAMS_CHECKS, MINT_OP, raising=False)
     request_id = await approved_reveal(_REQUESTER, None)
 
     shown = client.post(f"/api/v1/approvals/{request_id}/reveal")
-    assert shown.status_code == 200, shown.text
-    assert shown.json()["status"] == "ok", shown.text
+    assert shown.status_code == 409, shown.text
+    assert shown.json()["detail"].startswith("reveal_console_only: ")
     assert SECRET_VALUE not in shown.text
 
 
@@ -149,12 +151,12 @@ async def test_rest_reveal_refused_before_approval_keeps_usual_headers(
 async def test_rest_reveal_run_without_a_value_keeps_usual_headers(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """The approved run ends with an error or is refused: no value, no no-store."""
+    """A request whose run would give no value: the REST fetch is refused, no no-store."""
     request_id = await run_without_value(monkeypatch, _REQUESTER, how)
 
     answer = client.post(f"/api/v1/approvals/{request_id}/reveal")
-    assert answer.status_code == 200, answer.text
-    assert answer.json()["status"] != "ok", answer.text
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["detail"].startswith("reveal_console_only: ")
     assert SECRET_VALUE not in answer.text
     assert not _says_no_store(answer)
     assert "pragma" not in answer.headers
@@ -162,21 +164,23 @@ async def test_rest_reveal_run_without_a_value_keeps_usual_headers(
 
 @pytest.mark.usefixtures("vault_read")
 @pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
-async def test_rest_call_says_no_store_only_when_it_reveals(
-    client: TestClient, reveal: bool
-) -> None:
-    """A person's ``reveal_secret: true`` on a plain read runs at once and says no-store."""
+async def test_rest_call_never_says_no_store(client: TestClient, reveal: bool) -> None:
+    """A token call holds no value, so it never says no-store.
+
+    With ``reveal_secret: true`` the call does not run: it is refused.
+    """
     params: dict[str, Any] = {"reveal_secret": True} if reveal else {}
     answer = client.post(
         "/api/v1/operations/call",
         json={"connector_id": CONNECTOR_ID, "op_id": PLAIN_OP, "params": params},
     )
     assert answer.status_code == 200, answer.text
-    assert answer.json()["status"] == "ok", answer.text
-    assert (SECRET_VALUE in answer.text) is reveal
-    assert _says_no_store(answer) is reveal
-    if not reveal:
-        assert "pragma" not in answer.headers
+    body = answer.json()
+    assert body["status"] == ("denied" if reveal else "ok"), answer.text
+    assert (body["extras"].get("reason_code") == "reveal_console_only") is reveal
+    assert SECRET_VALUE not in answer.text
+    assert not _says_no_store(answer)
+    assert "pragma" not in answer.headers
 
 
 async def _run_count() -> int:

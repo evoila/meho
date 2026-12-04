@@ -567,7 +567,14 @@ async def _dispatch(
         "target": target.strip() or None,
         "params": params,
     }
-    envelope = await call_operation(operator, arguments)
+    # The Vault page's value read is a console value page: a read with
+    # ``reveal_secret`` gets the values here
+    # (:mod:`meho_backplane.operations.reveal_console_only`). The other reads,
+    # also those of the connector pages, send no mark.
+    if reveal_secret:
+        envelope = await call_operation(operator, arguments, console_value_page=True)
+    else:
+        envelope = await call_operation(operator, arguments)
     # Log ONLY non-secret fields. NEVER log ``envelope["result"]`` -- for
     # ``vault.kv.read`` that is the secret material the redaction invariant
     # keeps off logs/audit/telemetry.

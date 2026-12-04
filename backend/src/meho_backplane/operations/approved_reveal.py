@@ -358,13 +358,18 @@ async def fetch_approved_reveal(
     request_id: uuid.UUID,
     *,
     now: datetime | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run the approved reveal *request_id* once for the person who asked.
 
     The way ``reveal`` of :func:`run_once_for_requester`; its audit rows
-    have the path ``approval.reveal``.
+    have the path ``approval.reveal``. Only the console's value page sets
+    *console_value_page*; a fetch without it is refused
+    (``reveal_console_only``) and uses up nothing.
     """
-    return await run_once_for_requester(operator, request_id, way="reveal", now=now)
+    return await run_once_for_requester(
+        operator, request_id, way="reveal", now=now, console_value_page=console_value_page
+    )
 
 
 async def run_approved_call_for_requester(
@@ -374,6 +379,7 @@ async def run_approved_call_for_requester(
     connector_id: str,
     op_id: str,
     now: datetime | None = None,
+    reveal_secret: bool = False,
 ) -> OperationResult:
     """Run the approved call *request_id* once for the one who asked (``run_approved_request``).
 
@@ -384,7 +390,9 @@ async def run_approved_call_for_requester(
     ways in its text, and nothing is used up. With a hosted agent's
     connector list bound, a request outside it is refused first
     (``connector_not_allowed``). What runs is the stored request, never
-    new params.
+    new params. A call sent again with ``reveal_secret: true``
+    (*reveal_secret*) is refused (``reveal_console_only``) and uses up
+    nothing.
     """
     from meho_backplane.operations._target_connector_limit import allowed_connectors_var
     from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
@@ -397,7 +405,12 @@ async def run_approved_call_for_requester(
             "The request is not for a target of this agent's allowed connectors. Nothing ran.",
         )
     return await run_once_for_requester(
-        operator, request_id, way="call", now=now, call=(connector_id, op_id)
+        operator,
+        request_id,
+        way="call",
+        now=now,
+        call=(connector_id, op_id),
+        reveal_secret=reveal_secret,
     )
 
 
@@ -429,11 +442,20 @@ async def run_once_for_requester(
     way: RequesterRun,
     now: datetime | None = None,
     call: tuple[str, str] | None = None,
+    reveal_secret: bool = False,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run the approved request *request_id* once for the one who asked.
 
     *call* is the ``(connector_id, op_id)`` of the call sent again; when
     given, it must be the request's (``wrong_operation``).
+
+    A try that would show secret values (the way ``reveal``, or a call sent
+    again with *reveal_secret*) runs only when
+    :func:`~meho_backplane.operations.reveal_console_only.may_return_secret_values`
+    says yes for *console_value_page*. Else it is refused
+    (``reveal_console_only``) before the checks of the request, writes its
+    row, and uses up nothing.
 
     Raises:
         ApprovalNotFoundError: No request with this id in the caller's tenant.
@@ -463,6 +485,11 @@ async def run_once_for_requester(
         ResultAccessForbiddenError,
         get_request,
     )
+    from meho_backplane.operations.deny_reasons import REVEAL_CONSOLE_ONLY
+    from meho_backplane.operations.reveal_console_only import (
+        may_return_secret_values,
+        reveal_refusal_text,
+    )
 
     async with get_sessionmaker()() as session:
         request = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
@@ -476,6 +503,12 @@ async def run_once_for_requester(
                 "wrong_operation",
                 f"The request is for `{request.op_id}` on `{request.connector_id}`. Send those.",
             )
+        if (way == "reveal" or reveal_secret) and not may_return_secret_values(
+            operator, console_value_page=console_value_page
+        ):
+            # The fetch routes put ``reveal_`` before the code of their way.
+            code = "console_only" if way == "reveal" else REVEAL_CONSOLE_ONLY
+            raise RevealFetchRefusedError(code, reveal_refusal_text())
         if way == "call" and is_secret_reveal(request):
             raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
         _check_fetch(request, now=now or datetime.now(UTC), way=way)
@@ -483,7 +516,9 @@ async def run_once_for_requester(
         await _write_try_row(operator, request, way, refusal.code)
         raise
 
-    result = await _run_and_write_try_row(operator, request, way)
+    result = await _run_and_write_try_row(
+        operator, request, way, console_value_page=console_value_page
+    )
     if way == "call":
         too_large = await _refuse_answer_over_limit(operator, request, result)
         if too_large is not None:
@@ -496,7 +531,11 @@ async def run_once_for_requester(
 
 
 async def _run_and_write_try_row(
-    operator: Operator, request: ApprovalRequest, way: RequesterRun
+    operator: Operator,
+    request: ApprovalRequest,
+    way: RequesterRun,
+    *,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run *request* once; the try that wins the claim writes its row with it.
 
@@ -525,6 +564,7 @@ async def _run_and_write_try_row(
             params=None,
             requester_fetch=True,
             on_claim=write_claim_row,
+            console_value_page=console_value_page,
         )
     except BaseException as exc:
         if claimed is not None:

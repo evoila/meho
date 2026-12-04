@@ -75,7 +75,9 @@ class _SlowDispatcher:
         self.calls = 0
         self.ended = False
 
-    async def __call__(self, operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def __call__(
+        self, operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         self.calls += 1
         # The cap keeps a route that waits for this call from hanging the test.
         deadline = time.monotonic() + _RELEASE_CAP_SECONDS

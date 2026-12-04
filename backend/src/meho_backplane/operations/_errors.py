@@ -156,6 +156,7 @@ __all__ = [
     "result_probe_pool_busy",
     "result_rate_limited",
     "result_receipt_too_large",
+    "result_refusal_audit_failed",
     "result_release_changed_while_waiting",
     "result_resume_params_unavailable",
     "result_target_changed_since_approval",
@@ -1022,6 +1023,29 @@ def result_audit_commit_failed(
         ),
         duration_ms=duration_ms,
         extras=extras,
+    )
+
+
+def result_refusal_audit_failed(op_id: str, duration_ms: float) -> OperationResult:
+    """A refused call whose audit row could not be saved.
+
+    Nothing ran, so ``extras.execution_outcome`` is ``not_started`` and
+    ``extras.retry`` is ``True``. The refusal text is not sent: a refusal
+    leaves only after its audit row is saved.
+    """
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=(
+            "audit_commit_failed: MEHO could not save the audit record of this call. Nothing ran."
+        ),
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "audit_commit_failed",
+            "execution_outcome": "not_started",
+            "retry": True,
+            "remediation": "Try again later, and ask an operator to check the audit database.",
+        },
     )
 
 

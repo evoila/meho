@@ -1,0 +1,5 @@
+## Note
+MEHO returns secret values only on the value pages of the web console (the Operations page, the Vault page and the value page of an approved request), to a person who is signed in there. A call with `reveal_secret: true` from anywhere else (a person's token on the command line, REST or MCP, an agent, a service login, a hosted agent run, a runbook step) does not run and makes no approval request: it answers `status: "denied"` with the reason code `reveal_console_only`, one sentence and the address of the web console. A service login's reveal no longer waits for approval. An approved request with `reveal_secret` runs only on its value page: `POST /api/v1/approvals/<id>/reveal`, `meho secret read --approval <id>` and the MCP fetch are refused and use up nothing. A call without `reveal_secret` answers as before. See https://github.com/evoila/meho/blob/main/docs/codebase/redaction.md.
+
+## Action
+A person who used a token to read a secret value reads it in the web console now. Change scripts that send `reveal_secret: true`. No schema action.

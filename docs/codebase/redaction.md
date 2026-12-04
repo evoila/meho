@@ -928,24 +928,35 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   in its answer stays hidden.
 - **`reveal_secret: true`.** `dispatch()` strips this reserved control
   flag **before** hashing / schema validation / handler forwarding (the op
-  schemas are `additionalProperties: false`). With the flag, a person or a
-  service principal gets the redacted answer with the hidden fields put
-  back as the connector returned them (`reveal_hidden_values`: every field
-  the default view hides, so a PEM private key comes back whole; the
-  redaction of the other fields stays). It works on every operation. An
-  agent principal, or a person's hosted agent run (an RFC 8693 actor is
-  bound), is refused before the policy gate: `status="denied"`, a
-  synchronous `POLICY_DECISION` audit row, and no value. A service
-  principal's call waits for a person's approval, also when the policy
-  gate would run it at once (`dispatcher._reveal_waits_for_approval` turns
-  the `auto-execute` verdict into `needs-approval`); a person's call keeps
-  the verdict of the gate. On a credential read that hides its values by
+  schemas are `additionalProperties: false`). With the flag, a call from
+  a value page of the web console gets the redacted answer with the hidden
+  fields put back as the connector returned them (`reveal_hidden_values`:
+  every field the default view hides, so a PEM private key comes back
+  whole; the redaction of the other fields stays). It works on every
+  operation. One function decides: `reveal_console_only.may_return_secret_values`.
+  It says yes only when the call carries the keyword argument
+  `console_value_page=True`, comes through a signed-in console session
+  (`Operator.web_session`), from a person, and no agent acts for that
+  person. Only the three value pages set the argument: the Operations page,
+  the Vault page and the value page of an approved request. The dispatcher
+  asks the function in two places: before the policy gate, where a refused
+  call stops, and in `_secret_view`, the one place that picks the
+  `"revealed"` view. Every other call with the flag (a person's token, an
+  agent, a hosted agent run, a service login, a step of a multi-step
+  operation, a runbook step) is refused before the policy gate:
+  `status="denied"`, the reason code `reveal_console_only`, one fixed
+  sentence with the address of the console, a synchronous
+  `POLICY_DECISION` audit row, and no value. It makes no approval request.
+  The answer names no operation, target or tenant in its text. When the
+  audit row cannot be saved, the caller gets the audit failure error
+  instead. A call that is rate-limited, or has wrong params, gets that
+  answer first. A call from a value page keeps the verdict of the gate.
+  On a credential read that hides its values by
   default (`vault.kv.read`) the flag also raises the call to at least
   `caution` with approval (`operations/credential_read.py`), so a
   person's reveal waits for a second person too. The people's call
-  sites are the `/ui` Vault console (`ui/routes/vault/routes.py`,
-  reveal-on-click) and CLI `meho secret read`
-  (`cli/internal/cmd/secret/read.go`).
+  sites are the three console value pages (`ui/routes/operations/routes.py`,
+  `ui/routes/vault/routes.py`, `ui/routes/secret_values/routes.py`).
   A call that waits for approval keeps the choice: `create_pending_request`
   stores it in its own column, `approval_request.reveal_secret` (migration
   `0131`), not with the params and not in the encrypted payload of a

@@ -533,10 +533,15 @@ Two kinds of rows carry a keyed hash of a call's params:
     (`cli/internal/cmd/approvals/reveal.go`). Tests:
     `tests/test_approval_surfaces_reveal_secret.py`,
     `cli/internal/cmd/approvals/reveal_test.go`.
-  - A service principal's `reveal_secret: true` always waits for a
-    person's approval, also on a call the policy gate would run at once
-    (`dispatcher._reveal_waits_for_approval`). So the request reaches
-    these surfaces before any value is returned.
+  - Only a call from a value page of the web console can make a request
+    with `reveal_secret: true`. Every other such call is refused before
+    the policy gate and makes no request
+    (`operations/reveal_console_only.py`). The approved request runs only
+    from the console's value page: a fetch over
+    `POST /api/v1/approvals/{id}/reveal` or MCP is refused
+    (`reveal_console_only`) and uses up nothing. A call with
+    `run_approved_request` that also sends `reveal_secret: true` is
+    refused the same way.
 - **Audit rows** (`payload.params_hash` on dispatch, MCP and hosted-agent
   tool rows, and `operation_run.params_hash`) store the hash, not the params.
   They use the same keyed hash, but each secret-named value (`password`,

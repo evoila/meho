@@ -331,7 +331,7 @@ def test_page_shows_the_value_with_a_fresh_sign_in(
     assert (row["outcome"], row["reason"]) == ("shown", None)
     assert row["op_id"] == "vault.kv.read"
     assert row["approval_request_id"] == str(request_id)
-    assert row["fields"] == ["password", "username"]
+    assert "fields" not in row
     assert ("client" in row) is client_identity
     assert SECRET_VALUE not in _all_visible_payloads()
 
@@ -386,7 +386,7 @@ def test_page_works_for_an_operation_that_is_not_a_vault_read() -> None:
     row = _rows()[0]
     assert row["outcome"] == "shown"
     assert row["op_id"] == _OTHER_OP
-    assert row["fields"] == ["token"]
+    assert "fields" not in row
 
 
 def test_another_person_and_another_tenant_get_no_value() -> None:
@@ -531,8 +531,8 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     rows = _rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert rows[0]["approval_request_id"] == str(asked)
-    # A row lists fields only when it says shown.
-    assert (rows[0]["fields"] != []) is (outcome == "shown")
+    # A row names no field.
+    assert "fields" not in rows[0]
     if reason == "not_found":
         assert answer.json() == {"detail": "approval_request_not_found"}
         assert (rows[0]["op_id"], rows[0]["connector_id"], rows[0]["target_id"]) == (None,) * 3
@@ -594,9 +594,7 @@ def test_a_result_with_no_hidden_field_shows_no_field_at_all(
     assert "This request has no hidden value, so MEHO shows nothing." in answer.text
     assert "showed this value once" not in answer.text
     assert _says_no_store(answer)
-    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
-        ("failed", "no_value", [])
-    ]
+    assert [(row["outcome"], row["reason"]) for row in _rows()] == [("failed", "no_value")]
 
 
 def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -613,7 +611,7 @@ def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyP
     rows = asyncio.run(_do())
     assert sorted(row["path"] for row in rows) == ["/try", "secret_value.web_console"]
     shown = [row for row in rows if row["path"] == "secret_value.web_console"]
-    assert [(row["outcome"], row["fields"]) for row in shown] == [("shown", ["x"])]
+    assert [row["outcome"] for row in shown] == ["shown"]
 
 
 def test_the_production_app_sends_the_three_pages_through_the_audit_middleware() -> None:
@@ -686,7 +684,7 @@ def test_the_real_handoff_export_shows_its_one_time_token_once(
     assert token in shown.text
     assert _says_no_store(shown)
     rows = _rows()
-    assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["handoff_token"])]
+    assert [row["outcome"] for row in rows] == ["shown"]
     assert token not in _all_visible_payloads()
     assert "data-secret-value-refused" in console.show(request_id).text
 
@@ -710,6 +708,26 @@ def test_the_real_handoff_export_with_an_old_sign_in_uses_up_nothing(
     assert _outcomes()[-1] == ("shown", None)
 
 
+def test_a_list_at_the_top_is_shown_with_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An approved result that is a list at the top: the value is on the page, one ``shown`` row."""
+    request_id = asyncio.run(_approved_other_op())
+
+    async def _list(*args: Any, **kwargs: Any) -> OperationResult:
+        mark_answer_holds_secret()
+        return OperationResult(
+            status="ok", op_id=_OTHER_OP, result=[{"password": "example-7700"}], duration_ms=1.0
+        )
+
+    monkeypatch.setattr(page_routes, "fetch_approved_reveal", _list)
+
+    answer = _Console().show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    assert "example-7700" in answer.text
+    assert _outcomes() == [("shown", None)]
+    assert "fields" not in _rows()[0]
+
+
 @pytest.mark.parametrize("value", [0, False])
 def test_a_caller_only_field_with_zero_or_false_has_a_value(value: object) -> None:
     """A field has a value when it is there and not null, also ``0`` and ``false``."""
@@ -718,22 +736,6 @@ def test_a_caller_only_field_with_zero_or_false_has_a_value(value: object) -> No
         "counter"
     ]
     assert secret_value_audit.shown_field_names("test.counter.read", {"counter": None}) == []
-
-
-@pytest.mark.parametrize(
-    ("answer", "fields"),
-    [
-        ({"data": {"password": "x", "user": None}, "version": 1}, ["password"]),
-        # A deleted version: no field of the secret, so no value.
-        ({"data": None, "version": 3}, []),
-        # One key of the secret's root is one field; nothing inside it is named.
-        ({"data": {"db.password": "x", "db": {"password": None}}}, ["db.password", "db"]),
-    ],
-)
-def test_a_vault_read_shows_only_the_fields_of_the_secret_that_hold_a_value(
-    answer: dict[str, Any], fields: list[str]
-) -> None:
-    assert secret_value_audit.shown_field_names("vault.kv.read", answer) == fields
 
 
 @pytest.mark.parametrize("fails", ["the-check", "the-commit"])

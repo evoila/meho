@@ -69,9 +69,8 @@ from meho_backplane.ui.routes.secret_values.audit import (
     SecretValueTry,
     current_secret_value_try,
     open_secret_value_try,
-    page_result,
     run_reason,
-    shown_fields,
+    shown_field_names,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -253,8 +252,8 @@ async def _try_show(
         context["refusal"] = exc.message
         return _page(request, session, "secret_values/_value.html", context)
     envelope: dict[str, Any] = result.model_dump(mode="json")
-    shown = shown_fields(row.op_id, envelope.get("result")) if mark.holds_secret else []
-    reason = run_reason(result.status, [name for name, _ in shown])
+    # With no hidden field the page shows nothing.
+    reason = run_reason(result.status, bool(shown_field_names(row.op_id, envelope.get("result"))))
     if reason == "no_value":
         # No hidden field: the page shows no field of the result at all.
         context["refusal"] = _NO_HIDDEN_VALUE
@@ -269,8 +268,7 @@ async def _try_show(
         )
         params = row.params or {}
         context.update(
-            # The page gets only the fields of the one walk, never the raw result.
-            envelope={**envelope, "result": page_result(row.op_id, shown)},
+            envelope=envelope,
             mount=str(params.get("mount") or _DEFAULT_MOUNT) if row.op_id == _VAULT_READ else "",
             path=str(params.get("path") or "") if row.op_id == _VAULT_READ else "",
         )
@@ -278,7 +276,7 @@ async def _try_show(
         if mark.holds_secret:
             set_no_store(response)
     # Last, once the answer is built: a step that fails before keeps ``error``.
-    attempt.reason, attempt.fields = reason, [name for name, _ in shown]
+    attempt.reason = reason
     return response
 
 

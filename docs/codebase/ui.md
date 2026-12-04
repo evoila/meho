@@ -1289,9 +1289,8 @@ The web console is the one place where MEHO shows a secret value.
   never a value. The "Show value" button sends `POST` to the same address
   (CSRF-checked), which runs the request once through
   `fetch_approved_reveal` and swaps the value into `#secret-value-region`.
-  A Vault read shows the Vault view; any other operation shows its fields
-  as JSON. The page gets only the fields of the secret (see **Audit**
-  below), never the raw result. The Vault view's "Show value" link and the approval page (for
+  A Vault read shows the Vault view; any other operation shows its answer
+  as JSON. The Vault view's "Show value" link and the approval page (for
   the person who asked, once the request is approved) open this page.
 - **The fresh sign-in.** MEHO checks, at the moment it decides to send the
   value, that the person's second sign-in is at most 300 seconds old
@@ -1353,8 +1352,8 @@ The web console is the one place where MEHO shows a secret value.
   the page in the browser's storage. There is no browser test for this;
   the tests check the mark in each answer that shows a value.
 - **Audit.** A `secret_value.web_console` row has
-  `shown_in: "web_console"`, the operation, the target, the request id and
-  the names of the fields shown, never a value
+  `shown_in: "web_console"`, the operation, the target and the request
+  id, never a value
   ([`approvals.md`](approvals.md)). On all three pages (the value page,
   the Vault read and a call with `reveal_secret` on the Operations page)
   each try writes exactly one row, in one place. The first step of each
@@ -1368,25 +1367,17 @@ The web console is the one place where MEHO shows a secret value.
   row. A request that ends before the first step of the route writes no
   try row: a request with no console session, a failed CSRF check, and an
   Operations call whose `params` are not JSON. A try that stops on an
-  error keeps `error`. A row
-  says `shown` only when the run ended `ok`, MEHO marked the answer as
-  holding a value, and at least one hidden field has a value; so a `shown`
-  row always names at least one field. A field is one key of the
-  secret's root, and nothing deeper: the keys under `data` for the Vault
-  read, else the keys of the result, when the default answer hides the
-  key's value or only the caller gets it. Its name is the key, exactly.
-  It holds a value unless the value is `null`; an empty text is a value.
-  A value page shows each field of the secret as one value; a value that
-  is a list or an object is shown as its JSON text. One step
-  (`shown_fields`) gives the ordered list of names and values; the page
-  gets only these (`page_result`), and the row names exactly these names.
-  A deleted Vault version answers `data: null`, and its row says
-  `failed` / `no_value` with no field. A row lists `fields` only when it
-  says `shown`. A field that the connector
-  marks as caller-only (for example the one-time `handoff_token` of
-  `secret.handoff.export`) counts as a hidden field: the page shows it
-  only with a stored `shown` row, and the row lists its name. The value page shows no field
-  of a result unless its stored row says `shown`. `outcome` is `shown`,
+  error keeps `error`. The row says whether the page showed something;
+  it does not say which fields. It says `shown` when the run ended `ok`,
+  MEHO marked the answer as holding a value, and the page shows something:
+  - the Vault read shows the keys under `data`; with `data: null` or no
+    keys (a deleted version) it shows nothing;
+  - the Operations page shows the result; a `null` result shows nothing;
+  - the value page shows the result only when it has a hidden field
+    (`shown_field_names`), so a one-time token in a plain field is not
+    shown; a field that only the caller gets (for example the one-time
+    `handoff_token` of `secret.handoff.export`) counts as a hidden field.
+  Else the row says `failed` / `no_value`. `outcome` is `shown`,
   `refused` or `failed`;
   `reason` says why no value was shown (`REASONS` in
   `ui/routes/secret_values/audit.py`):
@@ -1403,7 +1394,7 @@ The web console is the one place where MEHO shows a secret value.
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
   | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
   | `run_error` | `failed` | The run ended with an error. On the Vault and Operations pages this includes a target that does not resolve; a target of another tenant gets the same answer and the same row as a target that does not exist. |
-  | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
+  | `no_value` | `failed` | The run ended `ok` and the page shows nothing: a deleted Vault version, a `null` result, or a value page result with no hidden field (the page says that the request has no hidden value). |
   | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_secret_value_rows.py` (one row per try on all

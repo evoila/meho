@@ -168,7 +168,7 @@ async def write_one_shown_row(
     async def _route(scope: Any, receive: Any, send: Any) -> None:
         structlog.contextvars.bind_contextvars(operator_sub=operator.sub)
         attempt = audit.open_secret_value_try(session, op_id="vault.kv.read")
-        attempt.operator, attempt.reason, attempt.fields = operator, None, ["x"]
+        attempt.operator, attempt.reason = operator, None
         attempt.stand_in = Response
         await Response("the answer")(scope, receive, send)
 

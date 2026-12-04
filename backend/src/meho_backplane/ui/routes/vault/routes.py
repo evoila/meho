@@ -160,8 +160,6 @@ from meho_backplane.ui.routes.secret_values.audit import (
     SecretValueTry,
     current_secret_value_try,
     open_secret_value_try,
-    page_result,
-    shown_fields,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -512,17 +510,21 @@ async def _try_read(
             context["path"],
             reveal_secret=True,
         )
-    # The page gets only the fields of the one walk, never the raw result.
-    shown = shown_fields(_OP_READ, envelope.get("result")) if mark.holds_secret else []
-    page = {**envelope, "result": page_result(_OP_READ, shown)}
     response = get_templates().TemplateResponse(
-        request, "vault/_secret.html", {**context, "envelope": page}
+        request, "vault/_secret.html", {**context, "envelope": envelope}
     )
     if mark.holds_secret:
         set_no_store(response)
     # Last, once the answer is built: a step that fails before keeps ``error``.
-    attempt.ran(str(envelope.get("status")), shown)
+    attempt.ran(str(envelope.get("status")), mark.holds_secret and bool(_secret_data(envelope)))
     return response
+
+
+def _secret_data(envelope: dict[str, Any]) -> dict[str, Any]:
+    """What the Vault view lists: the keys under ``data``; empty for a deleted version."""
+    result = envelope.get("result")
+    data = result.get("data") if isinstance(result, dict) else None
+    return data if isinstance(data, dict) else {}
 
 
 async def _render_versions(

@@ -46,7 +46,6 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import reset_dispatcher_caches
-from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -291,7 +290,7 @@ _RUNS: dict[str, Callable[..., Any]] = {
     "shown": _marked(_answer("ok", {"data": {"password": SECRET_VALUE}, "version": 1})),
     "sign-in-too-old-during-read": _marked(_answer("ok", {"data": {"password": SECRET_VALUE}})),
     "run-fails": _marked(_answer("error", {"issues": ["step 2"]}, error="step 2")),
-    "no-hidden-field": _marked(_answer("ok", {"data": {}, "version": 1})),
+    "no-result": _marked(_answer("ok", None)),
 }
 
 _CASES = [
@@ -302,7 +301,7 @@ _CASES = [
     ("target-of-another-tenant", "failed", "run_error"),
     ("run-fails", "failed", "run_error"),
     ("waits-for-approval", "refused", "run_awaiting_approval"),
-    ("no-hidden-field", "failed", "no_value"),
+    ("no-result", "failed", "no_value"),
 ]
 
 
@@ -338,9 +337,8 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert reason is None or reason in REASONS
     assert (SECRET_VALUE in answer.text) is (outcome == "shown")
-    assert (rows[0]["fields"] != []) is (outcome == "shown")
+    assert "fields" not in rows[0]
     if outcome == "shown":
-        assert rows[0]["fields"] == ["password"]
         assert _says_no_store(answer)
     assert rows[0]["op_id"] == READ_OP
     assert rows[0]["target"] == (target or None)
@@ -422,7 +420,6 @@ def test_a_shown_value_through_the_production_app(
     assert _says_no_store(answer)
     rows = _rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [("shown", None)]
-    assert rows[0]["fields"] != []
 
 
 @pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
@@ -453,8 +450,8 @@ def test_the_last_step_decides_once_right_before_the_commit(
         return
     assert SECRET_VALUE not in answer.text
     assert "Your sign-in got too old while MEHO read the value" in " ".join(answer.text.split())
-    assert [(row["outcome"], row["reason"], row["fields"]) for row in rows] == [
-        ("refused", "sign_in_too_old_during_read", [])
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("refused", "sign_in_too_old_during_read")
     ]
 
 
@@ -536,9 +533,7 @@ def test_an_error_in_the_last_decision_writes_one_error_row_and_sends_no_value(
     assert answer.status_code == 500
     assert answer.json() == {"detail": "audit_write_failed"}
     assert SECRET_VALUE not in answer.text
-    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
-        ("failed", "error", [])
-    ]
+    assert [(row["outcome"], row["reason"]) for row in _rows()] == [("failed", "error")]
     assert _statuses_of_path(answer.request.url.path) == [500]
     assert updates == []
 
@@ -608,90 +603,6 @@ def test_no_path_of_a_try_changes_an_audit_row(
     assert len(_rows()) == (0 if path == "commit-fails" else 1)
 
 
-_FIRST = "made-up-" + "first-7700"
-_SECOND = "made-up-" + "second-7700"
-_LIST_VALUE = "made-up-" + "list-7700"
-_LABEL_VALUE = "made-up-" + "label-7700"
-_ALL_PAGES = ("vault", "secret-values", "operations")
-
-#: Odd results: the pages, the op, the result, the fields of the row, the
-#: words the page must hold, and the words it must not hold.
-_ODD_RESULTS: list[
-    tuple[str, tuple[str, ...], str, dict[str, Any], list[str], list[str], list[str]]
-] = [
-    (
-        "a-key-with-a-dot-next-to-an-object",
-        ("operations",),
-        "app.config.read",
-        {"db.password": _FIRST, "db": {"password": _SECOND}},
-        ["db.password", "db"],
-        [_FIRST, _SECOND],
-        [],
-    ),
-    (
-        "vault-key-with-a-dot-next-to-an-object",
-        _ALL_PAGES,
-        READ_OP,
-        {"data": {"db.password": _FIRST, "db": {"password": _SECOND}}, "version": 1},
-        ["db.password", "db"],
-        [_FIRST, _SECOND],
-        [],
-    ),
-    (
-        "caller-only-object-with-a-null-inside",
-        ("operations",),
-        "test.bundle.read",
-        {"bundle": {"label-7700": None}},
-        ["bundle"],
-        ["label-7700"],
-        [],
-    ),
-    (
-        "vault-nested-object-is-one-json-text",
-        _ALL_PAGES,
-        READ_OP,
-        {"data": {"labels-7700": {"keep-7700": _LABEL_VALUE, "drop-7700": None}}, "version": 1},
-        ["labels-7700"],
-        [_LABEL_VALUE, "drop-7700"],
-        [],
-    ),
-    (
-        "vault-object-with-only-null-inside",
-        _ALL_PAGES,
-        READ_OP,
-        {"data": {"labels-7700": {"private-label-7700": None}}, "version": 1},
-        ["labels-7700"],
-        ["private-label-7700"],
-        [],
-    ),
-    (
-        "vault-null-at-the-top-is-no-value",
-        _ALL_PAGES,
-        READ_OP,
-        {"data": {"gone-7700": None}, "version": 1},
-        [],
-        [],
-        ["gone-7700"],
-    ),
-    (
-        "a-list-and-a-plain-field",
-        ("operations",),
-        "app.config.read",
-        {"items-7700": [{"token": _LIST_VALUE}, {"token": None}], "plain-7700": "seen-7700"},
-        ["items-7700"],
-        [_LIST_VALUE],
-        ["plain-7700", "seen-7700"],
-    ),
-    ("an-empty-text", ("operations",), "app.config.read", {"password": ""}, ["password"], [], []),
-]
-
-_ODD_CASES = [
-    pytest.param(page, op_id, result, fields, seen, unseen, id=f"{name}-{page}")
-    for name, pages, op_id, result, fields, seen, unseen in _ODD_RESULTS
-    for page in pages
-]
-
-
 def _ask_with_result(
     monkeypatch: pytest.MonkeyPatch, page: str, op_id: str, result: dict[str, Any]
 ) -> Any:
@@ -711,62 +622,37 @@ def _ask_with_result(
     return console.vault_read() if page == "vault" else console.operations_call(op_id=op_id)
 
 
-@pytest.mark.parametrize(("page", "op_id", "result", "fields", "seen", "unseen"), _ODD_CASES)
-def test_the_page_shows_each_field_of_the_secret_as_one_value(
-    monkeypatch: pytest.MonkeyPatch,
-    page: str,
-    op_id: str,
-    result: dict[str, Any],
-    fields: list[str],
-    seen: list[str],
-    unseen: list[str],
-) -> None:
-    """A field is one key of the secret's root; the row names exactly the fields the page shows.
+_LIST_RESULT = [{"password": "example-7700"}]
 
-    A value that is a list or an object is one JSON text. ``null`` at the
-    top is no value. The last sign-in check runs once whenever a value is
-    shown.
+
+def test_a_list_at_the_top_is_shown_with_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A result that is a list at the top: the value is on the page, and one ``shown`` row.
+
+    The row says that the page showed the result; it names no field. The
+    approved value page has the same test in ``test_ui_secret_values.py``.
     """
-    register_caller_only_fields("test.bundle.read", ["bundle"])
-    checks: list[bool] = []
-    check = secret_value_audit.is_fresh_secret_sign_in
-
-    def _counted(operator: Any, proof: Any) -> bool:
-        checks.append(check(operator, proof))
-        return checks[-1]
-
-    monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _counted)
-
-    answer = _ask_with_result(monkeypatch, page, op_id, result)
+    answer = _ask_with_result(monkeypatch, "operations", "app.config.read", _LIST_RESULT)
 
     assert answer.status_code == 200, answer.text
+    assert "example-7700" in answer.text
     rows = _rows()
-    assert [row["fields"] for row in rows] == [fields]
-    assert rows[0]["outcome"] == ("shown" if fields else "failed")
-    assert checks == ([True] if fields else [])
-    for word in seen:
-        assert word in answer.text
-    for word in unseen:
-        assert word not in answer.text
-    assert secret_value_audit.shown_field_names(op_id, result) == fields
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("shown", None)]
+    assert "fields" not in rows[0]
 
 
-@pytest.mark.parametrize("page", ["vault", "operations"])
 @pytest.mark.parametrize(
-    "result", [{"data": None, "version": 3}, {"data": {"password": None}, "version": 3}]
+    ("page", "result"), [("vault", {"data": None, "version": 3}), ("operations", None)]
 )
-def test_a_deleted_vault_version_shows_no_value(
-    monkeypatch: pytest.MonkeyPatch, page: str, result: dict[str, Any]
+def test_a_page_that_shows_nothing_writes_no_value(
+    monkeypatch: pytest.MonkeyPatch, page: str, result: dict[str, Any] | None
 ) -> None:
-    """A deleted version (``data: null``) or a field with ``null`` holds no value: ``no_value``."""
+    """A deleted Vault version (``data: null``) and a ``null`` result show nothing: ``no_value``."""
     module = vault_routes if page == "vault" else operations_routes
     monkeypatch.setattr(module, "call_operation", _marked(_answer("ok", result)))
 
     _production_console(0).ask(page)
 
-    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
-        ("failed", "no_value", [])
-    ]
+    assert [(row["outcome"], row["reason"]) for row in _rows()] == [("failed", "no_value")]
 
 
 def _no_vault_connector(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -837,9 +723,7 @@ def test_a_try_that_ends_early_keeps_its_answer_and_writes_one_row(
 
     assert answer.status_code == status_code, answer.text
     rows = _rows()
-    assert [(row["outcome"], row["reason"], row["fields"]) for row in rows] == [
-        (outcome, reason, [])
-    ]
+    assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert reason in REASONS
     if case == "vault-no-connector":
         assert 'data-vault-error="no_vault_connector"' in answer.text

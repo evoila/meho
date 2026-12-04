@@ -8,12 +8,12 @@ route opens the try (:func:`open_secret_value_try`); the audit middleware
 decides and writes the row in the commit of the request's own row
 (:mod:`meho_backplane.answer_deadline`). The row has the path ``secret_value.web_console``
 and says ``shown_in: "web_console"`` in its payload, with or without the
-``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target, the
-approval request (``None`` for a direct run) and the names of the fields
-shown. It never holds a value.
+``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target and the
+approval request (``None`` for a direct run). It never holds a value, and
+it does not say which fields the page showed.
 
-``outcome`` says what happened: ``shown`` (the value went into the
-answer), ``refused`` or ``failed``. ``reason`` says why no value was
+``outcome`` says what happened: ``shown`` (the page showed the result of
+the read), ``refused`` or ``failed``. ``reason`` says why no value was
 shown; :data:`REASONS` is the list of reasons, each with its outcome.
 
 The run of the operation and the fetch of an approved value write their
@@ -22,10 +22,9 @@ own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
 
 from __future__ import annotations
 
-import json
 import uuid
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
@@ -42,6 +41,8 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._secret_values import (
     CALLER_ONLY_VALUE_MARK,
+    fingerprint_hidden_values,
+    fingerprinted_paths,
     hide_secret_values,
     without_caller_only_fields,
 )
@@ -62,10 +63,8 @@ __all__ = [
     "SecretValueTry",
     "current_secret_value_try",
     "open_secret_value_try",
-    "page_result",
     "run_reason",
     "shown_field_names",
-    "shown_fields",
 ]
 
 #: The path of the row.
@@ -85,9 +84,6 @@ NO_CONNECTOR: Final[str] = "no_connector"
 NOT_ALLOWED: Final[str] = "not_allowed"
 BAD_REQUEST: Final[str] = "bad_request"
 _ERROR: Final[str] = "error"
-
-#: The Vault read: only the fields of the secret itself count as shown.
-_VAULT_KV_READ: Final[str] = "vault.kv.read"
 
 #: Every reason of a try that showed no value: its outcome and the status
 #: code of its row. ``docs/codebase/ui.md`` has the same list.
@@ -116,23 +112,22 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "run_denied": (REFUSED, 409),
     "run_awaiting_approval": (REFUSED, 409),
     "run_error": (FAILED, 502),
-    # The run ended ``ok`` with no hidden field that holds a value.
+    # The run ended ``ok`` and the page shows nothing.
     "no_value": (FAILED, 502),
     # The try stopped on an error, for example a store error.
     _ERROR: (FAILED, 500),
 }
 
 
-def run_reason(status: str, fields: list[str]) -> str | None:
+def run_reason(status: str, shows: bool) -> str | None:
     """Why a run that asked for a secret value shows none, or ``None`` when it shows one.
 
-    A value is shown only when the run ended ``ok`` and the answer has at
-    least one hidden field with a value (*fields*, from :func:`shown_field_names`).
+    The run ended ``ok`` and the page shows something (*shows*): ``None``.
     """
     if status != "ok":
         reason = f"run_{status}"
         return reason if reason in REASONS else "run_error"
-    return None if fields else "no_value"
+    return None if shows else "no_value"
 
 
 @dataclass
@@ -152,19 +147,15 @@ class SecretValueTry:
     target_id: uuid.UUID | None = None
     approval_request_id: uuid.UUID | None = None
     reason: str | None = _ERROR
-    fields: list[str] = field(default_factory=list)
     stand_in: Callable[[], Response] | None = None
     _proof: Operator | None = None
 
-    def ran(self, status: str, shown: list[tuple[str, str]]) -> None:
-        """Record the end of the run: ``shown`` only when a value is in the answer.
+    def ran(self, status: str, shows: bool) -> None:
+        """Record the end of the run: ``shown`` when it ended ``ok`` and the page shows something.
 
-        *shown* is what the page got (:func:`shown_fields`, empty when MEHO
-        did not mark the answer as holding a value). A value is in the answer
-        when the run ended ``ok`` and *shown* has at least one field.
+        Each page says with one function what it shows (*shows*).
         """
-        self.fields = [name for name, _ in shown]
-        self.reason = run_reason(status, self.fields)
+        self.reason = run_reason(status, shows)
 
     async def prepare(self) -> None:
         """Load the second sign-in of the console session when the try asks to show a value."""
@@ -207,7 +198,6 @@ class SecretValueTry:
             "approval_request_id": (
                 str(self.approval_request_id) if self.approval_request_id is not None else None
             ),
-            "fields": list(self.fields) if reason is None else [],
             "try_id": str(uuid.uuid4()),
         }
         tenant_id: uuid.UUID | None
@@ -254,43 +244,23 @@ def current_secret_value_try() -> SecretValueTry:
     return step
 
 
-def shown_fields(op_id: str, answer: Any) -> list[tuple[str, str]]:
-    """Each field of the secret in *answer* that holds a value: its name and its value as text.
-
-    A field is one key of the secret's root, and nothing deeper: the keys
-    under ``data`` for the Vault read, else the keys of *answer*. A key is a
-    field when the default answer of *op_id* hides its value
-    (:func:`~meho_backplane.operations._secret_values.hide_secret_values`)
-    or only the caller gets it (``register_caller_only_fields``, for
-    example the one-time ``handoff_token``). Its name is the key, exactly.
-    It holds a value unless the value is ``null``. A value that is a list
-    or an object is shown as its JSON text, as one value. The page gets
-    only these pairs, in this order (:func:`page_result`), and the row
-    names exactly these names.
-    """
-    vault = op_id == _VAULT_KV_READ
-    root = answer.get("data") if vault and isinstance(answer, Mapping) else answer
-    if not isinstance(root, Mapping):
-        return []
-    hidden: Any = hide_secret_values(op_id, answer, raw=answer)
-    hidden_root = hidden.get("data") if vault and isinstance(hidden, Mapping) else hidden
-    marked = {} if vault else without_caller_only_fields(op_id, answer)
-    fields = []
-    for key, value in root.items():
-        is_hidden = not isinstance(hidden_root, Mapping) or hidden_root.get(key) != value
-        if value is not None and (is_hidden or marked.get(key) is CALLER_ONLY_VALUE_MARK):
-            fields.append((str(key), value if isinstance(value, str) else json.dumps(value)))
-    return fields
-
-
 def shown_field_names(op_id: str, answer: Any) -> list[str]:
-    """The names of :func:`shown_fields`, for the row."""
-    return [name for name, _ in shown_fields(op_id, answer)]
+    """The dotted names of the fields of *answer* that hold a secret value.
 
-
-def page_result(op_id: str, shown: list[tuple[str, str]]) -> dict[str, Any]:
-    """The result a page gets: only the pairs of :func:`shown_fields`, in order.
-
-    The Vault view reads them under ``data``.
+    These are the fields the default answer of *op_id* hides
+    (:func:`~meho_backplane.operations._secret_values.hide_secret_values`),
+    in the spelling of the redaction manifest (``data.password``,
+    ``items.0.token``), and the top-level fields with a value that only the
+    caller gets (``register_caller_only_fields``, for example the one-time
+    ``handoff_token``). The values are not kept.
     """
-    return {"data": dict(shown)} if op_id == _VAULT_KV_READ else dict(shown)
+    if answer is None:
+        return []
+    hidden = fingerprint_hidden_values(answer, hide_secret_values(op_id, answer, raw=answer))
+    marked = without_caller_only_fields(op_id, answer)
+    caller_only = (
+        [k for k, v in answer.items() if v is not None and marked[k] is CALLER_ONLY_VALUE_MARK]
+        if isinstance(answer, dict)
+        else []
+    )
+    return sorted({*fingerprinted_paths(hidden), *caller_only})

@@ -21,7 +21,8 @@ async def test_the_shown_row_is_stored_on_postgresql(
     rows = await write_one_shown_row(monkeypatch)
     assert sorted(row["path"] for row in rows) == ["/try", "secret_value.web_console"]
     shown = [row for row in rows if row["path"] == "secret_value.web_console"]
-    assert [(row["outcome"], row["fields"]) for row in shown] == [("shown", ["x"])]
+    assert [row["outcome"] for row in shown] == ["shown"]
+    assert "fields" not in shown[0]
 
 
 async def test_a_failing_last_check_stores_both_rows_on_postgresql(
@@ -33,4 +34,4 @@ async def test_a_failing_last_check_stores_both_rows_on_postgresql(
     assert sorted(by_path) == ["/try", "secret_value.web_console"]
     assert by_path["/try"]["status_code"] == 500
     try_row = by_path["secret_value.web_console"]
-    assert (try_row["outcome"], try_row["reason"], try_row["fields"]) == ("failed", "error", [])
+    assert (try_row["outcome"], try_row["reason"]) == ("failed", "error")

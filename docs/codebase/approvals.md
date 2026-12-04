@@ -2983,7 +2983,8 @@ for the person who asked, not a run. The code is in
   class `security_event`). Its payload says `shown_in: "web_console"`,
   with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,
   `connector_id`, the target, `approval_request_id` (`null` for a direct
-  run) and `fields`: the names of the fields shown, never a value.
+  run), never a value. The row says whether the page showed something;
+  it does not say which fields.
   `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
   value was shown; the list of reasons is in [`ui.md`](ui.md). On all
   three pages (the value page, the Vault read and the Operations page)

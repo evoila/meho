@@ -1193,7 +1193,7 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     rows = _secret_value_rows()
     assert len(rows) == 1
     assert (rows[0]["outcome"], rows[0]["reason"]) == ("shown", None)
-    assert rows[0]["fields"] == ["password"]
+    assert "fields" not in rows[0]
     assert rows[0]["approval_request_id"] is None
     assert value not in str(rows)
 

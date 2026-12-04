@@ -1304,8 +1304,9 @@ The web console is the one place where MEHO shows a secret value.
   the value is not sent: the stand-in goes out, and it first appends a
   second row for the same try (the same `try_id`): `refused` /
   `sign_in_too_old_after_write`. The check runs again right before the
-  body is handed to the server, the last point in MEHO's own code: when
-  the sign-in got too old after the headers went out, the body stays in
+  body is handed to the server, the last point in the audit middleware
+  (other MEHO middlewares run after it; they do not copy, log or keep the
+  answer): when the sign-in got too old after the headers went out, the body stays in
   MEHO, the same row is written, and the connection ends without the
   value. Each request starts with its own empty deadline, and the
   middleware clears it when the request ends. The production app sends
@@ -1321,13 +1322,19 @@ The web console is the one place where MEHO shows a secret value.
 - **The console's own direct runs.** The Vault read (`GET /ui/vault/read`)
   and a call with `reveal_secret` on the Operations page
   (`POST /ui/operations/call`) use the same check before they run. Without
-  it nothing runs and the result shows the same notice. On the Operations
+  it nothing runs and the result shows the same notice. A person who opens
+  `/ui/vault/read` as a whole page (not from the Vault page) gets a
+  redirect to `/ui/vault`: no read runs, so it is no try and writes no row.
+  On the Operations
   page the sign-in comes back to
   `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
   (`operations_page_path`): that address opens the run window of the
   operation with the target filled in. It never holds a parameter value.
 - **Not kept.** Every answer with a value says `Cache-Control: no-store`
-  and `Pragma: no-cache` (`no_store.py`). MEHO stores no copy. The page
+  and `Pragma: no-cache` (`no_store.py`). On all three pages a `shown` row
+  needs the mark that MEHO puts on an answer with a value, and that mark
+  sets both headers; so every answer whose row says `shown` has them.
+  MEHO stores no copy. The page
   part that shows a value has `hx-history="false"`: `vault/_secret.html`,
   `secret_values/_value.html`, and `operations/_result.html` when the
   result holds a value. htmx (2.0.9) then saves no page-history copy of
@@ -1336,16 +1343,22 @@ The web console is the one place where MEHO shows a secret value.
 - **Audit.** A `secret_value.web_console` row has
   `shown_in: "web_console"`, the operation, the target, the request id and
   the names of the fields shown, never a value
-  ([`approvals.md`](approvals.md)). On the value page each try writes
-  exactly one row, in one place, after the outcome is known; only
-  `sign_in_too_old_after_write` adds a second row to the same try. A row
-  lists `fields` only when it says `shown`. A field that the connector
+  ([`approvals.md`](approvals.md)). On all three pages (the value page,
+  the Vault read and a call with `reveal_secret` on the Operations page)
+  each try writes exactly one row, in one place, after the outcome is
+  known; only `sign_in_too_old_after_write` adds a second row to the same
+  try. The pages use one helper for it (`SecretValueTry` and
+  `write_secret_value_row` in `ui/routes/secret_values/audit.py`). A try
+  that stops on an error before its answer is built keeps `error`. A row
+  says `shown` only when the run ended `ok`, MEHO marked the answer as
+  holding a value, and at least one hidden field has a value; so a `shown`
+  row always names at least one field. A row lists `fields` only when it
+  says `shown`. A field that the connector
   marks as caller-only (for example the one-time `handoff_token` of
   `secret.handoff.export`) counts as a hidden field: the page shows it
   only with a stored `shown` row, and the row lists its name. The value page shows no field
-  of a result unless its stored row says `shown`. On the Vault
-  and Operations pages a try refused for the sign-in and a shown value
-  write one row each. `outcome` is `shown`, `refused` or `failed`;
+  of a result unless its stored row says `shown`. `outcome` is `shown`,
+  `refused` or `failed`;
   `reason` says why no value was shown (`REASONS` in
   `ui/routes/secret_values/audit.py`):
 
@@ -1358,11 +1371,14 @@ The web console is the one place where MEHO shows a secret value.
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
   | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
-  | `run_error` | `failed` | The run ended with an error. |
+  | `run_error` | `failed` | The run ended with an error. On the Vault and Operations pages this includes a target that does not resolve; a target of another tenant gets the same answer and the same row as a target that does not exist. |
   | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
   | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
-  `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
+  `backend/tests/test_ui_secret_value_rows.py` (one row per try on the
+  Vault and Operations pages, and one request per page through the
+  production app), `backend/tests/test_ui_vault.py`,
+  `backend/tests/test_ui_operations.py`.
 
 ## Approval notifications
 

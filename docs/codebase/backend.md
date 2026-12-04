@@ -669,8 +669,9 @@ this stage it exposes:
   step it checks the answer deadline of the request,
   `answer_deadline.py`, and after the deadline it sends the stand-in
   answer of the deadline instead; it checks again right before each
-  body goes to the server, the last point in MEHO's own code, and after
-  the deadline it keeps the body and ends the request; each request
+  body goes to the server, the last point in the audit middleware (other
+  MEHO middlewares run after it; they do not copy, log or keep the
+  answer), and after the deadline it keeps the body and ends the request; each request
   starts with its own empty deadline), on failure it
   discards them and emits a fresh 500
   `{"detail": "audit_write_failed"}` (fail-closed contract — an

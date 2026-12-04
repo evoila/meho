@@ -62,8 +62,7 @@ from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
-    run_reason,
-    shown_field_names,
+    SecretValueTry,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -210,12 +209,10 @@ async def _show(
 
 
 @dataclass
-class _Try:
-    """What one POST did, for its audit row. A try that stops on an error keeps ``error``."""
+class _Try(SecretValueTry):
+    """What one POST did, for its audit row, with the request it found."""
 
-    reason: str | None = "error"
     row: ApprovalRequest | None = None
-    fields: list[str] | None = None
     context: dict[str, Any] = field(default_factory=dict)
 
 
@@ -256,27 +253,32 @@ async def _try_show(
         context["refusal"] = exc.message
         return _page(request, session, "secret_values/_value.html", context)
     envelope: dict[str, Any] = result.model_dump(mode="json")
-    attempt.fields = shown_field_names(row.op_id, envelope.get("result"))
-    attempt.reason = run_reason(result.status, attempt.fields)
-    if attempt.reason == "no_value":
+    outcome = SecretValueTry()
+    outcome.ran(row.op_id, result.status, envelope.get("result"), holds_secret=mark.holds_secret)
+    if outcome.reason == "no_value":
         # No hidden field: the page shows no field of the result at all.
         context["refusal"] = _NO_HIDDEN_VALUE
-        return set_no_store(_page(request, session, "secret_values/_value.html", context))
-    log.info(
-        "ui_secret_value_shown" if attempt.reason is None else "ui_secret_value_not_shown",
-        approval_request_id=str(row.id),
-        op_id=row.op_id,
-        status=envelope.get("status"),
-        tenant_id=str(operator.tenant_id),
-    )
-    params = row.params or {}
-    context.update(
-        envelope=envelope,
-        mount=str(params.get("mount") or _DEFAULT_MOUNT) if row.op_id == _VAULT_READ else "",
-        path=str(params.get("path") or "") if row.op_id == _VAULT_READ else "",
-    )
-    response = _page(request, session, "secret_values/_value.html", context)
-    return set_no_store(response) if mark.holds_secret else response
+        response = set_no_store(_page(request, session, "secret_values/_value.html", context))
+    else:
+        log.info(
+            "ui_secret_value_shown" if outcome.reason is None else "ui_secret_value_not_shown",
+            approval_request_id=str(row.id),
+            op_id=row.op_id,
+            status=envelope.get("status"),
+            tenant_id=str(operator.tenant_id),
+        )
+        params = row.params or {}
+        context.update(
+            envelope=envelope,
+            mount=str(params.get("mount") or _DEFAULT_MOUNT) if row.op_id == _VAULT_READ else "",
+            path=str(params.get("path") or "") if row.op_id == _VAULT_READ else "",
+        )
+        response = _page(request, session, "secret_values/_value.html", context)
+        if mark.holds_secret:
+            set_no_store(response)
+    # Last, once the answer is built: a step that fails before keeps ``error``.
+    attempt.reason, attempt.fields = outcome.reason, outcome.fields
+    return response
 
 
 def _page(

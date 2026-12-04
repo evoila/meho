@@ -237,7 +237,7 @@ from meho_backplane.ui.routes.operations.run_view import (
 )
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
-    shown_field_names,
+    SecretValueTry,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -1034,15 +1034,8 @@ async def _render_call_result(
     target-less op runs; an op that needs a target answers
     ``target_required``, shown as that inline ``400``.
 
-    A ``reveal_secret: true`` in ``params`` runs only when the person's
-    second sign-in is at most 5 minutes old
-    (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
-    nothing runs and the result shows the link to sign in again. Either way
-    one ``secret_value.web_console`` audit row is written when the page
-    refuses or shows a value. A page that shows the values says
-    ``Cache-Control: no-store`` and ``Pragma: no-cache``
-    (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
-    Other pages keep the usual headers.
+    A ``reveal_secret: true`` in ``params`` is a try to show a secret
+    value (:func:`_render_reveal_call`).
     """
     operator = await _resolve_operator(session)
 
@@ -1071,63 +1064,104 @@ async def _render_call_result(
 
     if not asks_reveal(parsed_params):
         return await _start_background_run(request, operator, arguments)
+    return await _render_reveal_call(request, session, operator, arguments)
 
-    # A call that shows secret values runs only with a fresh second sign-in.
-    form_target = _form_target(target)
-    if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await write_secret_value_row(
+
+async def _render_reveal_call(
+    request: Request, session: UISessionContext, operator: Operator, arguments: dict[str, Any]
+) -> HTMLResponse:
+    """One try to show a secret value. Its one audit row is written here, last.
+
+    The call runs only when the person's second sign-in is at most 5 minutes
+    old (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
+    nothing runs and the result shows the link to sign in again. Every try
+    writes exactly one ``secret_value.web_console`` row, after the outcome
+    is known: also a target that does not resolve, and a run that ends with
+    no value. The answer holds the value only when the written row says
+    ``shown``. An answer that MEHO marked as holding a value says
+    ``Cache-Control: no-store`` and ``Pragma: no-cache``
+    (:mod:`meho_backplane.no_store`); a ``shown`` row needs that mark.
+    """
+    connector_id, op_id, form_target = (
+        arguments["connector_id"],
+        arguments["op_id"],
+        arguments["target"],
+    )
+    late = partial(
+        _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
+    )
+    attempt = SecretValueTry()
+    try:
+        response = await _try_reveal_call(request, session, operator, arguments, attempt)
+    finally:
+        written = await write_secret_value_row(
             operator,
-            reason=SIGN_IN_TOO_OLD,
+            reason=attempt.reason,
             session_id=session.session_id,
             op_id=op_id,
             connector_id=connector_id,
             target=form_target,
+            fields=attempt.fields,
+            late_answer=late,
         )
-        return _render_sign_in_needed(request, connector_id, op_id, form_target)
+    return response if written == attempt.reason else late()
+
+
+async def _try_reveal_call(
+    request: Request,
+    session: UISessionContext,
+    operator: Operator,
+    arguments: dict[str, Any],
+    attempt: SecretValueTry,
+) -> HTMLResponse:
+    connector_id, op_id = arguments["connector_id"], arguments["op_id"]
+    if not await has_fresh_secret_sign_in(operator, session.session_id):
+        attempt.reason = SIGN_IN_TOO_OLD
+        return _render_sign_in_needed(request, connector_id, op_id, arguments["target"])
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
         envelope = await call_operation(operator, arguments)
     # #136: target-resolution failures ride the envelope (``target_required`` /
-    # ``no_target``) instead of raising; render them as the inline form error,
-    # preserving the pre-#136 UX. Every other envelope status renders normally.
+    # ``no_target``) instead of raising; render them as the inline form error.
+    # A target of another tenant is a ``no_target`` too: same answer, same row.
     resolution_error = _target_resolution_error_message(envelope)
     if resolution_error is not None:
-        return _render_call_form_error(request, connector_id, op_id, resolution_error)
+        response = _render_call_form_error(request, connector_id, op_id, resolution_error)
+    else:
+        response = await _render_reveal_result(
+            request, operator, arguments, envelope, holds_secret=mark.holds_secret
+        )
+    # Last, once the answer is built: a step that fails before keeps ``error``.
+    attempt.ran(
+        op_id, str(envelope.get("status")), envelope.get("result"), holds_secret=mark.holds_secret
+    )
+    return response
 
+
+async def _render_reveal_result(
+    request: Request,
+    operator: Operator,
+    arguments: dict[str, Any],
+    envelope: dict[str, Any],
+    *,
+    holds_secret: bool,
+) -> HTMLResponse:
+    """The result region of a call with ``reveal_secret`` that ran."""
     context: dict[str, Any] = {
         "envelope": envelope,
         "error_message": None,
-        "connector_id": connector_id,
-        "op_id": op_id,
+        "connector_id": arguments["connector_id"],
+        "op_id": arguments["op_id"],
         # Step k of N when the parked request is one of two or more pending
         # requests under its change ticket (#3596); the notice then links to
         # the ticket's oldest-first view.
         "chain": await parked_request_chain(operator.tenant_id, envelope),
         # A result with a value: htmx keeps no page-history copy of it.
-        "holds_secret": mark.holds_secret,
+        "holds_secret": holds_secret,
     }
     response = get_templates().TemplateResponse(request, "operations/_result.html", context)
-    if not mark.holds_secret:
-        return response
-    # The shown row and the last sign-in check are one act; the value goes
-    # out only when the written row says ``shown``.
-    late = partial(
-        _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
-    )
-    written = await write_secret_value_row(
-        operator,
-        reason=None,
-        session_id=session.session_id,
-        op_id=op_id,
-        connector_id=connector_id,
-        target=form_target,
-        fields=shown_field_names(op_id, envelope.get("result")),
-        late_answer=late,
-    )
-    if written is not None:
-        return late()
-    return set_no_store(response)
+    return set_no_store(response) if holds_secret else response
 
 
 def _render_sign_in_needed(

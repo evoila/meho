@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
@@ -52,6 +53,7 @@ __all__ = [
     "SIGN_IN_TOO_OLD",
     "SIGN_IN_TOO_OLD_AFTER_WRITE",
     "SIGN_IN_TOO_OLD_DURING_READ",
+    "SecretValueTry",
     "run_reason",
     "shown_field_names",
     "write_secret_value_row",
@@ -110,8 +112,32 @@ def run_reason(status: str, fields: list[str]) -> str | None:
     least one hidden field with a value (*fields*, from :func:`shown_field_names`).
     """
     if status != "ok":
-        return f"run_{status}"
+        reason = f"run_{status}"
+        return reason if reason in REASONS else "run_error"
     return None if fields else "no_value"
+
+
+@dataclass
+class SecretValueTry:
+    """What one try to show a secret value did, for its one audit row.
+
+    A page fills it while the try runs and writes the row once, after the
+    outcome is known. A try that stops on an error keeps ``error``.
+    """
+
+    reason: str | None = "error"
+    fields: list[str] = field(default_factory=list)
+
+    def ran(self, op_id: str, status: str, answer: Any, *, holds_secret: bool) -> None:
+        """Record the end of the run: ``shown`` only when a value is in the answer.
+
+        A value is in the answer when the run ended ``ok``, MEHO marked the
+        answer as holding a value (*holds_secret*,
+        :class:`~meho_backplane.no_store.AnswerMark`), and at least one hidden
+        field has a value.
+        """
+        self.fields = shown_field_names(op_id, answer) if holds_secret else []
+        self.reason = run_reason(status, self.fields)
 
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:

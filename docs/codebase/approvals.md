@@ -2917,9 +2917,10 @@ for the person who asked, not a run. The code is in
   `connector_id`, the target, `approval_request_id` (`null` for a direct
   run) and `fields`: the names of the fields shown, never a value.
   `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
-  value was shown; the list of reasons is in [`ui.md`](ui.md). On the
-  value page each try writes exactly one row, after the outcome is known
-  (plus that one correction row).
+  value was shown; the list of reasons is in [`ui.md`](ui.md). On all
+  three pages (the value page, the Vault read and the Operations page)
+  each try writes exactly one row, after the outcome is known (plus that
+  one correction row).
   The fetch and the run keep their own rows. Tests:
   `tests/test_ui_secret_values.py`.
 - **No cache keeps the answer with the value.** An answer that holds the

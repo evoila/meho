@@ -58,9 +58,9 @@ Route inventory (read-only, all GET)
 A read with ``reveal_secret`` runs only when the person's second sign-in
 is at most 5 minutes old
 (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it the
-read does not run: the partial shows a link to sign in again, and one
-``secret_value.web_console`` audit row records the refused try. A read
-that shows the value writes that row too, with ``outcome: "shown"``.
+read does not run: the partial shows a link to sign in again. Every read
+writes exactly one ``secret_value.web_console`` audit row that says what
+happened: ``shown``, ``refused`` or ``failed``.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
@@ -132,7 +132,8 @@ from typing import Any, Final
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from starlette.responses import Response
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.vault.tenant_scope import (
@@ -148,9 +149,10 @@ from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
 )
+from meho_backplane.ui.fragment_guard import is_document_navigation
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
-    shown_field_names,
+    SecretValueTry,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -332,7 +334,7 @@ def build_vault_router() -> APIRouter:
         target: str = Query(default="", max_length=_MAX_TARGET_LENGTH),
         mount: str = Query(default=_DEFAULT_MOUNT, max_length=_MAX_MOUNT_LENGTH),
         path: str = Query(default="", max_length=_MAX_PATH_LENGTH),
-    ) -> HTMLResponse:
+    ) -> Response:
         """Render the secret read partial (``vault.kv.read``), reveal-gated.
 
         The secret values reach the browser but are reveal-on-click +
@@ -419,15 +421,23 @@ async def _render_read(
     target: str,
     mount: str,
     path: str,
-) -> HTMLResponse:
+) -> Response:
     """Dispatch ``vault.kv.read`` in-process and render the secret reveal-gated.
 
-    The read runs only with a fresh second sign-in; without it the partial
-    shows the link to sign in again and nothing runs. A page that shows the
-    value says ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`)
-    and writes one ``secret_value.web_console`` audit row; a read that waits
-    for approval does neither.
+    Each read is one try to show a secret value. The read runs only with a
+    fresh second sign-in; without it the partial shows the link to sign in
+    again and nothing runs. Every try writes exactly one
+    ``secret_value.web_console`` audit row, after the outcome is known: also
+    a read that fails or waits for approval. The value goes into the answer
+    only when the written row says ``shown``. An answer that MEHO marked as
+    holding a value says ``Cache-Control: no-store``
+    (:mod:`meho_backplane.no_store`); a ``shown`` row needs that mark.
+
+    A person who opens this address as a whole page gets a redirect to
+    ``/ui/vault``: no read runs, so it is no try and writes no row.
     """
+    if is_document_navigation(request.scope):
+        return RedirectResponse("/ui/vault", status_code=status.HTTP_303_SEE_OTHER)
     operator = await _resolve_operator(session)
     connector_id = await _vault_connector_id(operator)
     if connector_id is None:
@@ -443,24 +453,6 @@ async def _render_read(
         "target": target.strip(),
         "sign_in_url": None,
     }
-    if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await write_secret_value_row(
-            operator,
-            reason=SIGN_IN_TOO_OLD,
-            session_id=session.session_id,
-            op_id=_OP_READ,
-            connector_id=connector_id,
-            target=target.strip() or None,
-        )
-        context["sign_in_url"] = secret_sign_in_link("/ui/vault")
-        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
-    with answer_scope() as mark:
-        envelope = await _dispatch(
-            operator, connector_id, _OP_READ, target, mount, path, reveal_secret=True
-        )
-    if not mark.holds_secret:
-        context["envelope"] = envelope
-        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
 
     def _late() -> HTMLResponse:
         # No value: the sign-in got too old.
@@ -468,23 +460,58 @@ async def _render_read(
         late_context["sign_in_url"] = secret_sign_in_link("/ui/vault")
         return get_templates().TemplateResponse(request, "vault/_secret.html", late_context)
 
-    # The shown row and the last sign-in check are one act; the value goes
-    # out only when the written row says ``shown``.
-    written = await write_secret_value_row(
-        operator,
-        reason=None,
-        session_id=session.session_id,
-        op_id=_OP_READ,
-        connector_id=connector_id,
-        target=target.strip() or None,
-        fields=shown_field_names(_OP_READ, envelope.get("result")),
-        late_answer=_late,
+    attempt = SecretValueTry()
+    try:
+        response = await _try_read(request, session, operator, connector_id, context, attempt)
+    finally:
+        written = await write_secret_value_row(
+            operator,
+            reason=attempt.reason,
+            session_id=session.session_id,
+            op_id=_OP_READ,
+            connector_id=connector_id,
+            target=target.strip() or None,
+            fields=attempt.fields,
+            late_answer=_late,
+        )
+    return response if written == attempt.reason else _late()
+
+
+async def _try_read(
+    request: Request,
+    session: UISessionContext,
+    operator: Operator,
+    connector_id: str,
+    context: dict[str, Any],
+    attempt: SecretValueTry,
+) -> HTMLResponse:
+    if not await has_fresh_secret_sign_in(operator, session.session_id):
+        attempt.reason = SIGN_IN_TOO_OLD
+        context["sign_in_url"] = secret_sign_in_link("/ui/vault")
+        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
+    with answer_scope() as mark:
+        envelope = await _dispatch(
+            operator,
+            connector_id,
+            _OP_READ,
+            context["target"],
+            context["mount"],
+            context["path"],
+            reveal_secret=True,
+        )
+    response = get_templates().TemplateResponse(
+        request, "vault/_secret.html", {**context, "envelope": envelope}
     )
-    if written is not None:
-        return _late()
-    context["envelope"] = envelope
-    response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
-    return set_no_store(response)
+    if mark.holds_secret:
+        set_no_store(response)
+    # Last, once the answer is built: a step that fails before keeps ``error``.
+    attempt.ran(
+        _OP_READ,
+        str(envelope.get("status")),
+        envelope.get("result"),
+        holds_secret=mark.holds_secret,
+    )
+    return response
 
 
 async def _render_versions(

@@ -959,8 +959,10 @@ async def _send_buffered(send: Send, buffered: list[Message], audit_id: uuid.UUI
     An answer whose deadline (:mod:`meho_backplane.answer_deadline`) has
     passed is not sent; its stand-in (no deadline, same ``Meho-Audit-Id``)
     is. The check runs again right before each body goes to the server, the
-    last point in MEHO's own code: after the headers, the body stays here,
-    ``instead()`` runs, and :class:`AnswerDeadlinePassedError` ends the request.
+    last point in the audit middleware: after the headers, the body stays
+    here, ``instead()`` runs, and :class:`AnswerDeadlinePassedError` ends the
+    request. Other MEHO middlewares run after it; they do not copy, log or
+    keep the answer.
     """
     deadline = answer_deadline()
     if deadline is not None and deadline.passed():

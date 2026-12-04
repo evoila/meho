@@ -304,15 +304,15 @@ async def import_refusal(
     """Why the import of *params* with this approval card cannot run now, or ``None``.
 
     The one answer to "can this import run?", with what the run checks before
-    its first change. Four callers: the run (first), the dispatcher before
-    the import waits, every approve click, and ``preview_operation``
-    (``register_nobody_approves``). The switch, the ``CUSTOM_POLICY`` value
-    and a stored policy that changed after the plan depend on the moment:
-    they can still turn up at the run. First the named checks
-    (:func:`import_named_refusal`), then, for a *stored* card (the click), the
-    plan made now must equal the card's plan. The run calls the named checks
-    itself and compares the one plan it saves, under the policy lock
-    (``apply_policy``'s *check_plan*).
+    its first change. Three callers: the dispatcher before the import waits,
+    every approve click, and ``preview_operation``
+    (``register_nobody_approves``). The run does not call it: it calls
+    :func:`import_named_refusal` first, then ``apply_policy`` compares the
+    one plan it saves with the card, under the policy lock (*check_plan*).
+    The switch, the ``CUSTOM_POLICY`` value and a stored policy that changed
+    after the plan depend on the moment: they can still turn up at the run.
+    First the named checks (:func:`import_named_refusal`), then, for a
+    *stored* card (the click), the plan made now must equal the card's plan.
     """
     refusal = await import_named_refusal(card, params, tenant_id)
     if refusal is not None or not stored:

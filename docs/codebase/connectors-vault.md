@@ -738,19 +738,23 @@ All ten register into operation group `kv`.
 **What `vault.kv.read` returns.** The answer keeps the key names under
 `data` and the `version`. Every value is hidden as
 `[REDACTED:secret_value]` (`operations/_secret_values.py`,
-`_VALUE_HIDING_OPS`). A person or a service principal who passes
-`reveal_secret: true` gets the values. An agent that passes it gets
-`denied`. The op is registered `safe`, so a call without the flag runs at
-once with no approval. A call with the flag is at least `caution` and
-waits for a second person's approval (`operations/credential_read.py`).
-Approving runs nothing. After the approval, the person who asked gets the
-value with "Show value" in the console or
-`meho secret read --approval <id> --field <name>`: the read runs then,
-once, within 15 minutes of the approval, and MEHO stores no value
+`_VALUE_HIDING_OPS`). MEHO shows the values only in the web console. A
+call with `reveal_secret: true` on the command line, REST or MCP, from a
+person, an agent or a service login, does not run: it gets one sentence
+and a link to the console's Operations page with the connector, the
+operation and the target filled in
+([approvals.md](approvals.md#a-token-call-with-reveal_secret-gets-a-link-to-the-web-console)).
+The op is registered `safe`, so a call without the flag runs at once with
+no approval and answers as before. In the console, a read with the flag
+is at least `caution` and waits for a second person's approval
+(`operations/credential_read.py`). Approving runs nothing. After the
+approval, the person who asked gets the value with "Show value" in the
+console: the read runs then, once, within 15 minutes of the approval, and
+MEHO stores no value
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
 `vault.kv.list` and `vault.kv.compare` return no secret value, so they
 stay `safe` and run at once. See
-[redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals).
+[redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-only-in-the-web-console).
 
 **Make a password (`vault.kv.generate`, `ops_kv_generate.py`).** Makes a
 random password that meets a product's rules and stores it in one KV field.

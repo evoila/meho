@@ -2275,9 +2275,13 @@ call_operation(connector_id, op_id, run_approved_request)
 
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
-A call with `reveal_secret: true` on a secret read waits for a second
-person's approval, and the approval runs nothing. The person who asked
-then fetches the value once, within 15 minutes of the approval
+A call with `reveal_secret: true` on MCP does not run: it gets a link to
+the web console
+([approvals.md](approvals.md#a-token-call-with-reveal_secret-gets-a-link-to-the-web-console)).
+A request with `reveal_secret` that a person made in the web console
+waits for a second person's approval, and the approval runs nothing. The
+person who asked then fetches the value once, within 15 minutes of the
+approval
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
 On MCP that person calls:
 
@@ -2671,21 +2675,19 @@ once, in order, how to find and call an operation:
 3. search, then the exact contract (`search_operations` with `query`,
    then with `op_id`);
 4. preview before a change (`preview_operation`);
-5. the call (`call_operation`);
+5. the call (`call_operation`). A call with `reveal_secret: true` does
+   not run: it gets a link to the web console, where a person sees the
+   value;
 6. large results come back as a handle, read with `result_query`;
 7. a call that waits for a person's approval: `status` is
-   `awaiting_approval`, nothing has run, do not call again. A call with
-   `reveal_secret: true` is different: the approval runs nothing. With
-   `MCP_REVEAL_FETCH` on, the guide says to call `call_operation` again
-   with `approval_request_id` to get the value. With it off, the guide
-   says the person who asked gets the value in the console or on the
-   command line.
+   `awaiting_approval`, nothing has run, do not call again.
 
 - **Off (default):** the session-start text does not change.
 - **On:** the guide comes first, before the other bands. The full guide
-  is about 235 words, 434 tokens by the same estimate the
-  `mcp_preamble_receipt` log uses (`estimate_tokens`), and 446 tokens with
-  `MCP_REVEAL_FETCH` on. A test keeps both at 450 or less.
+  is about 240 words, 440 tokens by the same estimate the
+  `mcp_preamble_receipt` log uses (`estimate_tokens`). The
+  `MCP_REVEAL_FETCH` switch does not change it. A test keeps it at 450 or
+  less.
 - The text is the same for every client. It names only tools the
   session can see (`all_tools_for`, the filter `tools/list` uses). A step
   whose tool is not on the list is left out, and the steps are numbered

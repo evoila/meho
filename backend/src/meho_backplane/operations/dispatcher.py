@@ -309,7 +309,7 @@ import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.permissions import agent_no_grant_log_scope
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError, raise_if_send_refused
 from meho_backplane.auth.principal_block_agents import agent_name_of_token
@@ -525,7 +525,6 @@ from meho_backplane.operations.composite_steps import (
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
-    AGENT_REVEAL_REFUSED,
     INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
@@ -556,6 +555,7 @@ from meho_backplane.operations.required_fields import (
     required_fields,
 )
 from meho_backplane.operations.result_document import json_text_bytes
+from meho_backplane.operations.reveal_in_console import result_reveal_in_console
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_AUDIT_VALUE,
     CONSOLE_RUN_POLICY_RULE,
@@ -1266,7 +1266,7 @@ async def _execute_and_audit_inner(
 #: How an operation answers. ``"hidden"`` is the default view of every
 #: operation: the secret-named fields without their values, and for a secret
 #: read every value. ``"revealed"`` is a ``reveal_secret: true`` by a person
-#: or a service principal: the secret fields as the connector returned them.
+#: in the web console: the secret fields as the connector returned them.
 #: An operation that makes a new credential always gets ``"hidden"``.
 SecretView = Literal["hidden", "revealed"]
 
@@ -1282,8 +1282,8 @@ async def _protect_secret_values(
 
     ``redacted`` becomes the caller's answer. Every operation returns the
     default view (:func:`hide_secret_values`: the secret-named fields hidden,
-    every value of a secret read hidden) unless a person or a service
-    principal asked for the values; then the fields the default view hides
+    every value of a secret read hidden) unless a person in the web console
+    asked for the values; then the fields the default view hides
     are put back as the connector returned them (:func:`reveal_hidden_values`),
     and the redaction of the other fields stays. An operation that makes a
     new credential gets the same view: it stores the credential in Vault and
@@ -1352,17 +1352,6 @@ async def _agent_step_refusal(
     )
 
 
-def _reveal_waits_for_approval(operator: Operator, reveal_secret: bool) -> bool:
-    """True when a ``reveal_secret: true`` call must wait for a person's approval.
-
-    A person gets the hidden values of an answer at once when the policy
-    gate lets the call run. A machine login (a service principal) gets them
-    only after a person approved the call, also on a read that would run at
-    once. An agent is refused before this check (:func:`_refuse_agent_reveal`).
-    """
-    return reveal_secret and operator.principal_kind is not PrincipalKind.USER
-
-
 def _requester_runs_approved_call(operator: Operator) -> bool:
     """True when the requester of an approved call runs it, not a reviewer.
 
@@ -1374,30 +1363,28 @@ def _requester_runs_approved_call(operator: Operator) -> bool:
     return _agent_acts(operator) or approved_requester_sub() == operator.sub
 
 
-async def _refuse_agent_reveal(
+async def _reveal_in_console_only(
     *,
     op_id: str,
+    connector_id: str,
     operator: Operator,
     descriptor: EndpointDescriptor,
     target: Any,
     params_hash: str,
     started: float,
 ) -> OperationResult:
-    """Refuse ``reveal_secret: true`` for an agent, with a synchronous audit row.
+    """Answer a ``reveal_secret: true`` call that does not come from the console.
 
-    Only a person or a service principal may get the hidden values of an
-    answer back; a service principal's call waits for a person's approval
-    first (:func:`_reveal_waits_for_approval`). The agent gets the names
-    without the values by calling
-    again without the flag, or uses an operation that moves the secret
-    without showing it.
+    MEHO shows secret values only in the web console. So the call does not
+    run and makes no approval request: it gets one fixed sentence and a link
+    to the console (:mod:`~meho_backplane.operations.reveal_in_console`).
+    One rule for a person's token, an agent login and a service login.
+    The call writes one audit row, with no value.
     """
     duration_ms = _elapsed_ms(started)
-    reason = (
-        "reveal_secret is for people only. Call again without reveal_secret to get "
-        "the names without the values, or ask a person to read the secret."
+    result = result_reveal_in_console(
+        op_id=op_id, connector_id=connector_id, target=target, duration_ms=duration_ms
     )
-    result = result_denied(op_id, reason, duration_ms, reason_code=AGENT_REVEAL_REFUSED)
     receipt = await audit_safe(
         audit_id=uuid.uuid4(),
         event_class=AuditEventClass.POLICY_DECISION,
@@ -4589,9 +4576,9 @@ async def _dispatch_now(
     # answer hides its secret-named fields by default, and a secret read (a
     # ``credential_read`` op, or an op of ``_secret_values._VALUE_HIDING_OPS``)
     # hides every value. Getting the values back needs this explicit opt-in
-    # by a person or a service principal (stamped on the audit row; an agent
-    # is refused, and a service principal's call waits for a person's
-    # approval). Stripping keeps the flag off the op's
+    # by a person in the web console (stamped on the audit row; every other
+    # call gets a link to the console, :mod:`.reveal_in_console`). Stripping
+    # keeps the flag off the op's
     # ``additionalProperties: false`` schema, out of the handler's params,
     # and out of ``params_hash`` -- so a hidden answer and its reveal share
     # one hash (the reveal choice is recorded separately on the audit row,
@@ -4870,9 +4857,13 @@ async def _dispatch_now(
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
     try:
-        if reveal_secret and _agent_acts(operator):
-            return await _refuse_agent_reveal(
+        # A run after an approval (``_approved``) runs a request that the
+        # console made; every other call with ``reveal_secret`` that does not
+        # come from a console session gets the link to the console.
+        if reveal_secret and not operator.web_session and not _approved:
+            return await _reveal_in_console_only(
                 op_id=op_id,
+                connector_id=connector_id,
                 operator=operator,
                 descriptor=descriptor,
                 target=target,
@@ -4976,11 +4967,6 @@ async def _dispatch_now(
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
-            if verdict is PermissionVerdict.AUTO_EXECUTE and _reveal_waits_for_approval(
-                operator, reveal_secret
-            ):
-                _log.info("reveal_secret_waits_for_approval", op_id=op_id)
-                verdict = PermissionVerdict.NEEDS_APPROVAL
             if verdict is not PermissionVerdict.DENY:
                 step_refusal = await _agent_step_refusal(
                     operator=operator,
@@ -5304,13 +5290,18 @@ async def _dispatch_now(
             params_hash=params_hash,
             started=started,
             # Every answer hides its secret-named fields, and a secret read
-            # every value, unless a person or a service principal asked for
-            # the values. An operation that makes a new credential stores it
-            # and answers with the place: its answer is never revealed. The
-            # audit row stores fingerprints in place of the hidden values
-            # either way.
+            # every value, unless a person in the web console asked for the
+            # values (or runs a request the console made, after its
+            # approval). A token call never gets them. An operation that
+            # makes a new credential stores it and answers with the place:
+            # its answer is never revealed. The audit row stores
+            # fingerprints in place of the hidden values either way.
             secret_view=(
-                "revealed" if reveal_secret and op_class != "credential_mint" else "hidden"
+                "revealed"
+                if reveal_secret
+                and (operator.web_session or _approved)
+                and op_class != "credential_mint"
+                else "hidden"
             ),
         )
     finally:

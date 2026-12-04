@@ -156,7 +156,7 @@ async def _approved_other_op() -> uuid.UUID:
     """The requester asks for the value of :data:`_OTHER_OP`; an admin approves it."""
     requester = _requester()
     parked = await dispatch(
-        operator=requester,
+        operator=_in_console(requester),
         connector_id=CONNECTOR_ID,
         op_id=_OTHER_OP,
         target=None,
@@ -173,6 +173,11 @@ async def _approved_other_op() -> uuid.UUID:
     answer = await resume_dispatch_after_approval(operator=reviewer, request=approved, params=None)
     assert answer.status == WAITING_FOR_REQUESTER, answer
     return request_id
+
+
+def _in_console(operator: Operator) -> Operator:
+    """*operator* in a web console session: only there a call with ``reveal_secret`` waits."""
+    return operator.model_copy(update={"web_session": True})
 
 
 def _requester(sub: str = _SUB, tenant_id: uuid.UUID = _TENANT) -> Operator:
@@ -659,7 +664,7 @@ def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, An
     async def _ask_and_approve() -> uuid.UUID:
         requester = _requester()
         parked = await dispatch(
-            operator=requester,
+            operator=_in_console(requester),
             connector_id="secret-broker-1.x",
             op_id="secret.handoff.export",
             target=None,

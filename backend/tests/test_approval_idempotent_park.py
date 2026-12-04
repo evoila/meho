@@ -1564,7 +1564,8 @@ async def test_retry_of_an_approved_secret_request_says_only_it_is_approved(
 
     requester = _operator(sub="op-requester")
     call = {
-        "operator": requester,
+        # Only a call in the web console makes a request with ``reveal_secret``.
+        "operator": requester.model_copy(update={"web_session": True}),
         "connector_id": reveal_helpers.CONNECTOR_ID,
         "op_id": reveal_helpers.READ_OP,
         "target": None,

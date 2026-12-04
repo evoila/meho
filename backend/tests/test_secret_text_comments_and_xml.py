@@ -780,6 +780,8 @@ async def _read(principal_kind: PrincipalKind, *, reveal: bool) -> Any:
         tenant_id=UUID("00000000-0000-0000-0000-00000000a5ee"),
         tenant_role=TenantRole.OPERATOR,
         principal_kind=principal_kind,
+        # A person's reveal shows values only in the web console.
+        web_session=principal_kind is PrincipalKind.USER,
     )
     params: dict[str, Any] = {"name": "app"}
     if reveal:

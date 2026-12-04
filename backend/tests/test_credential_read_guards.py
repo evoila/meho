@@ -234,7 +234,8 @@ async def test_bind9_config_show_key_secret_stays_redacted_with_reveal_secret(
     await _register_bind9_config_show(stub_embedding_service)
 
     result = await dispatch(
-        operator=_make_operator(),
+        # Only a call from the web console runs with ``reveal_secret``.
+        operator=_make_operator().model_copy(update={"web_session": True}),
         connector_id="bind9-ssh-9.x",
         op_id="bind9.config.show",
         target=None,

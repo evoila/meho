@@ -300,7 +300,8 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "target.fqdn": "Host name for this call only.",
         "params": (
             "The operation's parameters. Unknown fields are refused. Secret values "
-            "are hidden; `reveal_secret: true` shows them to a person (audited)."
+            "are hidden; `reveal_secret: true` gets a link to the web console, "
+            "never a value."
         ),
         "work_ref": "Optional change-ticket reference.",
         "preview_hash": (

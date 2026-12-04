@@ -26,10 +26,18 @@ More rules:
 
 - MEHO also finds secrets in free text, for example private key blocks
   and labels such as `DB_PASSWORD=`.
-- A person or a service principal can ask for the real value with
-  `reveal_secret: true`. An agent is refused. When the operation reads a
-  secret, such as a Vault secret read, the request waits until a second
-  person approves it. For every request with `reveal_secret` that waits
+- MEHO shows a real value only in the web console. A call with
+  `reveal_secret: true` on the command line, REST or MCP does not run,
+  from a person, an agent or a service login. It gets one sentence and a
+  link to the console's Operations page, with the connector, the
+  operation and the target filled in. The link holds no parameter value.
+  For programs, the answer has `extras.reveal: "console_only"` and
+  `extras.console_link`. A call without `reveal_secret` answers as
+  before.
+- In the console, a person asks for the real value with
+  `reveal_secret: true`. When the operation reads a secret, such as a
+  Vault secret read, the request waits until a second person approves
+  it. For every request with `reveal_secret` that waits
   for approval, approving does not run the operation. The person who
   asked then runs it. When the operation reads an existing secret, the
   answer has the value. This works once, and only for 15 minutes after
@@ -37,9 +45,9 @@ More rules:
   person who approved does not see the value, and MEHO does not store it.
   No browser or proxy keeps the answer with the value: it says
   `Cache-Control: no-store`. The same is true when a person sees the
-  values at once, on a read that needs no approval.
+  values at once in the console, on a read that needs no approval.
 - A call with `reveal_secret: true` cannot run in the background. With
-  `async: true` it is refused. It runs at once, or through an approval.
+  `async: true` it is refused.
 - How the person who asked gets the value:
     - **REST, for every operation:** `POST /api/v1/approvals/<id>/reveal`.
     - **Command line, for a Vault secret read (`vault.kv.read`):**

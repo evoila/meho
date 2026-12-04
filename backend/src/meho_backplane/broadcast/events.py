@@ -1529,7 +1529,7 @@ def scrub_secret_named_values(
     passes through it verbatim. The dispatcher runs this scrub on the
     caller-bound answer of every operation by default so the raw value
     never reaches the ``call_operation`` caller / agent transcript;
-    ``params.reveal_secret=true`` from a person or a service principal
+    ``params.reveal_secret=true`` from a person in the web console
     opts out. The audit row stores a keyed fingerprint in place of each
     value this scrub hides (:mod:`meho_backplane.operations._secret_values`).
     Unlike :func:`scrub_broadcast_params` this does **not** run the Tier-1

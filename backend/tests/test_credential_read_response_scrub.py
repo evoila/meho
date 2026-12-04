@@ -14,8 +14,8 @@ These tests pin the contract:
 
 * the caller-bound answer of ``vault.kv.read`` hides every value under
   ``data`` by default and keeps the key names and ``version``;
-* ``params.reveal_secret=true`` from a person waits for another person's
-  approval. The approve runs nothing; the read runs once when the person
+* ``params.reveal_secret=true`` from a person in the web console waits for
+  another person's approval. The approve runs nothing; the read runs once when the person
   who asked fetches the value, within the fetch window. That answer holds
   the raw value, the request row never does, and the choice is stamped on
   the audit row (queryable), while ``reveal_secret``
@@ -121,8 +121,11 @@ def stub_embedding_service() -> AsyncMock:
     return service
 
 
-def _make_operator(*, principal_kind: PrincipalKind = PrincipalKind.USER) -> Operator:
+def _make_operator(
+    *, principal_kind: PrincipalKind = PrincipalKind.USER, web_session: bool = False
+) -> Operator:
     return Operator(
+        web_session=web_session,
         sub="op-2467-test",
         name="Test Operator",
         email=None,
@@ -225,9 +228,9 @@ _REVIEWER = _make_operator().model_copy(update={"sub": "reviewer-2467"})
 
 
 async def _parked_reveal(op_id: str = "vault.kv.read", secret: str = _PASSWORD_SECRET) -> UUID:
-    """A person's call of *op_id* with ``reveal_secret`` waits for approval."""
+    """A person's call of *op_id* with ``reveal_secret`` in the console waits for approval."""
     parked = await dispatch(
-        operator=_make_operator(),
+        operator=_make_operator(web_session=True),
         connector_id="vault-1.x",
         op_id=op_id,
         target=None,
@@ -465,7 +468,7 @@ async def test_a_fetch_before_the_approval_is_refused(
     """A waiting request gives no value; the fetch says it is not approved yet."""
     await _register_vault_read(stub_embedding_service)
     parked = await dispatch(
-        operator=_make_operator(),
+        operator=_make_operator(web_session=True),
         connector_id="vault-1.x",
         op_id="vault.kv.read",
         target=None,
@@ -549,7 +552,7 @@ async def test_preview_of_a_reveal_reports_the_wait_of_the_real_call(
     """Preview and the real call agree: a reveal waits, a hidden read runs at once."""
     await _register_vault_read(stub_embedding_service)
     call = {
-        "operator": _make_operator(),
+        "operator": _make_operator(web_session=True),
         "connector_id": "vault-1.x",
         "op_id": "vault.kv.read",
         "target": None,
@@ -737,7 +740,7 @@ async def test_read_op_reveal_by_a_person_returns_the_field_and_stamps_audit(
     await _register_metadata_read(stub_embedding_service)
 
     result = await dispatch(
-        operator=_make_operator(),
+        operator=_make_operator(web_session=True),
         connector_id="vault-1.x",
         op_id="vault.kv.versions",
         target=None,

@@ -4,8 +4,8 @@
 """Shared steps of the approved-reveal fetch tests (no-store headers, MCP fetch).
 
 A person asks to see a secret value of ``vault.kv.read``
-(``reveal_secret: true``). The call waits for approval; a second person
-approves it, which runs nothing. The tests then fetch the value.
+(``reveal_secret: true``) in the web console. The call waits for approval;
+a second person approves it, which runs nothing. The tests then fetch the value.
 """
 
 from __future__ import annotations
@@ -146,9 +146,11 @@ async def parked_reveal(requester: Operator, path: str | None = "app/db") -> UUI
     """*requester* asks to see the value at *path*; the call waits for approval.
 
     With *path* ``None``, *requester* asks for a new credential of :data:`MINT_OP`.
+    The request is made in the web console: a token call with
+    ``reveal_secret`` makes none.
     """
     parked = await dispatch(
-        operator=requester,
+        operator=requester.model_copy(update={"web_session": True}),
         connector_id=CONNECTOR_ID,
         op_id=READ_OP if path is not None else MINT_OP,
         target=None,

@@ -336,10 +336,15 @@ async def _export_on_a(instances: _Instances) -> dict[str, Any]:
 
 
 async def _dispatch(
-    tenant_id: UUID, op_id: str, params: dict[str, Any], *, approved: bool = True
+    tenant_id: UUID,
+    op_id: str,
+    params: dict[str, Any],
+    *,
+    approved: bool = True,
+    web_session: bool = False,
 ) -> OperationResult:
     return await dispatch(
-        operator=_operator(tenant_id),
+        operator=_operator(tenant_id).model_copy(update={"web_session": web_session}),
         connector_id="secret-broker-1.x",
         op_id=op_id,
         target=None,
@@ -959,7 +964,10 @@ def _approver() -> Operator:
 async def _approve_export_request(*, reveal: bool = False) -> UUID:
     """Ask for the export, approve it the inline and the background way; return the request."""
     params: dict[str, Any] = {"from": _FROM, **({"reveal_secret": True} if reveal else {})}
-    parked = await _dispatch(_TENANT_A, "secret.handoff.export", params, approved=False)
+    # Only a call in the web console makes a request with ``reveal_secret``.
+    parked = await _dispatch(
+        _TENANT_A, "secret.handoff.export", params, approved=False, web_session=reveal
+    )
     assert parked.status == "awaiting_approval", parked.error
     request_id = UUID(parked.extras["approval_request_id"])
     if not reveal:
@@ -1240,7 +1248,9 @@ async def test_the_approval_of_an_export_asked_with_reveal_names_a_way_that_give
     _switches(monkeypatch, reveal=reveal_on)
     instances.on_a()
     params = {"from": _FROM, "reveal_secret": True}
-    parked = await _dispatch(_TENANT_A, "secret.handoff.export", params, approved=False)
+    parked = await _dispatch(
+        _TENANT_A, "secret.handoff.export", params, approved=False, web_session=True
+    )
     request_id = UUID(parked.extras["approval_request_id"])
 
     decided = await _decide_as_signed_in_approver(request_id)

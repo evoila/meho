@@ -19,7 +19,7 @@ gives the same way to a person who works through an AI tool over MCP:
   What runs is the stored request, never new params.
 * ``connector_id`` and ``op_id`` must be the ones of the request. Otherwise
   the fetch is refused before it uses up the one-time permission.
-* An agent is refused, as for ``reveal_secret`` itself.
+* An agent is refused.
 * With a hosted agent's connector list bound
   (:mod:`~meho_backplane.operations._target_connector_limit`), a request
   whose connector, or the connector of whose stored target, is not in the

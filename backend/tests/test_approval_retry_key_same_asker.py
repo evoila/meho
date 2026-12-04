@@ -108,6 +108,11 @@ def _person(sub: str, role: TenantRole = TenantRole.OPERATOR) -> Operator:
     return _operator(sub=sub).model_copy(update={"tenant_role": role})
 
 
+def _in_console(operator: Operator) -> Operator:
+    """*operator* in a web console session: only there a ``reveal_secret`` call waits."""
+    return operator.model_copy(update={"web_session": True})
+
+
 async def _call(operator: Operator, *, key: str | None = _KEY, **params: Any) -> uuid.UUID:
     """Call the dangerous operation; the call waits for approval."""
     parked = await dispatch(
@@ -222,7 +227,7 @@ async def test_two_logins_with_one_login_name_get_two_requests(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("vault_ops")
 async def test_a_retry_with_another_secret_choice_gets_its_own_request() -> None:
-    requester = _person("requester")
+    requester = _in_console(_person("requester"))
     first = await _call(requester)
     revealed = await _call(requester, reveal_secret=True)
     assert revealed != first
@@ -255,7 +260,7 @@ async def test_a_retry_with_another_secret_choice_gets_its_own_request() -> None
 async def test_the_secret_choice_is_read_as_the_dispatcher_reads_it(
     first: dict[str, Any], retry: dict[str, Any], same: bool
 ) -> None:
-    requester = _person("requester")
+    requester = _in_console(_person("requester"))
     first_id = await _call(requester, **first)
     retry_id = await _call(requester, **retry)
 

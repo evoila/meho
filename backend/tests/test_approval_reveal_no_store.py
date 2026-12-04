@@ -4,11 +4,10 @@
 """An answer that carries a revealed secret value says ``Cache-Control: no-store`` (#6273).
 
 ``POST /api/v1/approvals/{id}/reveal`` runs an approved reveal once and
-answers with the value. ``POST /api/v1/operations/call`` with
-``reveal_secret: true`` on a plain read answers with the value at once.
-Those answers must not be kept by a browser or a proxy. The answers that
-carry no value (a refused fetch, the stored run result, the same call
-without ``reveal_secret``) keep their usual headers. A reveal call cannot
+answers with the value. That answer must not be kept by a browser or a
+proxy. The answers that carry no value (a refused fetch, the stored run
+result, every ``POST /api/v1/operations/call``: with ``reveal_secret`` it
+gets a link to the web console) keep their usual headers. A reveal call cannot
 run in the background: ``reveal_secret: true`` with ``async: true`` is
 refused, and no run starts.
 """
@@ -162,21 +161,24 @@ async def test_rest_reveal_run_without_a_value_keeps_usual_headers(
 
 @pytest.mark.usefixtures("vault_read")
 @pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
-async def test_rest_call_says_no_store_only_when_it_reveals(
-    client: TestClient, reveal: bool
-) -> None:
-    """A person's ``reveal_secret: true`` on a plain read runs at once and says no-store."""
+async def test_rest_call_never_says_no_store(client: TestClient, reveal: bool) -> None:
+    """A token call holds no value, so it never says no-store.
+
+    With ``reveal_secret: true`` the call does not run: it gets the link to
+    the web console.
+    """
     params: dict[str, Any] = {"reveal_secret": True} if reveal else {}
     answer = client.post(
         "/api/v1/operations/call",
         json={"connector_id": CONNECTOR_ID, "op_id": PLAIN_OP, "params": params},
     )
     assert answer.status_code == 200, answer.text
-    assert answer.json()["status"] == "ok", answer.text
-    assert (SECRET_VALUE in answer.text) is reveal
-    assert _says_no_store(answer) is reveal
-    if not reveal:
-        assert "pragma" not in answer.headers
+    body = answer.json()
+    assert body["status"] == ("denied" if reveal else "ok"), answer.text
+    assert (body["extras"].get("reveal") == "console_only") is reveal
+    assert SECRET_VALUE not in answer.text
+    assert not _says_no_store(answer)
+    assert "pragma" not in answer.headers
 
 
 async def _run_count() -> int:

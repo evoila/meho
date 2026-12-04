@@ -13,9 +13,9 @@ approved ``reveal_secret`` request once for the person who asked, behind the
   ``Cache-Control: no-store``; a second fetch is refused with no value;
 * a wrong operation, extra inputs, another person and an agent are refused
   and do not use up the one-time permission;
-* a person's ``reveal_secret: true`` on a plain read runs at once, with the
-  switch on or off, and its HTTP answer says no-store; the same call
-  without ``reveal_secret`` does not;
+* a person's ``reveal_secret: true`` on a plain read does not run, with the
+  switch on or off: it gets a link to the web console, and its HTTP answer
+  does not say no-store, as the same call without ``reveal_secret``;
 * a reveal call cannot run in the background: ``reveal_secret: true``
   with ``async: true`` is refused as bad input, and no run starts.
 """
@@ -333,7 +333,7 @@ async def test_another_person_or_an_agent_is_refused(
 @pytest.mark.usefixtures("vault_read")
 @pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
 @pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
-async def test_an_immediate_reveal_says_no_store(
+async def test_a_token_call_never_says_no_store(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, reveal: bool, switch_on: bool
 ) -> None:
     _switch(monkeypatch, on=switch_on)
@@ -352,15 +352,10 @@ async def test_an_immediate_reveal_says_no_store(
     )
 
     assert response.status_code == 200, response.text
-    result = response.json()["result"]
-    assert result["isError"] is False, result
-    assert (SECRET_VALUE in response.text) is reveal
-    if reveal:
-        assert response.headers["cache-control"] == "no-store"
-        assert response.headers["pragma"] == "no-cache"
-    else:
-        assert response.headers.get("cache-control") != "no-store"
-        assert "pragma" not in response.headers
+    assert ("console_only" in response.text) is reveal
+    assert SECRET_VALUE not in response.text
+    assert response.headers.get("cache-control") != "no-store"
+    assert "pragma" not in response.headers
 
 
 @pytest.mark.usefixtures("vault_read")

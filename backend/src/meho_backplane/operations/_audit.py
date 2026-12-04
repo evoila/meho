@@ -1098,7 +1098,8 @@ async def audit_safe(
       keeps the outcome it already decided.
     * ``require_audit=True`` (the success path of every completed
       handler, read or write, and the row of a multi-step operation that
-      stopped because a step waits or was denied, #4275) -- the durable DISPATCH row is a hard
+      stopped because a step waits or was denied, #4275, and the refusal
+      that gives a ``reveal_secret`` call the console link) -- the durable DISPATCH row is a hard
       precondition of a successful return (CLAUDE.md postulate 7 /
       v0.1-spec §6). An audit-insert failure is still logged, and then
       :exc:`AuditCommitError` is raised so the caller fails the

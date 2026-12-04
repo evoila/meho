@@ -2302,9 +2302,9 @@ call_operation(connector_id, op_id, approval_request_id)
 - The rest is `fetch_approved_reveal`: the same person and tenant
   (`not_request_owner`, `approval_request_not_found`). The fetch carries
   no mark of the console's value page, so it is refused with
-  `reveal_console_only`: the fixed sentence and the link to the value
-  page. Nothing runs and nothing is used up; the person sees the value
-  on that page.
+  `reveal_console_only`: the fixed sentence ("MEHO shows secret values
+  only in the web console. A person opens this link and goes on there:")
+  and the link to the value page. Nothing runs and nothing is used up.
 - A refused fetch answers `status: "denied"` (`isError: true`) with
   `extras.error_code` and `extras.approval_request_id`. Nothing ran.
 - The answer holds no value, so it keeps the usual headers.
@@ -2672,8 +2672,9 @@ once, in order, how to find and call an operation:
    then with `op_id`);
 4. preview before a change (`preview_operation`);
 5. the call (`call_operation`). A call with `reveal_secret: true` does
-   not run: it gets a link to the web console, where a person sees the
-   value;
+   not run: it gets a link to the web console, with the fixed sentence
+   "MEHO shows secret values only in the web console. A person opens
+   this link and goes on there: <link>";
 6. large results come back as a handle, read with `result_query`;
 7. a call that waits for a person's approval: `status` is
    `awaiting_approval`, nothing has run, do not call again.

@@ -1384,7 +1384,9 @@ async def _reveal_in_console_only(
     run and makes no approval request: it gets one fixed sentence and a link
     to the console (:mod:`~meho_backplane.operations.reveal_in_console`).
     One rule for a person's token, an agent login and a service login.
-    The call writes one audit row, with no value.
+    The call writes one audit row, with no value. The answer leaves only
+    after that row is committed: when it cannot be written, the caller gets
+    ``audit_commit_failed`` (the operation did not run) and no link.
     """
     duration_ms = _elapsed_ms(started)
     result = result_reveal_in_console(
@@ -1402,7 +1404,10 @@ async def _reveal_in_console_only(
             result_status="denied",
             duration_ms=duration_ms,
             error_extras=_error_extras_for_audit(result),
+            require_audit=True,
         )
+    except AuditCommitError:
+        return result_audit_commit_failed(op_id, duration_ms, not_started=True)
     finally:
         reveal_secret_var.reset(reveal_token)
     return with_audit_receipt(result, receipt)

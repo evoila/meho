@@ -2920,7 +2920,9 @@ link are in `operations/reveal_in_console.py`).
   the command line, REST and MCP. An approval does not change this.
 - **Where.** Right after the operation lookup, before every other check.
   Only a blocked person, a stopping pod and the target name lookup answer
-  before it. The preview asks the same function at the same place. It
+  before it, so a call at the per-minute limit still gets the link. The
+  preview asks the same function at the same place, and it skips its own
+  early rate limit for such a call, so both give the same answer. It
   answers `status: "error"` with the same `error` and `extras` (the form
   of a preview refused before it would wait), which the REST preview model
   and the MCP output schema accept.
@@ -2931,8 +2933,10 @@ link are in `operations/reveal_in_console.py`).
 - **The answer.** `status: "denied"`, so the HTTP status (200) and the
   exit code of `meho operation call` (1) are the ones of every refused
   call. `error` is one fixed sentence and the link: "MEHO shows secret
-  values only in the web console. A person opens this link, runs the
-  read there and sees the value: <link>". For programs:
+  values only in the web console. A person opens this link and goes on
+  there: <link>". The sentence is true for every operation, also a
+  write. It is one constant, `REVEAL_IN_CONSOLE_TEXT`, used by the call,
+  the preview and the fetch. For programs:
   `extras.reveal: "console_only"`, `extras.console_link: <link>` and
   `extras.reason_code: "reveal_console_only"`.
 - **The link.** It opens the console's Operations page with the
@@ -2940,12 +2944,19 @@ link are in `operations/reveal_in_console.py`).
   (`/ui/operations?connector_id=...&op=...&target=...`,
   `operations_page_path`). It holds no parameter value. It starts with
   `BACKPLANE_URL` when that is set; without it, the link is the path
-  alone. In the console the person runs the read, signs in again when
-  the sign-in is too old, waits for an approval when the level asks for
-  one, and sees the value.
+  alone. The link never leads to another system than the call named.
+  The console form carries only the target name. So when the call
+  changed its target for this one call (a per-call `fqdn` that differs
+  from the stored target), the link is the plain address
+  `/ui/operations`, with no operation and no target. In the console the
+  person runs the operation, signs in again when the sign-in is too
+  old, and waits for an approval when the level asks for one.
 - **Audit.** Each such call writes one `policy_decision` row with
   `result_status: "denied"`, `payload.reveal_secret: true` and the reason
-  code. It holds no value.
+  code. It holds no value. The answer leaves only after this row is
+  committed. When the row cannot be written, the caller gets
+  `status: "error"` with `error_code: "audit_commit_failed"`,
+  `execution_outcome: "not_started"` and `retry: true`, and no link.
 - **No `no-store`.** The answer holds no value, so it keeps the usual
   headers.
 - **A call without `reveal_secret`** answers as before: the same fields,

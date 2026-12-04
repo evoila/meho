@@ -136,6 +136,7 @@ from meho_backplane.operations._search_typed_first import (
     search_raw_block,
     typed_only_for_caller,
 )
+from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations._target_connector_limit import allowed_connectors_var
 from meho_backplane.operations.addon_orchestration import (
     bound_parent_linkage,
@@ -153,6 +154,7 @@ from meho_backplane.operations.op_policy import (
     effective_policy_map,
     hidden_classification_fields,
 )
+from meho_backplane.operations.reveal_in_console import gets_console_link
 from meho_backplane.operations.switch_params import (
     visible_llm_instructions,
     visible_parameter_schema,
@@ -2129,14 +2131,20 @@ async def preview_operation(
 
     #3500: shares ``call_operation``'s per-principal dispatch rate limit —
     a burst over the per-minute cap is rejected with a structured
-    ``rate_limited`` envelope before any target resolution.
+    ``rate_limited`` envelope before any target resolution. A
+    ``reveal_secret`` preview that gets the console link
+    (:func:`~.reveal_in_console.gets_console_link`) skips this check, as the
+    call does: both answer the link right after the operation lookup.
     """
-    rate_limited = await rate_limited_read_envelope(operator)
-    if rate_limited is not None:
-        return rate_limited
     connector_id = arguments["connector_id"]
     op_id = arguments["op_id"]
     params: dict[str, Any] = arguments.get("params") or {}
+    if not gets_console_link(
+        operator, reveal_secret=asks_reveal(params), console_value_page=console_value_page
+    ):
+        rate_limited = await rate_limited_read_envelope(operator)
+        if rate_limited is not None:
+            return rate_limited
 
     # #136: same target-resolution-rides-the-envelope contract as ``call``.
     # ``bind_audit_target=False`` — a preview writes no audit row, so there is

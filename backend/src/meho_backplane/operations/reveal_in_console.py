@@ -7,10 +7,15 @@ A call with ``reveal_secret: true`` gets the values only from a console
 value page (the Operations page, the Vault page, the value page), by a
 person (:func:`gets_console_link`). Every other such call does not run,
 also after an approval. The call gets
-one fixed sentence and a link to the console's Operations page, with the
-connector, the operation and the target of the call filled in. A person
-opens the link, runs the read there and sees the value after a fresh
-sign-in (:mod:`meho_backplane.ui.routes.secret_values`).
+one fixed sentence (:data:`REVEAL_IN_CONSOLE_TEXT`) and a link to the
+console's Operations page, with the connector, the operation and the
+target of the call filled in. A person opens the link and goes on there,
+after a fresh sign-in (:mod:`meho_backplane.ui.routes.secret_values`).
+
+The link never leads to another system than the call named. The console
+form carries only the target name. So when the call changed its target
+for this one call (such as a per-call ``fqdn``), the link is the plain
+address of the Operations page, with no operation and no target.
 
 The link holds no parameter value. It starts with ``BACKPLANE_URL`` when
 that is set; without it, the link is the path alone.
@@ -25,6 +30,9 @@ from __future__ import annotations
 from typing import Any, Final
 from urllib.parse import urlencode
 
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import NO_VALUE, InstanceState
+
 from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.connectors.schemas import OperationResult
@@ -34,6 +42,7 @@ from meho_backplane.settings import get_settings
 
 __all__ = [
     "CONSOLE_ONLY",
+    "OPERATIONS_PAGE_PATH",
     "REVEAL_IN_CONSOLE_TEXT",
     "console_link",
     "gets_console_link",
@@ -45,11 +54,14 @@ __all__ = [
 #: The value of ``extras.reveal`` on the answer: a stable code for programs.
 CONSOLE_ONLY: Final[str] = "console_only"
 
-#: The fixed sentence. The link follows it.
+#: The fixed sentence, true for every operation. The link follows it.
+#: Every answer and text that gives the console link uses this constant.
 REVEAL_IN_CONSOLE_TEXT: Final[str] = (
-    "MEHO shows secret values only in the web console. A person opens this "
-    "link, runs the read there and sees the value:"
+    "MEHO shows secret values only in the web console. A person opens this link and goes on there:"
 )
+
+#: The plain address of the Operations page: no operation and no target.
+OPERATIONS_PAGE_PATH: Final[str] = "/ui/operations"
 
 
 def gets_console_link(operator: Operator, *, reveal_secret: bool, console_value_page: bool) -> bool:
@@ -79,7 +91,7 @@ def operations_page_path(connector_id: str, op_id: str, target: str | None = Non
     query = {"connector_id": connector_id, "op": op_id}
     if target:
         query["target"] = target
-    return f"/ui/operations?{urlencode(query)}"
+    return f"{OPERATIONS_PAGE_PATH}?{urlencode(query)}"
 
 
 def _target_name(target: Any) -> str | None:
@@ -88,9 +100,37 @@ def _target_name(target: Any) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def _changed_in_call(target: Any) -> bool:
+    """True when the call changed *target* from its stored row.
+
+    A per-call override (such as ``fqdn``, see
+    :func:`~meho_backplane.operations.meta_tools.apply_target_fqdn_override`)
+    changes the loaded row in memory only. The row keeps the stored value
+    of each changed field, so a value that differs from it is an override.
+    A value set to the stored value is no change. A target that is not a
+    loaded row (a name, a dict, ``None``) has no override.
+    """
+    state = sa_inspect(target, raiseerr=False)
+    if not isinstance(state, InstanceState):
+        return False
+    return any(
+        stored is not NO_VALUE and stored != state.dict.get(key)
+        for key, stored in state.committed_state.items()
+    )
+
+
 def console_link(connector_id: str, op_id: str, target: Any) -> str:
-    """The console link for a ``reveal_secret`` call of *op_id* on *target*."""
-    path = operations_page_path(connector_id, op_id, _target_name(target))
+    """The console link for a ``reveal_secret`` call of *op_id* on *target*.
+
+    When the call changed its target for this one call, the console form
+    cannot carry that change. Then the link is the plain address of the
+    Operations page (:data:`OPERATIONS_PAGE_PATH`), so it never leads to
+    another system than the call named.
+    """
+    if _changed_in_call(target):
+        path = OPERATIONS_PAGE_PATH
+    else:
+        path = operations_page_path(connector_id, op_id, _target_name(target))
     return f"{get_settings().backplane_url.rstrip('/')}{path}"
 
 

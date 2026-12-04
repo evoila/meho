@@ -138,6 +138,7 @@ from meho_backplane.operations.meta_tools import (
 )
 from meho_backplane.operations.operation_run_service import MAX_RUN_WAIT_SECONDS
 from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST, with_mcp_step
+from meho_backplane.operations.reveal_in_console import REVEAL_IN_CONSOLE_TEXT
 from meho_backplane.recall import RECALL_KEY
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
@@ -887,10 +888,9 @@ register_mcp_tool(
                         "The operation's parameters. Unknown fields are "
                         "refused. Secret-named fields are hidden by default, "
                         "and a secret read hides every value. A call with "
-                        "`reveal_secret: true` does not run: it gets a link "
-                        "to the web console, where a person sees the value. "
-                        "A call with `reveal_secret: true` never returns a "
-                        "value here."
+                        "`reveal_secret: true` does not run and never returns "
+                        "a value here: it gets a link to the web console, "
+                        f'with the answer "{REVEAL_IN_CONSOLE_TEXT} <link>".'
                     ),
                 },
                 "work_ref": {

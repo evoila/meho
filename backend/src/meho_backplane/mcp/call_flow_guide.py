@@ -8,8 +8,10 @@ text. With the ``MCP_CALL_FLOW_GUIDE`` switch on, that text starts with
 this guide. It explains once, in order, how to find and call an
 operation: connectors and targets, groups, search and the exact
 contract, preview, the call, result handles, and approval. The call
-step says that a call with ``reveal_secret: true`` does not run: it gets
-a link to the web console, where a person sees the value.
+step says that a call with ``reveal_secret: true`` does not run and
+never returns a value here: it gets a link to the web console. The guide
+has a token limit, so it does not repeat the fixed sentence of the answer
+(:data:`~meho_backplane.operations.reveal_in_console.REVEAL_IN_CONSOLE_TEXT`).
 
 The switch is off by default. With it off, the session-start text does
 not change.
@@ -82,9 +84,8 @@ CALL_FLOW_STEPS: Final[tuple[tuple[frozenset[str], str], ...]] = (
         "`call_operation` takes `connector_id`, `op_id`, `target` and "
         "`params`. Use only the parameters of the contract. If the answer "
         "says `invalid_params`, fix `params` before you call again. A call "
-        "with `reveal_secret: true` does not run: it gets a link to the web "
-        "console, where a person sees the value. A call with "
-        "`reveal_secret: true` never returns a value here.",
+        "with `reveal_secret: true` does not run and never returns a value "
+        "here: it gets a link to the web console.",
     ),
     (
         frozenset({"result_query"}),

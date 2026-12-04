@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import dns.rdata
 import dns.rdatatype
 import dns.zone
 import pytest
@@ -58,6 +59,7 @@ from meho_backplane.connectors.bind9.ops_record import (
     RemoteCommandError,
     ZoneResolutionError,
     _add_record_to_zonefile,
+    _bump_soa_serial,
     _dig_add_verify,
     _dig_remove_verify,
     _dig_value_absent_verify,
@@ -2332,6 +2334,45 @@ www 300 IN A 198.51.100.2 ; first address
 """
 
 
+_SOA_NAMES_HEX = "036e7331076578616d706c650474657374000561646d696e076578616d706c65047465737400"
+_SOA_NUMBERS_HEX = "0000002a00000e100000025800093a8000015180"
+_SOA_43 = "ns1.example.test. admin.example.test. 43 3600 600 604800 86400"
+
+#: The SOA record before and after ``record.add``, in each form a zone may use.
+_SOA_FORMS = {
+    "usual": (
+        "@ IN SOA ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
+        f"@ IN SOA {_SOA_43}\n",
+    ),
+    "type6": (
+        "@ 3600 IN TYPE6 ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
+        f"@ 3600 IN TYPE6 {_SOA_43}\n",
+    ),
+    "generic hex": (
+        f"@ IN SOA \\# 58 {_SOA_NAMES_HEX}{_SOA_NUMBERS_HEX}\n",
+        f"@ IN SOA {_SOA_43}\n",
+    ),
+    "type6 generic hex in brackets": (
+        f"@ IN TYPE6 \\# 58 ( {_SOA_NAMES_HEX} ; names\n    {_SOA_NUMBERS_HEX} )\n",
+        f"@ IN SOA {_SOA_43} ( ; names\n )\n",
+    ),
+    "several lines in brackets": (
+        "@ IN SOA ns1.example.test. admin.example.test. (\n    42\n    3600 600 604800 86400 )\n",
+        "@ IN SOA ns1.example.test. admin.example.test. (\n    43\n    3600 600 604800 86400 )\n",
+    ),
+    "leading zeros": (
+        "@ IN SOA ns1.example.test. admin.example.test. 0042 3600 600 604800 86400\n",
+        f"@ IN SOA {_SOA_43}\n",
+    ),
+    "comments with odd spacing": (
+        "@\tIN  SOA\tns1.example.test.   admin.example.test. (   ;primary  \n"
+        "\t42\t;  serial ;; 42\n  3600 600 604800 86400 )   ;end\n",
+        "@\tIN  SOA\tns1.example.test.   admin.example.test. (   ;primary  \n"
+        "\t43\t;  serial ;; 42\n  3600 600 604800 86400 )   ;end\n",
+    ),
+}
+
+
 class TestRecordAddKeepsExistingRecords:
     """``record.add`` writes only its own line; the other lines stay byte for byte."""
 
@@ -2382,6 +2423,28 @@ class TestRecordAddKeepsExistingRecords:
         new = self._add(text)
         assert new.count("2026051801") == 2
         assert "    2026051802 ; serial" in new
+
+    @pytest.mark.parametrize(("soa", "expected_soa"), _SOA_FORMS.values(), ids=_SOA_FORMS.keys())
+    def test_only_the_soa_and_the_new_record_change(self, soa: str, expected_soa: str) -> None:
+        head = "$TTL 86400\n"
+        tail = '@   IN NS ns1.example.test.\n;  web  ;;  kept\nwww 300 IN TXT "x" ;x\n'
+        before = head + soa + tail
+        after = _add_record_to_zonefile(
+            before,
+            zone_name="example.test",
+            fqdn="www.example.test",
+            ip="2001:db8::9",
+            record_type="AAAA",
+        )
+        # Bytes: every line outside the SOA record stays; one line is added at the end.
+        assert after == head + expected_soa + tail + "www.example.test. 3600 IN AAAA 2001:db8::9\n"
+        # Meaning: the zone before, plus the new record, with the serial raised once.
+        expected = dns.zone.from_text(before, origin="example.test.", relativize=False)
+        _bump_soa_serial(expected)
+        rds = expected.find_rdataset("www.example.test.", dns.rdatatype.AAAA, create=True)
+        rds.add(dns.rdata.from_text("IN", "AAAA", "2001:db8::9"), ttl=3600)
+        got = dns.zone.from_text(after, origin="example.test.", relativize=False)
+        assert got.to_text() == expected.to_text()
 
     async def test_the_handler_stages_the_kept_records(self) -> None:
         connector = Bind9Connector()

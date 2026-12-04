@@ -684,32 +684,60 @@ def _is_ttl_or_class(value: str) -> bool:
     return True
 
 
-def _soa_serial_span(zonefile_text: str) -> tuple[int, int]:
-    """Return the start and end of the SOA serial in *zonefile_text*.
+def _is_soa_type(value: str) -> bool:
+    """Whether a record field is the SOA type, also written as ``TYPE6``."""
+    try:
+        return dns.rdatatype.from_text(value) == dns.rdatatype.SOA
+    except (dns.rdatatype.UnknownRdatatype, ValueError):
+        return False
+
+
+#: Brackets, comments and line ends: the parts of an SOA record in the
+#: generic form that stay when MEHO writes its data again.
+_KEPT_IN_GENERIC_SOA_RE = re.compile(r"[()]|;[^\n]*|\n")
+
+
+def _raise_soa_serial_in_text(
+    zonefile_text: str, old_serial: int, new_serial: int, new_data: str
+) -> str:
+    """Return *zonefile_text* with its one SOA serial set to *new_serial*.
 
     Reads the text record by record with the dnspython tokenizer, so a
-    comment, a quoted text or another record never counts. The serial is
-    the third field after the type of the one SOA record.
+    comment, a quoted text or another record never counts, and ``TYPE6``
+    counts as SOA. In the usual form only the serial changes. In the generic
+    form (``\\#`` and hex data) MEHO writes the record data again in the
+    usual form, with the same values; its owner, TTL, class, brackets and
+    comments stay. Every other byte of the text stays.
     """
     stream = io.StringIO(zonefile_text)
     tok = dns.tokenizer.Tokenizer(stream)
-    spans: list[tuple[int, int]] = []
+    edits: list[tuple[int, int, str]] = []
     while not (token := tok.get(want_leading=True)).is_eof():
         if not token.is_eol() and not token.value.startswith("$"):
             token = tok.get()  # the field after the owner
             while token.is_identifier() and _is_ttl_or_class(token.value):
                 token = tok.get()
-            if token.is_identifier() and token.value.upper() == "SOA":
-                tok.get()
-                tok.get()
-                token = tok.get()
-                end = stream.tell() - len(tok.ungotten_char or "")
-                spans.append((end - len(token.value), end))
+            if token.is_identifier() and _is_soa_type(token.value):
+                type_start = stream.tell() - len(tok.ungotten_char or "") - len(token.value)
+                fields: list[tuple[str, int]] = []
+                while not (token := tok.get()).is_eol_or_eof():
+                    fields.append((token.value, stream.tell() - len(tok.ungotten_char or "")))
+                if fields[0][0] == r"\#":
+                    end = fields[-1][1]
+                    parts = _KEPT_IN_GENERIC_SOA_RE.findall(zonefile_text[type_start:end])
+                    kept = "".join(part if part == "\n" else f" {part}" for part in parts)
+                    edits.append((type_start, end, f"SOA {new_data}{kept}"))
+                else:
+                    serial, end = fields[2]
+                    if int(serial) != old_serial:
+                        raise ValueError("the SOA serial in the text is not the serial of the zone")
+                    edits.append((end - len(serial), end, str(new_serial)))
         while not token.is_eol_or_eof():
             token = tok.get()
-    if len(spans) != 1:
-        raise ValueError(f"the zonefile text has {len(spans)} SOA records, not one")
-    return spans[0]
+    if len(edits) != 1:
+        raise ValueError(f"the zonefile text has {len(edits)} SOA records, not one")
+    start, end, replacement = edits[0]
+    return f"{zonefile_text[:start]}{replacement}{zonefile_text[end:]}"
 
 
 def _add_record_to_zonefile(
@@ -745,12 +773,12 @@ def _add_record_to_zonefile(
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
     existing = zone.get_rdataset(name, rdtype)
 
-    start, end = _soa_serial_span(zonefile_text)
-    soa = zone.find_rdataset(zone_origin, dns.rdatatype.SOA)
-    if int(zonefile_text[start:end]) != soa[0].serial:
-        raise ValueError("the SOA serial in the zonefile text is not the serial of the zone")
+    old_soa = zone.find_rdataset(zone_origin, dns.rdatatype.SOA)[0]
     _bump_soa_serial(zone)
-    new_text = f"{zonefile_text[:start]}{soa[0].serial}{zonefile_text[end:]}"
+    new_soa = zone.find_rdataset(zone_origin, dns.rdatatype.SOA)[0]
+    new_text = _raise_soa_serial_in_text(
+        zonefile_text, old_soa.serial, new_soa.serial, new_soa.to_text()
+    )
     if existing is None or rdata not in existing:
         ttl = existing.ttl if existing is not None else default_ttl
         if new_text and not new_text.endswith("\n"):

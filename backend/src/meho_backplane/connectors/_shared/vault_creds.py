@@ -107,6 +107,7 @@ from meho_backplane.connectors._shared.credential_backend import (
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
     note_secret_read_failure,
+    note_secret_read_success,
     parse_credential_scheme,
     register_credential_backend,
     resolve_credential_backend,
@@ -681,12 +682,14 @@ async def _resolve_and_load(
     is handed back so the caller can name it in a missing-field error.
     """
     try:
-        return await _read_target_secret(target, operator, mount=mount)
+        read = await _read_target_secret(target, operator, mount=mount)
     except BaseException as exc:
         # The place decides: every error that leaves this read is MEHO's own,
         # whatever its class (a probe does not store it as the target's).
         note_secret_read_failure(exc)
         raise
+    note_secret_read_success()
+    return read
 
 
 async def _read_target_secret(

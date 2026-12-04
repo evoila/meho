@@ -75,6 +75,7 @@ from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.mssql import session as mssql_session
 from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.targets import keycloak_same_login
 
 from .test_probe_reason_by_kind import _self_signed
 
@@ -379,6 +380,8 @@ def test_an_unusable_answer_is_stored_with_a_reason(
     target, operator = _prepare(monkeypatch, stand_ins, product, answer, _FakeStore(stand_ins))
 
     async def _probe() -> None:
+        # Each probe path first removes the stored login key proof of the target.
+        keycloak_same_login._cleared_for.set(target.id)
         # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
         await targets_api.probe_and_store_fingerprint(
             _Session(), target, operator=operator, store_target_errors=True

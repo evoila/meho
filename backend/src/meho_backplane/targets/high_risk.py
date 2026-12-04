@@ -29,8 +29,8 @@ is MEHO's own component by the settings MEHO reads now. A mark is never
 cleared here: the register and change paths only add it.
 
 :func:`is_high_risk` is the one reader a decision uses. No decision reads it
-yet. A Keycloak target also counts as high risk until MEHO has checked its
-login keys (``login_keys_checked_at``,
+yet. A Keycloak target also counts as high risk unless a check of its
+address now proved other login keys (``login_keys_other_address``,
 :mod:`meho_backplane.targets.keycloak_same_login`): a second name or address
 of MEHO's own login system does not match MEHO's login address.
 """
@@ -196,8 +196,13 @@ def is_keycloak(target: Any) -> bool:
 
 
 def _login_keys_unchecked(target: Any) -> bool:
-    """Whether *target* is a Keycloak target whose login keys MEHO has not checked yet."""
-    return is_keycloak(target) and getattr(target, "login_keys_checked_at", None) is None
+    """Whether *target* is a Keycloak target with no proof of other keys at its address now."""
+    from meho_backplane.targets.keycloak_same_login import login_address
+
+    if not is_keycloak(target):
+        return False
+    proved_for = getattr(target, "login_keys_other_address", None)
+    return proved_for is None or proved_for != login_address(target)
 
 
 def meho_own_reason(target: Any, settings: Settings | None) -> MehoOwnReason | None:

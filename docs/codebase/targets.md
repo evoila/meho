@@ -347,10 +347,10 @@ of `extras` and `extras_changes` too (`refuse_mark_keys`).
 
 **Reading the mark.** `is_high_risk(target)` says yes when the stored
 mark is yes, when `meho_own_reason` says yes now, or for a Keycloak
-target whose login keys MEHO has not checked yet (see below). The read
-surfaces show `high_risk_view(target)`: the same answer, and its source
-(`meho` for a component of MEHO that has no stored mark yet, and for an
-unchecked Keycloak target). They are
+target unless a check of its address now proved other login keys (see
+below). The read surfaces show `high_risk_view(target)`: the same answer,
+and its source (`meho` for a component of MEHO that has no stored mark
+yet, and for a Keycloak target without that proof). They are
 `GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
 `list_targets`, `meho targets list` (column `HIGH RISK`),
 `meho targets describe` (line `high_risk:`) and the console target
@@ -375,36 +375,54 @@ name) does not match MEHO's login address. So MEHO checks every
 Keycloak target by its login keys (`targets/keycloak_same_login.py`):
 
 1. MEHO reads the public key list of its own login realm (the realm of
-   `KEYCLOAK_ISSUER_URL`) from its own login address. It is the list
-   MEHO uses to check a login token (`auth/jwt.py`).
-2. MEHO reads `/realms/<realm>/protocol/openid-connect/certs` from the
-   target, for the same realm name. It uses the Keycloak connector's
-   client, so the address check and the target's TLS settings
-   (`verify_tls`, `tls_ca_pin`, `tls_server_name`) hold. It sends no
-   credential.
+   `KEYCLOAK_ISSUER_URL`) fresh from its own login address, for each
+   check. It does not use the cache of login checks (`auth/jwt.py`), so
+   a key change on MEHO's side counts at once.
+2. MEHO reads `<path>/realms/<realm>/protocol/openid-connect/certs` from
+   the target, for the same realm name, at two paths: the root and
+   `/auth` (MEHO's chart serves Keycloak at `/auth`). It uses the
+   Keycloak connector's client, so the address check and the target's
+   TLS settings (`verify_tls`, `tls_ca_pin`, `tls_server_name`) hold. It
+   sends no credential.
 3. `same_login_keys(target)` compares the keys: the key id, the key
-   type and the public key itself. It answers:
+   type and the public key itself. The check fails closed. It answers:
    - `True`: a key is in both lists. `check_login_keys` stores
-     `high_risk=true`, `high_risk_source=meho` and
-     `login_keys_checked_at`. This mark never goes away.
-   - `False`: the target answers 404 (no such realm), or no key is the
-     same. Only `login_keys_checked_at` is stored.
-   - `None`: MEHO could not check (no login realm, its own keys cannot
-     be read, the target cannot be reached, or another answer). Nothing
-     is stored, so the target still counts as high risk.
+     `high_risk=true` and `high_risk_source=meho`. This mark never goes
+     away.
+   - `False`: proved other keys. At least one path gave a well-formed
+     key list with at least one key, none of them MEHO's, and every
+     other path answered 404 or such a list. `check_login_keys` stores
+     the address it checked in `login_keys_other_address`.
+   - `None`: not proved. Every other answer: an error, a 404 at both
+     paths, an empty or broken key list, a key entry without a key id,
+     type or public part. `login_keys_other_address` is cleared.
 
-`login_keys_checked_at` (migration `0201`) is `NULL` until a check has
-answered. While it is `NULL`, a Keycloak target counts as high risk
-(fail closed). The check runs:
+A block of the caller's login is not an answer of the target: the
+refusal goes to the caller, and a register stores no target.
+
+`login_keys_other_address` (migration `0201`) holds the full address the
+proof was made for: the base address (scheme, host, port) and the TLS
+server name. A Keycloak target counts as high risk unless this is its
+address now. So a proof never holds for another address, also when a
+probe ends after a change of the address. The check runs:
 
 - at register (`create_target`),
-- at a change of `product`, `host`, `port`, `fqdn` or
-  `tls_server_name` (`apply_target_update`): the old answer is cleared
-  first, then the check runs again,
+- at a change of the product or the address, also through `extras`
+  (`scheme`) (`apply_target_update`),
 - at every probe (`probe_and_store_fingerprint`: REST probe,
-  `targets.probe`, the console's "Test connection"). The audit row of
-  the probe names the result in `login_keys`: `same_login_keys`,
-  `other_login_keys` or `not_checked`.
+  `targets.probe`, the console's "Test connection"). It runs before the
+  credential check, so it runs also when that check answers 422. The
+  audit row of the probe names the result in `login_keys`:
+  `same_login_keys`, `other_login_keys` or `not_checked`.
+
+Each probe path first calls `clear_login_keys_proof`. It removes the
+stored proof in its own committed step, before the path locks the row or
+reads the keys. So the proof stays removed, also when the probe's request
+ends with an error. A new proof is stored with the probe's request. If
+the removal fails, the probe ends with a 503: MEHO could not start the
+login key check, and the probe proves nothing. `probe_and_store_fingerprint`
+refuses to probe a Keycloak target whose path did not call
+`clear_login_keys_proof` first.
 
 It never runs inside a call decision. Existing Keycloak rows start at
 `NULL`; their next probe runs the check.

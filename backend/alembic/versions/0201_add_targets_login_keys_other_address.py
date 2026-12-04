@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Add ``login_keys_checked_at`` to ``targets``.
+"""Add ``login_keys_other_address`` to ``targets``.
 
 Revision ID: 0201
 Revises: 0200
 Create Date: 2026-12-04
 
-One column, ``login_keys_checked_at`` (a timestamp, ``NULL`` allowed): when
-MEHO last checked whether a Keycloak target serves the login keys of MEHO's
-own login realm (``meho_backplane.targets.keycloak_same_login``). ``NULL``
-means not checked yet: a Keycloak target then counts as high risk. Every
-existing row starts at ``NULL``; the next probe of a Keycloak target runs
-the check.
+One column, ``login_keys_other_address`` (text, ``NULL`` allowed): the
+address where the last check of a Keycloak target proved that it serves
+other login keys than MEHO's own login realm
+(``meho_backplane.targets.keycloak_same_login``). A Keycloak target counts
+as high risk unless this is its address now. Every existing row starts at
+``NULL``; the next probe of a Keycloak target runs the check.
 
 Reversibility
 -------------
@@ -44,13 +44,13 @@ __all__ = [
 ]
 
 _TABLE = "targets"
-_COLUMN = "login_keys_checked_at"
+_COLUMN = "login_keys_other_address"
 
 
 def upgrade() -> None:
     """Add the column."""
     with op.batch_alter_table(_TABLE) as batch_op:
-        batch_op.add_column(sa.Column(_COLUMN, sa.DateTime(timezone=True), nullable=True))
+        batch_op.add_column(sa.Column(_COLUMN, sa.Text(), nullable=True))
 
 
 def downgrade() -> None:

@@ -5,19 +5,20 @@
 
 ``meho_backplane.targets.keycloak_same_login`` reads the public key list of
 MEHO's own login realm (``meho``, from ``https://keycloak.test/realms/meho``)
-and the list of the same realm on the target. A key in both lists marks the
-target as MEHO's own login system. Until the check has run, a Keycloak
-target counts as high risk.
+and the list of the same realm on the target, at the root and at ``/auth``.
+A key in both lists marks the target as MEHO's own login system. The check
+fails closed: a Keycloak target counts as high risk unless a check of its
+address now proved other keys.
 
 The register and change routes run as the web console runs them (at once).
 """
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -25,14 +26,18 @@ import httpx
 import pytest
 import pytest_asyncio
 import respx
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from meho_backplane.api.v1 import targets as targets_api
+from meho_backplane.auth import jwt
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
-from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID
+from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID, targets_register
 from meho_backplane.connectors.targets.probe import (
     TARGETS_PROBE_OP_ID,
     register_targets_probe_operation,
@@ -64,23 +69,38 @@ _OTHER_KEY = make_rsa_keypair("other-kid")
 _ALIAS = "kc-alias.test"
 _SECOND = "kc-second.test"
 
-Routes = dict[str, httpx.Response | Exception]
+Answer = Callable[[], httpx.Response]
+#: What a host answers for the key list: at the root, and at ``/auth``.
+Routes = dict[str, tuple[Answer, Answer]]
 
 
-def _certs_url(host: str) -> str:
-    return f"https://{host}/realms/meho/protocol/openid-connect/certs"
+def _certs_url(host: str, path: str = "", scheme: str = "https") -> str:
+    return f"{scheme}://{host}{path}/realms/meho/protocol/openid-connect/certs"
 
 
-def _same_keys() -> httpx.Response:
-    return httpx.Response(200, json=public_jwks(_OTHER_KEY, _LOGIN_KEY))
+def _keys(*keys: Any) -> Answer:
+    return lambda: httpx.Response(200, json=public_jwks(*keys))
 
 
-def _other_keys() -> httpx.Response:
-    return httpx.Response(200, json=public_jwks(_OTHER_KEY))
+def _body(status: int, **kwargs: Any) -> Answer:
+    return lambda: httpx.Response(status, **kwargs)
 
 
-def _unreachable() -> Exception:
-    return httpx.ConnectError("connection refused")
+def _unreachable() -> httpx.Response:
+    raise httpx.ConnectError("connection refused")
+
+
+_NO_REALM = _body(404, json={"error": "Realm does not exist"})
+_SAME = (_keys(_OTHER_KEY, _LOGIN_KEY), _NO_REALM)
+_OTHER = (_keys(_OTHER_KEY), _NO_REALM)
+_DOWN: tuple[Answer, Answer] = (_unreachable, _unreachable)
+
+
+def _mock(router: respx.MockRouter, routes: Routes, scheme: str = "https") -> None:
+    mock_discovery_and_jwks(router, public_jwks(_LOGIN_KEY))
+    for host, answers in routes.items():
+        for path, answer in zip(("", "/auth"), answers, strict=True):
+            router.get(_certs_url(host, path, scheme)).mock(side_effect=lambda _r, a=answer: a())
 
 
 @pytest.fixture
@@ -96,15 +116,8 @@ def _call(
     Returns the answer and the requests MEHO sent to the target hosts.
     """
     headers = {"Authorization": f"Bearer {_admin_token(_LOGIN_KEY)}"}
-    sent: list[httpx.Request] = []
     with respx.mock as mock_router:
-        mock_discovery_and_jwks(mock_router, public_jwks(_LOGIN_KEY))
-        for host, answer in (routes or {}).items():
-            route = mock_router.get(_certs_url(host))
-            if isinstance(answer, Exception):
-                route.mock(side_effect=answer)
-            else:
-                route.mock(return_value=answer)
+        _mock(mock_router, routes or {})
         response = client.request(method, path, json=body, headers=headers)
         sent = [
             call.request for call in mock_router.calls if call.request.url.host != "keycloak.test"
@@ -122,168 +135,233 @@ def _keycloak(name: str, host: str, **more: Any) -> dict[str, Any]:
     }
 
 
-def _create(client: TestClient, body: dict[str, Any], answer: httpx.Response | Exception) -> Any:
-    response, sent = _call(client, "POST", "/api/v1/targets", body, {body["host"]: answer})
+def _create(client: TestClient, body: dict[str, Any], answers: tuple[Answer, Answer]) -> Any:
+    response, sent = _call(client, "POST", "/api/v1/targets", body, {body["host"]: answers})
     assert response.status_code == 201, response.text
     return response.json(), sent
 
 
-async def _stored(name: str) -> TargetORM:
+async def _stored(name: str) -> TargetORM | None:
     async with get_sessionmaker()() as session:
-        row = (await session.execute(select(TargetORM).where(TargetORM.name == name))).scalar_one()
-    return row
+        query = select(TargetORM).where(TargetORM.name == name)
+        return (await session.execute(query)).scalar_one_or_none()
 
 
-# --- 1. Same login keys ---------------------------------------------------------
+def _row(**more: Any) -> TargetORM:
+    """A Keycloak target row in memory, at ``https://kc-alias.test``."""
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "tenant_id": uuid.UUID(DEFAULT_TENANT_ID),
+        "name": "kc",
+        "product": "keycloak",
+        "host": _ALIAS,
+        "port": None,
+        "fqdn": None,
+        "tls_server_name": None,
+        "verify_tls": True,
+        "tls_ca_pin": None,
+        "extras": {},
+        "high_risk": False,
+        "high_risk_source": None,
+        "login_keys_other_address": None,
+    }
+    return TargetORM(**{**values, **more})
 
 
-async def test_a_target_that_serves_a_key_of_meho_login_realm_is_marked(
-    client: TestClient,
+async def _check(row: TargetORM, routes: Routes) -> str | None:
+    with respx.mock as mock_router:
+        _mock(mock_router, routes)
+        return await keycloak_same_login.check_login_keys(row)
+
+
+# --- 1. What the target answered, and the verdict ------------------------------
+
+_LOOK_ALIKE = make_rsa_keypair("meho-login-kid")
+_OTHER_JWK = public_jwks(_OTHER_KEY)["keys"][0]
+
+#: (what the target answered at the root and at ``/auth``, the result).
+#: Only ``other_login_keys`` is low risk; every other row is high risk.
+_ANSWERS: dict[str, tuple[tuple[Answer, Answer], str]] = {
+    "same-keys-at-root": (_SAME, "same_login_keys"),
+    "same-keys-under-auth": ((_NO_REALM, _keys(_LOGIN_KEY)), "same_login_keys"),
+    "other-keys-at-root-same-under-auth": (
+        (_keys(_OTHER_KEY), _keys(_LOGIN_KEY)),
+        "same_login_keys",
+    ),
+    "other-keys-at-root": (_OTHER, "other_login_keys"),
+    "other-keys-under-auth": ((_NO_REALM, _keys(_OTHER_KEY)), "other_login_keys"),
+    "same-key-id-other-key": ((_keys(_LOOK_ALIKE), _NO_REALM), "other_login_keys"),
+    "no-realm-at-either-path": ((_NO_REALM, _NO_REALM), "not_checked"),
+    "no-connection": (_DOWN, "not_checked"),
+    "server-error": ((_body(503), _NO_REALM), "not_checked"),
+    "other-keys-and-server-error-under-auth": ((_keys(_OTHER_KEY), _body(503)), "not_checked"),
+    "no-key-list": ((_body(200, json={"no": "keys"}), _NO_REALM), "not_checked"),
+    "empty-key-list": ((_body(200, json={"keys": []}), _NO_REALM), "not_checked"),
+    "broken-key-entry": ((_body(200, json={"keys": [None]}), _NO_REALM), "not_checked"),
+    "other-key-and-broken-entry": (
+        (_body(200, json={"keys": [_OTHER_JWK, None]}), _NO_REALM),
+        "not_checked",
+    ),
+    "key-without-id": (
+        (_body(200, json={"keys": [{**_OTHER_JWK, "kid": ""}]}), _NO_REALM),
+        "not_checked",
+    ),
+    "not-json": ((_body(200, text="<html></html>"), _NO_REALM), "not_checked"),
+}
+
+
+@pytest.mark.parametrize(("answers", "result"), list(_ANSWERS.values()), ids=list(_ANSWERS))
+async def test_only_proved_other_keys_is_low_risk(
+    answers: tuple[Answer, Answer], result: str
 ) -> None:
-    created, sent = _create(client, _keycloak("alias", _ALIAS), _same_keys())
+    row = _row()
 
-    assert (created["high_risk"], created["high_risk_source"]) == (True, "meho")
-    row = await _stored("alias")
-    assert (row.high_risk, row.high_risk_source) == (True, "meho")
-    assert row.login_keys_checked_at is not None
-    assert len(sent) == 1
-    assert "authorization" not in sent[0].headers
+    assert await _check(row, {_ALIAS: answers}) == result
 
-
-async def test_the_check_uses_the_target_tls_server_name(client: TestClient) -> None:
-    _, sent = _create(
-        client, _keycloak("alias", _ALIAS, tls_server_name="kc-cert.test"), _same_keys()
-    )
-
-    assert sent[0].extensions.get("sni_hostname") == "kc-cert.test"
-    assert (await _stored("alias")).high_risk is True
+    assert is_high_risk(row) is (result != "other_login_keys")
+    assert row.high_risk is (result == "same_login_keys")
+    proved_for = "https://kc-alias.test" if result == "other_login_keys" else None
+    assert row.login_keys_other_address == proved_for
 
 
-# --- 2. Other login keys --------------------------------------------------------
+async def test_meho_keys_are_read_fresh_not_from_the_login_cache() -> None:
+    # The cache holds a retired key; MEHO's login address serves the new one.
+    jwt._jwks_cache = public_jwks(_OTHER_KEY)
+    jwt._jwks_fetched_at = time.monotonic()
+    row = _row()
 
-
-async def test_a_target_with_that_realm_and_other_keys_is_not_marked(client: TestClient) -> None:
-    created, _ = _create(client, _keycloak("other", _ALIAS), _other_keys())
-
-    assert (created["high_risk"], created["high_risk_source"]) == (False, None)
-    row = await _stored("other")
-    assert (row.high_risk, row.high_risk_source) == (False, None)
-    assert row.login_keys_checked_at is not None
-    assert is_high_risk(row) is False
-
-
-async def test_the_same_key_id_with_another_key_is_not_the_same_key(client: TestClient) -> None:
-    look_alike = make_rsa_keypair("meho-login-kid")
-    answer = httpx.Response(200, json=public_jwks(look_alike))
-
-    _create(client, _keycloak("other", _ALIAS), answer)
-
-    row = await _stored("other")
-    assert row.high_risk is False
-    assert row.login_keys_checked_at is not None
-
-
-# --- 3. No such realm -----------------------------------------------------------
-
-
-async def test_a_target_without_that_realm_is_not_marked_and_is_checked(
-    client: TestClient,
-) -> None:
-    _create(client, _keycloak("other", _ALIAS), httpx.Response(404, json={"error": "x"}))
-
-    row = await _stored("other")
-    assert (row.high_risk, row.login_keys_checked_at is not None) == (False, True)
-    assert is_high_risk(row) is False
-
-
-# --- 4. Cannot be reached -------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [_unreachable(), httpx.Response(503), httpx.Response(200, json={"no": "keys"})],
-    ids=["no-connection", "server-error", "no-key-list"],
-)
-async def test_a_target_that_cannot_be_checked_still_counts_as_high_risk(
-    client: TestClient, answer: httpx.Response | Exception
-) -> None:
-    created, _ = _create(client, _keycloak("far", _ALIAS), answer)
-
-    assert (created["high_risk"], created["high_risk_source"]) == (True, "meho")
-    row = await _stored("far")
-    assert (row.high_risk, row.login_keys_checked_at) == (False, None)
+    assert await _check(row, {_ALIAS: (_keys(_LOGIN_KEY), _NO_REALM)}) == "same_login_keys"
     assert is_high_risk(row) is True
 
 
-# --- 5. Before any check --------------------------------------------------------
+async def test_a_failed_check_after_a_proof_clears_the_proof() -> None:
+    row = _row()
+    await _check(row, {_ALIAS: _OTHER})
+    assert is_high_risk(row) is False
+
+    assert await _check(row, {_ALIAS: _DOWN}) == "not_checked"
+    assert (row.login_keys_other_address, is_high_risk(row)) == (None, True)
 
 
 async def test_a_new_keycloak_target_before_any_check_is_high_risk() -> None:
     row = await _insert_target(name="new-kc", product="keycloak", host=_ALIAS)
 
-    assert row.login_keys_checked_at is None
+    assert row.login_keys_other_address is None
     assert is_high_risk(row) is True
     assert high_risk_view(row) == (True, "meho")
-    checked = SimpleNamespace(
-        product="keycloak",
-        host=_ALIAS,
-        fqdn=None,
-        tls_server_name=None,
-        high_risk=False,
-        login_keys_checked_at=datetime.now(UTC),
-    )
-    assert is_high_risk(checked) is False
-    linux = SimpleNamespace(**{**vars(checked), "product": "linux", "login_keys_checked_at": None})
+    linux = _row(product="linux")
     assert is_high_risk(linux) is False
 
 
-# --- 6. A host change -----------------------------------------------------------
+# --- 2. The address ------------------------------------------------------------
 
 
-async def test_a_host_change_resets_the_check(client: TestClient) -> None:
-    _create(client, _keycloak("kc", _ALIAS), _other_keys())
-    assert (await _stored("kc")).login_keys_checked_at is not None
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"host": _SECOND},
+        {"port": 8443},
+        {"extras": {"scheme": "http"}},
+        {"tls_server_name": "kc-cert.test"},
+    ],
+    ids=["host", "port", "scheme", "tls-server-name"],
+)
+async def test_a_proof_holds_only_for_the_address_it_was_made_for(change: dict[str, Any]) -> None:
+    row = _row()
+    await _check(row, {_ALIAS: _OTHER})
+    assert is_high_risk(row) is False
 
-    response, _ = _call(
-        client, "PATCH", "/api/v1/targets/kc", {"host": _SECOND}, {_SECOND: _unreachable()}
-    )
+    moved = _row(**change, login_keys_other_address=row.login_keys_other_address)
+
+    assert is_high_risk(moved) is True
+    assert high_risk_view(moved) == (True, "meho")
+
+
+async def test_a_register_sends_no_credential(client: TestClient) -> None:
+    created, sent = _create(client, _keycloak("alias", _ALIAS), _SAME)
+
+    assert (created["high_risk"], created["high_risk_source"]) == (True, "meho")
+    assert [request.url.path for request in sent] == [
+        "/realms/meho/protocol/openid-connect/certs",
+        "/auth/realms/meho/protocol/openid-connect/certs",
+    ]
+    assert all("authorization" not in request.headers for request in sent)
+
+
+async def test_the_check_uses_the_target_tls_server_name(client: TestClient) -> None:
+    _, sent = _create(client, _keycloak("alias", _ALIAS, tls_server_name="kc-cert.test"), _SAME)
+
+    assert sent[0].extensions.get("sni_hostname") == "kc-cert.test"
+    row = await _stored("alias")
+    assert row is not None
+    assert row.high_risk is True
+
+
+async def test_a_host_change_to_a_host_that_cannot_be_checked_is_high_risk(
+    client: TestClient,
+) -> None:
+    _create(client, _keycloak("kc", _ALIAS), _OTHER)
+
+    response, _ = _call(client, "PATCH", "/api/v1/targets/kc", {"host": _SECOND}, {_SECOND: _DOWN})
 
     assert response.status_code == 200, response.text
     row = await _stored("kc")
-    assert (row.high_risk, row.login_keys_checked_at) == (False, None)
+    assert row is not None
+    assert (row.high_risk, row.login_keys_other_address) == (False, None)
     assert is_high_risk(row) is True
 
 
 async def test_a_host_change_runs_the_check_again(client: TestClient) -> None:
-    _create(client, _keycloak("kc", _ALIAS), _other_keys())
+    _create(client, _keycloak("kc", _ALIAS), _OTHER)
 
     response, sent = _call(
-        client, "PATCH", "/api/v1/targets/kc", {"host": _SECOND}, {_SECOND: _same_keys()}
+        client, "PATCH", "/api/v1/targets/kc", {"host": _SECOND}, {_SECOND: _SAME}
     )
 
     assert response.status_code == 200, response.text
-    assert [request.url.host for request in sent] == [_SECOND]
+    assert {request.url.host for request in sent} == {_SECOND}
     row = await _stored("kc")
+    assert row is not None
     assert (row.high_risk, row.high_risk_source) == (True, "meho")
 
 
-async def test_a_change_of_other_fields_keeps_the_check(client: TestClient) -> None:
-    _create(client, _keycloak("kc", _ALIAS), _other_keys())
-    before = (await _stored("kc")).login_keys_checked_at
+async def test_a_scheme_change_runs_the_check_again(client: TestClient) -> None:
+    _create(client, _keycloak("kc", _ALIAS), _OTHER)
+    extras = {"managed_realm": "apps", "scheme": "http"}
+
+    with respx.mock as mock_router:
+        _mock(mock_router, {_ALIAS: _SAME}, scheme="http")
+        response = client.patch(
+            "/api/v1/targets/kc",
+            json={"extras": extras},
+            headers={"Authorization": f"Bearer {_admin_token(_LOGIN_KEY)}"},
+        )
+
+    assert response.status_code == 200, response.text
+    row = await _stored("kc")
+    assert row is not None
+    assert (row.high_risk, row.high_risk_source) == (True, "meho")
+
+
+async def test_a_change_of_other_fields_keeps_the_proof(client: TestClient) -> None:
+    _create(client, _keycloak("kc", _ALIAS), _OTHER)
 
     response, sent = _call(client, "PATCH", "/api/v1/targets/kc", {"aliases": ["kc-two"]}, {})
 
     assert response.status_code == 200, response.text
     assert sent == []
-    assert (await _stored("kc")).login_keys_checked_at == before
+    row = await _stored("kc")
+    assert row is not None
+    assert (row.login_keys_other_address, is_high_risk(row)) == ("https://kc-alias.test", False)
 
 
 async def test_a_mark_from_the_check_stays_after_a_host_change(client: TestClient) -> None:
-    _create(client, _keycloak("kc", _ALIAS), _same_keys())
+    _create(client, _keycloak("kc", _ALIAS), _SAME)
 
-    _call(client, "PATCH", "/api/v1/targets/kc", {"host": _SECOND}, {_SECOND: _other_keys()})
+    _call(client, "PATCH", "/api/v1/targets/kc", {"host": _SECOND}, {_SECOND: _OTHER})
 
     row = await _stored("kc")
+    assert row is not None
     assert (row.high_risk, row.high_risk_source) == (True, "meho")
 
 
@@ -293,16 +371,35 @@ async def test_another_product_is_never_checked(client: TestClient) -> None:
         "POST",
         "/api/v1/targets",
         {"name": "web", "product": "linux", "host": _ALIAS},
-        {_ALIAS: _same_keys()},
+        {_ALIAS: _SAME},
     )
 
     assert response.status_code == 201, response.text
     assert sent == []
     row = await _stored("web")
-    assert (row.high_risk, row.login_keys_checked_at) == (False, None)
+    assert row is not None
+    assert (row.high_risk, row.login_keys_other_address) == (False, None)
 
 
-# --- 7. The probe and its audit row ---------------------------------------------
+# --- 3. A blocked login at register ---------------------------------------------
+
+
+async def test_a_block_refusal_at_register_stores_no_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _blocked(target: Any, realm: str, path: str) -> Any:
+        raise PrincipalBlockedStepError(unavailable=False)
+
+    monkeypatch.setattr(keycloak_same_login, "_target_key_list", _blocked)
+
+    with respx.mock as mock_router, pytest.raises(PrincipalBlockedStepError):
+        _mock(mock_router, {})
+        await targets_register(_agent(), None, _keycloak("kc", _ALIAS))
+
+    assert await _stored("kc") is None
+
+
+# --- 4. The probe and its audit row ---------------------------------------------
 
 
 @pytest_asyncio.fixture
@@ -352,6 +449,23 @@ async def _probe_audit_payloads() -> list[dict[str, Any]]:
     return [payload for payload in payloads if payload.get("op_id") == TARGETS_PROBE_OP_ID]
 
 
+def _agent() -> Operator:
+    return Operator(
+        sub="agent-1",
+        name=None,
+        email=None,
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=uuid.UUID(DEFAULT_TENANT_ID),
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+    )
+
+
+async def _probe(name: str = "kc") -> dict[str, Any]:
+    params = {"connector_id": TARGETS_REGISTRY_CONNECTOR_ID, "op_id": TARGETS_PROBE_OP_ID}
+    return await call_operation(_agent(), {**params, "params": {"name": name}})
+
+
 @pytest.mark.usefixtures("_probe_op")
 @pytest.mark.parametrize(
     ("same", "named"),
@@ -362,27 +476,78 @@ async def test_the_probe_runs_the_check_and_its_audit_row_names_the_result(
 ) -> None:
     monkeypatch.setattr(keycloak_same_login, "same_login_keys", _answer(same))
     await _insert_target(name="kc", product="keycloak", host=_ALIAS)
-    operator = Operator(
-        sub="agent-1",
-        name=None,
-        email=None,
-        raw_jwt="fixture-jwt-not-real",
-        tenant_id=uuid.UUID(DEFAULT_TENANT_ID),
-        tenant_role=TenantRole.OPERATOR,
-        principal_kind=PrincipalKind.AGENT,
-    )
 
-    result = await call_operation(
-        operator,
-        {
-            "connector_id": TARGETS_REGISTRY_CONNECTOR_ID,
-            "op_id": TARGETS_PROBE_OP_ID,
-            "params": {"name": "kc"},
-        },
-    )
+    result = await _probe()
 
     assert result["status"] == "ok", result
     assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [named]
     row = await _stored("kc")
+    assert row is not None
     assert row.high_risk is (same is True)
-    assert (row.login_keys_checked_at is not None) is (same is not None)
+    assert (row.login_keys_other_address is not None) is (same is False)
+    assert is_high_risk(row) is (same is not False)
+
+
+@pytest.mark.usefixtures("_probe_op")
+async def test_the_probe_checks_the_keys_also_when_the_credential_check_answers_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _missing_field(t: Any, operator: Any) -> None:
+        raise HTTPException(status_code=422, detail="the credential has no such field")
+
+    monkeypatch.setattr(keycloak_same_login, "same_login_keys", _answer(True))
+    monkeypatch.setattr(targets_api, "check_secret_field_map_sources", _missing_field)
+    await _insert_target(name="kc", product="keycloak", host=_ALIAS)
+
+    result = await _probe()
+
+    assert result["status"] != "ok", result
+    assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
+        "same_login_keys"
+    ]
+
+
+@pytest.mark.usefixtures("_probe_op")
+async def test_a_probe_result_never_lands_on_an_address_changed_while_it_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _host_changes_meanwhile(target: Any) -> bool:
+        async with get_sessionmaker()() as session, session.begin():
+            moved = update(TargetORM).where(TargetORM.name == "kc").values(host=_SECOND)
+            await session.execute(moved)
+        return False
+
+    monkeypatch.setattr(keycloak_same_login, "same_login_keys", _host_changes_meanwhile)
+    await _insert_target(name="kc", product="keycloak", host=_ALIAS)
+
+    assert (await _probe())["status"] == "ok"
+
+    row = await _stored("kc")
+    assert row is not None
+    assert (row.host, row.login_keys_other_address) == (_SECOND, "https://kc-alias.test")
+    assert is_high_risk(row) is True
+
+
+@pytest.mark.usefixtures("_probe_op")
+async def test_a_probe_path_that_does_not_remove_the_proof_first_is_refused() -> None:
+    row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
+
+    with pytest.raises(RuntimeError, match="clear_login_keys_proof"):
+        await targets_api.probe_and_store_fingerprint(
+            AsyncMock(), row, operator=_agent(), store_target_errors=True
+        )
+
+
+async def test_a_probe_ends_when_the_proof_cannot_be_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _no_database() -> Any:
+        raise RuntimeError("the database does not answer")
+
+    monkeypatch.setattr("meho_backplane.db.engine.get_sessionmaker", _no_database)
+
+    with pytest.raises(HTTPException) as refused:
+        await keycloak_same_login.clear_login_keys_proof(uuid.UUID(DEFAULT_TENANT_ID), "kc")
+
+    assert refused.value.status_code == 503
+    assert "could not start the login key check" in str(refused.value.detail)

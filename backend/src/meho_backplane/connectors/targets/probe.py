@@ -65,6 +65,7 @@ from meho_backplane.operations.secondary_target_policy import (
 )
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import parse_bool_env
+from meho_backplane.targets.keycloak_same_login import clear_login_keys_proof
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -273,6 +274,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
         )
     sessionmaker = get_sessionmaker()
     try:
+        await clear_login_keys_proof(operator.tenant_id, str(params["name"]))
         async with sessionmaker() as session, session.begin():
             row = await resolve_route_target(session, operator.tenant_id, str(params["name"]))
             refusal = await probe_policy_refusal(operator, row)

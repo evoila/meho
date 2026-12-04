@@ -1644,7 +1644,9 @@ async def _list_targets_handler(
             TargetORM.tls_server_name,
             TargetORM.high_risk,
             TargetORM.high_risk_source,
-            TargetORM.login_keys_checked_at,
+            TargetORM.port,
+            TargetORM.extras,
+            TargetORM.login_keys_other_address,
         )
     )
     stmt = select(*columns).where(

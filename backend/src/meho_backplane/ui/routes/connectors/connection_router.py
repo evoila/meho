@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_raw_session
+from meho_backplane.targets.keycloak_same_login import clear_login_keys_proof
 from meho_backplane.targets.resolver import resolve_target, resolve_target_by_id
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.connection_check import (
@@ -56,6 +57,7 @@ def build_connection_router() -> APIRouter:
         """``POST /ui/connectors/{name}/test-connection``."""
         if not name or len(name) > _MAX_NAME_LENGTH:
             raise HTTPException(status_code=404, detail=f"target {name!r} not found")
+        await clear_login_keys_proof(session_ctx.tenant_id, name)
         async with db_session.begin():
             found = await resolve_target(db_session, session_ctx.tenant_id, name)
             # Lock the row and read it again before step 1 reads its secret path,

@@ -59,7 +59,7 @@ fails on the 403 from
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import structlog
@@ -67,21 +67,19 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.api.v1.targets import FingerprintFailed, probe_and_store_fingerprint
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
 from meho_backplane.connectors._shared.fingerprint import (
     SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
-    fingerprint_or_unreachable,
 )
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
 )
-from meho_backplane.connectors.base import Connector
-from meho_backplane.connectors.resolver import resolve_connector_or_label
-from meho_backplane.connectors.schemas import FingerprintResult
+from meho_backplane.connectors.targets.probe import probe_refusal_now
 from meho_backplane.db.engine import get_session
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.targets.resolver import resolve_target
@@ -94,6 +92,13 @@ from meho_backplane.ui.templating import get_templates
 __all__ = ["build_probe_router"]
 
 _log = structlog.get_logger(__name__)
+
+#: The alert title for a refusal of the shared probe function, by HTTP status.
+_ALERT_TITLES: dict[int, str] = {
+    404: "Target not found",
+    409: "The probe stopped",
+    501: "No matching connector",
+}
 
 
 def _render_alert(
@@ -138,35 +143,6 @@ _get_session_dep = Depends(get_session)
 _require_admin_operator_dep = Depends(resolve_operator_or_403)
 
 
-async def _probe(
-    connector: Connector, target: Any, operator: Operator, target_errors: list[Exception]
-) -> FingerprintResult:
-    """The probe of the re-probe: no error that leaves it holds store text.
-
-    A failed read of the target's secret leaves as the fixed-message error,
-    with no link to the store's error, also after a retry in the connector.
-    An HTTP error of the store keeps its status.
-    """
-    failed: Exception | None = None
-    with watch_secret_reads() as secret_read_failures:
-        try:
-            return await fingerprint_or_unreachable(
-                connector, target, operator, target_errors=target_errors
-            )
-        except (TargetSecretNotFoundError, TargetSecretForbiddenError):
-            raise
-        except Exception as exc:
-            if not secret_read_failures:
-                raise
-            status = getattr(exc, "status_code", None)
-            failed = (
-                HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE)
-                if status
-                else CaughtSecretReadError(exc)
-            )
-    raise failed  # outside the handler, so it has no link to the store's error
-
-
 @logs_without_store_text  # the whole re-probe: no log line holds store text
 async def _do_probe(
     request: Request,
@@ -176,49 +152,63 @@ async def _do_probe(
     db_session: AsyncSession,
     operator: Operator,
 ) -> HTMLResponse:
-    """Re-run the connector probe and return the refreshed card or alert."""
+    """Re-run the probe through the shared probe function; return the refreshed card or alert.
+
+    The shared function runs the login key check, the connector selection,
+    the field-map credential check, the product probe and the store, as for
+    every other way to probe a target.
+    """
     target = await resolve_target(db_session, session_ctx.tenant_id, target_name)
-    cls, label, message = resolve_connector_or_label(target, for_probe=True)
-    if label == "no_connector":
-        return _render_alert(
-            request,
-            target_name=target.name,
-            title="No matching connector",
-            message=message or f"no connector registered for product={target.product!r}",
-            status_code=501,
-        )
-    if label == "ambiguous_connector":
-        return _render_alert(
-            request,
-            target_name=target.name,
-            title="Connector resolution ambiguous",
-            message=message
-            or (
-                f"connector resolution ambiguous for product={target.product!r}; "
-                "set target.preferred_impl_id to disambiguate."
-            ),
-            status_code=409,
-        )
-    assert cls is not None  # narrow for mypy; resolver contract guarantees this
-    # Forward the route operator so the connector's fingerprint reads
-    # per-target Vault credentials under the operator's identity, the
-    # same code path the dispatch surface uses. G0.16-T4 (#1306)
-    # converged probe + dispatch on this signature; pre-fix the UI
-    # re-probe path passed nothing (so the connector synthesised a
-    # system operator with a placeholder JWT) and Vault rejected the
-    # JWT/OIDC login as ``malformed jwt: must have three parts`` on
-    # the connectors whose fingerprint authenticates via Vault
-    # (for example k8s-1.x).
+    may_probe = partial(probe_refusal_now, operator, policy=False)
+    failed_read: Exception | None = None
     try:
-        # As on v0.49.0: an error of the target ends as an HTTP 500 and
-        # nothing is stored (the net only tells it from MEHO's own failure,
-        # which it raises unchanged). The net has logged its class name and
-        # reason; the error raised here holds only those two, with no cause,
-        # so the request log gets none of the system's text.
-        target_errors: list[Exception] = []
-        fp = await _probe(cls(), target, operator, target_errors)
-        if target_errors:
-            raise TargetProbeFailedError(type(target_errors[0]).__name__, fp.reason) from None
+        with watch_secret_reads() as secret_reads:
+            try:
+                # As on v0.49.0: an error of the target ends as an HTTP 500 and
+                # nothing is stored. The error raised here holds only the class
+                # name and the reason, with no cause, so the request log gets
+                # none of the system's text.
+                await probe_and_store_fingerprint(
+                    db_session,
+                    target,
+                    operator=operator,
+                    store_target_errors=False,
+                    may_probe=may_probe,
+                )
+            except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+                raise
+            except Exception as error:
+                if not secret_reads and isinstance(error, FingerprintFailed):
+                    reason = error.probe_result.reason if error.probe_result else None
+                    found: dict[str, Any] = error.detail if isinstance(error.detail, dict) else {}
+                    raise TargetProbeFailedError(
+                        str(found.get("exception_class")), reason
+                    ) from None
+                if not secret_reads:
+                    raise
+                # A failed read of the target's secret: only the fixed message
+                # leaves, and an HTTP error of the store keeps its status.
+                cause = (
+                    (error.__cause__ or error) if isinstance(error, FingerprintFailed) else error
+                )
+                status = getattr(cause, "status_code", None)
+                failed_read = (
+                    HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE)
+                    if status
+                    else CaughtSecretReadError(cause)
+                )
+        if failed_read is not None:
+            raise failed_read  # outside the handler, so it has no link to the store's error
+    except HTTPException as refused:
+        title = _ALERT_TITLES.get(refused.status_code, "The probe could not run")
+        message = refused.detail if isinstance(refused.detail, str) else str(refused.detail)
+        return _render_alert(
+            request,
+            target_name=target.name,
+            title=title,
+            message=message,
+            status_code=refused.status_code,
+        )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
@@ -238,12 +228,6 @@ async def _do_probe(
             message=str(detail["message"]),
             status_code=422,
         )
-    # ``model_dump(mode='json')`` produces a JSONB-safe dict; plain
-    # ``model_dump()`` would leak Python-native types into the JSON
-    # column. Mirror the REST route's write shape exactly.
-    target.fingerprint = fp.model_dump(mode="json")
-    target.updated_at = datetime.now(UTC)
-    await db_session.flush()
     _log.info(
         "ui_target_reprobe_success",
         target_id=str(target.id),

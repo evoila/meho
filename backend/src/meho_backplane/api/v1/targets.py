@@ -154,6 +154,7 @@ import asyncio
 import hashlib
 import sys
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Final, NoReturn
@@ -224,13 +225,17 @@ from meho_backplane.operations._handler_resolve import (
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
-from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, mark_meho_own
+from meho_backplane.targets.high_risk import (
+    high_risk_view,
+    is_keycloak,
+    mark_after_write,
+    mark_meho_own,
+)
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.keycloak_same_login import (
     check_login_keys,
-    live_probe_row,
+    login_keys_checked,
     probe_login_keys,
-    require_probe_check,
 )
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
@@ -1643,15 +1648,12 @@ async def probe_target(
     from meho_backplane.connectors.targets.probe import probe_reason_on, probe_refusal_now
 
     may_probe = partial(probe_refusal_now, operator, policy=not is_human_principal(operator))
-    await probe_login_keys(t, may_probe)
-    t = await live_probe_row(session, t)
-
     switch_on = probe_reason_on()
     try:
         # With the switch off, an error of the target that v0.49.0 answered as
         # an error raises the ``fingerprint_failed`` 500 and stores nothing.
         fp = await probe_and_store_fingerprint(
-            session, t, operator=operator, store_target_errors=switch_on
+            session, t, operator=operator, store_target_errors=switch_on, may_probe=may_probe
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         _raise_target_secret_error(secret_exc, operator=operator)
@@ -1667,6 +1669,7 @@ async def probe_and_store_fingerprint(
     *,
     operator: Operator,
     store_target_errors: bool,
+    may_probe: Callable[[Any], Awaitable[str | None]] | None = None,
 ) -> FingerprintResult:
     """Detect a target's product and version and store it on the target row.
 
@@ -1694,11 +1697,21 @@ async def probe_and_store_fingerprint(
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
 
-    For a Keycloak target the caller runs the login key check first
-    (:func:`~meho_backplane.targets.keycloak_same_login.probe_login_keys`),
-    right after its permission check; a target whose path did not is refused.
+    Every way to probe a target runs this function, in this order: the
+    login key check of a Keycloak target
+    (:func:`~meho_backplane.targets.keycloak_same_login.probe_login_keys`,
+    with the caller's read-only permission check *may_probe*), for a Keycloak
+    target the live row loaded and locked again, the connector selection, the field-map
+    credential check, the product probe and the store.
     """
-    require_probe_check(t)
+    if not login_keys_checked(t):
+        await probe_login_keys(t, may_probe)
+    if is_keycloak(t):
+        # The product probe uses the live row, held, as the key check did.
+        live = await resolve_target_by_id(session, t.tenant_id, t.id, for_update=True)
+        if live is None:
+            raise HTTPException(status_code=404, detail=f"target {t.name!r} not found")
+        t = live
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
         raise HTTPException(

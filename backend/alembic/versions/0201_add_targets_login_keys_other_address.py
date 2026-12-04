@@ -7,12 +7,12 @@ Revision ID: 0201
 Revises: 0200
 Create Date: 2026-12-04
 
-Three columns for the login key check of a Keycloak target
+Two columns for the login key check of a Keycloak target
 (``meho_backplane.targets.keycloak_same_login``): the address where the
-latest check proved other login keys, its time, and the number of the
-latest check. A Keycloak target counts as high risk unless the time is set
-and the address is its address now. Every existing row starts at ``NULL``
-and 0; the next probe of a Keycloak target runs the check.
+latest check proved other login keys, and its time. A Keycloak target
+counts as high risk unless the time is set and the address is its address
+now. Every existing row starts at ``NULL``; the next probe of a Keycloak
+target runs the check.
 
 Reversibility
 -------------
@@ -47,7 +47,6 @@ _TABLE = "targets"
 _COLUMNS = (
     sa.Column("login_keys_other_address", sa.Text(), nullable=True),
     sa.Column("login_keys_checked_at", sa.DateTime(timezone=True), nullable=True),
-    sa.Column("login_keys_check_number", sa.Integer(), nullable=False, server_default="0"),
 )
 
 

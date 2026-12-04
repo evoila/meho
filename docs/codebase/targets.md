@@ -413,11 +413,10 @@ Keycloak target by its login keys (`targets/keycloak_same_login.py`):
 A block of the caller's login is not an answer of the target: the
 refusal goes to the caller, and a register stores no target.
 
-Migration `0201` adds three columns: `login_keys_other_address` (the
+Migration `0201` adds two columns: `login_keys_other_address` (the
 base address, scheme, host and port, and the TLS server name that the
-latest proof of other keys was made for), `login_keys_checked_at` (the
-time of that proof) and `login_keys_check_number` (the number of the
-latest check). A Keycloak target counts as high risk unless
+latest proof of other keys was made for) and `login_keys_checked_at` (the
+time of that proof). A Keycloak target counts as high risk unless
 `login_keys_checked_at` is set and `login_keys_other_address` is its
 address now. Only a Keycloak target builds a login address; a stored
 scheme that is not `http` or `https` gives no address, so such a target
@@ -428,58 +427,49 @@ The check runs:
 - at register (`create_target`) and at a change of the product, `host`,
   `port`, `fqdn`, `tls_server_name` or the `scheme` in `extras`
   (`apply_target_update`), inside that request,
-- at every probe: the REST probe, `targets.probe` and the console's
-  "Test connection".
+- at every probe: the REST probe, `targets.probe`, the console's
+  "Test connection" and the console's Re-probe.
 
 At register and at a change, the result rides on the same request as the
-new row or the new address it belongs to, and the change raises the
-check number, so a probe that still runs cannot store its result. If such
-a change rolls back, the row keeps its old address, and that address
-keeps its own stored state.
+new row or the new address it belongs to. If such a change rolls back,
+the row keeps its old address, and that address keeps its own stored
+state.
 
-Each probe path runs `probe_login_keys` right after its own permission
-check, before connector selection and the credential check. So a refused
-caller changes nothing, and a 409 or a 422 still has the key result. It
-works in its own committed steps:
+Every way to probe a target goes through one shared probe function,
+`probe_and_store_fingerprint`. It runs, in this order: the login key
+check, for a Keycloak target the live row loaded and locked again (the
+product probe uses the row the key check saw), the connector selection,
+the field-map credential check, the product probe and the store. A
+source test fails when the product probe is called anywhere else. The
+console's "Test connection" runs the key check before it locks the row
+for its credential step; if the locked row is a Keycloak target that the
+key check did not see, it ends with a 409 ("The target changed while the
+probe started. Run the probe again.").
 
-1. Start: it reads the row fresh and holds it. Then it asks one read-only
-   question (`probe_refusal_now` in `connectors/targets/probe.py`): may
-   this caller probe this row now? It applies every limit of the path's
-   start: the role, the connector list of a hosted agent and, where the
-   path checks it, MEHO's policy, which records nothing here (no second
-   use of a run approval). If the row is no longer a live Keycloak target
-   or the answer is no, the probe ends with a 409 ("The target changed
-   while the probe started. Run the probe again."), before it clears or
-   contacts anything. Else it clears `login_keys_other_address` and
-   `login_keys_checked_at`, and raises the check number. If this step
-   fails, the probe ends with a 503: MEHO could not start the login key
-   check, and the probe proves nothing.
-2. MEHO's keys: it stores the mark at once (`meho_mark`: the stricter
-   mark wins). A later error of the probe does not take it back.
-3. Other keys: it stores the address and the time only while the check
-   number is still its own. So of two probes that overlap, only the
-   newest can store a proof.
+The key check of a probe (`probe_login_keys`) is one committed step that
+holds the target row, so the database keeps the target still while MEHO
+reads its keys:
 
-A probe that cannot reach the target stores nothing, so the target
-counts as high risk. The audit row of the probe names the result in
+1. MEHO reads its own key list first, before it takes the lock.
+2. It locks the target row. It asks one read-only question on the locked
+   row (`probe_refusal_now` in `connectors/targets/probe.py`): may this
+   caller probe this row now? It applies every limit of the path's start:
+   the role, the connector list of a hosted agent and, where the path
+   checks it, MEHO's policy, which records nothing here. If the answer is
+   no, the probe ends with the 409 before it contacts anything.
+3. It reads the target's two key lists in parallel, under one time limit
+   of 5 seconds (the same as MEHO's own key read).
+4. It stores the result and commits, which frees the lock: MEHO's keys
+   set the mark (`meho_mark`) and clear an old proof; other keys store
+   the address and the time. A check that does not finish, or that cannot
+   prove anything, stores nothing: the stored result and the mark stay as
+   they were. If the step itself fails, the probe ends with a 503.
+
+Every other writer of the row waits for that lock: an edit of a target
+waits up to 5 seconds while a probe reads its keys. So no edit lands
+between the key read and the store, and the result belongs to the address
+it was read for. The audit row of the probe names the result in
 `login_keys`: `same_login_keys`, `other_login_keys` or `not_checked`.
-A check counts only for the row state it checked: the start step notes
-the check number it wrote. After the key check, every probe path goes on
-with the live row, loaded and locked again (`live_probe_row`), and uses
-nothing of the copy it read before. A probe that wrote a check number goes
-on only when the live row carries that number, whatever product the row
-has now; a Keycloak row needs a written number. Else (no check, or the
-row became a Keycloak target or changed after the check) the probe ends
-with the same 409, before the credential step.
-
-Every change of a target row raises the check number. One place does it
-for every write: the update hook `_raise_login_keys_check_number` in
-`db/models.py`. Only the columns in `TARGET_PROBE_RESULT_COLUMNS`, which
-only the probe itself writes (`fingerprint`, `login_keys_other_address`,
-`login_keys_checked_at`, `login_keys_check_number`, and the write time
-`updated_at`), do not count. The high-risk mark counts, because an admin
-mark can be written: an admin mark set during the key read ends the probe
-with the 409. A column added later counts as a change by default.
 
 MEHO never takes away or weakens a mark that an admin set; the stricter
 mark wins. One function decides it for every writer of the mark

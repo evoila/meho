@@ -68,7 +68,6 @@ from meho_backplane.operations.secondary_target_policy import (
 )
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import parse_bool_env
-from meho_backplane.targets.keycloak_same_login import live_probe_row, probe_login_keys
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -301,12 +300,14 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             refusal = await probe_policy_refusal(operator, row)
             if refusal is not None:
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
-            await probe_login_keys(row, partial(probe_refusal_now, operator))
-            row = await live_probe_row(session, row)
             # With the switch off, an error of the target that v0.49.0
             # answered as an error is that error, and nothing is stored.
             fp = await probe_and_store_fingerprint(
-                session, row, operator=operator, store_target_errors=probe_reason_on()
+                session,
+                row,
+                operator=operator,
+                store_target_errors=probe_reason_on(),
+                may_probe=partial(probe_refusal_now, operator),
             )
             target_id, name = str(row.id), row.name
     except HTTPException as exc:

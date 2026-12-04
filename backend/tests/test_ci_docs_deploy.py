@@ -420,3 +420,70 @@ def test_main_publish_removes_a_page_that_main_removed(site: Path) -> None:
     # The release keeps its own pages.
     assert (pages / "1.0" / "old" / "index.html").exists()
     assert _shows(pages, "latest", "v1.0.0")
+
+
+# The real site: the `dev` pages say that they describe the next release, and
+# every version names the page of the newest release as the canonical one.
+_MKDOCS = Path(sys.executable).parent / "mkdocs"
+_DEV_LINE = "These pages describe the next release, which is not released yet."
+
+
+def _build_real_site(tmp_path: Path, version: str) -> Path:
+    """Build the repo's docs site as mike builds ``version``."""
+    from mike.mkdocs_utils import docs_version_var
+
+    # The override reads the version from the variable mike sets.
+    assert docs_version_var == "MIKE_DOCS_VERSION"
+    out = tmp_path / "built"
+    env = {**os.environ, docs_version_var: version, "NO_MKDOCS_2_WARNING": "1"}
+    result = subprocess.run(
+        [str(_MKDOCS), "build", "--strict", "--quiet", "--site-dir", str(out)],
+        cwd=_REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return out
+
+
+def test_dev_pages_say_they_describe_the_next_release(tmp_path: Path) -> None:
+    out = _build_real_site(tmp_path, "dev")
+
+    # Each page links to the home page of `latest`, at any depth. From
+    # <site>/dev/<page>/ each link resolves to <site>/latest/.
+    links = {
+        "index.html": '<a href="././../latest/">',
+        "install/index.html": '<a href="./../../latest/">',
+        "install/login/ad-ldap/index.html": '<a href="./../../../../latest/">',
+    }
+    for path, link in links.items():
+        page = (out / path).read_text()
+        assert _DEV_LINE in page, path
+        assert link in page, path
+        assert "Go to the docs of the newest release." in page, path
+
+    install = (out / "install" / "index.html").read_text()
+    assert '<link rel="canonical" href="https://evoila.github.io/meho/latest/install/">' in install
+    assert "https://evoila.github.io/meho/dev/" not in (out / "sitemap.xml").read_text()
+
+
+def test_dev_page_link_never_names_the_page(tmp_path: Path) -> None:
+    # A page that is new on main may not exist in the newest release.
+    out = _build_real_site(tmp_path, "dev")
+
+    page = (out / "install" / "try-on-laptop" / "index.html").read_text()
+    banner = page[page.index('class="md-banner') :]
+    banner = banner[: banner.index("</aside>")]
+    assert '<a href="./../../../latest/">' in banner
+    assert "try-on-laptop" not in banner
+
+
+def test_release_pages_show_no_dev_line(tmp_path: Path) -> None:
+    out = _build_real_site(tmp_path, "0.49")
+
+    page = (out / "install" / "index.html").read_text()
+    assert _DEV_LINE not in page
+    assert "md-banner" not in page
+    assert '<link rel="canonical" href="https://evoila.github.io/meho/latest/install/">' in page

@@ -315,6 +315,17 @@ def test_suggestion_carries_the_import_delete_decision() -> None:
     assert facts.cannot_be_undone is False
 
 
+@pytest.mark.parametrize(
+    ("path", "import_deletes"),
+    [("/items/{id}/Destroy", False), ("/items/{id}", True)],
+)
+def test_suggestion_that_deletes_is_never_read(path: str, import_deletes: bool) -> None:
+    for verb in ("GET", "HEAD"):
+        facts = suggest_attributes(verb, _NO_FLOORS, path=path, import_deletes=import_deletes)
+        assert facts.deletes is True
+        assert facts.effect == "change"
+
+
 # ---------------------------------------------------------------------------
 # Whole path: import, confirm as suggested, read the rows back
 # ---------------------------------------------------------------------------
@@ -388,6 +399,7 @@ async def test_confirm_as_suggested_does_not_lower_any_level(
 
 
 _ACTION = "POST:/items/{id}/action"
+_GET_DESTROY = "GET:/items/{id}/Destroy"
 
 
 @pytest.mark.asyncio
@@ -405,9 +417,15 @@ async def test_confirm_as_suggested_keeps_the_import_delete_decision(
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
       responses: {"204": {description: Done.}}
+  /items/{id}/Destroy:
+    get:
+      summary: Destroy an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Destroyed.}}
 """
     )
-    assign = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _ACTION), "items"))
+    assign = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _ACTION, _GET_DESTROY), "items"))
     await _import(embedding, spec, llm=[_PROPOSE, assign])
     rows = await _rows()
     assert rows[_ACTION].import_deletes is True
@@ -419,6 +437,8 @@ async def test_confirm_as_suggested_keeps_the_import_delete_decision(
     rows = await _rows()
     assert rows[_ACTION].deletes is True
     assert rows[_ACTION].effect == "change"
+    assert rows[_GET_DESTROY].deletes is True
+    assert rows[_GET_DESTROY].effect == "change"
     assert rows[_LIST].effect == "read"
     assert rows[_ADD].deletes is False
 

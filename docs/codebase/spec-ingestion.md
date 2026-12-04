@@ -1620,7 +1620,8 @@ the operation.
     for example `POST /VirtualMachine/{moId}/Destroy_Task` or
     `?action=delete`).
 
-  The credential class and the
+  An operation that deletes is always `change`, also for `GET`: `read`
+  means that a call changes nothing. The credential class and the
   caller-address mark come from the floors (the op class and
   `x-meho-caller-address` on the row). MEHO uses the suggestion only to
   show it, and when a person confirms "as suggested". It is never stored

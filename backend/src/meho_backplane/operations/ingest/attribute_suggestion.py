@@ -50,13 +50,15 @@ def suggest_attributes(
     deletes (the import's rule in
     :func:`~meho_backplane.delete_names.destructive_action_name_in_path`, for
     example ``POST /VirtualMachine/{moId}/Destroy_Task``) also give
-    "deletes". Every other yes-or-no attribute is ``False``.
+    "deletes". An operation that deletes always gives ``change``, also for
+    ``GET``: ``read`` means that a call changes nothing. Every other
+    yes-or-no attribute is ``False``.
     """
     verb = method.upper()
     is_delete = verb == "DELETE"
     deletes = is_delete or import_deletes or destructive_action_name_in_path(path) is not None
     return OperationFacts(
-        effect="read" if verb in _READ_VERBS else "change",
+        effect="read" if verb in _READ_VERBS and not deletes else "change",
         credential=floors.credential,
         changes_rights=False,
         caller_address=floors.caller_address,

@@ -58,6 +58,7 @@ __all__ = [
     "SIGN_IN_TOO_OLD_DURING_READ",
     "run_reason",
     "shown_field_names",
+    "unmarked_run_reason",
     "write_secret_value_row",
 ]
 
@@ -75,6 +76,7 @@ FAILED: Final[str] = "failed"
 SIGN_IN_TOO_OLD: Final[str] = "sign_in_too_old"
 SIGN_IN_TOO_OLD_DURING_READ: Final[str] = "sign_in_too_old_during_read"
 SIGN_IN_TOO_OLD_AFTER_WRITE: Final[str] = "sign_in_too_old_after_write"
+RUN_OK_NOTHING_RELEASED: Final[str] = "run_ok_nothing_released"
 
 #: Every reason of a try that showed no value: its outcome and the status
 #: code of its row. ``docs/codebase/ui.md`` has the same list.
@@ -102,6 +104,8 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "run_error": (FAILED, 502),
     # The run ended ``ok`` with no hidden field; the page shows no field.
     "no_value": (FAILED, 502),
+    # The run ended ``ok``, and MEHO put no secret value back into its answer.
+    RUN_OK_NOTHING_RELEASED: (FAILED, 502),
     # The read stopped on an error, for example a store error.
     "error": (FAILED, 500),
 }
@@ -116,6 +120,24 @@ def run_reason(status: str, fields: list[str]) -> str | None:
     if status != "ok":
         return f"run_{status}"
     return None if fields else "no_value"
+
+
+#: The reason of a run whose answer has no mark, by the status of the run.
+_UNMARKED_RUN_REASONS: Final[dict[str, str]] = {
+    "ok": RUN_OK_NOTHING_RELEASED,
+    "error": "run_error",
+    "denied": "run_denied",
+    "awaiting_approval": "run_awaiting_approval",
+}
+
+
+def unmarked_run_reason(status: object) -> str:
+    """Why a run released no value, when its answer has no mark.
+
+    The Vault and Operations pages use it. It reads only the run *status*,
+    never the result. An unknown status gives ``run_error``.
+    """
+    return _UNMARKED_RUN_REASONS.get(str(status), "run_error")
 
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:

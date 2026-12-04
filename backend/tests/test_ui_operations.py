@@ -1387,6 +1387,112 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
 
 
+#: A made-up value, built at run time so no scanner reads it as a credential.
+_TABLE_VALUE = "made-up-" + "value-7769"
+
+_TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+#: A target name that resolves in no tenant of the person.
+_HIDDEN_TARGET = "gh-hidden"
+
+#: Each call with ``reveal_secret``, and the one row it writes: (outcome, reason).
+_OPERATIONS_ROW_TABLE: dict[str, tuple[str, str | None]] = {
+    "released": ("released", None),
+    "sign-in-too-old": ("refused", "sign_in_too_old"),
+    "sign-in-too-old-during-read": ("refused", "sign_in_too_old_during_read"),
+    "unknown-target": ("failed", "run_error"),
+    "target-of-another-tenant": ("failed", "run_error"),
+    "run-error": ("failed", "run_error"),
+    "run-denied": ("refused", "run_denied"),
+    "run-awaiting-approval": ("refused", "run_awaiting_approval"),
+    "ok-without-mark": ("failed", "run_ok_nothing_released"),
+}
+
+#: The run status of each stand-in run, and whether the dispatcher marked it.
+_OPERATIONS_STAND_IN_RUNS: dict[str, tuple[str, bool]] = {
+    "released": ("ok", True),
+    "sign-in-too-old": ("ok", True),
+    "sign-in-too-old-during-read": ("ok", True),
+    "run-error": ("error", False),
+    "run-denied": ("denied", False),
+    "run-awaiting-approval": ("awaiting_approval", False),
+    "ok-without-mark": ("ok", False),
+}
+
+
+def _stand_in_run(monkeypatch: pytest.MonkeyPatch, status: str, *, marked: bool) -> None:
+    """The run ends with *status*; the dispatcher marks the answer when *marked*."""
+
+    async def _run(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        if marked:
+            mark_answer_holds_secret()
+        return {
+            "status": status,
+            "op_id": "GET:/user",
+            "result": {"password": _TABLE_VALUE},
+            "error": None if status == "ok" else "the run did not end well",
+            "extras": {},
+        }
+
+    monkeypatch.setattr(operations_routes, "call_operation", _run)
+
+
+@pytest.mark.parametrize("case", list(_OPERATIONS_ROW_TABLE))
+def test_operations_ui_reveal_call_writes_exactly_one_row(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Every call with ``reveal_secret`` writes exactly one row with its outcome and reason.
+
+    A call that released nothing gets its reason from the run status only.
+    A target of another tenant gets the same answer and row as an unknown one.
+    The made-up value is in no row.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target = "gh-prod"
+    if case in _OPERATIONS_STAND_IN_RUNS:
+        status, marked = _OPERATIONS_STAND_IN_RUNS[case]
+        _stand_in_run(monkeypatch, status, marked=marked)
+    else:
+        _register_recording_gh_connector()
+        _seed_ingested_op(tenant_id=None)
+        target = _HIDDEN_TARGET
+        if case == "target-of-another-tenant":
+            _seed_tenant(_TENANT_B, "tenant-b")
+            _seed_gh_target(tenant_id=_TENANT_B, name=_HIDDEN_TARGET)
+    if case == "sign-in-too-old-during-read":
+        time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age={"sign-in-too-old": 301, "sign-in-too-old-during-read": 290}.get(
+            case, 200
+        ),
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "POST:/repos/{owner}/{repo}/issues",
+                "target": target,
+                "params": '{"reveal_secret": true}',
+            },
+        )
+    if target == _HIDDEN_TARGET:
+        assert response.status_code == 400, response.text
+        assert f"no target matches &#39;{_HIDDEN_TARGET}&#39; in the tenant" in response.text
+    else:
+        assert response.status_code == 200, response.text
+    if case == "released":
+        assert _TABLE_VALUE in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [_OPERATIONS_ROW_TABLE[case]]
+    assert rows[0]["target"] == target
+    assert _TABLE_VALUE not in str(rows)
+
+
 def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:
     """``?connector_id=..&op=..&target=..`` opens that run window, target filled in."""
     _seed_tenant(_TENANT_A, "tenant-a")

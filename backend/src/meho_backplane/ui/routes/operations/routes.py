@@ -237,6 +237,7 @@ from meho_backplane.ui.routes.operations.run_view import (
 )
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
+    unmarked_run_reason,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -1036,9 +1037,10 @@ async def _render_call_result(
     A ``reveal_secret: true`` in ``params`` runs only when the person's
     second sign-in is at most 5 minutes old
     (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
-    nothing runs and the result shows the link to sign in again. Either way
-    one ``secret_value.web_console`` audit row is written when the page
-    refuses or shows a value. A page that shows the values says
+    nothing runs and the result shows the link to sign in again. Each such
+    call writes one ``secret_value.web_console`` audit row: refused, released,
+    or, when the answer has no released value, the reason from the run status
+    (also for a target that does not resolve). A page that shows the values says
     ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
     Other pages keep the usual headers.
@@ -1073,15 +1075,16 @@ async def _render_call_result(
 
     # A call that shows secret values runs only with a fresh second sign-in.
     form_target = _form_target(target)
+    audit_row = partial(
+        write_secret_value_row,
+        operator,
+        session_id=session.session_id,
+        op_id=op_id,
+        connector_id=connector_id,
+        target=form_target,
+    )
     if not await has_fresh_secret_sign_in(operator, session.session_id):
-        await write_secret_value_row(
-            operator,
-            reason=SIGN_IN_TOO_OLD,
-            session_id=session.session_id,
-            op_id=op_id,
-            connector_id=connector_id,
-            target=form_target,
-        )
+        await audit_row(reason=SIGN_IN_TOO_OLD)
         return _render_sign_in_needed(request, connector_id, op_id, form_target)
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
@@ -1094,17 +1097,13 @@ async def _render_call_result(
         late = partial(
             _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
         )
-        written = await write_secret_value_row(
-            operator,
-            reason=None,
-            session_id=session.session_id,
-            op_id=op_id,
-            connector_id=connector_id,
-            target=form_target,
-            late_answer=late,
-        )
+        written = await audit_row(reason=None, late_answer=late)
         if written is not None:
             return late()
+    else:
+        # The run ended and MEHO put no value back: the row says why, from
+        # the status. A target that does not resolve is a run ``error`` here.
+        await audit_row(reason=unmarked_run_reason(envelope.get("status")))
     response = await _render_call_envelope(
         request, operator, connector_id, op_id, envelope, holds_secret=mark.holds_secret
     )

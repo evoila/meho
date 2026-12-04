@@ -339,9 +339,9 @@ The 11 read / identity ops plus the `pfsense.mgmt_flow.summary` classifier
 are `safety_level="safe"`. `pfsense.diag.ping` is `safety_level="caution"` /
 `requires_approval=True`, see "Diagnostics" below.
 The 2 write ops (`gateway.add`, `route.static.add`) are
-`safety_level="caution"` / `requires_approval=False` — the same posture
-`bind9.record.add` / `windns.record.add` carry for an additive, recoverable,
-idempotent config write. A person's call made with a token (MCP, the command line,
+`safety_level="caution"` / `requires_approval=False`. `gateway.add` can be
+undone. `route.static.add` declares `cannot_be_undone`: a route works at once,
+so it can send MEHO's own SSH answers away, and then MEHO cannot remove it. A person's call made with a token (MCP, the command line,
 REST) still waits for an approval click for a `caution` op; in the web
 interface it runs at once. `pfsense.filter.rule.add` is
 `safety_level="dangerous"` / `requires_approval=True`: a firewall rule changes
@@ -954,8 +954,8 @@ and no audit.
 ## User writes (#3937)
 
 `pfsense.user.disable` and `pfsense.user.enable` turn ONE local user off or on
-again, for example a VPN user after an event ends. "Disable" can be undone;
-the account, its password, its groups and its certificates stay.
+again, for example a VPN user after an event ends. On "disable", the
+account, its password, its groups and its certificates stay.
 
 - **What runs on the firewall.** The same steps as the pfSense web page
   (checked against pfSense 2.7.2 `system_usermanager.php`): set or clear

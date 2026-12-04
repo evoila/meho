@@ -112,7 +112,7 @@ trust-auth TDS path.
 ## Op surface (14 ops across four groups)
 
 Safety tier per op follows the Initiative #3259 satellite table — reads
-`safe`, a recoverable write `caution`, destructive / data-overwriting writes
+`safe`, a write `caution`, destructive / data-overwriting writes
 `dangerous` + `requires_approval` (satellite-excluded; a dispatch parks for a
 human decision).
 
@@ -142,8 +142,9 @@ Note the two deliberate tier choices, per the issue text: **`create` is
 mutation on a governed instance that consumes resources and can collide with
 existing state, so policy treats it as dangerous alongside `drop`; **`restore`
 is `dangerous`+approval** because it overwrites the target database, while
-`backup` is only `caution` (it produces a file and is recoverable). It
-overwrites an older backup at the same path: that older backup is gone.
+`backup` is only `caution` (it produces a file). It overwrites an older
+backup at the same path: that older backup is gone, so `backup` declares
+`cannot_be_undone`.
 
 Every list op returns the `{rows, total}` envelope the JSONFlux reducer keys
 on (it detects the single `rows` collection and materialises it into a result

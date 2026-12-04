@@ -80,6 +80,7 @@ exercised. Useful for operators validating a spec before committing.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -94,7 +95,6 @@ from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.connectors.profile import AuthSchemeName, ExecutionProfile
-from meho_backplane.connectors.registry import product_impl_id_round_trips
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._ingested_owner import assert_ingest_target_accepts
 from meho_backplane.operations.ingest._internals import (
@@ -124,12 +124,12 @@ from meho_backplane.operations.ingest.catalog import (
     info_version_matches_compatibility,
 )
 from meho_backplane.operations.ingest.connector_registration import (
+    check_product_round_trips,
     check_version_covered_by_registered_class,
 )
 from meho_backplane.operations.ingest.exceptions import (
     ImplIdEndsInDigitsError,
     LlmOutputInvalid,
-    ProductImplIdMismatch,
     VersionMismatchError,
 )
 from meho_backplane.operations.ingest.group_attributes import refresh_group_marks
@@ -142,17 +142,18 @@ from meho_backplane.operations.ingest.llm_groups import (
 from meho_backplane.operations.ingest.login_setup import LOGIN_SETUP_APPLIED, LoginSetupOutcome
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.openapi import (
+    ParsedSpecProvenance,
     parse_openapi,
     parse_openapi_with_provenance,
     read_spec_info_version,
 )
 from meho_backplane.operations.ingest.register_ingested import (
     IngestionResult,
-    RefusedOp,
     SafetyChange,
-    register_ingested_operations,
+    register_ingested_specs,
 )
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
+from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
 from meho_backplane.operations.ingest.spec_provenance import upsert_spec_provenance
@@ -917,17 +918,7 @@ class IngestionPipelineService:
         ``operations._lookup`` edge off module-import time, mirroring the
         deferral the predicate itself uses.
         """
-        if product_impl_id_round_trips(product=product, version=version, impl_id=impl_id):
-            return
-        from meho_backplane.operations._lookup import parse_connector_id
-
-        derived_product = parse_connector_id(f"{impl_id}-{version}")[0]
-        raise ProductImplIdMismatch(
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            derived_product=derived_product,
-        )
+        check_product_round_trips(product=product, version=version, impl_id=impl_id)
 
     async def _dispatch_dry_run(
         self,
@@ -1150,18 +1141,21 @@ class IngestionPipelineService:
     ) -> IngestionResult:
         """Parse + register every spec under the same connector triple.
 
-        Each spec is parsed and registered separately so the per-spec
+        An import is one whole. Every spec is parsed first. Then the
+        descriptor rows of all specs are written in one transaction, which
+        commits once after the last spec. So a refusal of any spec (a bad
+        declared attribute, an op id another spec owns) rolls back every
+        spec: no row, no cleared mark, no audit row of the import. Each
         :func:`register_ingested_operations` call attaches its own
-        ``spec:<uri>`` tag to the row. After a spec's descriptor rows
-        land, its durable provenance (#2291) — sha256 over the raw
-        bytes, ``fetched`` / ``inline`` / ``shipped`` origin, operator,
-        timestamp — is upserted via :func:`upsert_spec_provenance`,
-        keyed on ``(triple, uri, scope)`` so a re-ingest updates the row
-        rather than duplicating it. The aggregated counts roll up
-        every spec's individual result. ``connector_registered`` is
-        ``True`` when ANY spec triggered the auto-shim registration —
-        on a fresh connector the first spec flips it, subsequent
-        specs see it already there.
+        ``spec:<uri>`` tag to the row. After the commit, each spec's durable
+        provenance (#2291) — sha256 over the raw bytes, ``fetched`` /
+        ``inline`` / ``shipped`` origin, operator, timestamp — is upserted
+        via :func:`upsert_spec_provenance` in its own transaction, keyed on
+        ``(triple, uri, scope)`` so a re-ingest updates the row rather than
+        duplicating it. The aggregated counts roll up every spec's
+        individual result. ``connector_registered`` is ``True`` when ANY
+        spec triggered the auto-shim registration — on a fresh connector
+        the first spec flips it, subsequent specs see it already there.
 
         When ``execution_profile`` is set (#2289 — the operator selected a
         named ``auth_scheme``), the per-spec calls skip the bare-shim
@@ -1176,33 +1170,33 @@ class IngestionPipelineService:
         scope's calls use the new class (``"registered"`` or ``"replaced"``).
         """
         register_shim = execution_profile is None
-        aggregated_inserted = 0
-        aggregated_updated = 0
-        aggregated_skipped = 0
-        aggregated_safety_changes: list[SafetyChange] = []
-        aggregated_dropped: list[DroppedOp] = []
-        aggregated_refused: list[RefusedOp] = []
-        connector_registered = False
-        login_setup: LoginSetupOutcome | None = None
-
-        for spec in specs:
-            partial = await self._register_one_spec(
-                spec,
+        parsed = [await self._parse_spec(spec) for spec in specs]
+        registered = await register_ingested_specs(
+            [(spec.uri, protos) for spec, (protos, _provenance) in zip(specs, parsed, strict=True)],
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            base_url=base_url,
+            tenant_id=tenant_id,
+            sessionmaker=sessionmaker,
+            embedding_service=self._embedding_service,
+            register_shim=register_shim,
+            operator=self._operator,
+        )
+        for _protos, provenance in parsed:
+            await upsert_spec_provenance(
+                sessionmaker,
+                tenant_id=tenant_id,
                 product=product,
                 version=version,
                 impl_id=impl_id,
-                base_url=base_url,
-                tenant_id=tenant_id,
-                sessionmaker=sessionmaker,
-                register_shim=register_shim,
+                uri=provenance.uri,
+                sha256=provenance.sha256,
+                origin=provenance.origin,
+                operator_sub=self._operator.sub,
             )
-            aggregated_inserted += partial.inserted_count
-            aggregated_updated += partial.updated_count
-            aggregated_skipped += partial.skipped_count
-            aggregated_safety_changes.extend(partial.safety_changes)
-            aggregated_dropped.extend(partial.dropped_ops)
-            aggregated_refused.extend(partial.refused_ops)
-            connector_registered = connector_registered or partial.connector_registered
+        login_setup: LoginSetupOutcome | None = None
+        connector_registered = registered.connector_registered
 
         if execution_profile is not None:
             login_setup = await self._stamp_profiled_connector(
@@ -1216,77 +1210,26 @@ class IngestionPipelineService:
             )
             connector_registered = login_setup in LOGIN_SETUP_APPLIED or connector_registered
 
-        return IngestionResult(
-            inserted_count=aggregated_inserted,
-            updated_count=aggregated_updated,
-            skipped_count=aggregated_skipped,
-            connector_registered=connector_registered,
-            operations_grouped=False,
-            safety_changes=tuple(aggregated_safety_changes),
-            dropped_count=len(aggregated_dropped),
-            dropped_ops=tuple(aggregated_dropped),
-            login_setup=login_setup,
-            refused_ops=tuple(aggregated_refused),
+        return dataclasses.replace(
+            registered, connector_registered=connector_registered, login_setup=login_setup
         )
 
-    async def _register_one_spec(
-        self,
+    @staticmethod
+    async def _parse_spec(
         spec: SpecSource,
-        *,
-        product: str,
-        version: str,
-        impl_id: str,
-        base_url: str | None,
-        tenant_id: UUID | None,
-        sessionmaker: async_sessionmaker[AsyncSession],
-        register_shim: bool,
-    ) -> IngestionResult:
-        """Parse one spec, upsert its descriptor rows, persist its provenance.
+    ) -> tuple[list[EndpointDescriptorProto], ParsedSpecProvenance]:
+        """Parse one spec into its operations and its provenance.
 
-        G0.16-T1 (#1303): the synchronous parser is offloaded to a
-        thread pool -- it is the worst event-loop-blocking offender on
-        real vendor specs (vmware/9.0 ingest blocked the loop for ~30 s
-        before this hop). ``register_ingested_operations`` is already an
-        async coroutine that yields on every DB write, so it needs no
-        such treatment.
-
-        After the descriptor rows land, the spec's durable provenance
-        (#2291) — sha256 over the raw bytes + ``fetched`` / ``inline`` /
-        ``shipped`` origin + operator + timestamp — is upserted in its
-        own transaction (keyed on ``(triple, uri, scope)``). Provenance
-        is record-and-surface metadata and must not roll back the
-        operations it describes, hence the separate write.
+        G0.16-T1 (#1303): the synchronous parser is offloaded to a thread
+        pool -- it is the worst event-loop-blocking offender on real vendor
+        specs (vmware/9.0 ingest blocked the loop for ~30 s before this hop).
         """
-        protos, provenance = await asyncio.to_thread(
+        return await asyncio.to_thread(
             parse_openapi_with_provenance,
             spec.uri,
             spec_source=spec.uri,
             content=spec.content,
         )
-        partial = await register_ingested_operations(
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            spec_source=spec.uri,
-            operations=protos,
-            base_url=base_url,
-            tenant_id=tenant_id,
-            embedding_service=self._embedding_service,
-            register_shim=register_shim,
-            operator=self._operator,
-        )
-        await upsert_spec_provenance(
-            sessionmaker,
-            tenant_id=tenant_id,
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            uri=provenance.uri,
-            sha256=provenance.sha256,
-            origin=provenance.origin,
-            operator_sub=self._operator.sub,
-        )
-        return partial
 
     async def _stamp_profiled_connector(
         self,

@@ -9,10 +9,13 @@ setting. No decision of MEHO calls it in this version.
 The order:
 
 1. The code level of the row. For an operation imported from an API file
-   (``source_kind == "ingested"``) it is the level of the rule table on the
-   stored facts (:func:`~meho_backplane.operations.attribute_rules.lowest_level`);
-   the stored level, which comes from the HTTP verb, is never read. An
-   empty ``changes_rights`` of such a row counts as not declared.
+   (``source_kind == "ingested"``) it is the higher of two levels: the level
+   of the rule table on the stored facts
+   (:func:`~meho_backplane.operations.attribute_rules.lowest_level`), and the
+   stored level of the row. So the stored facts can raise the level, never
+   lower it. An empty ``changes_rights`` of such a row counts as not
+   declared. A stored level that is not one of the four counts as
+   ``destructive``, for every row.
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
 3. For a multi-step operation, the level in force of each declared step,
@@ -87,13 +90,16 @@ def _known(level: str | None) -> SafetyLevel | None:
 
 
 def _code_level(row: EndpointDescriptor) -> tuple[SafetyLevel, str]:
-    if row.source_kind == "ingested":
-        facts = replace(facts_of(row), changes_rights=row.changes_rights)
-        return lowest_level(facts).level, "imported_by_table"
-    level = _known(row.safety_level)
-    if level is None:
+    stored = _known(row.safety_level)
+    if stored is None:
         return "destructive", "unknown_is_destructive"
-    return level, "code_level"
+    if row.source_kind != "ingested":
+        return stored, "code_level"
+    facts = replace(facts_of(row), changes_rights=row.changes_rights)
+    by_table = lowest_level(facts).level
+    if LEVELS.index(stored) > LEVELS.index(by_table):
+        return stored, "imported_stored_level"
+    return by_table, "imported_by_table"
 
 
 def _high_risk_reason(row: EndpointDescriptor, *, high_risk: bool) -> str | None:

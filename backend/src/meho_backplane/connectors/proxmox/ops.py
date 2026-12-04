@@ -52,7 +52,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
+
+from meho_backplane.operations._validate import params_problem, register_params_check
 
 __all__ = [
     "API_BASE",
@@ -60,11 +62,14 @@ __all__ = [
     "PROXMOX_READ_OPS",
     "PROXMOX_WHEN_TO_USE_BY_GROUP",
     "READ_METHODS",
+    "STATE_CHANGING_READS",
     "WRITE_METHODS",
     "ProxmoxMethodError",
     "ProxmoxOp",
     "ProxmoxPathError",
+    "check_api_get_path",
     "join_api_path",
+    "state_changing_read",
     "validate_api_path",
     "validate_method",
 ]
@@ -170,6 +175,55 @@ def join_api_path(path: str) -> str:
     return f"{API_BASE}/{path}"
 
 
+#: The API paths whose GET changes something on the target, each with the
+#: reason ``proxmox.api.get`` refuses it. A hand list: the Proxmox VE 8.4 API
+#: description marks no GET as one that changes something. No typed
+#: operation reads these paths.
+STATE_CHANGING_READS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (
+        re.compile(r"\Anodes/[^/]+/qemu/[^/]+/agent/exec-status\Z", re.IGNORECASE),
+        "Reading the status of a finished guest agent command removes its saved "
+        "output in the guest, so proxmox.api.get does not send this read. No typed "
+        "operation reads it.",
+    ),
+    (
+        re.compile(r"\Anodes/[^/]+/storage/[^/]+/file-restore/(?:list|download)\Z", re.IGNORECASE),
+        "Reading files from a backup can start a temporary restore VM on the node, "
+        "so proxmox.api.get does not send this read. No typed operation reads it.",
+    ),
+)
+
+
+def state_changing_read(path: str) -> str | None:
+    """Return why ``proxmox.api.get`` refuses *path*, or ``None`` when it may read it.
+
+    ``.`` segments and empty segments are dropped first, so
+    ``nodes/pve/qemu/100/agent/./exec-status/`` is refused too.
+    """
+    normalized = "/".join(segment for segment in path.split("/") if segment not in ("", "."))
+    for pattern, reason in STATE_CHANGING_READS:
+        if pattern.match(normalized):
+            return reason
+    return None
+
+
+def check_api_get_path(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Params check of ``proxmox.api.get``: refuse a path whose GET changes something.
+
+    Runs before any request is sent, so the call ends as ``invalid_params``.
+    """
+    path = params.get("path")
+    if not isinstance(path, str):
+        return None
+    reason = state_changing_read(path)
+    if reason is None:
+        return None
+    return params_problem("path", "a path whose GET changes nothing on the target", reason)
+
+
+register_params_check("proxmox.api.get", check_api_get_path)
+
+
 @dataclass(frozen=True)
 class ProxmoxOp:
     """Metadata for one proxmox op the connector registers at startup.
@@ -256,7 +310,9 @@ _WHEN_TO_USE_API_READ = (
     "(nodes/{node}/qemu/{vmid}/status/current), storage, tasks, and so on. "
     "The path is validated against a strict allowlist and mounted under the "
     "fixed /api2/json base. Read-only — no state changes here (use "
-    "proxmox.api.write for those). Pair with proxmox.task.status to follow a "
+    "proxmox.api.write for those). It refuses the three paths whose GET "
+    "changes something: agent/exec-status, file-restore/list and "
+    "file-restore/download. Pair with proxmox.task.status to follow a "
     "UPID returned by a write."
 )
 
@@ -331,7 +387,10 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
             "safe characters only. Read-only: this op registers "
             "safety_level=safe and can never reach the write handler. Use for "
             "nodes, cluster/status, cluster/resources, version, per-VM status, "
-            "storage, task lists, and any other GET resource."
+            "storage, task lists, and the other GET resources. It refuses the "
+            "three paths whose GET changes something: "
+            "nodes/<node>/qemu/<vmid>/agent/exec-status and "
+            "nodes/<node>/storage/<storage>/file-restore/list and /download."
         ),
         parameter_schema={
             "type": "object",
@@ -364,9 +423,9 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "returns {reachable, status_code}."
             ),
         },
-        effect="change",
-        deletes=True,
-        cannot_be_undone=True,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,

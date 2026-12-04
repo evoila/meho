@@ -430,8 +430,7 @@ async def _register_harbor_robot_delete(embedding_service: EmbeddingService | No
             "the deletion parks for mandatory human approval with a preview-hash "
             "binding and a park-time blast-radius statement (the robot identity + "
             "its project association). Re-creating the robot mints a NEW secret, "
-            "so every consumer authenticating with the old credential breaks — the "
-            "'reversible' path is not silent."
+            "so every consumer authenticating with the old credential breaks."
         ),
         parameter_schema=_HARBOR_ROBOT_DELETE_PARAMETER_SCHEMA,
         response_schema=_HARBOR_ROBOT_DELETE_RESPONSE_SCHEMA,

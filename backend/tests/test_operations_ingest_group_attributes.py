@@ -29,11 +29,13 @@ import pytest
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.registry import all_connectors_v2, clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts, facts_of, lowest_level
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.ingest import catalog as catalog_module
+from meho_backplane.operations.ingest import safety_floors
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.attribute_suggestion import FloorMarks, suggest_attributes
 from meho_backplane.operations.ingest.catalog import CatalogError, parse_catalog
@@ -41,6 +43,7 @@ from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
     DeclaredAttributes,
 )
+from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
     AnswerChange,
@@ -52,9 +55,11 @@ from meho_backplane.operations.ingest.group_attributes import (
 from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.register_ingested import register_ingested_operations
+from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.policy.fixed_rules import fixed_rule_of_operation
+from meho_backplane.policy.level import level_in_force
 from meho_backplane.settings import get_settings
 
 _PRODUCT = "itemfixture"
@@ -311,6 +316,47 @@ async def test_import_then_confirm_as_suggested_stores_the_attributes(
     group = await _group()
     assert group.attributes_confirmed_by == "person-7327"
     assert group.attributes_confirmed_at is not None
+
+
+_DESTROY = "POST:/items/{id}/Destroy"
+_SEARCH = "POST:/items/search"
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_does_not_lower_any_level(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    spec = (
+        _spec()
+        + """
+  /items/{id}/Destroy:
+    post:
+      summary: Destroy an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Destroyed.}}
+  /items/search:
+    post:
+      summary: Search the items
+      responses: {"200": {description: The items found.}}
+"""
+    )
+    assign = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _DESTROY, _SEARCH), "items"))
+    await _import(embedding, spec, llm=[_PROPOSE, assign])
+    stored = {op_id: row.safety_level for op_id, row in (await _rows()).items()}
+    assert stored[_DESTROY] == "dangerous"
+
+    await _confirm()
+
+    rows = await _rows()
+    order = ["safe", "caution", "dangerous", "destructive"]
+    for op_id, row in rows.items():
+        assert row.safety_level == stored[op_id]
+        level = level_in_force(row, high_risk=False).level
+        assert order.index(level) >= order.index(stored[op_id]), (op_id, level, stored[op_id])
+    assert level_in_force(rows[_DESTROY], high_risk=False).level == "dangerous"
+    assert level_in_force(rows[_SEARCH], high_risk=False).level == stored[_SEARCH]
 
 
 @pytest.mark.asyncio
@@ -834,6 +880,329 @@ async def test_register_without_an_operator_refuses_to_clear_a_persons_mark(
     assert group.attributes_confirmed_by == "person-7327"
     assert group.attributes_confirmed_at == confirmed.attributes_confirmed_at
     assert await _changed_answers_audit() == []
+
+
+_GET = "GET:/items/{id}"
+_SPEC_WITH_GET = (
+    _spec()
+    + """    get:
+      operationId: getItem
+      summary: Show an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: The item.}}
+"""
+)
+
+
+@pytest.mark.asyncio
+async def test_confirmation_between_register_and_grouping_is_cleared_by_the_grouping(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    # The joining operation has declared answers, so only its joining clears the mark.
+    _serve_catalog(
+        monkeypatch,
+        _CATALOG_HEAD
+        + "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items/{id}", effect="read"),
+    )
+
+    class _ConfirmFirst(_StubLlm):
+        async def generate_json(
+            self, *, system_prompt: str, user_prompt: str, max_output_tokens: int
+        ) -> str:
+            assert (await _rows())[_GET].group_id is None
+            await _confirm()
+            return await super().generate_json(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                max_output_tokens=max_output_tokens,
+            )
+
+    stub = _ConfirmFirst([json.dumps({_GET: "items"})])
+    await IngestionPipelineService(
+        _operator(),
+        sessionmaker=get_sessionmaker(),
+        embedding_service=embedding,
+        llm_client_factory=lambda: stub,
+    ).ingest(
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        specs=[SpecSource(uri="items.yaml", content=_SPEC_WITH_GET)],
+        tenant_id=_TENANT,
+    )
+
+    rows = await _rows()
+    group = await _group()
+    assert rows[_GET].group_id == group.id
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert {change["op_id"] for change in audit.payload["changes"]} == {_GET}
+
+
+_TAGS_SPEC = """
+openapi: 3.0.3
+info: {title: Tags, version: "1.0"}
+paths:
+  /tags:
+    get:
+      operationId: listTags
+      summary: List tags
+      responses: {"200": {description: The tags.}}
+"""
+
+
+@pytest.mark.asyncio
+async def test_refused_second_file_leaves_the_first_file_unwritten(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    confirmed = await _group()
+    rows_before = await _rows()
+
+    bad = "    attributes_overlay:\n" + _overlay_entry(
+        "GET", "/tags", effect="read", credential="read"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + bad)
+    service = IngestionPipelineService(
+        _operator(),
+        sessionmaker=get_sessionmaker(),
+        embedding_service=embedding,
+        llm_client_factory=lambda: _StubLlm([]),
+    )
+    with pytest.raises(AttributesNotConfirmableError) as refused:
+        await service.ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[
+                SpecSource(uri="items.yaml", content=_spec("item_id")),
+                SpecSource(uri="tags.yaml", content=_TAGS_SPEC),
+            ],
+            tenant_id=_TENANT,
+        )
+
+    assert refused.value.op_id == "GET:/tags"
+    group = await _group()
+    assert group.attributes_confirmed_by == "person-7327"
+    assert group.attributes_confirmed_at == confirmed.attributes_confirmed_at
+    rows = await _rows()
+    assert set(rows) == set(rows_before)
+    assert rows[_DROP].parameter_schema == rows_before[_DROP].parameter_schema
+    assert rows[_DROP].cannot_be_undone is True
+    assert await _changed_answers_audit() == []
+
+
+def _serve_floor(monkeypatch: pytest.MonkeyPatch, path: str, **changes: Any) -> None:
+    """Make the connector's code set *changes* on the operations of *path* at import."""
+
+    def floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+        return proto.model_copy(update=changes) if proto.path == path else proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, (_PRODUCT, _IMPL_ID), floor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [True, False])
+async def test_second_file_that_another_file_owns_names_the_owner_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock, declared: bool
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    _serve_floor(monkeypatch, "/tags", op_class="credential_write")
+    await _import(embedding, _TAGS_SPEC, llm=[_PROPOSE, json.dumps({"GET:/tags": "items"})])
+    await _import(
+        embedding, _spec(), llm=[json.dumps({_LIST: "items", _ADD: "items", _DROP: "items"})]
+    )
+    await _confirm()
+    rows_before = await _rows()
+
+    # The second file brings GET /tags too, with or without an answer that fits it alone.
+    monkeypatch.delitem(safety_floors._FLOORS, (_PRODUCT, _IMPL_ID))
+    if declared:
+        _serve_catalog(
+            monkeypatch,
+            _CATALOG_HEAD
+            + "    attributes_overlay:\n"
+            + _overlay_entry("GET", "/tags", effect="read"),
+        )
+    with pytest.raises(OpIdCollision):
+        await IngestionPipelineService(
+            _operator(),
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: _StubLlm([]),
+        ).ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[
+                SpecSource(uri="items.yaml", content=_spec("item_id")),
+                SpecSource(uri="more-tags.yaml", content=_TAGS_SPEC),
+            ],
+            tenant_id=_TENANT,
+        )
+
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+    rows = await _rows()
+    assert rows[_DROP].parameter_schema == rows_before[_DROP].parameter_schema
+    assert rows["GET:/tags"].op_class == "credential_write"
+    assert await _changed_answers_audit() == []
+
+
+async def _import_again_and_read_changes(embedding: AsyncMock) -> list[dict[str, Any]]:
+    """Import the same file again; return the changes of the one audit row of the cleared mark."""
+    await _import(embedding, _spec(), llm=[])
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    changes: list[dict[str, Any]] = audit.payload["changes"]
+    return changes
+
+
+@pytest.mark.asyncio
+async def test_new_credential_class_with_the_pack_declaring_it_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    _serve_floor(monkeypatch, "/items", op_class="credential_write")
+    # The pack declares the new class for this operation and the confirmed answers for the rest.
+    _serve_catalog(
+        monkeypatch,
+        _CATALOG_HEAD
+        + "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items", effect="read", credential="write"),
+    )
+
+    changes = await _import_again_and_read_changes(embedding)
+
+    assert {(c["op_id"], c["fact"]) for c in changes} == {
+        (_LIST, "credential"),
+        (_ADD, "credential"),
+    }
+    assert {c["value_after"] for c in changes} == {"write"}
+
+
+@pytest.mark.asyncio
+async def test_new_credential_class_from_the_code_alone_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    _serve_floor(monkeypatch, "/items/{id}", op_class="credential_write")
+
+    changes = await _import_again_and_read_changes(embedding)
+
+    assert changes == [
+        {"op_id": _DROP, "fact": "credential", "value_before": None, "value_after": "write"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_new_caller_address_mark_from_the_code_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    stored = (await _rows())[_DROP].parameter_schema
+    _serve_floor(
+        monkeypatch, "/items/{id}", parameter_schema={**stored, CALLER_ADDRESS_MARKER: True}
+    )
+
+    changes = await _import_again_and_read_changes(embedding)
+
+    assert {
+        "op_id": _DROP,
+        "fact": "caller_address",
+        "value_before": False,
+        "value_after": True,
+    } in changes
+
+
+@pytest.mark.asyncio
+async def test_refused_first_import_leaves_the_connector_unregistered(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    bad = "    attributes_overlay:\n" + _overlay_entry(
+        "GET", "/tags", effect="read", credential="read"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + bad)
+    with pytest.raises(AttributesNotConfirmableError):
+        await IngestionPipelineService(
+            _operator(),
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: _StubLlm([]),
+        ).ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[
+                SpecSource(uri="items.yaml", content=_spec()),
+                SpecSource(uri="tags.yaml", content=_TAGS_SPEC),
+            ],
+            tenant_id=_TENANT,
+        )
+
+    assert (_PRODUCT, _VERSION, _IMPL_ID) not in all_connectors_v2()
+    assert await _rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_changes_of_two_files_go_into_one_audit_row_of_the_group(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    specs = [
+        SpecSource(uri="items.yaml", content=_spec()),
+        SpecSource(uri="tags.yaml", content=_TAGS_SPEC),
+    ]
+
+    async def ingest(llm: list[str]) -> None:
+        await IngestionPipelineService(
+            _operator(),
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: _StubLlm(llm),
+        ).ingest(
+            product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, specs=specs, tenant_id=_TENANT
+        )
+
+    await ingest(
+        [
+            _PROPOSE,
+            json.dumps({_LIST: "items", _ADD: "items", _DROP: "items", "GET:/tags": "items"}),
+        ]
+    )
+    await _confirm()
+
+    def floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+        if proto.path in ("/items/{id}", "/tags"):
+            return proto.model_copy(update={"op_class": "credential_write"})
+        return proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, (_PRODUCT, _IMPL_ID), floor)
+    await ingest([])
+
+    assert (await _group()).attributes_confirmed_by is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert {(c["op_id"], c["fact"]) for c in audit.payload["changes"]} == {
+        (_DROP, "credential"),
+        ("GET:/tags", "credential"),
+    }
 
 
 # ---------------------------------------------------------------------------

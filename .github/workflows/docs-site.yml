@@ -224,8 +224,10 @@ jobs:
         # that minor has no final tag yet, else under its own name
         # (1.0.1-rc.1), because `latest` serves the minor's folder
         # (#3860). The script header lists the cases; it fails on a ref
-        # that is not a vMAJOR.MINOR tag, and hands the published
-        # version to the reachability check below.
+        # that is not a vMAJOR.MINOR[.PATCH] tag, and hands the published
+        # version to the reachability check below. When it decides to
+        # publish nothing, it writes `published=false` instead, and the
+        # check below is skipped.
         # On main, scripts/ci/docs_publish_dev.sh publishes the docs of
         # main as the version `dev`. It never moves `latest` or the site
         # root, and pushes nothing when the site is unchanged.
@@ -237,6 +239,9 @@ jobs:
           fi
 
       - name: Verify published docs are reachable
+        # Skipped when the deploy step decided to publish nothing: then
+        # this run wrote no version folder to wait for.
+        if: steps.deploy.outputs.published != 'false'
         # A green `mike deploy` only means the built site was committed
         # to gh-pages — not that anything serves it. GitHub Pages must
         # be enabled once by a maintainer (see this file's one-time-setup

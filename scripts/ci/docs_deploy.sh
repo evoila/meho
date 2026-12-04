@@ -32,28 +32,41 @@
 # gh-pages, it fetches gh-pages again, picks the version again and builds
 # again, at most 3 times (scripts/ci/docs_pages.sh).
 #
+# A release tag has the form vMAJOR.MINOR or vMAJOR.MINOR.PATCH; an rc tag
+# adds `-<name>` (v1.0.0-rc.1). A name with four or more numbers is not a
+# release tag: the script refuses it as input and ignores it on origin.
+#
 # Usage: docs_deploy.sh <tag name>
-# Prints the published version and, when GITHUB_OUTPUT is set, writes
-# `version=<it>` there for the reachability check.
+# Prints the published version. When GITHUB_OUTPUT is set, it writes there:
+#   published=true|false   false when the script decided to publish nothing.
+#                          Then no version folder was written, and the
+#                          reachability check is skipped.
+#   version=<it>           the published version, only when published=true.
+#   default_page=moved|kept  whether `latest` and the site root moved.
 # MIKE (optional) is the mike command; default: the locked docs toolchain.
 set -euo pipefail
 
 TAG="${1:?usage: docs_deploy.sh <tag name>}"
 read -r -a MIKE <<< "${MIKE:-uv run --project backend --no-sync mike}"
 
-# Require a full vMAJOR.MINOR prefix: a malformed tag (e.g. `v1-hotfix`)
-# must fail here, not publish a garbage entry in the version selector.
-case "${TAG}" in
-  v[0-9]*.[0-9]*) ;;
-  *)
-    echo "Ref '${TAG}' is not a vMAJOR.MINOR[.PATCH] tag — nothing to deploy." >&2
-    exit 1
-    ;;
-esac
+# A malformed tag (e.g. `v1-hotfix`, `v1.0.0.1`) must fail here, not
+# publish a garbage entry in the version selector.
+RELEASE_RE='v[0-9]+\.[0-9]+(\.[0-9]+)?'
+FINAL_TAG_RE="^${RELEASE_RE}\$"
+if ! [[ "${TAG}" =~ ^${RELEASE_RE}(-.+)?$ ]]; then
+  echo "Ref '${TAG}' is not a vMAJOR.MINOR[.PATCH] tag — nothing to deploy." >&2
+  exit 1
+fi
 MINOR=$(printf '%s' "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')
 
 # shellcheck source=scripts/ci/docs_pages.sh
 . "$(dirname "${BASH_SOURCE[0]}")/docs_pages.sh"
+
+# final_tags: keeps only the release tags (FINAL_TAG_RE) of the tag names on
+# stdin.
+final_tags() {
+  grep -E "${FINAL_TAG_RE}"
+}
 
 # newest_final_tag <glob>: prints the newest final tag (vMAJOR.MINOR[.PATCH],
 # no `-`) of origin that matches <glob>, by version number. TAG is counted
@@ -64,19 +77,21 @@ newest_final_tag() {
   {
     printf '%s\n' "${refs}" | awk '{print $2}' | sed -e 's#^refs/tags/##' -e 's#\^{}$##'
     printf '%s\n' "${TAG}"
-  } | grep -E '^v[0-9]+(\.[0-9]+)+$' | sort -u -V | tail -n 1
+  } | final_tags | sort -u -V | tail -n 1
 }
 
 attempt_deploy() {
   pages_fetch || return 1
   NOTHING_PUBLISHED=0
+  DEFAULT_PAGE=kept
   case "${TAG}" in
     *-*)
       # Read on every attempt: the final tag of the minor can arrive while
       # this run waits. A failed read must stop the deploy, not count as
       # "no final tag".
       TAGS=$(git ls-remote --tags origin "refs/tags/v${MINOR}.*") || return 1
-      if printf '%s\n' "${TAGS}" | awk '{print $2}' | grep -q -v -e '-' -e '^$'; then
+      if printf '%s\n' "${TAGS}" | awk '{print $2}' | sed -e 's#^refs/tags/##' -e 's#\^{}$##' \
+        | final_tags >/dev/null; then
         VERSION="${TAG#v}"
       else
         VERSION="${MINOR}"
@@ -97,6 +112,7 @@ attempt_deploy() {
       if [ "${NEWEST}" = "${TAG}" ]; then
         "${MIKE[@]}" deploy --update-aliases "${VERSION}" latest || return 1
         "${MIKE[@]}" set-default latest || return 1
+        DEFAULT_PAGE=moved
       else
         echo "${NEWEST} is the newest release, so \`latest\` and the site root stay on it."
         "${MIKE[@]}" deploy "${VERSION}" || return 1
@@ -108,11 +124,17 @@ attempt_deploy() {
 
 VERSION=""
 NOTHING_PUBLISHED=0
+DEFAULT_PAGE=kept
 pages_publish attempt_deploy
 
 if [ "${NOTHING_PUBLISHED}" -eq 0 ]; then
   echo "Published docs version ${VERSION}."
 fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  printf 'version=%s\n' "${VERSION}" >> "${GITHUB_OUTPUT}"
+  if [ "${NOTHING_PUBLISHED}" -eq 1 ]; then
+    printf 'published=false\n' >> "${GITHUB_OUTPUT}"
+  else
+    printf 'published=true\nversion=%s\n' "${VERSION}" >> "${GITHUB_OUTPUT}"
+  fi
+  printf 'default_page=%s\n' "${DEFAULT_PAGE}" >> "${GITHUB_OUTPUT}"
 fi

@@ -111,8 +111,12 @@ def _shows(pages: Path, version: str, tag: str) -> bool:
     return f"Docs of {tag} end." in (pages / version / "index.html").read_text()
 
 
+def _outputs(site: Path) -> list[str]:
+    return (site / "github_output").read_text().split()
+
+
 def _output_version(site: Path) -> str:
-    return (site / "github_output").read_text().strip()
+    return "".join(line for line in _outputs(site) if line.startswith("version="))
 
 
 def test_rc_never_changes_the_pages_of_latest(site: Path) -> None:
@@ -213,11 +217,63 @@ def test_an_older_patch_of_the_same_minor_publishes_nothing(site: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "v1.0.1 is newer than v1.0.0" in result.stdout
     assert "Published docs version" not in result.stdout
-    assert _output_version(site) == "version=1.0"
+    assert _outputs(site) == ["published=false", "default_page=kept"]
     assert _pages_head(site) == head
     pages = _published(site)
     assert _shows(pages, "1.0", "v1.0.1")
     assert _shows(pages, "latest", "v1.0.1")
+
+
+def test_a_skipped_publish_names_no_folder_for_the_reachability_check(site: Path) -> None:
+    assert _deploy(site, "v0.9.0").returncode == 0
+    # v1.0.1 is tagged before the publish of v1.0.0 runs: no 1.0 folder yet.
+    for tag in ("v1.0.0", "v1.0.1"):
+        (site / "docs" / "index.md").write_text(f"Docs of {tag} end.\n")
+        _git(site, "commit", "-q", "-am", tag)
+        _git(site, "tag", tag)
+    _git(site, "push", "-q", "origin", "main", "v1.0.0", "v1.0.1")
+
+    result = _redeploy(site, "v1.0.0")
+    assert result.returncode == 0, result.stderr
+    assert "v1.0.1 is newer than v1.0.0" in result.stdout
+    assert _outputs(site) == ["published=false", "default_page=kept"]
+    assert _output_version(site) == ""
+    assert not (_published(site) / "1.0").exists()
+
+
+def test_published_and_default_page_outputs(site: Path) -> None:
+    assert _deploy(site, "v1.1.0").returncode == 0
+    assert _outputs(site) == ["published=true", "version=1.1", "default_page=moved"]
+
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _outputs(site) == ["published=true", "version=1.0", "default_page=kept"]
+
+
+def test_a_tag_with_four_numbers_is_not_a_release(site: Path) -> None:
+    _git(site, "commit", "-q", "--allow-empty", "-m", "v2.0.0.1")
+    _git(site, "tag", "v2.0.0.1")
+    _git(site, "push", "-q", "origin", "v2.0.0.1")
+
+    result = _deploy(site, "v1.0.0")
+    assert result.returncode == 0, result.stderr
+    pages = _published(site)
+    assert _versions(pages)["1.0"]["aliases"] == ["latest"]
+    assert _shows(pages, "latest", "v1.0.0")
+    assert _outputs(site) == ["published=true", "version=1.0", "default_page=moved"]
+
+    # An rc counts the minor as final only for a release tag of that minor.
+    _git(site, "commit", "-q", "--allow-empty", "-m", "v1.1.0.1")
+    _git(site, "tag", "v1.1.0.1")
+    _git(site, "push", "-q", "origin", "v1.1.0.1")
+    result = _deploy(site, "v1.1.0-rc.1")
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=1.1"
+
+    # As input, a name with four numbers is refused.
+    result = _deploy(site, "v2.0.0.2")
+    assert result.returncode == 1
+    assert "not a vMAJOR.MINOR" in result.stderr
+    assert _outputs(site) == []
 
 
 def test_malformed_tag_publishes_nothing(site: Path) -> None:

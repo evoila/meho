@@ -33,8 +33,9 @@ from meho_backplane.operations.approved_reveal import (
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 
-#: A made-up secret value. Built from parts so secret scanners do not flag it.
-SECRET_VALUE = "made-up" + "-password-6273"
+#: A made-up secret value. Joined from parts at run time, so neither the
+#: source nor the compiled code holds the whole value.
+SECRET_VALUE = "-".join(("made", "up", "password", "6273"))
 CONNECTOR_ID = "vault-1.x"
 READ_OP = "vault.kv.read"
 #: A plain read (not a credential read) whose answer has a secret-named field.

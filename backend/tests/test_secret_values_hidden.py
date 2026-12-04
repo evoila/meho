@@ -53,6 +53,7 @@ from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescript
 from meho_backplane.operations import (
     PassThroughReducer,
     _validate,
+    approval_rerun,
     dispatch,
     register_plain_fields,
     register_typed_operation,
@@ -72,13 +73,21 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.approval_rerun import RerunNotAllowedError, rerun_failed_request
+from meho_backplane.operations.approval_rerun import (
+    RerunNotAllowedError,
+    RerunRevealRefusedError,
+    rerun_failed_request,
+)
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     RevealFetchRefusedError,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
-from meho_backplane.operations.reveal_console_only import console_address, reveal_refusal_text
+from meho_backplane.operations.reveal_console_only import (
+    AGENT_REVEAL_REFUSED_TEXT,
+    console_address,
+    reveal_refusal_text,
+)
 from meho_backplane.redaction import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
@@ -426,20 +435,23 @@ _CALLERS_OUTSIDE_THE_CONSOLE = pytest.mark.parametrize(
 )
 
 
-def _assert_refused_outside_the_console(result: Any) -> None:
+def _assert_refused_outside_the_console(result: Any, *, agent: bool = False) -> None:
     """*result* is the answer to a ``reveal_secret`` call outside the console.
 
-    The shape of every refused call: ``denied``, one reason code, one fixed
-    sentence with the console address. No new field, no target, no tenant.
+    The shape of every refused call: ``denied``, one reason code, one text.
+    An agent keeps the agent refusal of release v0.49.0; every other caller
+    gets the fixed sentence with the console address. No new field, no
+    target, no tenant.
     """
+    code, text = (
+        ("agent_reveal_refused", AGENT_REVEAL_REFUSED_TEXT)
+        if agent
+        else ("reveal_console_only", reveal_refusal_text())
+    )
     assert result.status == "denied"
     assert result.result is None
-    assert result.error == f"denied: {reveal_refusal_text()}"
-    assert dict(result.extras) == {
-        "error_code": "denied",
-        "reason_code": "reveal_console_only",
-        "reason": reveal_refusal_text(),
-    }
+    assert result.error == f"denied: {text}"
+    assert dict(result.extras) == {"error_code": "denied", "reason_code": code, "reason": text}
     # No parameter value, no target and no tenant is in the answer.
     assert "app/db" not in result.error
     assert "00000000-0000-0000-0000-00000000a5ec" not in result.model_dump_json()
@@ -474,7 +486,9 @@ async def test_reveal_outside_the_console_is_refused_and_runs_nothing(
     else:
         result = await _read(operator, reveal=True, op_id=op_id)
 
-    _assert_refused_outside_the_console(result)
+    _assert_refused_outside_the_console(
+        result, agent=delegated or principal_kind is PrincipalKind.AGENT
+    )
     dumped = result.model_dump_json()
     assert [value for value in (*_planted_values(), *_field_values()) if value in dumped] == []
     assert await _approval_requests() == []
@@ -972,24 +986,64 @@ async def test_a_failed_credential_write_with_a_reveal_does_not_run_again(
 
 
 @pytest.mark.usefixtures("_no_vault_preflight")
-async def test_rerun_flag_does_not_turn_on_a_reveal_the_call_did_not_ask_for(
+async def test_a_rerun_with_reveal_secret_is_refused_and_runs_nothing(
     stub_embedding_service: AsyncMock,
 ) -> None:
+    """A person's token sends a failed request again with the flag: refused before the claim."""
     op_id = await _register_failing_credential_write(stub_embedding_service)
     failed = await _park_approve_and_run(op_id, reveal=False)
     assert failed.status == "error", failed.error
     (request,) = await _approval_requests()
     assert request.reveal_secret is False
 
-    outcome = await rerun_failed_request(
-        operator=_operator(PrincipalKind.USER, sub="requester"),
-        request_id=request.id,
-        params={"path": "app/db", "reveal_secret": True},
-    )
+    with pytest.raises(RerunRevealRefusedError) as refused:
+        await rerun_failed_request(
+            operator=_operator(PrincipalKind.USER, sub="requester"),
+            request_id=request.id,
+            params={"path": "app/db", "reveal_secret": True},
+        )
 
-    assert outcome.result.status == "ok", outcome.result.error
-    assert outcome.result.result["devices"][0]["password"] == _HIDDEN_FIELD
-    assert [value for value in _field_values() if value in outcome.result.model_dump_json()] == []
+    answer = refused.value.result
+    assert answer.status == "denied"
+    assert answer.error == f"denied: {reveal_refusal_text()}"
+    assert answer.extras["reason_code"] == "reveal_console_only"
+    # The handler did not run again: one run, the failed first one.
+    assert len(_credential_write_runs) == 1
+    (still,) = await _approval_requests()
+    assert still.rerun_count == request.rerun_count
+    rows = await _audit_rows("approval.rerun")
+    assert [row.payload["refusal"] for row in rows] == ["reveal_console_only"]
+    assert [value for value in _field_values() if value in answer.model_dump_json()] == []
+
+
+@pytest.mark.usefixtures("_no_vault_preflight")
+async def test_a_rerun_with_reveal_secret_whose_row_fails_gives_the_audit_error(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal leaves only after its row is saved; else the audit failure error."""
+    op_id = await _register_failing_credential_write(stub_embedding_service)
+    failed = await _park_approve_and_run(op_id, reveal=False)
+    assert failed.status == "error", failed.error
+    (request,) = await _approval_requests()
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr(approval_rerun, "_write_audit_row", _fail)
+    with pytest.raises(RerunRevealRefusedError) as refused:
+        await rerun_failed_request(
+            operator=_operator(PrincipalKind.USER, sub="requester"),
+            request_id=request.id,
+            params={"path": "app/db", "reveal_secret": True},
+        )
+
+    answer = refused.value.result
+    assert answer.status == "error"
+    assert answer.extras["error_code"] == "audit_commit_failed"
+    assert answer.extras["execution_outcome"] == "not_started"
+    assert answer.extras["retry"] is True
+    assert reveal_refusal_text() not in answer.model_dump_json()
+    assert len(_credential_write_runs) == 1
 
 
 async def test_service_principal_read_without_the_flag_still_runs_at_once(

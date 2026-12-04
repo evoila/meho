@@ -178,6 +178,7 @@ from meho_backplane.operations.approval_rerun import (
     RerunNeedsNewApprovalError,
     RerunNotAllowedError,
     RerunParamsRequiredError,
+    RerunRevealRefusedError,
     RerunRightsRefusedError,
     RerunRoleTooLowError,
     rerun_failed_request,
@@ -1867,6 +1868,16 @@ async def rerun_approval_request(
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"approval_rerun_params_required: {exc}",
+        ) from exc
+    except RerunRevealRefusedError as exc:
+        # The refusal (403), or the audit failure error when its row could
+        # not be saved (503, ``execution_outcome: "not_started"``).
+        refused = exc.result.status == "denied"
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN
+            if refused
+            else http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=exc.result.model_dump(mode="json"),
         ) from exc
     result = outcome.result
     _log.info(

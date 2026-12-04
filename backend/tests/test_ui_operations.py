@@ -1219,7 +1219,9 @@ def _post_marked_reveal_call(
 ) -> Any:
     """Post one reveal call whose answer the dispatcher marked; return the response."""
 
-    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         mark_answer_holds_secret()
         return envelope
 

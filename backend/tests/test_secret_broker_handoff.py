@@ -46,7 +46,7 @@ from meho_backplane.agent import approval_wait
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
 from meho_backplane.api.v1.approval_reveal import reveal_approved_request
 from meho_backplane.api.v1.approvals import DecideRequestBody, decide_approval_request
-from meho_backplane.api.v1.operations import post_call
+from meho_backplane.api.v1.operations import _run_approved_call, post_call
 from meho_backplane.auth import vault as vault_module
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.broadcast.events import classify_op
@@ -1066,7 +1066,7 @@ async def test_a_rest_run_of_an_approved_request_with_reveal_secret_is_refused(
     body = CallOperationBody(
         **_CALL, params={"reveal_secret": True}, run_approved_request=request_id
     )
-    refused = await post_call(body, None, Response(), operator=asker)  # type: ignore[arg-type]
+    refused = await _run_approved_call(body, Response(), asker)
 
     assert refused["status"] == "denied"
     assert refused["extras"]["error_code"] == "reveal_console_only"
@@ -1079,6 +1079,37 @@ async def test_a_rest_run_of_an_approved_request_with_reveal_secret_is_refused(
     ran = await _rest_run(asker, request_id)
     assert ran["status"] == "ok", ran
     assert ran["result"]["handoff_token"] in instances.store_a.handoffs
+
+
+async def test_a_rest_run_with_reveal_secret_whose_refusal_row_fails_gives_the_audit_error(
+    instances: _Instances,
+    store_target: None,
+    _registered_ops: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal leaves only after its row is saved; else the audit failure error, not a 500."""
+    instances.on_a()
+    request_id = await _approve_export_request()
+    asker = _operator(_TENANT_A)
+    saved_write = approval_queue._write_audit_row
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit store down")
+
+    body = CallOperationBody(
+        **_CALL, params={"reveal_secret": True}, run_approved_request=request_id
+    )
+    monkeypatch.setattr(approval_queue, "_write_audit_row", _fail)
+    answer = await _run_approved_call(body, Response(), asker)
+    monkeypatch.setattr(approval_queue, "_write_audit_row", saved_write)
+
+    assert answer["status"] == "error", answer
+    assert answer["extras"]["error_code"] == "audit_commit_failed"
+    assert answer["extras"]["execution_outcome"] == "not_started"
+    assert answer["extras"]["retry"] is True
+    assert reveal_refusal_text() not in str(answer)
+    assert instances.store_a.handoffs == {}
+    assert await _still_usable(request_id)
 
 
 async def test_the_one_who_asked_runs_the_export_once_and_the_rest_is_refused(

@@ -68,9 +68,10 @@ A refused call's row says why (#5773). `payload["error"]` holds the
 checked for each step),
 `role_insufficient` (the role is below what the operation or tool needs),
 `read_scope_denied` (a service login's read scope), `connector_not_allowed`
-(the agent may not use the connector), `reveal_console_only` (a call
-asked for hidden values outside a value page of the web console) or
-`policy_denied` (any other refusal). In an
+(the agent may not use the connector), `agent_reveal_refused` (an agent
+asked for hidden values), `reveal_console_only` (a person's token or a
+service login asked for hidden values outside a value page of the web
+console) or `policy_denied` (any other refusal). In an
 agent run that a person started, `agent_grant_denied` means the agent's
 own grant refused the call, and `role_insufficient` means the role did.
 The text names operations, grant patterns, roles and logins only, never a

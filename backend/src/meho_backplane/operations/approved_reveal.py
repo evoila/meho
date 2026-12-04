@@ -74,6 +74,7 @@ import structlog
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations._secret_values import has_caller_only_fields
+from meho_backplane.operations.deny_reasons import AGENT_REVEAL_REFUSED, REVEAL_CONSOLE_ONLY
 from meho_backplane.operations.op_class_of import request_op_class, request_write_note_op_class
 from meho_backplane.operations.requester_run_text import approved_step
 from meho_backplane.operations.uncertain_outcome import result_ended_without_outcome
@@ -101,6 +102,8 @@ __all__ = [
     "waits_for_requester",
     "without_secret_values",
 ]
+
+_log = structlog.get_logger(__name__)
 
 #: The two ways the one who asked runs an approved request once.
 RequesterRun = Literal["reveal", "call"]
@@ -365,7 +368,7 @@ async def fetch_approved_reveal(
     The way ``reveal`` of :func:`run_once_for_requester`; its audit rows
     have the path ``approval.reveal``. Only the console's value page sets
     *console_value_page*; a fetch without it is refused
-    (``reveal_console_only``) and uses up nothing.
+    (:func:`_outside_console`) and uses up nothing.
     """
     return await run_once_for_requester(
         operator, request_id, way="reveal", now=now, console_value_page=console_value_page
@@ -391,7 +394,7 @@ async def run_approved_call_for_requester(
     connector list bound, a request outside it is refused first
     (``connector_not_allowed``). What runs is the stored request, never
     new params. A call sent again with ``reveal_secret: true``
-    (*reveal_secret*) is refused (``reveal_console_only``) and uses up
+    (*reveal_secret*) is refused (:func:`_outside_console`) and uses up
     nothing.
     """
     from meho_backplane.operations._target_connector_limit import allowed_connectors_var
@@ -453,9 +456,11 @@ async def run_once_for_requester(
     A try that would show secret values (the way ``reveal``, or a call sent
     again with *reveal_secret*) runs only when
     :func:`~meho_backplane.operations.reveal_console_only.may_return_secret_values`
-    says yes for *console_value_page*. Else it is refused
-    (``reveal_console_only``) before the checks of the request, writes its
-    row, and uses up nothing.
+    says yes for *console_value_page*. Else it is refused before the checks
+    of the request (:func:`_outside_console`), writes its row, and uses up
+    nothing. The refusal leaves only after its row is saved: when the row
+    cannot be saved, the answer is the audit failure error with
+    ``execution_outcome: "not_started"``, and the approval stays usable.
 
     Raises:
         ApprovalNotFoundError: No request with this id in the caller's tenant.
@@ -481,15 +486,12 @@ async def run_once_for_requester(
     no secret value.
     """
     from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.operations._errors import result_audit_commit_failed
     from meho_backplane.operations.approval_queue import (
         ResultAccessForbiddenError,
         get_request,
     )
-    from meho_backplane.operations.deny_reasons import REVEAL_CONSOLE_ONLY
-    from meho_backplane.operations.reveal_console_only import (
-        may_return_secret_values,
-        reveal_refusal_text,
-    )
+    from meho_backplane.operations.reveal_console_only import may_return_secret_values
 
     async with get_sessionmaker()() as session:
         request = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
@@ -506,14 +508,18 @@ async def run_once_for_requester(
         if (way == "reveal" or reveal_secret) and not may_return_secret_values(
             operator, console_value_page=console_value_page
         ):
-            # The fetch routes put ``reveal_`` before the code of their way.
-            code = "console_only" if way == "reveal" else REVEAL_CONSOLE_ONLY
-            raise RevealFetchRefusedError(code, reveal_refusal_text())
+            raise _outside_console(operator, way)
         if way == "call" and is_secret_reveal(request):
             raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
         _check_fetch(request, now=now or datetime.now(UTC), way=way)
     except RevealFetchRefusedError as refusal:
-        await _write_try_row(operator, request, way, refusal.code)
+        try:
+            await _write_try_row(operator, request, way, refusal.code)
+        except Exception:
+            if refusal.code not in _OUTSIDE_CONSOLE_CODES:
+                raise
+            _log.exception("reveal_refusal_audit_failed", approval_request_id=str(request.id))
+            return result_audit_commit_failed(request.op_id, 0.0, not_started=True)
         raise
 
     result = await _run_and_write_try_row(
@@ -528,6 +534,33 @@ async def run_once_for_requester(
         # dispatcher marks a revealed read; the rest is marked here.
         mark_answer_holds_secret()
     return result
+
+
+#: The text of an agent's refused fetch, as the MCP fetch of release v0.49.0 says it.
+_AGENT_FETCH_TEXT: Final[str] = "Only a person can get a secret value."
+
+#: The codes of :func:`_outside_console`. The fetch routes put ``reveal_``
+#: before the code of the way ``reveal``.
+_OUTSIDE_CONSOLE_CODES: Final[frozenset[str]] = frozenset(
+    {"console_only", "agent_refused", REVEAL_CONSOLE_ONLY, AGENT_REVEAL_REFUSED}
+)
+
+
+def _outside_console(operator: Operator, way: RequesterRun) -> RevealFetchRefusedError:
+    """The refusal of a try that would show secret values outside a console value page.
+
+    An agent, and a hosted agent run, get the agent refusal of release
+    v0.49.0. Every other caller gets ``reveal_console_only`` and the fixed
+    sentence with the console address.
+    """
+    from meho_backplane.operations.reveal_console_only import reveal_refusal
+
+    code, text = reveal_refusal(operator)
+    if way == "call":
+        return RevealFetchRefusedError(code, text)
+    if code == AGENT_REVEAL_REFUSED:
+        return RevealFetchRefusedError("agent_refused", _AGENT_FETCH_TEXT)
+    return RevealFetchRefusedError("console_only", text)
 
 
 async def _run_and_write_try_row(

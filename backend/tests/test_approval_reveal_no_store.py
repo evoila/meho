@@ -28,7 +28,7 @@ from meho_backplane.db.models import OperationRun
 from meho_backplane.main import app
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.no_store import NO_STORE_HEADERS, answer_scope, mark_answer_holds_secret
-from meho_backplane.operations import _validate, reset_dispatcher_caches
+from meho_backplane.operations import _validate, approval_queue, reset_dispatcher_caches
 from meho_backplane.operations.reveal_console_only import reveal_refusal_text
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
@@ -119,6 +119,38 @@ async def test_rest_reveal_is_refused_and_uses_up_nothing(client: TestClient) ->
     assert stored.status_code == 200, stored.text
     assert SECRET_VALUE not in stored.text
     assert not _says_no_store(stored)
+
+
+@pytest.mark.usefixtures("vault_read")
+async def test_rest_reveal_whose_refusal_row_fails_gives_the_audit_failure_error(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal leaves only after its row is saved; else the audit failure error, not a 500."""
+    request_id = await approved_reveal(_REQUESTER)
+    saved_write = approval_queue._write_audit_row
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr(approval_queue, "_write_audit_row", _fail)
+    answer = client.post(f"/api/v1/approvals/{request_id}/reveal")
+    monkeypatch.setattr(approval_queue, "_write_audit_row", saved_write)
+
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["status"] == "error", body
+    assert body["error"] == (
+        "audit_commit_failed: MEHO could not save the audit record of this call. "
+        "The operation did not run. It is safe to send the call once more."
+    )
+    assert body["result"] is None
+    assert reveal_refusal_text() not in answer.text
+    assert SECRET_VALUE not in answer.text
+    assert not _says_no_store(answer)
+    # Nothing was used up: the value page still gives the value once.
+    shown = await fetch_on_value_page(_REQUESTER, request_id)
+    assert shown.result is not None
+    assert shown.result["data"]["password"] == SECRET_VALUE
 
 
 @pytest.mark.usefixtures("vault_read")

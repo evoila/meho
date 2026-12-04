@@ -944,12 +944,19 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `"revealed"` view. Every other call with the flag (a person's token, an
   agent, a hosted agent run, a service login, a step of a multi-step
   operation, a runbook step) is refused before the policy gate:
-  `status="denied"`, the reason code `reveal_console_only`, one fixed
-  sentence with the address of the console, a synchronous
-  `POLICY_DECISION` audit row, and no value. It makes no approval request.
-  The answer names no operation, target or tenant in its text. When the
-  audit row cannot be saved, the caller gets the audit failure error
-  instead. A call that is rate-limited, or has wrong params, gets that
+  `status="denied"`, a synchronous `POLICY_DECISION` audit row, and no
+  value. It makes no approval request. An agent and a hosted agent run get
+  the agent refusal of release v0.49.0, word for word: the reason code
+  `agent_reveal_refused` and its text. A person's token and a service
+  login get the reason code `reveal_console_only` and one fixed sentence
+  with the address of the console. That text names no operation, target
+  or tenant, has no link, and gets no team knowledge block. The
+  `reveal_console_only` refusal leaves only after its audit row is saved:
+  when the row cannot be saved, the caller gets `audit_commit_failed` with
+  `execution_outcome: "not_started"` and `retry: true`. A re-run of a
+  failed approved request (`POST /api/v1/approvals/{id}/rerun`) whose
+  params send the flag is refused the same way, before the claim, and
+  nothing runs. A call that is rate-limited, or has wrong params, gets that
   answer first. A call from a value page keeps the verdict of the gate.
   On a credential read that hides its values by
   default (`vault.kv.read`) the flag also raises the call to at least

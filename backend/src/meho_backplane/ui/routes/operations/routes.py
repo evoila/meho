@@ -1086,7 +1086,7 @@ async def _render_call_result(
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
-        envelope = await call_operation(operator, arguments)
+        envelope = await call_operation(operator, arguments, console_value_page=True)
     if mark.holds_secret:
         # The released row and the last sign-in check are one act, at every
         # exit of a marked answer; the answer goes out only when the written

@@ -6,9 +6,12 @@
 This test reads the backplane source and fails when:
 
 * a module other than the three console value pages sets the argument
-  ``console_value_page`` (a pass-through ``console_value_page=console_value_page``
-  is allowed everywhere), or the mark is kept on an object, in a mapping,
-  in a context variable, as a field, or under another name;
+  ``console_value_page``. Everywhere else the mark reaches a call only as a
+  parameter that defaults to ``False``, passed on by name
+  (``console_value_page=console_value_page``). A parameter with any other
+  default, and any assignment to the name, is a problem. So is the mark
+  kept on an object, in a mapping, in a context variable, as a field, or
+  under another name;
 * the function that puts values back (``reveal_hidden_values``) has more
   than one caller, or that caller is not ``_protect_secret_values``;
 * any function other than ``_secret_view`` picks the ``"revealed"`` view,
@@ -20,6 +23,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 from typing import Final
+
+import pytest
 
 _MARK: Final[str] = "console_value_page"
 _SOURCE: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
@@ -57,14 +62,64 @@ def _passes_through(node: ast.keyword) -> bool:
     return isinstance(node.value, ast.Name) and node.value.id == _MARK
 
 
+def _mark_parameter(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[bool, ast.expr | None]:
+    """Whether *function* has a parameter named like the mark, and its default."""
+    arguments = function.args
+    positional = [*arguments.posonlyargs, *arguments.args]
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(arguments.defaults))
+    pairs = list(zip(positional, [*defaults, *arguments.defaults], strict=True))
+    pairs += list(zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True))
+    for argument, default in pairs:
+        if argument.arg == _MARK:
+            return True, default
+    return False, None
+
+
+def _defaults_to_false(default: ast.expr | None) -> bool:
+    return isinstance(default, ast.Constant) and default.value is False
+
+
+def _passed_on(tree: ast.AST) -> set[int]:
+    """The ids of the keywords that pass on a parameter that defaults to ``False``."""
+    found: set[int] = set()
+    for function in _functions(tree):
+        has_mark, default = _mark_parameter(function)
+        if not (has_mark and _defaults_to_false(default)):
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.keyword) and node.arg == _MARK and _passes_through(node):
+                found.add(id(node))
+    return found
+
+
+def _sets_true(node: ast.keyword) -> bool:
+    return isinstance(node.value, ast.Constant) and node.value.value is True
+
+
 def _mark_problems(relative: str, tree: ast.AST) -> list[str]:
     problems: list[str] = []
     docstrings = _docstrings(tree)
+    passed_on = _passed_on(tree)
+    fields: set[int] = set()
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.keyword) and node.arg == _MARK:
-            if not _passes_through(node) and relative not in _CONSOLE_VALUE_PAGES:
+            page_sets_it = relative in _CONSOLE_VALUE_PAGES and _sets_true(node)
+            if id(node) not in passed_on and not page_sets_it:
                 problems.append(f"{relative}:{line}: sets the mark")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            has_mark, default = _mark_parameter(node)
+            if has_mark and not _defaults_to_false(default):
+                problems.append(f"{relative}:{line}: the mark does not default to False")
+        elif (
+            isinstance(node, ast.Name)
+            and node.id == _MARK
+            and isinstance(node.ctx, ast.Store)
+            and id(node) not in fields
+        ):
+            problems.append(f"{relative}:{line}: assigns the mark")
         elif isinstance(node, ast.Attribute) and node.attr == _MARK:
             problems.append(f"{relative}:{line}: the mark on an object")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and _MARK in node.value:
@@ -76,6 +131,7 @@ def _mark_problems(relative: str, tree: ast.AST) -> list[str]:
             for item in node.body:
                 target = item.target if isinstance(item, ast.AnnAssign) else None
                 if isinstance(target, ast.Name) and target.id == _MARK:
+                    fields.add(id(target))
                     problems.append(f"{relative}:{item.lineno}: the mark as a field")
     return problems
 
@@ -137,6 +193,52 @@ def test_the_mark_check_finds_a_setter_a_field_and_a_context_variable() -> None:
             "the mark under another name",
         ]
     )
+
+
+def test_the_mark_check_finds_a_mark_set_in_a_local_name() -> None:
+    source = (
+        "def run():\n"
+        "    console_value_page = True\n"
+        "    dispatch(console_value_page=console_value_page)\n"
+    )
+
+    problems = _mark_problems("operations/other.py", ast.parse(source))
+
+    assert sorted(problem.split(": ", 1)[1] for problem in problems) == [
+        "assigns the mark",
+        "sets the mark",
+    ]
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "*, console_value_page=True",
+        "console_value_page=True",
+        "*, console_value_page",
+        "*, console_value_page=None",
+    ],
+)
+def test_the_mark_check_finds_a_parameter_that_does_not_default_to_false(
+    parameter: str,
+) -> None:
+    source = f"def run({parameter}):\n    dispatch(console_value_page=console_value_page)\n"
+
+    problems = _mark_problems("operations/other.py", ast.parse(source))
+
+    assert sorted(problem.split(": ", 1)[1] for problem in problems) == [
+        "sets the mark",
+        "the mark does not default to False",
+    ]
+
+
+def test_the_mark_check_lets_a_parameter_that_defaults_to_false_pass_on() -> None:
+    source = (
+        "async def run(op, *, console_value_page: bool = False):\n"
+        "    await dispatch(op, console_value_page=console_value_page)\n"
+    )
+
+    assert _mark_problems("operations/other.py", ast.parse(source)) == []
 
 
 def test_the_function_that_puts_values_back_has_one_caller() -> None:

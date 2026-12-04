@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import types
 from collections.abc import AsyncIterator, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Final
 
@@ -271,30 +272,35 @@ async def test_the_approval_wait_of_a_hosted_agent_is_refused() -> None:
     await _assert_refused_once(answer, PLAIN_OP, agent=True)
 
 
+@pytest.mark.parametrize("caller", ["person-token", "agent", "hosted-agent-run"])
 @pytest.mark.usefixtures("reads")
 async def test_a_failed_audit_save_gives_the_audit_failure_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caller: str
 ) -> None:
-    """The refusal leaves only after its audit row is saved."""
+    """The refusal leaves only after its audit row is saved, for every kind of caller."""
 
     async def _fail(*_args: Any, **_kwargs: Any) -> None:
         raise RuntimeError("audit store down")
 
     monkeypatch.setattr(audit_module, "write_audit_row", _fail)
+    operator = _as(PrincipalKind.AGENT) if caller == "agent" else _PERSON
 
-    result = await dispatch(
-        operator=_PERSON,
-        connector_id=CONNECTOR_ID,
-        op_id=PLAIN_OP,
-        target=None,
-        params={"reveal_secret": True},
-    )
+    with actor_delegation("agent:planner") if caller == "hosted-agent-run" else nullcontext():
+        result = await dispatch(
+            operator=operator,
+            connector_id=CONNECTOR_ID,
+            op_id=PLAIN_OP,
+            target=None,
+            params={"reveal_secret": True},
+        )
 
     assert result.status == "error"
     assert (result.error or "").startswith("audit_commit_failed:")
+    assert result.extras["error_code"] == "audit_commit_failed"
     assert result.extras["execution_outcome"] == "not_started"
     assert result.extras["retry"] is True
     assert reveal_refusal_text() not in (result.error or "")
+    assert AGENT_REVEAL_REFUSED_TEXT not in (result.error or "")
     assert SECRET_VALUE not in result.model_dump_json()
 
 

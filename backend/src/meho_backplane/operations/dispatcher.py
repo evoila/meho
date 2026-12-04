@@ -526,10 +526,8 @@ from meho_backplane.operations.composite_steps import (
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
-    AGENT_REVEAL_REFUSED,
     INSUFFICIENT_ROLE,
     POLICY_DENIED,
-    REVEAL_CONSOLE_ONLY,
     ROLE_INSUFFICIENT,
 )
 from meho_backplane.operations.dispatch_limits import (
@@ -560,9 +558,8 @@ from meho_backplane.operations.required_fields import (
 )
 from meho_backplane.operations.result_document import json_text_bytes
 from meho_backplane.operations.reveal_console_only import (
-    AGENT_REVEAL_REFUSED_TEXT,
     may_return_secret_values,
-    reveal_refusal_text,
+    reveal_refusal,
 )
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_AUDIT_VALUE,
@@ -1395,41 +1392,7 @@ def _requester_runs_approved_call(operator: Operator) -> bool:
     return _agent_acts(operator) or approved_requester_sub() == operator.sub
 
 
-async def _refuse_agent_reveal(
-    *,
-    op_id: str,
-    operator: Operator,
-    descriptor: EndpointDescriptor,
-    target: Any,
-    params_hash: str,
-    started: float,
-) -> OperationResult:
-    """Refuse ``reveal_secret: true`` for an agent, with a synchronous audit row.
-
-    This is the agent refusal of release v0.49.0, with the same reason code
-    and text. The agent gets the names without the values by calling
-    again without the flag, or uses an operation that moves the secret
-    without showing it.
-    """
-    duration_ms = _elapsed_ms(started)
-    result = result_denied(
-        op_id, AGENT_REVEAL_REFUSED_TEXT, duration_ms, reason_code=AGENT_REVEAL_REFUSED
-    )
-    receipt = await audit_safe(
-        audit_id=uuid.uuid4(),
-        event_class=AuditEventClass.POLICY_DECISION,
-        operator=operator,
-        descriptor=descriptor,
-        target=target,
-        params_hash=params_hash,
-        result_status="denied",
-        duration_ms=duration_ms,
-        error_extras=_error_extras_for_audit(result),
-    )
-    return with_audit_receipt(result, receipt)
-
-
-async def _refuse_reveal_outside_console(
+async def _refuse_reveal(
     *,
     op_id: str,
     operator: Operator,
@@ -1440,20 +1403,20 @@ async def _refuse_reveal_outside_console(
 ) -> OperationResult:
     """Refuse a ``reveal_secret: true`` call that does not come from a console value page.
 
-    This is the refusal of a person's token and a service login; an agent
-    gets :func:`_refuse_agent_reveal`. Nothing runs and no approval request
-    is made. The answer is ``status: "denied"`` with the code
-    ``reveal_console_only`` and one fixed sentence with the console address
-    (:func:`~meho_backplane.operations.reveal_console_only.reveal_refusal_text`).
-    It names no target. The audit row is committed before the answer
-    leaves: when it cannot be saved, the caller gets the audit failure
-    error with ``execution_outcome: "not_started"``
-    (:func:`result_audit_commit_failed`) instead.
+    Nothing runs and no approval request is made. The answer is
+    ``status: "denied"`` with the reason code and text of
+    :func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`:
+    an agent, and a hosted agent run, get the agent refusal of release
+    v0.49.0, word for word; a person's token and a service login get
+    ``reveal_console_only`` and one fixed sentence with the console address.
+    The answer names no target. The audit row is committed before the
+    answer leaves, for every kind of caller: when it cannot be saved, the
+    caller gets the audit failure error with ``execution_outcome:
+    "not_started"`` (:func:`result_audit_commit_failed`) instead.
     """
     duration_ms = _elapsed_ms(started)
-    result = result_denied(
-        op_id, reveal_refusal_text(), duration_ms, reason_code=REVEAL_CONSOLE_ONLY
-    )
+    code, text = reveal_refusal(operator)
+    result = result_denied(op_id, text, duration_ms, reason_code=code)
     try:
         receipt = await audit_safe(
             audit_id=uuid.uuid4(),
@@ -4945,19 +4908,10 @@ async def _dispatch_now(
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
     try:
-        if reveal_secret and _agent_acts(operator):
-            return await _refuse_agent_reveal(
-                op_id=op_id,
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params_hash=params_hash,
-                started=started,
-            )
         if reveal_secret and not may_return_secret_values(
             operator, console_value_page=console_value_page
         ):
-            return await _refuse_reveal_outside_console(
+            return await _refuse_reveal(
                 op_id=op_id,
                 operator=operator,
                 descriptor=descriptor,

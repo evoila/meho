@@ -5,9 +5,11 @@
 
 This test reads the backplane source and fails when:
 
-* a module other than the three console value pages sets the argument
-  ``console_value_page``. Everywhere else the mark reaches a call only as a
-  parameter that defaults to ``False``, passed on by name
+* a function other than the page function of the three console value
+  pages sets the argument ``console_value_page``; in each of the three route
+  files only the one named page function may set it. Everywhere else the
+  mark reaches a call only as a parameter that defaults to ``False``,
+  passed on by name
   (``console_value_page=console_value_page``). A parameter with any other
   default, and any assignment to the name, is a problem. So is the mark
   kept on an object, in a mapping, in a context variable, as a field, or
@@ -30,14 +32,13 @@ _MARK: Final[str] = "console_value_page"
 _SOURCE: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 _DISPATCHER: Final[str] = "operations/dispatcher.py"
 
-#: The modules that may set the mark: one line each.
-_CONSOLE_VALUE_PAGES: Final[frozenset[str]] = frozenset(
-    {
-        "ui/routes/operations/routes.py",  # the Operations page
-        "ui/routes/vault/routes.py",  # the Vault page
-        "ui/routes/secret_values/routes.py",  # the value page of an approved request
-    }
-)
+#: The page function of each console value page: the only functions that may set the mark.
+_PAGE_FUNCTIONS: Final[dict[str, str]] = {
+    "ui/routes/operations/routes.py": "_render_call_result",  # the Operations page
+    "ui/routes/vault/routes.py": "_dispatch",  # the Vault page
+    "ui/routes/secret_values/routes.py": "_try_show",  # the value page of an approved request
+}
+_CONSOLE_VALUE_PAGES: Final[frozenset[str]] = frozenset(_PAGE_FUNCTIONS)
 
 
 def _modules() -> list[tuple[str, ast.Module]]:
@@ -98,16 +99,38 @@ def _sets_true(node: ast.keyword) -> bool:
     return isinstance(node.value, ast.Constant) and node.value.value is True
 
 
+def _enclosing_functions(tree: ast.AST) -> dict[int, str]:
+    """The name of the innermost function around each node of *tree*, by node id."""
+    found: dict[int, str] = {}
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if function is not None:
+            found[id(node)] = function
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, None)
+    return found
+
+
+def _page_sets_it(relative: str, node: ast.keyword, enclosing: dict[int, str]) -> bool:
+    """True when *node* sets the mark inside the page function of a console value page."""
+    page = _PAGE_FUNCTIONS.get(relative)
+    return page is not None and enclosing.get(id(node)) == page and _sets_true(node)
+
+
 def _mark_problems(relative: str, tree: ast.AST) -> list[str]:
     problems: list[str] = []
     docstrings = _docstrings(tree)
     passed_on = _passed_on(tree)
+    enclosing = _enclosing_functions(tree)
     fields: set[int] = set()
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.keyword) and node.arg == _MARK:
-            page_sets_it = relative in _CONSOLE_VALUE_PAGES and _sets_true(node)
-            if id(node) not in passed_on and not page_sets_it:
+            if id(node) not in passed_on and not _page_sets_it(relative, node, enclosing):
                 problems.append(f"{relative}:{line}: sets the mark")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             has_mark, default = _mark_parameter(node)
@@ -193,6 +216,19 @@ def test_the_mark_check_finds_a_setter_a_field_and_a_context_variable() -> None:
             "the mark under another name",
         ]
     )
+
+
+def test_the_mark_check_finds_a_mark_set_outside_the_page_function() -> None:
+    """In a route file of a value page, only its page function may set the mark."""
+    vault = _SOURCE / "ui" / "routes" / "vault" / "routes.py"
+    source = vault.read_text(encoding="utf-8") + (
+        "\nasync def _render_versions(operator, arguments):\n"
+        "    return await call_operation(operator, arguments, console_value_page=True)\n"
+    )
+
+    problems = _mark_problems("ui/routes/vault/routes.py", ast.parse(source))
+
+    assert [problem.split(": ", 1)[1] for problem in problems] == ["sets the mark"]
 
 
 def test_the_mark_check_finds_a_mark_set_in_a_local_name() -> None:

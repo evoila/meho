@@ -544,7 +544,9 @@ Two kinds of rows carry a keyed hash of a call's params:
     refused the same way, and so is a re-run of a failed request whose
     params send it. Each refusal answers only after its audit row is
     saved; when the row cannot be saved, the answer is
-    `audit_commit_failed` with `execution_outcome: "not_started"`.
+    `audit_commit_failed` with `execution_outcome: "not_started"` and
+    `retry: true`. The REST fetch and the REST re-run send that answer
+    with HTTP 503, as the whole `detail`.
 - **Audit rows** (`payload.params_hash` on dispatch, MCP and hosted-agent
   tool rows, and `operation_run.params_hash`) store the hash, not the params.
   They use the same keyed hash, but each secret-named value (`password`,

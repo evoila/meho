@@ -34,7 +34,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
+from httpx import ASGITransport
 from sqlalchemy import select
 
 import meho_backplane.operations._audit as audit_module
@@ -50,6 +52,8 @@ from meho_backplane.connectors.registry import clear_registry, register_connecto
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
+from meho_backplane.main import app
+from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import (
     PassThroughReducer,
     _validate,
@@ -75,7 +79,6 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approval_rerun import (
     RerunNotAllowedError,
-    RerunRevealRefusedError,
     rerun_failed_request,
 )
 from meho_backplane.operations.approved_reveal import (
@@ -946,6 +949,26 @@ def _no_vault_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delitem(_preview._PERMISSION_PREFLIGHTS, "vault.kv.put", raising=False)
 
 
+async def _rerun_over_rest(
+    operator: Operator, request_id: UUID, params: dict[str, Any]
+) -> httpx.Response:
+    """Send a re-run through ``POST /api/v1/approvals/{id}/rerun`` as *operator*."""
+
+    async def _caller() -> Operator:
+        return operator
+
+    app.dependency_overrides[verify_jwt_and_bind] = _caller
+    try:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://testserver"
+        ) as client:
+            return await client.post(
+                f"/api/v1/approvals/{request_id}/rerun", json={"params": params}
+            )
+    finally:
+        app.dependency_overrides.pop(verify_jwt_and_bind, None)
+
+
 async def _register_failing_credential_write(embedding_service: AsyncMock) -> str:
     _credential_write_runs.clear()
     op_id = "vault.kv.put"
@@ -996,24 +1019,24 @@ async def test_a_rerun_with_reveal_secret_is_refused_and_runs_nothing(
     (request,) = await _approval_requests()
     assert request.reveal_secret is False
 
-    with pytest.raises(RerunRevealRefusedError) as refused:
-        await rerun_failed_request(
-            operator=_operator(PrincipalKind.USER, sub="requester"),
-            request_id=request.id,
-            params={"path": "app/db", "reveal_secret": True},
-        )
+    response = await _rerun_over_rest(
+        _operator(PrincipalKind.USER, sub="requester"),
+        request.id,
+        {"path": "app/db", "reveal_secret": True},
+    )
 
-    answer = refused.value.result
-    assert answer.status == "denied"
-    assert answer.error == f"denied: {reveal_refusal_text()}"
-    assert answer.extras["reason_code"] == "reveal_console_only"
+    assert response.status_code == 403, response.text
+    answer = response.json()["detail"]
+    assert answer["status"] == "denied"
+    assert answer["error"] == f"denied: {reveal_refusal_text()}"
+    assert answer["extras"]["reason_code"] == "reveal_console_only"
     # The handler did not run again: one run, the failed first one.
     assert len(_credential_write_runs) == 1
     (still,) = await _approval_requests()
     assert still.rerun_count == request.rerun_count
     rows = await _audit_rows("approval.rerun")
     assert [row.payload["refusal"] for row in rows] == ["reveal_console_only"]
-    assert [value for value in _field_values() if value in answer.model_dump_json()] == []
+    assert [value for value in _field_values() if value in response.text] == []
 
 
 @pytest.mark.usefixtures("_no_vault_preflight")
@@ -1030,19 +1053,19 @@ async def test_a_rerun_with_reveal_secret_whose_row_fails_gives_the_audit_error(
         raise RuntimeError("audit store down")
 
     monkeypatch.setattr(approval_rerun, "_write_audit_row", _fail)
-    with pytest.raises(RerunRevealRefusedError) as refused:
-        await rerun_failed_request(
-            operator=_operator(PrincipalKind.USER, sub="requester"),
-            request_id=request.id,
-            params={"path": "app/db", "reveal_secret": True},
-        )
+    response = await _rerun_over_rest(
+        _operator(PrincipalKind.USER, sub="requester"),
+        request.id,
+        {"path": "app/db", "reveal_secret": True},
+    )
 
-    answer = refused.value.result
-    assert answer.status == "error"
-    assert answer.extras["error_code"] == "audit_commit_failed"
-    assert answer.extras["execution_outcome"] == "not_started"
-    assert answer.extras["retry"] is True
-    assert reveal_refusal_text() not in answer.model_dump_json()
+    assert response.status_code == 503, response.text
+    answer = response.json()["detail"]
+    assert answer["status"] == "error"
+    assert answer["extras"]["error_code"] == "audit_commit_failed"
+    assert answer["extras"]["execution_outcome"] == "not_started"
+    assert answer["extras"]["retry"] is True
+    assert reveal_refusal_text() not in response.text
     assert len(_credential_write_runs) == 1
 
 

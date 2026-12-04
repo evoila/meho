@@ -136,14 +136,17 @@ async def test_rest_reveal_whose_refusal_row_fails_gives_the_audit_failure_error
     answer = client.post(f"/api/v1/approvals/{request_id}/reveal")
     monkeypatch.setattr(approval_queue, "_write_audit_row", saved_write)
 
-    assert answer.status_code == 200, answer.text
-    body = answer.json()
+    assert answer.status_code == 503, answer.text
+    body = answer.json()["detail"]
     assert body["status"] == "error", body
     assert body["error"] == (
         "audit_commit_failed: MEHO could not save the audit record of this call. "
         "The operation did not run. It is safe to send the call once more."
     )
-    assert body["result"] is None
+    assert body["extras"]["error_code"] == "audit_commit_failed"
+    assert body["extras"]["execution_outcome"] == "not_started"
+    assert body["extras"]["retry"] is True
+    assert body.get("result") is None
     assert reveal_refusal_text() not in answer.text
     assert SECRET_VALUE not in answer.text
     assert not _says_no_store(answer)

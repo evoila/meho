@@ -1262,7 +1262,6 @@ topology-graph:
     - requires_approval
   # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.create_node:
-    - summary
     - llm_instructions
     - examples
     - requires_approval

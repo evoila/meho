@@ -310,14 +310,17 @@ rules that set it (`reasons`). `high_risk` is true when the call runs on a
 high-risk target. It has no default, so every caller must say it. No caller
 passes a real mark yet.
 
-1. The code level of the row (`code_level`). For an operation imported
-   from an API file (`source_kind == "ingested"`) it is the level of the
-   rule table on the stored facts (`imported_by_table`,
-   [policy-classification.md](policy-classification.md), "The rule
-   table"); the stored level, which comes from the HTTP verb, is never
-   read. With no declared facts that is `destructive`. An empty
-   `changes_rights` of such a row counts as not declared, so the row is
-   `destructive`.
+1. The code level of the row (`code_level`). The level of an operation
+   imported from an API file (`source_kind == "ingested"`) is the higher of
+   two levels: the level of the rule table on its stored facts
+   (`imported_by_table`, [policy-classification.md](policy-classification.md),
+   "The rule table"), and its stored level (`imported_stored_level`). So
+   the confirmed facts can raise the level of an imported operation, never
+   lower it. When the two levels are the same, the reason is
+   `imported_by_table`. With no declared facts the rule table gives
+   `destructive`. An empty `changes_rights` of such a row counts as not
+   declared, so the row is `destructive`. A stored level that is not one of the four counts as
+   `destructive` (`unknown_is_destructive`), for every row.
 2. Each raise of the install (`raised_by_install`) and of the tenant
    (`raised_by_tenant`). A raise never lowers. An override that turns
    approval off changes nothing: there is no lowering.
@@ -808,6 +811,8 @@ it.
   run after the approval, MEHO compares this recorded value with the
   install's stored policy and refuses the run when they differ: "The
   install's policy changed since this request was planned. Ask again."
+  The compare runs whenever the card holds the key: an empty or null
+  value differs from the install's hash, so the run refuses it too.
   Nothing is written, and the audit row of the run holds the sentence.
   Only the run reads the recorded value, from the stored card.
 - How each reader sees a stored import card:
@@ -949,6 +954,8 @@ then write the docs again from `backend/`:
 `uv run python -m scripts.write_policy_plan_tables`.
 `backend/tests/test_policy_plan_tables.py` fails when a table here differs
 from the file, and names the table, the row and the cell.
+`backend/tests/test_policy_level.py` runs each cell of the table of the
+level of an imported operation through `level_in_force`.
 
 **The default policy.** The answer by risk level and kind of caller. A cell
 marked "an admin may change it" is one that an admin may set to `run`.
@@ -1012,6 +1019,24 @@ no decision reads it yet.
 Every other operation keeps its level: a read, a credential `read` or `use`, a power-off. A change of rights that is not declared counts as yes. The raise never lowers a level. Taking the mark off a target waits for a person, and no agent can do it.
 
 <!-- end policy-plan:high-risk -->
+
+**The level of an imported operation.** An imported operation (one that
+came from an API file) gets the higher of two levels: the level the rule
+table gives on its confirmed facts, and the level stored on it. A person
+who confirms the facts can raise the level, never lower it.
+
+<!-- policy-plan:imported-level -->
+
+| Stored level | Facts give `safe` | Facts give `caution` | Facts give `dangerous` | Facts give `destructive` |
+| --- | --- | --- | --- | --- |
+| `safe` | `safe` | `caution` | `dangerous` | `destructive` |
+| `caution` | `caution` | `caution` | `dangerous` | `destructive` |
+| `dangerous` | `dangerous` | `dangerous` | `dangerous` | `destructive` |
+| `destructive` | `destructive` | `destructive` | `destructive` | `destructive` |
+
+The stored level comes from the import (the HTTP verb, the import's rule for delete names, the connector's floors and its corrections) or from a later edit of the operation. The raises in "The level in force" still count on top: the install, the tenant, the steps and the high-risk raise.
+
+<!-- end policy-plan:imported-level -->
 
 ## Endpoints and CLI
 

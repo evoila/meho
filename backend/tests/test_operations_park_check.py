@@ -647,3 +647,13 @@ def test_refusal_text_hides_a_secret_shaped_reason() -> None:
     assert result.extras["error_code"] == "refused_before_approval"
     assert token not in (result.error or "")
     assert token not in repr(result.extras)
+
+
+@pytest.mark.parametrize("reason", ["The file has mistakes.", "The file has mistakes"])
+def test_refusal_text_has_one_full_stop_after_the_reason(reason: str) -> None:
+    """A reason that ends with a full stop gets no second one."""
+    result = result_park_check_refused("vault.demo.connect", reason, 1.0)
+    assert result.error == (
+        "denied: The file has mistakes. MEHO does not store this call for approval; "
+        "fix the call and send it again"
+    )

@@ -2092,8 +2092,7 @@ _ANNOTATE_DESCRIPTION: Final[str] = (
     "`{status: awaiting_approval, approval_request_id, ...}`. A human "
     "operator approves it from the approvals surfaces (`/ui/approvals`, "
     "`meho approvals list`, `meho_approvals_*`), which re-executes the "
-    "write with the exact original params. Human tenant_admin calls "
-    "execute immediately as before."
+    "write with the exact original params."
 )
 
 
@@ -2151,8 +2150,7 @@ _UNANNOTATE_DESCRIPTION: Final[str] = (
     "AGENT PRINCIPALS: the removal does not execute immediately — it "
     "parks as a durable approval request and the tool returns "
     "`{status: awaiting_approval, approval_request_id, ...}`; a human "
-    "operator approves it from the approvals surfaces. Human "
-    "tenant_admin calls execute immediately as before."
+    "operator approves it from the approvals surfaces."
 )
 
 

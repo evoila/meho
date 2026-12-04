@@ -24,7 +24,7 @@ says so plainly under [Honest limits](#honest-limits).
     - The ladder from [Run your first operations](first-operations.md).
       Every operation here is reached the same way; nothing below is a
       new tool.
-    - An **operator**-role session for reads and recoverable writes.
+    - An **operator**-role session for reads and writes.
       The destructive operations park for a human — approval is decided
       on the operator surfaces, never from an agent
       ([Approvals and break-glass](approvals-and-break-glass.md)).
@@ -50,14 +50,14 @@ disk / iSCSI-initiator storage, and the server's NTP time source. The
 reboot, shutdown, feature-removal, local-user-delete, time-source and
 iSCSI-connect (`winsrv.storage.iscsi.connect`) operations wait for a
 person to approve them; everything else is a read or
-a recoverable write.
+a write.
 
 **Active Directory (`msad`).** Domain, forest, and DC topology reads, AD
 replication metadata, plus guarded day-2 writes over users, groups,
 computers, and organizational units. The SSH target *is* the domain
 controller — the AD cmdlets contact the local directory. Object deletes
 (`user.delete`, `group.delete`, `computer.delete`) park; a computer
-"unjoin" is a recoverable disable, not a delete. For building a new domain
+"unjoin" is a disable, not a delete. For building a new domain
 there are a read of the password rules and the join limit, and changes that
 wait for a person to approve them: create a group, set the password rules,
 set the join limit, and let a group create computers in an OU (and undo it).
@@ -258,7 +258,7 @@ ladder:
 | Tier | Behavior | Estate examples |
 |---|---|---|
 | `safe` | Read-class; executes under default-allow. | `winsrv.service.list`, `msad.user.get`, `wsfc.cluster.get`, `mssql.databases.list`, `hyperv.vms.list` |
-| `caution` | Recoverable write. Runs at once in the web interface; waits for approval when it comes with a token or from an agent. | `winsrv.service.restart`, `msad.ou.create`, `wsfc.groups.move`, `mssql.backup.database`, `hyperv.export.vm` |
+| `caution` | Write. Runs at once in the web interface, unless the operation requires approval; waits for approval when it comes with a token or from an agent. | `winsrv.service.restart`, `msad.ou.create`, `wsfc.groups.move`, `mssql.backup.database`, `hyperv.export.vm` |
 | `dangerous` + approval | Disruptive or destructive; **parks for a human** before it runs. | `winsrv.power.reboot`, `winsrv.feature.remove`, `msad.user.delete`, `wsfc.nodes.evict`, `wsfc.groups.offline`, `mssql.databases.drop`, `mssql.backup.restore`, `hyperv.checkpoints.revert` |
 | `destructive` + approval | Permanent delete. You must preview it first and pass the preview hash to the call. The call then waits for approval, and the approval request shows what will be deleted. | `windns.record.remove` |
 

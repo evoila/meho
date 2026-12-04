@@ -55,6 +55,7 @@ from meho_backplane.operations.ingest.register_ingested import register_ingested
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.policy.fixed_rules import fixed_rule_of_operation
+from meho_backplane.policy.level import level_in_force
 from meho_backplane.settings import get_settings
 
 _PRODUCT = "itemfixture"
@@ -311,6 +312,47 @@ async def test_import_then_confirm_as_suggested_stores_the_attributes(
     group = await _group()
     assert group.attributes_confirmed_by == "person-7327"
     assert group.attributes_confirmed_at is not None
+
+
+_DESTROY = "POST:/items/{id}/Destroy"
+_SEARCH = "POST:/items/search"
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_does_not_lower_any_level(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    spec = (
+        _spec()
+        + """
+  /items/{id}/Destroy:
+    post:
+      summary: Destroy an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Destroyed.}}
+  /items/search:
+    post:
+      summary: Search the items
+      responses: {"200": {description: The items found.}}
+"""
+    )
+    assign = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _DESTROY, _SEARCH), "items"))
+    await _import(embedding, spec, llm=[_PROPOSE, assign])
+    stored = {op_id: row.safety_level for op_id, row in (await _rows()).items()}
+    assert stored[_DESTROY] == "dangerous"
+
+    await _confirm()
+
+    rows = await _rows()
+    order = ["safe", "caution", "dangerous", "destructive"]
+    for op_id, row in rows.items():
+        assert row.safety_level == stored[op_id]
+        level = level_in_force(row, high_risk=False).level
+        assert order.index(level) >= order.index(stored[op_id]), (op_id, level, stored[op_id])
+    assert level_in_force(rows[_DESTROY], high_risk=False).level == "dangerous"
+    assert level_in_force(rows[_SEARCH], high_risk=False).level == stored[_SEARCH]
 
 
 @pytest.mark.asyncio

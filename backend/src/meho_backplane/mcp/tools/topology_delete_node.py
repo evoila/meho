@@ -74,8 +74,7 @@ _DELETE_NODE_DESCRIPTION: Final[str] = (
     "AGENT PRINCIPALS: the delete does not execute immediately — it "
     "parks as a durable approval request and the tool returns "
     "`{status: awaiting_approval, approval_request_id, ...}`; a human "
-    "operator approves it from the approvals surfaces. Human "
-    "tenant_admin calls execute immediately."
+    "operator approves it from the approvals surfaces."
 )
 
 

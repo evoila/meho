@@ -15,6 +15,8 @@ import pytest
 from meho_backplane.connectors.bind9.ops_config import CONFIG_OPS
 from meho_backplane.connectors.bind9.ops_record import RECORD_OPS
 from meho_backplane.connectors.mssql.ops_backup import BACKUP_OPS
+from meho_backplane.operations.attribute_rules import OperationFacts, lowest_level
+from meho_backplane.operations.caller_address import has_caller_address
 
 _OPS = {op.op_id: op for op in (*CONFIG_OPS, *RECORD_OPS, *BACKUP_OPS)}
 
@@ -56,3 +58,21 @@ def test_the_risk_level_and_approval_mark(op_id: str, level: str, needs_approval
 
 def test_bind9_record_add_still_does_not_interrupt_a_service() -> None:
     assert _OPS["bind9.record.add"].interrupts_service is False
+
+
+def test_the_rule_table_gives_caution_for_bind9_record_add() -> None:
+    """``record.add`` leaves the records that exist as they are, so it can be undone."""
+    op = _OPS["bind9.record.add"]
+    assert op.cannot_be_undone is False
+    facts = OperationFacts(
+        effect=op.effect,
+        credential=None,
+        changes_rights=op.changes_rights,
+        caller_address=has_caller_address(op.parameter_schema),
+        cannot_be_undone=op.cannot_be_undone,
+        runs_caller_code=op.runs_caller_code,
+        turns_off_safeguard=op.turns_off_safeguard,
+        interrupts_service=op.interrupts_service,
+        deletes=op.deletes,
+    )
+    assert lowest_level(facts) == ("caution", "change")

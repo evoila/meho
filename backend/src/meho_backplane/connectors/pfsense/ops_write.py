@@ -820,25 +820,6 @@ def _route_script_token(network: str) -> str:
 # Op metadata
 # ---------------------------------------------------------------------------
 
-#: Curated ``when_to_use`` for the ``routing`` group -- the operator-facing
-#: prose ``list_operation_groups`` surfaces. Mirrored into
-#: ``_WHEN_TO_USE_BY_GROUP`` in ``connector.py`` (the authoritative copy the
-#: registration walk reads).
-_WHEN_TO_USE_ROUTING = (
-    "Use for pfSense routing-plane provisioning writes: appending a named "
-    "gateway (``pfsense.gateway.add``) or a static route "
-    "(``pfsense.route.static.add``) to ``config.xml``. Call "
-    "``pfsense.gateway.add`` to define a next-hop -- including a pre-staged "
-    "one (``monitor_disable``) whose upstream device does not exist yet -- "
-    "then ``pfsense.route.static.add`` to point a CIDR at it. Both are "
-    "idempotent: re-adding an existing gateway name or route network is a "
-    "reported no-op, never a duplicate. Both are surgical -- they touch only "
-    "the gateway / static-route config and never re-enumerate interfaces, so "
-    "they are safe to run against a perimeter firewall that carries the "
-    "operator's own access path. Read the current state first with "
-    "``pfsense.gateway.list`` / ``pfsense.config.show``."
-)
-
 _GATEWAY_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -1063,10 +1044,10 @@ _ROUTE_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
 }
 
 #: The write ops :class:`PfSenseConnector` registers alongside the read
-#: surface. Both are additive config mutations classified
-#: ``safety_level='caution'`` / ``requires_approval=False`` -- the same
-#: posture ``bind9.record.add`` / ``windns.record.add`` carry for an
-#: additive, recoverable, idempotent write.
+#: surface. Each op declares its own attributes: ``pfsense.gateway.add``
+#: can be undone. ``pfsense.route.static.add`` declares
+#: ``cannot_be_undone``: a route works at once, so it can send MEHO's own SSH
+#: answers away, and then MEHO cannot remove it.
 WRITE_OPS: tuple[PfSenseOp, ...] = (
     PfSenseOp(
         op_id="pfsense.gateway.add",

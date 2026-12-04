@@ -1702,3 +1702,41 @@ async def test_patch_never_writes_a_missing_secret(monkeypatch: pytest.MonkeyPat
         )
 
     assert adapter.posts == []
+
+
+class _NestedSecretAdapter(_CapabilityAdapter):
+    """The stored secret holds an object value with two keys inside it."""
+
+    def get(self, url: str, **_kwargs: Any) -> dict[str, Any]:
+        return {
+            "data": {
+                "data": {"creds": {"user": "demo", "port": "5432"}, "note": "kept"},
+                "metadata": {"version": 3},
+            }
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+async def test_patch_with_an_object_value_removes_the_keys_it_does_not_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only top-level keys are merged, so ``vault.kv.patch`` can delete.
+
+    hvac's own ``patch`` reads the stored secret, merges the sent keys
+    into it one level deep, and writes the result. An object value
+    replaces the whole stored object, so ``port`` inside ``creds`` is
+    gone after the call. This is why the op declares ``deletes``.
+    """
+    from meho_backplane.connectors.vault.ops import vault_kv_patch
+
+    adapter = _NestedSecretAdapter({"read", "update"})
+    _install_real_kv_v2(monkeypatch, adapter)
+
+    result = await vault_kv_patch(
+        _make_operator(), None, {"path": "meho/test", "data": {"creds": {"user": "rotated"}}}
+    )
+
+    assert result == {"version": 4}
+    (post,) = adapter.posts
+    assert post["json"]["data"] == {"creds": {"user": "rotated"}, "note": "kept"}

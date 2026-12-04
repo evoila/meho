@@ -1468,27 +1468,20 @@ async def test_aligned_product_ingest_persists_supplied_product(
 
 
 @pytest.mark.asyncio
-async def test_divergent_product_ingest_trips_registration_hard_fail(
+async def test_divergent_product_direct_call_is_refused_before_any_write(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """A divergent product reaching the service layer trips the #1816 hard-fail.
+    """A direct call with a divergent product is refused, and writes nothing.
 
-    G0.27 / T3 (#1817). The ingest route boundary rejects a divergent
-    product with a 422 before the pipeline runs (see
-    ``test_api_v1_connectors_ingest.py``), so ``register_ingested_operations``
-    is only ever called with a round-tripping product in production. With
-    the long↔short row reconciliation retired, a divergent product that
-    bypasses the boundary no longer silently lands rows under a
-    parser-derived spelling: the auto-shim is synthesised under the
-    supplied ``drift-test`` and
-    :func:`~meho_backplane.connectors.registry.register_connector_v2`'s
-    product↔impl_id round-trip check (#1816) fails closed with a
-    ``RuntimeError`` naming the derived ``drift``. This pins the backstop
-    that replaced the reconciliation.
+    G0.27 / T3 (#1817). The pipeline refuses a divergent product before it
+    runs. A direct call of ``register_ingested_operations`` runs the same
+    check (``check_product_round_trips``) before its first write, so it
+    raises :class:`ProductImplIdMismatch` naming the derived ``drift``,
+    stores no row and registers no class.
     """
     assert parse_connector_id("drift-impl-9.1")[0] == "drift"
 
-    with pytest.raises(RuntimeError, match=r"drift-impl-9\.1.*parses to product 'drift'"):
+    with pytest.raises(ProductImplIdMismatch) as refused:
         await register_ingested_operations(
             product="drift-test",  # diverges from the parser-derived "drift"
             version="9.1",
@@ -1498,11 +1491,14 @@ async def test_divergent_product_ingest_trips_registration_hard_fail(
             embedding_service=stub_embedding_service,
         )
 
-    # Nothing was registered under either spelling — the hard-fail aborts
-    # before the divergent shim is admitted to the registry.
+    assert refused.value.derived_product == "drift"
+    # Nothing was registered under either spelling, and no row was written:
+    # the check runs before the first write.
     snapshot = all_connectors_v2()
     assert ("drift", "9.1", "drift-impl") not in snapshot
     assert ("drift-test", "9.1", "drift-impl") not in snapshot
+    async with get_sessionmaker()() as fresh:
+        assert (await fresh.execute(select(EndpointDescriptor))).scalars().all() == []
 
 
 @pytest.mark.asyncio

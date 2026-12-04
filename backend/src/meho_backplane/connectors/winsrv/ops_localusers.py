@@ -275,14 +275,14 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.localuser.create",
         handler_attr="winsrv_localuser_create",
-        summary="Create a local user via ``New-LocalUser -NoPassword``.",
+        summary="Create a local user via ``New-LocalUser -NoPassword`` (caution).",
         description=(
             "Runs ``New-LocalUser -Name <name> -NoPassword`` with optional "
             "``full_name`` / ``description`` and disabled / never-expires / "
             "may-not-change-password toggles. The account is created WITHOUT "
             "a password — a plaintext password cannot ride the pwsh transport "
             "(see the connector doc); provision it out of band or via the "
-            "domain (msad)."
+            "domain (msad). safety_level=caution."
         ),
         parameter_schema={
             "type": "object",
@@ -309,7 +309,7 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         response_schema=_USER_WRITE_RESPONSE_SCHEMA,
         group_key="localusers",
         tags=("write", "localuser", "create"),
-        safety_level="dangerous",
+        safety_level="caution",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -321,7 +321,7 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Create a local user account (no password — set it out of "
-                "band). Recoverable. " + SSH_TRANSPORT_NOTE
+                "band). Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The local account name.",
@@ -336,13 +336,13 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.localuser.set",
         handler_attr="winsrv_localuser_set",
-        summary="Update a local user's attributes / enabled state.",
+        summary="Update a local user's attributes / enabled state (caution).",
         description=(
             "Applies ``full_name`` / ``description`` / "
             "``password_never_expires`` via ``Set-LocalUser`` and toggles the "
             "account via ``Enable-LocalUser`` / ``Disable-LocalUser`` when "
             "``enabled`` is supplied. Never touches the password. At least "
-            "one attribute is required."
+            "one attribute is required. safety_level=caution."
         ),
         parameter_schema={
             "type": "object",
@@ -365,8 +365,8 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
         response_schema=_USER_WRITE_RESPONSE_SCHEMA,
         group_key="localusers",
         tags=("write", "localuser", "set"),
-        safety_level="dangerous",
-        requires_approval=True,
+        safety_level="caution",
+        requires_approval=False,
         effect="change",
         deletes=False,
         cannot_be_undone=True,
@@ -378,7 +378,7 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
             "when_to_use": (
                 "Update a local account's display name, description, "
                 "password-never-expires flag, or enabled state. Never touches "
-                "the password. " + SSH_TRANSPORT_NOTE
+                "the password. safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The local account name.",

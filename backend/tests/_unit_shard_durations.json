@@ -32,6 +32,7 @@
   "tests/cross/test_maturity_surface_drift.py": 6.94,
   "tests/cross/test_mcp_surface_conformance.py": 15.3,
   "tests/cross/test_op_classes.py": 0.43,
+  "tests/cross/test_op_texts_match_declared_attributes.py": 0.1,
   "tests/cross/test_openapi_target_product_enum.py": 20.78,
   "tests/cross/test_operation_contracts.py": 1.87,
   "tests/cross/test_operations_ingest_catalog.py": 2.4,

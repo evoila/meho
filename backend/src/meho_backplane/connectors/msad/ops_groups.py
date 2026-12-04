@@ -3,9 +3,11 @@
 
 """msad group ops — ``list`` / ``get`` / ``members`` (safe) + create and membership writes.
 
-``add-member`` / ``remove-member`` are ``caution`` (recoverable) +
+``add-member`` / ``remove-member`` are ``caution`` +
 ``requires_approval``: a group membership gives rights in the domain, so a
-person must approve each change, also in the web interface. ``create`` is
+person must approve each change, also in the web interface. ``remove-member``
+declares ``cannot_be_undone``: a call can remove MEHO's own account from the
+group that lets it sign in, and then MEHO cannot add it back. ``create`` is
 ``caution`` + ``requires_approval`` and safe to run twice (an existing group
 with the same sAMAccountName is returned, not created again); ``delete`` is
 ``dangerous`` + ``requires_approval``. Groups are driven by the
@@ -317,17 +319,22 @@ def _member_write_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
-    safety_level: Literal["dangerous", "destructive"],
 ) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""
+    # Only ``remove-member`` cannot be undone; ``add-member`` keeps its released texts.
+    undo_text = "MEHO cannot always undo this change." if cannot_be_undone else "Recoverable;"
+    description_undo_text = (
+        "" if cannot_be_undone else "Recoverable (the inverse op restores the prior membership). "
+    )
     return MsadOp(
         op_id=op_id,
         handler_attr=handler_attr,
-        summary=f"{verb.replace('-', ' ').capitalize()} an AD group via ``{cmdlet}``.",
+        summary=f"{verb.replace('-', ' ').capitalize()} an AD group via ``{cmdlet}`` (caution).",
         description=(
             f"Runs ``{cmdlet} -Identity <group> -Members @(...) -Confirm:$false`` "
-            "on the domain controller. A person must approve each call first, "
-            "also in the web interface."
+            f"on the domain controller. {description_undo_text}"
+            "safety_level=caution, requires_approval=True: "
+            "a person must approve each call first, also in the web interface."
         ),
         parameter_schema={
             "type": "object",
@@ -338,7 +345,7 @@ def _member_write_op(
         response_schema=_MEMBER_WRITE_RESPONSE_SCHEMA,
         group_key="groups",
         tags=("write", "group", verb),
-        safety_level=safety_level,
+        safety_level="caution",
         requires_approval=True,
         effect=effect,
         deletes=deletes,
@@ -350,7 +357,8 @@ def _member_write_op(
         llm_instructions={
             "when_to_use": (
                 f"{verb.replace('-', ' ').capitalize()} of an AD group (e.g. "
-                "grant a service account into a role group). " + SSH_TRANSPORT_NOTE
+                f"grant a service account into a role group). {undo_text} "
+                "safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),
             "preconditions": (
                 "A person must approve the call. The call waits for that approval and then runs."
@@ -557,7 +565,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         },
         group_key="groups",
         tags=("write", "group", "create"),
-        safety_level="dangerous",
+        safety_level="caution",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -603,7 +611,6 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
-        safety_level="dangerous",
     ),
     _member_write_op(
         "msad.group.remove-member",
@@ -617,7 +624,6 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
-        safety_level="dangerous",
     ),
     MsadOp(
         op_id="msad.group.delete",

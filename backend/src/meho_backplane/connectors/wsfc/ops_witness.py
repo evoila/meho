@@ -215,14 +215,15 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.witness.set",
         handler_attr="wsfc_witness_set",
-        summary="Reconfigure the quorum witness via ``Set-ClusterQuorum``.",
+        summary="Reconfigure the quorum witness via ``Set-ClusterQuorum`` (caution).",
         description=(
             "Reconfigures the cluster quorum witness. ``witness_type`` selects "
             "the model: ``disk`` (``-DiskWitness <resource>``, needs "
             "``resource``), ``file_share`` (``-FileShareWitness <UNC path>``, "
             "needs ``path``), or ``node_majority`` (``-NoWitness``). No cloud "
             "witness — its access key cannot ride the pwsh transport (a "
-            "Vault-brokered flow is a follow-up)."
+            "Vault-brokered flow is a follow-up). safety_level=caution — a "
+            "quorum reconfiguration."
         ),
         parameter_schema={
             "type": "object",
@@ -259,7 +260,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="witness",
         tags=("write", "witness", "quorum"),
-        safety_level="dangerous",
+        safety_level="caution",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -270,7 +271,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Reconfigure the quorum witness (disk / file-share / node "
-                "majority). Each call waits "
+                "majority). safety_level=caution. Each call waits "
                 "until a person approves it. No cloud "
                 "witness in this cut. " + SSH_TRANSPORT_NOTE
             ),

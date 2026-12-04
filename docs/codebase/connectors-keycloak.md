@@ -1745,7 +1745,7 @@ it, the request waits for approval.
 `keycloak.realm.delete` removes a whole realm: every user, client, group and
 session in it goes at once. It is on the same `destructive` risk level as the
 other deletes, in the `realm_write` group. To stop logins but keep the realm,
-use `keycloak.realm.update` with `enabled: false`; that can be undone.
+use `keycloak.realm.update` with `enabled: false`.
 
 - **`realm` is required.** The op never falls back to the target's
   `managed_realm`.

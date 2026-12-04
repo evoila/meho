@@ -4,7 +4,9 @@
 # - backend/scripts/write_policy_plan_tables.py writes the tables of
 #   docs/codebase/policy.md, "The default policy (the plan for release 0.50)";
 # - backend/tests/test_policy_plan_tables.py fails when a docs table differs
-#   from this file, and checks the shape of this file.
+#   from this file, and checks the shape of this file;
+# - backend/tests/test_policy_level.py runs each cell of `imported_level`
+#   through the level code (policy/level.py).
 #
 # After a change here, write the docs again. From backend/:
 #   uv run python -m scripts.write_policy_plan_tables
@@ -131,6 +133,20 @@ high_risk:
       set_by: [MEHO]
       removed_by: []
   text: "Every other operation keeps its level: a read, a credential `read` or `use`, a power-off. A change of rights that is not declared counts as yes. The raise never lowers a level. Taking the mark off a target waits for a person, and no agent can do it."
+
+# The level of an imported operation (an operation that came from an API
+# file). The level in force is the higher of two levels: the level the rule
+# table gives on the confirmed facts (the columns), and the level stored on the
+# operation (the rows). A confirm can raise the level, never lower it.
+# policy/level.py gives these levels; tests/test_policy_level.py runs every
+# cell through it.
+imported_level:
+  rows:
+    - {stored: safe, safe: safe, caution: caution, dangerous: dangerous, destructive: destructive}
+    - {stored: caution, safe: caution, caution: caution, dangerous: dangerous, destructive: destructive}
+    - {stored: dangerous, safe: dangerous, caution: dangerous, dangerous: dangerous, destructive: destructive}
+    - {stored: destructive, safe: destructive, caution: destructive, dangerous: destructive, destructive: destructive}
+  text: "The stored level comes from the import (the HTTP verb, the import's rule for delete names, the connector's floors and its corrections) or from a later edit of the operation. The raises in \"The level in force\" still count on top: the install, the tenant, the steps and the high-risk raise."
 
 # 4. The rule table: the attributes of an operation give its lowest risk
 # level. Every rule that fits counts, and the highest level wins. On a tie,

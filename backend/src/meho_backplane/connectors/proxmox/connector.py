@@ -72,7 +72,9 @@ from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.proxmox.ops import (
     PROXMOX_READ_OPS,
     READ_METHODS,
+    ProxmoxPathError,
     join_api_path,
+    state_changing_read,
     validate_api_path,
     validate_method,
 )
@@ -467,6 +469,9 @@ class ProxmoxConnector(HttpConnector):
         payload (GET) or a ``{reachable, status_code}`` marker (HEAD).
         """
         rel_path = validate_api_path(str(params["path"]))
+        refusal = state_changing_read(rel_path)
+        if refusal is not None:
+            raise ProxmoxPathError(refusal)
         method = validate_method(str(params.get("method", "GET")), READ_METHODS)
         query = params.get("query")
         query = query if isinstance(query, dict) else None

@@ -40,6 +40,9 @@ from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import dns.rdata
+import dns.rdatatype
+import dns.zone
 import pytest
 
 import meho_backplane.connectors.bind9  # noqa: F401 -- registers connector at import
@@ -54,8 +57,10 @@ from meho_backplane.connectors.bind9._atomic import (
 )
 from meho_backplane.connectors.bind9.ops_record import (
     RemoteCommandError,
+    ZoneEditRefusedError,
     ZoneResolutionError,
     _add_record_to_zonefile,
+    _bump_soa_serial,
     _dig_add_verify,
     _dig_remove_verify,
     _dig_value_absent_verify,
@@ -67,6 +72,7 @@ from meho_backplane.connectors.bind9.ops_record import (
     resolve_zone_for_fqdn,
     resolve_zone_target,
 )
+from meho_backplane.operations._errors import result_connector_error
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
 
@@ -2315,3 +2321,291 @@ async def _resolve_helper(
     )
 
     return await _resolve_zone_and_path(connector, target, fqdn=fqdn, explicit_zone=None)
+
+
+# ---------------------------------------------------------------------------
+# record.add leaves the records that exist as they are
+# ---------------------------------------------------------------------------
+
+_ZONE_WITH_TTL_AND_COMMENT = """$TTL 86400
+@ IN SOA ns1.example.test. admin.example.test. ( ; primary
+    2026051801 ; serial
+    3600 600 604800 86400 )
+@   IN NS ns1.example.test.
+; web front end, kept by the web team
+www 300 IN A 198.51.100.2 ; first address
+"""
+
+
+_SOA_NAMES_HEX = "036e7331076578616d706c650474657374000561646d696e076578616d706c65047465737400"
+_SOA_NUMBERS_HEX = "0000002a00000e100000025800093a8000015180"
+_SOA_43 = "ns1.example.test. admin.example.test. 43 3600 600 604800 86400"
+
+#: The SOA record before and after ``record.add``, in each form a zone may use.
+#: None: the SOA is not in the usual form, so the edit is refused.
+_SOA_FORMS = {
+    "usual": (
+        "@ IN SOA ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
+        f"@ IN SOA {_SOA_43}\n",
+    ),
+    "type6": (
+        "@ 3600 IN TYPE6 ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
+        None,
+    ),
+    "generic hex": (
+        f"@ IN SOA \\# 58 {_SOA_NAMES_HEX}{_SOA_NUMBERS_HEX}\n",
+        None,
+    ),
+    "type6 generic hex in brackets": (
+        f"@ IN TYPE6 \\# 58 ( {_SOA_NAMES_HEX} ; names\n    {_SOA_NUMBERS_HEX} )\n",
+        None,
+    ),
+    "several lines in brackets": (
+        "@ IN SOA ns1.example.test. admin.example.test. (\n    42\n    3600 600 604800 86400 )\n",
+        "@ IN SOA ns1.example.test. admin.example.test. (\n    43\n    3600 600 604800 86400 )\n",
+    ),
+    "leading zeros": (
+        "@ IN SOA ns1.example.test. admin.example.test. 0042 3600 600 604800 86400\n",
+        f"@ IN SOA {_SOA_43}\n",
+    ),
+    "comments with odd spacing": (
+        "@\tIN  SOA\tns1.example.test.   admin.example.test. (   ;primary  \n"
+        "\t42\t;  serial ;; 42\n  3600 600 604800 86400 )   ;end\n",
+        "@\tIN  SOA\tns1.example.test.   admin.example.test. (   ;primary  \n"
+        "\t43\t;  serial ;; 42\n  3600 600 604800 86400 )   ;end\n",
+    ),
+}
+
+
+class TestRecordAddKeepsExistingRecords:
+    """``record.add`` writes only its own line; the other lines stay byte for byte."""
+
+    def _add(self, text: str, ip: str = "198.51.100.9") -> str:
+        return _add_record_to_zonefile(
+            text, zone_name="example.test", fqdn="www.example.test", ip=ip, record_type="A"
+        )
+
+    def test_second_record_keeps_the_ttl_and_comment_of_the_first(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT)
+        old_lines = _ZONE_WITH_TTL_AND_COMMENT.splitlines()
+        new_lines = new.splitlines()
+        # Only the serial line changed, and one line was added at the end.
+        assert len(new_lines) == len(old_lines) + 1
+        changed = [i for i, line in enumerate(old_lines) if new_lines[i] != line]
+        assert changed == [2]
+        assert new_lines[2] == "    2026051802 ; serial"
+        assert "www 300 IN A 198.51.100.2 ; first address" in new_lines
+        assert "; web front end, kept by the web team" in new_lines
+        assert new_lines[-1] == "www.example.test. 300 IN A 198.51.100.9"
+        zone = dns.zone.from_text(new, origin="example.test.", relativize=False)
+        rds = zone.find_rdataset("www.example.test.", dns.rdatatype.A)
+        assert rds.ttl == 300
+        assert {r.to_text() for r in rds} == {"198.51.100.2", "198.51.100.9"}
+
+    def test_a_new_name_gets_the_default_ttl(self) -> None:
+        new = _add_record_to_zonefile(
+            _ZONE_WITH_TTL_AND_COMMENT,
+            zone_name="example.test",
+            fqdn="api.example.test",
+            ip="198.51.100.7",
+            record_type="A",
+        )
+        assert new.endswith("api.example.test. 3600 IN A 198.51.100.7\n")
+
+    def test_an_existing_record_only_raises_the_serial(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT, ip="198.51.100.2")
+        assert new == _ZONE_WITH_TTL_AND_COMMENT.replace("2026051801", "2026051802")
+
+    def test_a_file_without_a_last_newline_gets_one_before_the_new_line(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT.rstrip("\n"))
+        assert "; first address\nwww.example.test. 300 IN A 198.51.100.9\n" in new
+
+    def test_a_serial_in_a_comment_or_text_is_not_changed(self) -> None:
+        text = (
+            _ZONE_WITH_TTL_AND_COMMENT + 'note IN TXT "SOA a b 2026051801"\n; SOA a b 2026051801\n'
+        )
+        new = self._add(text)
+        assert new.count("2026051801") == 2
+        assert "    2026051802 ; serial" in new
+
+    @pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    @pytest.mark.parametrize(("soa", "expected_soa"), _SOA_FORMS.values(), ids=_SOA_FORMS.keys())
+    @pytest.mark.parametrize("exact_edit_fails", [False, True], ids=["as-is", "forced-fail"])
+    def test_the_exact_edit_or_a_refusal(
+        self,
+        soa: str,
+        expected_soa: str | None,
+        eol: str,
+        exact_edit_fails: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        if exact_edit_fails:
+            # The edit lands on the $TTL value, not on the serial: the check must catch it.
+            monkeypatch.setattr(ops_record_module, "_soa_serial_span", lambda _text: (5, 10))
+        head = "$TTL 86400\n"
+        tail = '@   IN NS ns1.example.test.\n;  web  ;;  kept\nwww 300 IN TXT "x" ;x\n'
+        before = (head + soa + tail).replace("\n", eol)
+        kwargs = {"zone_name": "example.test", "fqdn": "www.example.test", "ip": "2001:db8::9"}
+        if exact_edit_fails or expected_soa is None:
+            match = "could not prove" if exact_edit_fails else "SOA record written in the usual"
+            with pytest.raises(ZoneEditRefusedError, match=match):
+                _add_record_to_zonefile(before, record_type="AAAA", **kwargs)
+            return
+        after = _add_record_to_zonefile(before, record_type="AAAA", **kwargs)
+        # Bytes: every line outside the SOA serial stays; one line is added at the end.
+        kept = (head + expected_soa + tail).replace("\n", eol)
+        sep = "" if eol.endswith("\n") else "\n"
+        assert after == kept + sep + "www.example.test. 3600 IN AAAA 2001:db8::9\n"
+        # Meaning: the zone before, plus the new record, with the serial raised once.
+        expected = dns.zone.from_text(before, origin="example.test.", relativize=False)
+        _bump_soa_serial(expected)
+        rds = expected.find_rdataset("www.example.test.", dns.rdatatype.AAAA, create=True)
+        rds.add(dns.rdata.from_text("IN", "AAAA", "2001:db8::9"), ttl=3600)
+        got = dns.zone.from_text(after, origin="example.test.", relativize=False)
+        assert got.to_text() == expected.to_text()
+
+    @pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    async def test_a_type6_soa_is_refused_and_nothing_is_staged(self, eol: str) -> None:
+        zone_text = _ZONE_WITH_TTL_AND_COMMENT.replace("@ IN SOA", "@ IN TYPE6").replace("\n", eol)
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(side_effect=[_completed_process(stdout=zone_text)])
+        apply_mock = AsyncMock()
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            patch.object(ops_record_module, "atomic_apply", apply_mock),
+            pytest.raises(ZoneEditRefusedError) as refused,
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {"fqdn": "www.example.test", "ip": "2001:db8::9", "type": "AAAA"},
+            )
+        # Only the zone file read ran; nothing was staged, so the file stays byte for byte.
+        assert sudo_mock.await_count == 1
+        apply_mock.assert_not_awaited()
+        # What the caller gets: the sentence, in the error and in the extras.
+        result = result_connector_error("bind9.record.add", refused.value, 0.0)
+        assert "Write the SOA record of this zone in that form" in (result.error or "")
+        assert result.extras["exception_message"] == str(refused.value)
+
+    @pytest.mark.parametrize(
+        "first_soa",
+        [
+            "@ IN TYPE6 ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n",
+            f"@ IN SOA \\# 58 {_SOA_NAMES_HEX}{_SOA_NUMBERS_HEX}\n",
+        ],
+        ids=["type6", "generic hex"],
+    )
+    async def test_a_second_soa_in_another_form_is_refused_and_nothing_is_staged(
+        self, first_soa: str
+    ) -> None:
+        # The same SOA record twice, serial 42: dnspython keeps one of them after a parse.
+        soa = "@ IN SOA ns1.example.test. admin.example.test. 42 3600 600 604800 86400\n"
+        zone_text = f"$TTL 86400\n{first_soa}{soa}@ IN NS ns1.example.test.\n"
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(side_effect=[_completed_process(stdout=zone_text)])
+        apply_mock = AsyncMock()
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            patch.object(ops_record_module, "atomic_apply", apply_mock),
+            pytest.raises(ZoneEditRefusedError, match="SOA record written in the usual"),
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {"fqdn": "www.example.test", "ip": "2001:db8::9", "type": "AAAA"},
+            )
+        assert sudo_mock.await_count == 1
+        apply_mock.assert_not_awaited()
+
+    async def test_the_handler_stages_the_kept_records(self) -> None:
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(
+            side_effect=[
+                _completed_process(stdout=_ZONE_WITH_TTL_AND_COMMENT),
+                _completed_process(
+                    stdout=(
+                        "===STATE_BEFORE_BEGIN===\nold\n===STATE_BEFORE_END===\n"
+                        "===STATE_AFTER_BEGIN===\nnew\n===STATE_AFTER_END===\n"
+                        "===SUCCESS===\n"
+                    )
+                ),
+            ]
+        )
+        staged: list[bytes] = []
+        real_apply = ops_record_module.atomic_apply
+
+        async def _capture(*args: Any, **kwargs: Any) -> Any:
+            staged.append(kwargs["staged_bytes"])
+            return await real_apply(*args, **kwargs)
+
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            patch.object(ops_record_module, "atomic_apply", _capture),
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {"fqdn": "www.example.test", "ip": "198.51.100.9", "zone": "example.test"},
+            )
+        expected = (
+            _ZONE_WITH_TTL_AND_COMMENT.replace("2026051801", "2026051802")
+            + "www.example.test. 300 IN A 198.51.100.9\n"
+        )
+        assert staged == [expected.encode("utf-8")]
+
+    def test_an_unquoted_text_that_looks_like_an_soa_is_not_changed(self) -> None:
+        # An unquoted TXT before the SOA record, with the serial as its last word.
+        text = _ZONE_WITH_TTL_AND_COMMENT.replace(
+            "@ IN SOA", "tag IN TXT SOA a b 2026051801\n@ IN SOA"
+        )
+        new = self._add(text)
+        assert "tag IN TXT SOA a b 2026051801\n" in new
+        assert "    2026051802 ; serial" in new
+
+    def test_a_serial_with_leading_zeros_goes_up_by_one(self) -> None:
+        new = self._add(_ZONE_WITH_TTL_AND_COMMENT.replace("2026051801", "00042"))
+        assert "    43 ; serial" in new
+
+    def test_a_name_outside_the_zone_is_refused(self) -> None:
+        with pytest.raises(ZoneEditRefusedError, match="not inside the zone"):
+            _add_record_to_zonefile(
+                _ZONE_WITH_TTL_AND_COMMENT,
+                zone_name="example.test",
+                fqdn="www.other.test",
+                ip="198.51.100.9",
+                record_type="A",
+            )
+
+    async def test_a_name_outside_the_zone_stages_nothing_with_zone_and_view(self) -> None:
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_MULTIVIEW_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(
+            side_effect=[
+                _completed_process(stdout=_ZONE_WITH_TTL_AND_COMMENT),
+                _completed_process(stdout=_SUDO_SUCCESS),
+            ]
+        )
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            pytest.raises(ZoneEditRefusedError, match="not inside the zone"),
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {
+                    "fqdn": "www.other.test",
+                    "ip": "198.51.100.9",
+                    "zone": "example.test",
+                    "view": "internal",
+                },
+            )
+        # Only the zonefile read ran; nothing was staged.
+        assert sudo_mock.await_count == 1

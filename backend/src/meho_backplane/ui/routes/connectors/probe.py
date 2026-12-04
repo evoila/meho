@@ -68,9 +68,10 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.store_errors import log_store_error, log_without_store_text
+from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
 from meho_backplane.connectors._shared.fingerprint import (
+    SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
     fingerprint_or_unreachable,
 )
@@ -140,27 +141,33 @@ _require_admin_operator_dep = Depends(resolve_operator_or_403)
 async def _probe(
     connector: Connector, target: Any, operator: Operator, target_errors: list[Exception]
 ) -> FingerprintResult:
-    """The probe of the re-probe: no log line and no error that leaves it holds store text.
+    """The probe of the re-probe: no error that leaves it holds store text.
 
     A failed read of the target's secret leaves as the fixed-message error,
     with no link to the store's error, also after a retry in the connector.
+    An HTTP error of the store keeps its status.
     """
     failed: Exception | None = None
-    with log_without_store_text(), watch_secret_reads() as secret_read_failures:
+    with watch_secret_reads() as secret_read_failures:
         try:
             return await fingerprint_or_unreachable(
                 connector, target, operator, target_errors=target_errors
             )
-        except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
-            log_store_error(exc, op_id="targets.probe")  # here, so the line has no store text
+        except (TargetSecretNotFoundError, TargetSecretForbiddenError):
             raise
         except Exception as exc:
             if not secret_read_failures:
                 raise
-            failed = CaughtSecretReadError(exc)
+            status = getattr(exc, "status_code", None)
+            failed = (
+                HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE)
+                if status
+                else CaughtSecretReadError(exc)
+            )
     raise failed  # outside the handler, so it has no link to the store's error
 
 
+@logs_without_store_text  # the whole re-probe: no log line holds store text
 async def _do_probe(
     request: Request,
     *,

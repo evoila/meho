@@ -28,6 +28,7 @@ from sqlalchemy import select
 
 from meho_backplane.api.v1 import targets as targets_api
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.store_errors import log_holds_store_text
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.vault_creds import load_vault_secret_data
 from meho_backplane.connectors.base import Connector
@@ -128,7 +129,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
     monkeypatch.delenv("TARGETS_PROBE_REASON", raising=False)
-    monkeypatch.setattr(targets_api, "check_secret_field_map_sources", AsyncMock())
     get_settings.cache_clear()
     reset_dispatcher_caches()
     yield
@@ -164,13 +164,14 @@ def _operator(kind: PrincipalKind = PrincipalKind.USER) -> Operator:
     )
 
 
-async def _target(name: str, secret_ref: str) -> None:
+async def _target(name: str, secret_ref: str, field_map: dict[str, str] | None = None) -> None:
     await _insert_target(
         tenant_id=_TENANT,
         name=name,
         product="retryprod",
         host="up.test",
         secret_ref=secret_ref,
+        secret_field_map=field_map,
         fingerprint=dict(_GOOD),
     )
 
@@ -270,3 +271,78 @@ async def test_a_missing_or_refused_read_in_a_probe_logs_no_store_text(
     assert await _stored("rest-t") == _GOOD
     assert await _stored("op-t") == _GOOD
     assert not hits, [hit[:60] for hit in hits]
+
+
+#: A field map whose source field is in the secret, so its check reads the secret.
+_FIELD_MAP = {"username": "user"}
+
+
+async def test_a_refused_login_with_a_field_map_in_a_probe_logs_no_store_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The check of the field map reads the secret first: the real check, no mock.
+    _use(monkeypatch, _CatchesTheLogin)
+    install_fake_client(
+        monkeypatch,
+        login_exc=hvac.exceptions.Forbidden(f"permission denied {_PASSWORD}"),
+    )
+    await _target("rest-t", f"tenants/{_TENANT}/rest-t", _FIELD_MAP)
+    await _target("op-t", f"tenants/{_TENANT}/op-t", _FIELD_MAP)
+
+    with marker_check(_PASSWORD) as hits:
+        (status, detail), operation = await _both_paths()
+
+    assert status == 500
+    assert detail["error"] == "fingerprint_failed"
+    assert operation["status"] == "error"
+    assert await _stored("rest-t") == _GOOD
+    assert await _stored("op-t") == _GOOD
+    assert not hits, [hit[:60] for hit in hits]
+
+
+class _ReadsOnce(_Retries):
+    """Reads the secret once and finds the system."""
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        assert operator is not None
+        await load_vault_secret_data(target, operator)
+        return FingerprintResult(
+            vendor="example",
+            product="retryprod",
+            version="2.0",
+            reachable=True,
+            probed_at=datetime.now(UTC),
+            probe_method="made-up read",
+        )
+
+
+@pytest.mark.parametrize("field_map", [None, _FIELD_MAP], ids=["no-field-map", "field-map"])
+async def test_every_store_call_of_a_probe_runs_inside_the_log_guard(
+    monkeypatch: pytest.MonkeyPatch, field_map: dict[str, str] | None
+) -> None:
+    # Each login and each read of the store records whether the guard is on.
+    _use(monkeypatch, _ReadsOnce)
+    fake = install_fake_client(monkeypatch, secret={"user": "made-up-user", "token": "x"})
+    guard_on: list[bool] = []
+    login, read = fake.auth.jwt.jwt_login, fake.secrets.kv.v2.read_secret_version
+
+    def _login(*args: Any, **kwargs: Any) -> Any:
+        guard_on.append(not log_holds_store_text())
+        return login(*args, **kwargs)
+
+    def _read(*args: Any, **kwargs: Any) -> Any:
+        guard_on.append(not log_holds_store_text())
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(fake.auth.jwt, "jwt_login", _login)
+    monkeypatch.setattr(fake.secrets.kv.v2, "read_secret_version", _read)
+    await _target("rest-t", f"tenants/{_TENANT}/rest-t", field_map)
+    await _target("op-t", f"tenants/{_TENANT}/op-t", field_map)
+
+    (status, _), operation = await _both_paths()
+
+    assert status == 200
+    assert operation["status"] == "ok"
+    # Two paths, a login and a read each, and one more of each for the field map.
+    assert len(guard_on) == (8 if field_map else 4)
+    assert all(guard_on), guard_on

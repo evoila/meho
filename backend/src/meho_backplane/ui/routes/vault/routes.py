@@ -513,7 +513,7 @@ async def _try_read(
             reveal_secret=True,
         )
     # The page gets only the fields of the one walk, never the raw result.
-    shown = shown_fields(_OP_READ, envelope.get("result")) if mark.holds_secret else {}
+    shown = shown_fields(_OP_READ, envelope.get("result")) if mark.holds_secret else []
     page = {**envelope, "result": page_result(_OP_READ, shown)}
     response = get_templates().TemplateResponse(
         request, "vault/_secret.html", {**context, "envelope": page}

@@ -22,6 +22,7 @@ own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -155,14 +156,14 @@ class SecretValueTry:
     stand_in: Callable[[], Response] | None = None
     _proof: Operator | None = None
 
-    def ran(self, status: str, shown: dict[str, Any]) -> None:
+    def ran(self, status: str, shown: list[tuple[str, str]]) -> None:
         """Record the end of the run: ``shown`` only when a value is in the answer.
 
         *shown* is what the page got (:func:`shown_fields`, empty when MEHO
         did not mark the answer as holding a value). A value is in the answer
         when the run ended ``ok`` and *shown* has at least one field.
         """
-        self.fields = list(shown)
+        self.fields = [name for name, _ in shown]
         self.reason = run_reason(status, self.fields)
 
     async def prepare(self) -> None:
@@ -253,83 +254,43 @@ def current_secret_value_try() -> SecretValueTry:
     return step
 
 
-def shown_fields(op_id: str, answer: Any) -> dict[str, Any]:
-    """The one walk: each field of *answer* that holds a secret value, with its value.
+def shown_fields(op_id: str, answer: Any) -> list[tuple[str, str]]:
+    """Each field of the secret in *answer* that holds a value: its name and its value as text.
 
-    These are the fields the default answer of *op_id* hides
-    (:func:`~meho_backplane.operations._secret_values.hide_secret_values`),
-    in the spelling of the redaction manifest (``data.password``,
-    ``items.0.token``), and the top-level fields with a value that only the
-    caller gets (``register_caller_only_fields``, for example the one-time
-    ``handoff_token``). The page gets only this (:func:`page_result`), and
-    the row names its keys. ``null`` is no value and is not shown, also
-    inside a part; an empty text is a value. The names are joined with dots
-    only for the row. For the Vault read only the fields of the secret
-    (``data.<key>``) count: a deleted version answers ``data: null`` and
-    shows no field.
+    A field is one key of the secret's root, and nothing deeper: the keys
+    under ``data`` for the Vault read, else the keys of *answer*. A key is a
+    field when the default answer of *op_id* hides its value
+    (:func:`~meho_backplane.operations._secret_values.hide_secret_values`)
+    or only the caller gets it (``register_caller_only_fields``, for
+    example the one-time ``handoff_token``). Its name is the key, exactly.
+    It holds a value unless the value is ``null``. A value that is a list
+    or an object is shown as its JSON text, as one value. The page gets
+    only these pairs, in this order (:func:`page_result`), and the row
+    names exactly these names.
     """
-    if answer is None:
-        return {}
-    found = _value_fields(answer, hide_secret_values(op_id, answer, raw=answer), ())
-    if op_id == _VAULT_KV_READ:
-        found = [(path, value) for path, value in found if len(path) > 1 and path[0] == "data"]
-    fields = {".".join(path): value for path, value in found}
-    if isinstance(answer, dict):
-        marked = without_caller_only_fields(op_id, answer)
-        for key, value in answer.items():
-            if value is not None and marked[key] is CALLER_ONLY_VALUE_MARK:
-                fields[key] = value
-    return dict(sorted(fields.items()))
+    vault = op_id == _VAULT_KV_READ
+    root = answer.get("data") if vault and isinstance(answer, Mapping) else answer
+    if not isinstance(root, Mapping):
+        return []
+    hidden: Any = hide_secret_values(op_id, answer, raw=answer)
+    hidden_root = hidden.get("data") if vault and isinstance(hidden, Mapping) else hidden
+    marked = {} if vault else without_caller_only_fields(op_id, answer)
+    fields = []
+    for key, value in root.items():
+        is_hidden = not isinstance(hidden_root, Mapping) or hidden_root.get(key) != value
+        if value is not None and (is_hidden or marked.get(key) is CALLER_ONLY_VALUE_MARK):
+            fields.append((str(key), value if isinstance(value, str) else json.dumps(value)))
+    return fields
 
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:
     """The names of :func:`shown_fields`, for the row."""
-    return list(shown_fields(op_id, answer))
+    return [name for name, _ in shown_fields(op_id, answer)]
 
 
-def page_result(op_id: str, shown: dict[str, Any]) -> dict[str, Any]:
-    """The result a page gets: only the fields of :func:`shown_fields`.
+def page_result(op_id: str, shown: list[tuple[str, str]]) -> dict[str, Any]:
+    """The result a page gets: only the pairs of :func:`shown_fields`, in order.
 
-    The Vault view reads them under ``data``, by the key of the secret.
+    The Vault view reads them under ``data``.
     """
-    if op_id == _VAULT_KV_READ:
-        return {"data": {name.removeprefix("data."): value for name, value in shown.items()}}
-    return dict(shown)
-
-
-_NOT_SHOWN: Final = object()
-
-
-def _value_fields(raw: Any, shown: Any, path: tuple[str, ...]) -> list[tuple[tuple[str, ...], Any]]:
-    """The key paths where *shown* (the default answer) hides a value of *raw*, with the value.
-
-    *raw* and *shown* are walked side by side. A value keeps no ``null`` part.
-    """
-    if isinstance(raw, Mapping) and isinstance(shown, Mapping):
-        return [
-            found
-            for key, value in raw.items()
-            for found in _value_fields(value, shown.get(key, _NOT_SHOWN), (*path, str(key)))
-        ]
-    if isinstance(raw, list) and isinstance(shown, list) and len(raw) == len(shown):
-        return [
-            found
-            for index, (item, other) in enumerate(zip(raw, shown, strict=True))
-            for found in _value_fields(item, other, (*path, str(index)))
-        ]
-    if shown is not _NOT_SHOWN and type(raw) is type(shown) and raw == shown:
-        return []
-    value = _without_null(raw)
-    return [] if value is _NOT_SHOWN else [(path, value)]
-
-
-def _without_null(node: Any) -> Any:
-    """*node* with every ``null`` part left out, or ``_NOT_SHOWN`` when nothing is left."""
-    if isinstance(node, Mapping):
-        kept = {key: _without_null(value) for key, value in node.items()}
-        kept = {key: value for key, value in kept.items() if value is not _NOT_SHOWN}
-        return kept or _NOT_SHOWN
-    if isinstance(node, list):
-        items = [item for item in map(_without_null, node) if item is not _NOT_SHOWN]
-        return items or _NOT_SHOWN
-    return _NOT_SHOWN if node is None else node
+    return {"data": dict(shown)} if op_id == _VAULT_KV_READ else dict(shown)

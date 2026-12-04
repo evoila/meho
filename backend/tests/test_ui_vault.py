@@ -683,7 +683,7 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
         shown_rows = [row for row in _secret_value_rows() if row["outcome"] == "shown"]
         assert len(shown_rows) == 1
         assert shown_rows[0]["approval_request_id"] == request_id
-        assert shown_rows[0]["fields"] == ["data.password"]
+        assert shown_rows[0]["fields"] == ["password"]
 
         again = _show_value(client, request_id)
         assert again.status_code == 200, again.text

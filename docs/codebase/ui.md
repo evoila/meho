@@ -1279,7 +1279,7 @@ The web console is the one place where MEHO shows a secret value.
   (CSRF-checked), which runs the request once through
   `fetch_approved_reveal` and swaps the value into `#secret-value-region`.
   A Vault read shows the Vault view; any other operation shows its fields
-  as JSON. The page gets only the fields of the one walk (see **Audit**
+  as JSON. The page gets only the fields of the secret (see **Audit**
   below), never the raw result. The Vault view's "Show value" link and the approval page (for
   the person who asked, once the request is approved) open this page.
 - **The fresh sign-in.** MEHO checks, at the moment it decides to send the
@@ -1360,14 +1360,17 @@ The web console is the one place where MEHO shows a secret value.
   error keeps `error`. A row
   says `shown` only when the run ended `ok`, MEHO marked the answer as
   holding a value, and at least one hidden field has a value; so a `shown`
-  row always names at least one field. One walk of the result
-  (`shown_fields`) finds each field that holds a hidden value, with its
-  value. The page gets only these fields (`page_result`) and the row names
-  exactly them, so the page shows nothing that the row does not name.
-  `null` is no value and is not shown, also inside a part; an empty text
-  is a value and is shown. A key with a dot in it is one field. For the Vault read only the fields of the secret
-  (`data.<key>`) count: a deleted version answers `data: null`, and its
-  row says `failed` / `no_value` with no field. A row lists `fields` only when it
+  row always names at least one field. A field is one key of the
+  secret's root, and nothing deeper: the keys under `data` for the Vault
+  read, else the keys of the result, when the default answer hides the
+  key's value or only the caller gets it. Its name is the key, exactly.
+  It holds a value unless the value is `null`; an empty text is a value.
+  A value page shows each field of the secret as one value; a value that
+  is a list or an object is shown as its JSON text. One step
+  (`shown_fields`) gives the ordered list of names and values; the page
+  gets only these (`page_result`), and the row names exactly these names.
+  A deleted Vault version answers `data: null`, and its row says
+  `failed` / `no_value` with no field. A row lists `fields` only when it
   says `shown`. A field that the connector
   marks as caller-only (for example the one-time `handoff_token` of
   `secret.handoff.export`) counts as a hidden field: the page shows it

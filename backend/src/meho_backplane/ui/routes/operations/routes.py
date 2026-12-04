@@ -1144,7 +1144,7 @@ async def _try_reveal_call(
     # A target of another tenant is a ``no_target`` too: same answer, same row.
     resolution_error = _target_resolution_error_message(envelope)
     # The page gets only the fields of the one walk, never the raw result.
-    shown = shown_fields(op_id, envelope.get("result")) if mark.holds_secret else {}
+    shown = shown_fields(op_id, envelope.get("result")) if mark.holds_secret else []
     if resolution_error is not None:
         response = _render_call_form_error(request, connector_id, op_id, resolution_error)
     else:

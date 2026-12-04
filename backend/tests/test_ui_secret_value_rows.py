@@ -46,6 +46,7 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import reset_dispatcher_caches
+from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -339,7 +340,7 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert (SECRET_VALUE in answer.text) is (outcome == "shown")
     assert (rows[0]["fields"] != []) is (outcome == "shown")
     if outcome == "shown":
-        assert rows[0]["fields"] == ["data.password"]
+        assert rows[0]["fields"] == ["password"]
         assert _says_no_store(answer)
     assert rows[0]["op_id"] == READ_OP
     assert rows[0]["target"] == (target or None)
@@ -607,59 +608,86 @@ def test_no_path_of_a_try_changes_an_audit_row(
     assert len(_rows()) == (0 if path == "commit-fails" else 1)
 
 
-_DOT_VALUE = "made-up-" + "dot-7700"
+_FIRST = "made-up-" + "first-7700"
+_SECOND = "made-up-" + "second-7700"
 _LIST_VALUE = "made-up-" + "list-7700"
 _LABEL_VALUE = "made-up-" + "label-7700"
+_ALL_PAGES = ("vault", "secret-values", "operations")
 
-#: Odd results: the pages, the op, the result, the fields of the row, and
-#: words of the result that the page must not hold (keys and values).
-_ODD_RESULTS: list[tuple[str, tuple[str, ...], str, dict[str, Any], list[str], list[str]]] = [
+#: Odd results: the pages, the op, the result, the fields of the row, the
+#: words the page must hold, and the words it must not hold.
+_ODD_RESULTS: list[
+    tuple[str, tuple[str, ...], str, dict[str, Any], list[str], list[str], list[str]]
+] = [
     (
-        "key-with-a-dot-and-a-nested-null",
+        "a-key-with-a-dot-next-to-an-object",
         ("operations",),
         "app.config.read",
-        {"pw.secret-7700": _DOT_VALUE, "nest-7700": {"password": None}},
-        ["pw.secret-7700"],
-        ["nest-7700"],
+        {"db.password": _FIRST, "db": {"password": _SECOND}},
+        ["db.password", "db"],
+        [_FIRST, _SECOND],
+        [],
+    ),
+    (
+        "vault-key-with-a-dot-next-to-an-object",
+        _ALL_PAGES,
+        READ_OP,
+        {"data": {"db.password": _FIRST, "db": {"password": _SECOND}}, "version": 1},
+        ["db.password", "db"],
+        [_FIRST, _SECOND],
+        [],
+    ),
+    (
+        "caller-only-object-with-a-null-inside",
+        ("operations",),
+        "test.bundle.read",
+        {"bundle": {"label-7700": None}},
+        ["bundle"],
+        ["label-7700"],
+        [],
+    ),
+    (
+        "vault-nested-object-is-one-json-text",
+        _ALL_PAGES,
+        READ_OP,
+        {"data": {"labels-7700": {"keep-7700": _LABEL_VALUE, "drop-7700": None}}, "version": 1},
+        ["labels-7700"],
+        [_LABEL_VALUE, "drop-7700"],
+        [],
+    ),
+    (
+        "vault-object-with-only-null-inside",
+        _ALL_PAGES,
+        READ_OP,
+        {"data": {"labels-7700": {"private-label-7700": None}}, "version": 1},
+        ["labels-7700"],
+        ["private-label-7700"],
+        [],
+    ),
+    (
+        "vault-null-at-the-top-is-no-value",
+        _ALL_PAGES,
+        READ_OP,
+        {"data": {"gone-7700": None}, "version": 1},
+        [],
+        [],
+        ["gone-7700"],
     ),
     (
         "a-list-and-a-plain-field",
         ("operations",),
         "app.config.read",
         {"items-7700": [{"token": _LIST_VALUE}, {"token": None}], "plain-7700": "seen-7700"},
-        ["items-7700.0.token"],
+        ["items-7700"],
+        [_LIST_VALUE],
         ["plain-7700", "seen-7700"],
     ),
-    ("an-empty-text", ("operations",), "app.config.read", {"password": ""}, ["password"], []),
-    (
-        "vault-hidden-object-with-only-null",
-        ("vault", "secret-values", "operations"),
-        READ_OP,
-        {"data": {"labels-7700": {"private-label-7700": None}}, "version": 1},
-        [],
-        ["labels-7700", "private-label-7700"],
-    ),
-    (
-        "vault-object-with-a-null-part",
-        ("vault", "secret-values", "operations"),
-        READ_OP,
-        {"data": {"labels-7700": {"keep-7700": _LABEL_VALUE, "drop-7700": None}}, "version": 1},
-        ["data.labels-7700"],
-        ["drop-7700"],
-    ),
-    (
-        "vault-key-with-a-dot",
-        ("vault", "secret-values", "operations"),
-        READ_OP,
-        {"data": {"db.password-7700": _DOT_VALUE, "nest-7700": {"password": None}}, "version": 1},
-        ["data.db.password-7700"],
-        ["nest-7700"],
-    ),
+    ("an-empty-text", ("operations",), "app.config.read", {"password": ""}, ["password"], [], []),
 ]
 
 _ODD_CASES = [
-    pytest.param(page, op_id, result, fields, unseen, id=f"{name}-{page}")
-    for name, pages, op_id, result, fields, unseen in _ODD_RESULTS
+    pytest.param(page, op_id, result, fields, seen, unseen, id=f"{name}-{page}")
+    for name, pages, op_id, result, fields, seen, unseen in _ODD_RESULTS
     for page in pages
 ]
 
@@ -683,20 +711,23 @@ def _ask_with_result(
     return console.vault_read() if page == "vault" else console.operations_call(op_id=op_id)
 
 
-@pytest.mark.parametrize(("page", "op_id", "result", "fields", "unseen"), _ODD_CASES)
-def test_the_page_shows_only_what_the_one_walk_returns(
+@pytest.mark.parametrize(("page", "op_id", "result", "fields", "seen", "unseen"), _ODD_CASES)
+def test_the_page_shows_each_field_of_the_secret_as_one_value(
     monkeypatch: pytest.MonkeyPatch,
     page: str,
     op_id: str,
     result: dict[str, Any],
     fields: list[str],
+    seen: list[str],
     unseen: list[str],
 ) -> None:
-    """The page gets only the walk's fields; the row names exactly them.
+    """A field is one key of the secret's root; the row names exactly the fields the page shows.
 
-    No key and no value outside the walk's list reaches the page, and the
-    last sign-in check runs once whenever a value is shown.
+    A value that is a list or an object is one JSON text. ``null`` at the
+    top is no value. The last sign-in check runs once whenever a value is
+    shown.
     """
+    register_caller_only_fields("test.bundle.read", ["bundle"])
     checks: list[bool] = []
     check = secret_value_audit.is_fresh_secret_sign_in
 
@@ -713,12 +744,11 @@ def test_the_page_shows_only_what_the_one_walk_returns(
     assert [row["fields"] for row in rows] == [fields]
     assert rows[0]["outcome"] == ("shown" if fields else "failed")
     assert checks == ([True] if fields else [])
+    for word in seen:
+        assert word in answer.text
     for word in unseen:
         assert word not in answer.text
-    shown = secret_value_audit.shown_fields(op_id, result)
-    assert list(shown) == fields
-    for value in (_DOT_VALUE, _LIST_VALUE, _LABEL_VALUE):
-        assert (value in answer.text) is (value in str(shown))
+    assert secret_value_audit.shown_field_names(op_id, result) == fields
 
 
 @pytest.mark.parametrize("page", ["vault", "operations"])

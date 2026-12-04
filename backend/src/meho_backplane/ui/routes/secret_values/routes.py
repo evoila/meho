@@ -253,8 +253,8 @@ async def _try_show(
         context["refusal"] = exc.message
         return _page(request, session, "secret_values/_value.html", context)
     envelope: dict[str, Any] = result.model_dump(mode="json")
-    shown = shown_fields(row.op_id, envelope.get("result")) if mark.holds_secret else {}
-    reason = run_reason(result.status, list(shown))
+    shown = shown_fields(row.op_id, envelope.get("result")) if mark.holds_secret else []
+    reason = run_reason(result.status, [name for name, _ in shown])
     if reason == "no_value":
         # No hidden field: the page shows no field of the result at all.
         context["refusal"] = _NO_HIDDEN_VALUE
@@ -278,7 +278,7 @@ async def _try_show(
         if mark.holds_secret:
             set_no_store(response)
     # Last, once the answer is built: a step that fails before keeps ``error``.
-    attempt.reason, attempt.fields = reason, list(shown)
+    attempt.reason, attempt.fields = reason, [name for name, _ in shown]
     return response
 
 

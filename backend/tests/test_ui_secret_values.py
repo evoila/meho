@@ -331,7 +331,7 @@ def test_page_shows_the_value_with_a_fresh_sign_in(
     assert (row["outcome"], row["reason"]) == ("shown", None)
     assert row["op_id"] == "vault.kv.read"
     assert row["approval_request_id"] == str(request_id)
-    assert row["fields"] == ["data.password", "data.username"]
+    assert row["fields"] == ["password", "username"]
     assert ("client" in row) is client_identity
     assert SECRET_VALUE not in _all_visible_payloads()
 
@@ -723,9 +723,11 @@ def test_a_caller_only_field_with_zero_or_false_has_a_value(value: object) -> No
 @pytest.mark.parametrize(
     ("answer", "fields"),
     [
-        ({"data": {"password": "x", "user": None}, "version": 1}, ["data.password"]),
+        ({"data": {"password": "x", "user": None}, "version": 1}, ["password"]),
         # A deleted version: no field of the secret, so no value.
         ({"data": None, "version": 3}, []),
+        # One key of the secret's root is one field; nothing inside it is named.
+        ({"data": {"db.password": "x", "db": {"password": None}}}, ["db.password", "db"]),
     ],
 )
 def test_a_vault_read_shows_only_the_fields_of_the_secret_that_hold_a_value(

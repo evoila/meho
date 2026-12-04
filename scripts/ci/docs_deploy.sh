@@ -19,7 +19,7 @@
 #                               show rc pages to every reader of `latest`.
 #
 # mike commits locally; the script pushes with a plain `git push`. When the
-# push is refused because a main republish (docs_republish.sh) moved
+# push is refused because a main publish (docs_publish_dev.sh) moved
 # gh-pages, it fetches gh-pages again, picks the version again and builds
 # again, at most 3 times (scripts/ci/docs_pages.sh).
 #

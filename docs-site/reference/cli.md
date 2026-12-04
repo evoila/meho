@@ -1704,6 +1704,7 @@ meho dashboard create [flags]
 - `--investigator-prompt` — operator context appended to the investigator's briefing (max 4096 chars)
 - `--json` — emit raw DashboardDetail JSON instead of the human summary
 - `--name` — operator-facing dashboard name (unique per tenant)
+- `--no-answer-state` — what a check without an answer counts as: degraded or critical (server default: degraded)
 - `--notify-email` — comma-separated recipient(s) for transition mail (unset = notifications off)
 - `--notify-min-state` — notification floor: degraded or critical (server default: critical)
 - `--sensor-id` — member sensor UUID (repeatable; empty set rolls up 'unknown')
@@ -1733,6 +1734,7 @@ meho dashboard edit <dashboard_id> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit raw DashboardDetail JSON instead of the human summary
 - `--name` — new dashboard name (unique per tenant)
+- `--no-answer-state` — what a check without an answer counts as: degraded or critical
 - `--notify-email` — new comma-separated mail recipient(s)
 - `--notify-min-state` — new mail floor: degraded or critical
 - `--notify-off` — turn transition mail off

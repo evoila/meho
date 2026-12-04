@@ -2,7 +2,7 @@
 
 ## Overview
 
-`RabbitMqConnector` is a **read-only** connector over the RabbitMQ
+`RabbitMqConnector` is a GET/HEAD-only connector over the RabbitMQ
 Management HTTP API (`/api`, port 15672 for HTTP / 15671 for HTTPS). It
 gives an agent a policy-gated, audited window into a broker's cluster
 health, messaging topology, live client connectivity, and — the reason it
@@ -71,13 +71,17 @@ When the broker refuses the login, the dispatcher calls
 `invalidate_credentials`, which drops the cached pair and its readers, so
 the next call reads Vault again with no restart.
 
-### Read-only method gate
+### GET/HEAD method gate
 
 `_assert_read_method` refuses any verb other than `GET` / `HEAD` **before**
-the request is issued. All curated ops are GETs; the gate exists to keep
-the `rabbitmq.request` passthrough (and any future caller) from ever
-mutating the broker — the read-only guarantee is enforced in code, not
-just by op registration.
+the request is issued. All curated ops are GETs and only read.
+
+The gate does not make the `rabbitmq.request` passthrough read-only. A GET
+of this API can change the broker: on RabbitMQ 3.x the aliveness test
+(`/api/aliveness-test/{vhost}`) declares a queue and sends a message. So
+`rabbitmq.request` is declared as a change (`effect="change"`), not a
+read. MEHO does not refuse a path by its text: it does not know the path prefix of a broker, and the vendor
+publishes no full list of GET paths (plugins add their own).
 
 ### Ops
 
@@ -94,7 +98,7 @@ redaction (the tag documents the broker permission the credential needs):
 | `rabbitmq-federation` | `shovel_status`, `federation_links` | `monitoring` |
 | `rabbitmq-federation` | `shovels`, `parameters`, `policies` | `policymaker` |
 | `rabbitmq-definitions` | `definitions` | `administrator` |
-| `rabbitmq-raw` | `request` (GET/HEAD passthrough) | `monitoring` |
+| `rabbitmq-raw` | `request` (GET/HEAD passthrough, declared as a change) | `monitoring` |
 
 Vhost-scoped ops (`exchanges`, `queues`, `bindings`, `policies`,
 `shovels`, `shovel_status`) accept an optional `vhost` param appended as a
@@ -158,9 +162,11 @@ never an exception. `probe` delegates to `fingerprint`.
   `federation_links` require `rabbitmq_shovel_management` /
   `rabbitmq_federation_management` to be enabled on the target; a broker
   without them returns 404 for those paths.
-- **Read-only by design.** No write/admin ops (create/delete shovel,
+- **No write ops.** No write/admin ops (create/delete shovel,
   set policy, …) — those would be a separate approval-gated G3.x write
-  surface, not part of this connector.
+  surface, not part of this connector. The `rabbitmq.request`
+  passthrough is still declared as a change, because a GET can change
+  the broker (see "GET/HEAD method gate").
 - **Plain-HTTP brokers need `extras.scheme`.** `HttpConnector` dials
   `https` by default, so a broker whose Management API is HTTP-only on
   `15672` (the common default — HTTPS on `15671` only when the mgmt TLS

@@ -257,6 +257,12 @@ const (
 	DailyUsageBucketSurfaceOperations DailyUsageBucketSurface = "operations"
 )
 
+// Defines values for DashboardCreateNoAnswerState.
+const (
+	DashboardCreateNoAnswerStateCritical DashboardCreateNoAnswerState = "critical"
+	DashboardCreateNoAnswerStateDegraded DashboardCreateNoAnswerState = "degraded"
+)
+
 // Defines values for DashboardCreateNotifyMinState.
 const (
 	DashboardCreateNotifyMinStateCritical DashboardCreateNotifyMinState = "critical"
@@ -272,6 +278,12 @@ const (
 	DashboardDetailLastRollupStateUnknown  DashboardDetailLastRollupState = "unknown"
 )
 
+// Defines values for DashboardDetailNoAnswerState.
+const (
+	DashboardDetailNoAnswerStateCritical DashboardDetailNoAnswerState = "critical"
+	DashboardDetailNoAnswerStateDegraded DashboardDetailNoAnswerState = "degraded"
+)
+
 // Defines values for DashboardDetailNotifyMinState.
 const (
 	DashboardDetailNotifyMinStateCritical DashboardDetailNotifyMinState = "critical"
@@ -285,6 +297,12 @@ const (
 	DashboardDetailStateOk       DashboardDetailState = "ok"
 	DashboardDetailStateSkip     DashboardDetailState = "skip"
 	DashboardDetailStateUnknown  DashboardDetailState = "unknown"
+)
+
+// Defines values for DashboardFileSettingsNoAnswerState.
+const (
+	DashboardFileSettingsNoAnswerStateCritical DashboardFileSettingsNoAnswerState = "critical"
+	DashboardFileSettingsNoAnswerStateDegraded DashboardFileSettingsNoAnswerState = "degraded"
 )
 
 // Defines values for DashboardFileSettingsNotifyMinState.
@@ -327,6 +345,12 @@ const (
 	DashboardReadLastRollupStateUnknown  DashboardReadLastRollupState = "unknown"
 )
 
+// Defines values for DashboardReadNoAnswerState.
+const (
+	DashboardReadNoAnswerStateCritical DashboardReadNoAnswerState = "critical"
+	DashboardReadNoAnswerStateDegraded DashboardReadNoAnswerState = "degraded"
+)
+
 // Defines values for DashboardReadNotifyMinState.
 const (
 	DashboardReadNotifyMinStateCritical DashboardReadNotifyMinState = "critical"
@@ -340,6 +364,12 @@ const (
 	DashboardReadStateOk       DashboardReadState = "ok"
 	DashboardReadStateSkip     DashboardReadState = "skip"
 	DashboardReadStateUnknown  DashboardReadState = "unknown"
+)
+
+// Defines values for DashboardUpdateNoAnswerState.
+const (
+	DashboardUpdateNoAnswerStateCritical DashboardUpdateNoAnswerState = "critical"
+	DashboardUpdateNoAnswerStateDegraded DashboardUpdateNoAnswerState = "degraded"
 )
 
 // Defines values for DashboardUpdateNotifyMinState.
@@ -5779,11 +5809,15 @@ type DashboardCreate struct {
 	Description        *string                        `json:"description"`
 	InvestigatorPrompt *string                        `json:"investigator_prompt"`
 	Name               string                         `json:"name"`
+	NoAnswerState      *DashboardCreateNoAnswerState  `json:"no_answer_state,omitempty"`
 	NotifyEmail        *string                        `json:"notify_email"`
 	NotifyMinState     *DashboardCreateNotifyMinState `json:"notify_min_state,omitempty"`
 	SensorIds          *[]openapi_types.UUID          `json:"sensor_ids,omitempty"`
 	TenantId           *openapi_types.UUID            `json:"tenant_id"`
 }
+
+// DashboardCreateNoAnswerState defines model for DashboardCreate.NoAnswerState.
+type DashboardCreateNoAnswerState string
 
 // DashboardCreateNotifyMinState defines model for DashboardCreate.NotifyMinState.
 type DashboardCreateNotifyMinState string
@@ -5805,6 +5839,7 @@ type DashboardDetail struct {
 	MemberCount        int                             `json:"member_count"`
 	Members            []DashboardMemberView           `json:"members"`
 	Name               string                          `json:"name"`
+	NoAnswerState      *DashboardDetailNoAnswerState   `json:"no_answer_state,omitempty"`
 	NotifyEmail        *string                         `json:"notify_email"`
 	NotifyMinState     DashboardDetailNotifyMinState   `json:"notify_min_state"`
 	State              DashboardDetailState            `json:"state"`
@@ -5814,6 +5849,9 @@ type DashboardDetail struct {
 
 // DashboardDetailLastRollupState defines model for DashboardDetail.LastRollupState.
 type DashboardDetailLastRollupState string
+
+// DashboardDetailNoAnswerState defines model for DashboardDetail.NoAnswerState.
+type DashboardDetailNoAnswerState string
 
 // DashboardDetailNotifyMinState defines model for DashboardDetail.NotifyMinState.
 type DashboardDetailNotifyMinState string
@@ -5884,8 +5922,12 @@ type DashboardFileSettings struct {
 	Description        *string                              `json:"description"`
 	InvestigatorPrompt *string                              `json:"investigator_prompt"`
 	Name               string                               `json:"name"`
+	NoAnswerState      *DashboardFileSettingsNoAnswerState  `json:"no_answer_state,omitempty"`
 	NotifyMinState     *DashboardFileSettingsNotifyMinState `json:"notify_min_state,omitempty"`
 }
+
+// DashboardFileSettingsNoAnswerState defines model for DashboardFileSettings.NoAnswerState.
+type DashboardFileSettingsNoAnswerState string
 
 // DashboardFileSettingsNotifyMinState defines model for DashboardFileSettings.NotifyMinState.
 type DashboardFileSettingsNotifyMinState string
@@ -6007,6 +6049,7 @@ type DashboardRead struct {
 	LastRollupState    *DashboardReadLastRollupState `json:"last_rollup_state"`
 	MemberCount        int                           `json:"member_count"`
 	Name               string                        `json:"name"`
+	NoAnswerState      *DashboardReadNoAnswerState   `json:"no_answer_state,omitempty"`
 	NotifyEmail        *string                       `json:"notify_email"`
 	NotifyMinState     DashboardReadNotifyMinState   `json:"notify_min_state"`
 	State              DashboardReadState            `json:"state"`
@@ -6016,6 +6059,9 @@ type DashboardRead struct {
 
 // DashboardReadLastRollupState defines model for DashboardRead.LastRollupState.
 type DashboardReadLastRollupState string
+
+// DashboardReadNoAnswerState defines model for DashboardRead.NoAnswerState.
+type DashboardReadNoAnswerState string
 
 // DashboardReadNotifyMinState defines model for DashboardRead.NotifyMinState.
 type DashboardReadNotifyMinState string
@@ -6034,13 +6080,19 @@ type DashboardReadState string
 //     string turns mail off.
 //   - “notify_min_state“ -- the state a change must reach before mail is
 //     sent.
+//   - “no_answer_state“ -- what a member check without an answer counts
+//     as: “degraded“ or “critical“.
 type DashboardUpdate struct {
 	AddSensorIds    *[]openapi_types.UUID          `json:"add_sensor_ids"`
 	Name            *string                        `json:"name"`
+	NoAnswerState   *DashboardUpdateNoAnswerState  `json:"no_answer_state"`
 	NotifyEmail     *string                        `json:"notify_email"`
 	NotifyMinState  *DashboardUpdateNotifyMinState `json:"notify_min_state"`
 	RemoveSensorIds *[]openapi_types.UUID          `json:"remove_sensor_ids"`
 }
+
+// DashboardUpdateNoAnswerState defines model for DashboardUpdate.NoAnswerState.
+type DashboardUpdateNoAnswerState string
 
 // DashboardUpdateNotifyMinState defines model for DashboardUpdate.NotifyMinState.
 type DashboardUpdateNotifyMinState string

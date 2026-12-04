@@ -117,7 +117,11 @@ The other knobs:
 - `--for-seconds` is hold-time hysteresis: a failing state only
   counts toward the rollup after it has held that long (recovery is
   immediate). Our `120` means a single flapping pod won't page
-  anyone.
+  anyone. With a hold time, the dashboard page shows the new state when
+  the hold time ends. A mail, if the dashboard sends one (see Step 4),
+  goes out with the next result of a check of that dashboard. For a
+  dashboard of daily checks, that can be the next day. A hold time of 0
+  sends the mail with the result itself.
 
 Verify:
 
@@ -212,6 +216,13 @@ with these rules:
 - `skip` members are excluded from the fold; `unknown` members
   contribute as `degraded` — a sensor that cannot evaluate is a
   problem, not a pass.
+- A dashboard created or edited with `--no-answer-state critical`
+  counts a member as `critical` in two cases: its last confirmed result
+  is `unknown` (after its hold time), or MEHO paused it after refused
+  sign-ins (at once). A late member, a member that never ran, and a
+  member a person paused count as before. The page shows the state
+  each time it is read. The stored state and the mails change only when
+  a member check posts a result (see `--for-seconds` above).
 - Each member's contribution is capped at its `severity`.
 - A failing state inside its `for:` window contributes `ok` and shows
   as *pending* in the member breakdown.
@@ -251,6 +262,15 @@ Then watch the timeline unfold:
    off-phase pods and it crosses to `critical`.
 4. Fix the deployment. Recovery is immediate on the next evaluation —
    no hold-time on the way back to `ok`.
+
+The example dashboard changes only on the page. It sends no mail: it
+has no recipient, and its mail floor is `critical` by default. To get a
+mail at `degraded`, run
+`meho dashboard edit <dashboard_id> --notify-email <address> --notify-min-state degraded`;
+the server sends only to addresses its `MAIL_RECIPIENT_ALLOWLIST`
+allows. Then the mail goes out with the next evaluation of a sensor of
+that dashboard after the hold time, and an all-clear mail goes out when
+the dashboard turns green.
 
 Each evaluation stores its evidence on the sensor's projection
 (`last_value`, `last_evidence`, `last_evaluated_at`) — enough to see
@@ -347,7 +367,8 @@ It ends at the end time. It ends earlier when the sensor gets worse,
 for example from `degraded` to `critical`. Then the warnings come back:
 the advisory warns again, and when the sensor still fails at the end
 time, the dashboard's recipients get a mail that says the
-acknowledgement ended. MEHO writes an [audit row](../reference/words.md#audit-record) when you acknowledge,
+acknowledgement ended, if the sensor's state reaches the dashboard's
+mail floor (`--notify-min-state`). MEHO writes an [audit row](../reference/words.md#audit-record) when you acknowledge,
 and when it ends.
 
 You need the `operator` role or higher, or the approver right (a person
@@ -553,9 +574,11 @@ The quickstart above is the core loop. A few surfaces extend it:
 - **Threshold bands.** The assertion's `degraded` and `critical` bounds
   (Step 2) let one sensor carry two severities from a single evaluation
   — a soft warning and a hard alarm.
-- **Notifications on transition.** A dashboard can email its configured
-  recipients when its rollup crosses into a non-green state, so a red
-  estate reaches a person without anyone watching the console.
+- **Notifications on transition.** A dashboard with recipients
+  (`--notify-email`) mails them when its state changes and the old or
+  the new state reaches its mail floor (`--notify-min-state`, `critical`
+  by default). So a red estate reaches a person, and so does its
+  all-clear, without anyone watching the console.
 - **Which items breached.** When a sensor fails on an aggregate (a count
   over a threshold), its evidence carries a bounded **sample** of the
   offending rows — the specific objects or series that broke the check —

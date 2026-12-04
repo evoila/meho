@@ -731,8 +731,9 @@ func newRootCmdFor(args []string) *cobra.Command {
 	// `meho doctor` is left out: it must make exactly the network calls
 	// it reports, and none at all with --no-network. `meho --version` is
 	// left out too: it prints only the CLI line, so an unreachable
-	// backplane must not delay it.
-	if !invokesDoctor(root, args) && !invokesRootVersionFlag(root, args) {
+	// backplane must not delay it. `meho secret read` sends no request:
+	// it prints a link it builds itself.
+	if !invokesDoctor(root, args) && !invokesRootVersionFlag(root, args) && !invokesSecretRead(root, args) {
 		registerDynamicSubcommands(root)
 	}
 
@@ -825,6 +826,12 @@ func sendsNoBackplaneRequest(cmd *cobra.Command) bool {
 func invokesDoctor(root *cobra.Command, args []string) bool {
 	c, _, err := root.Find(args)
 	return err == nil && c != nil && c.Parent() == root && c.Name() == "doctor"
+}
+
+// invokesSecretRead reports whether args run the built-in `meho secret read`.
+func invokesSecretRead(root *cobra.Command, args []string) bool {
+	c, _, err := root.Find(args)
+	return err == nil && c.CommandPath() == "meho secret read"
 }
 
 // invokesRootVersionFlag reports whether args make cobra print the

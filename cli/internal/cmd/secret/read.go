@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/evoila/meho/cli/internal/auth"
 	"github.com/evoila/meho/cli/internal/dispatch"
 	"github.com/evoila/meho/cli/internal/output"
 )
@@ -78,7 +79,7 @@ func newReadCmd() *cobra.Command {
 		},
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
 			if approvalID != "" {
 				return runReadApproved(cmd, approvalID, backplaneOverride)
 			}
@@ -111,15 +112,15 @@ func runRead(cmd *cobra.Command, targetName, backplaneOverride string) error {
 				"pipe-only — redirect or pipe stdout (e.g. `$(meho secret read …)`)",
 		), false)
 	}
-	backplaneURL, err := resolveBackplane(backplaneOverride)
-	if err != nil {
-		return output.RenderError(cmd.ErrOrStderr(), classifyBackplaneError(err), false)
+	origin, serr := consoleOrigin(backplaneOverride)
+	if serr != nil {
+		return output.RenderError(cmd.ErrOrStderr(), serr, false)
 	}
 	query := url.Values{"connector_id": {vaultConnectorID}, "op": {opKVRead}}
 	if targetName != "" {
 		query.Set("target", targetName)
 	}
-	printConsoleLink(cmd, consoleBase(backplaneURL)+"/ui/operations?"+query.Encode())
+	printConsoleLink(cmd, origin+"/ui/operations?"+query.Encode())
 	return dispatch.ErrOpError
 }
 
@@ -132,10 +133,32 @@ func printConsoleLink(cmd *cobra.Command, link string) {
 	fmt.Fprintf(cmd.ErrOrStderr(), "meho: %s %s\n", consoleOnlyText, link)
 }
 
-// consoleBase is the backplane URL without a trailing slash.
-func consoleBase(backplaneURL string) string {
-	return strings.TrimRight(backplaneURL, "/")
+// noLinkText is the answer when the backplane address gives no link.
+const noLinkText = "the backplane address is not an http or https address with a host, so there is no link"
+
+// consoleOrigin is the scheme, host and port of the backplane address (the
+// --backplane flag, else the last `meho login`); nothing else of it is printed.
+func consoleOrigin(override string) (string, *output.StructuredError) {
+	raw := override
+	if raw == "" {
+		cfg, err := auth.LoadConfig()
+		if err != nil {
+			return "", classifyBackplaneError(&errNoBackplaneConfigured{inner: err})
+		}
+		raw = cfg.BackplaneURL
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", output.Unexpected(noLinkText)
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
+
+// exitCode ends the command with the code and prints nothing more.
+type exitCode int
+
+func (exitCode) Error() string   { return "" }
+func (c exitCode) ExitCode() int { return int(c) }
 
 // runReadApproved prints the sentence and the link to the value page of the
 // approved request. It sends no call, so the approval is not used: the
@@ -153,10 +176,10 @@ func runReadApproved(cmd *cobra.Command, idArg, backplaneOverride string) error 
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected(fmt.Sprintf("--approval %q is not a request id: %v", idArg, err)), false)
 	}
-	backplaneURL, err := resolveBackplane(backplaneOverride)
-	if err != nil {
-		return output.RenderError(cmd.ErrOrStderr(), classifyBackplaneError(err), false)
+	origin, serr := consoleOrigin(backplaneOverride)
+	if serr != nil {
+		return output.RenderError(cmd.ErrOrStderr(), serr, false)
 	}
-	printConsoleLink(cmd, consoleBase(backplaneURL)+"/ui/secret-values/"+requestID.String())
-	return output.RenderError(cmd.ErrOrStderr(), output.Unexpected("no value written"), false)
+	printConsoleLink(cmd, origin+"/ui/secret-values/"+requestID.String())
+	return exitCode(output.ExitUnexpected)
 }

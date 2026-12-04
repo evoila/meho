@@ -172,6 +172,63 @@ func TestSecretReadApprovedSendsNoCall(t *testing.T) {
 	}
 }
 
+// TestSecretReadLinkHoldsOnlySchemeHostAndPort — a saved backplane
+// address with a password, with a query and with a path: the link starts
+// with the scheme, the host and the port only, the command adds the
+// console path, and no part of the made-up credential is printed. stderr
+// is exactly the sentence and the link, for both forms.
+func TestSecretReadLinkHoldsOnlySchemeHostAndPort(t *testing.T) {
+	const sentence = "meho: " + consoleOnlyText + " "
+	cases := []struct{ name, saved, origin string }{
+		{"password", "https://admin:made-up-pw-r4@bp.example:8443", "https://bp.example:8443"},
+		{"query", "https://bp.example/?token=made-up-tok-r4", "https://bp.example"},
+		{"path", "http://bp.example/made-up-path-r4/api", "http://bp.example"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			primeToken(t, tc.saved)
+			withStdoutTTY(t, false)
+
+			out, errOut, err := runReadCmd(t, "--field", "password", "secret", "app/db")
+			if !errors.Is(err, dispatch.ErrOpError) || out != "" {
+				t.Fatalf("a read must exit 1 with empty stdout; err=%v out=%q", err, out)
+			}
+			want := sentence + tc.origin + "/ui/operations?connector_id=vault-1.x&op=vault.kv.read\n"
+			if errOut != want {
+				t.Errorf("stderr:\n got %q\nwant %q", errOut, want)
+			}
+
+			out, errOut, err = runReadCmd(t, "--approval", approvalStubID, "--field", "password")
+			if exitCodeOf(err) != 4 || out != "" {
+				t.Fatalf("an approved read must exit 4 with empty stdout; err=%v out=%q", err, out)
+			}
+			want = sentence + tc.origin + "/ui/secret-values/" + approvalStubID + "\n"
+			if errOut != want {
+				t.Errorf("stderr:\n got %q\nwant %q", errOut, want)
+			}
+		})
+	}
+}
+
+// TestSecretReadWithAnAddressThatGivesNoLink — an address that is not
+// http or https, or has no host: one fixed sentence, no link, and no part
+// of the address.
+func TestSecretReadWithAnAddressThatGivesNoLink(t *testing.T) {
+	for _, saved := range []string{"ftp://bp.example/made-up-r4", "https:///made-up-r4", "made-up-r4"} {
+		t.Run(saved, func(t *testing.T) {
+			primeToken(t, saved)
+			withStdoutTTY(t, false)
+			out, errOut, err := runReadCmd(t, "--field", "password", "secret", "app/db")
+			if exitCodeOf(err) != 4 || out != "" {
+				t.Fatalf("no link must exit 4 with empty stdout; err=%v out=%q", err, out)
+			}
+			if !strings.Contains(errOut, noLinkText) || strings.Contains(errOut, "made-up-r4") {
+				t.Errorf("stderr must be the fixed sentence only; got %q", errOut)
+			}
+		})
+	}
+}
+
 // TestSecretReadSourceHoldsNoValueCall — the package source holds no call
 // to the approved-fetch route and no reveal_secret parameter, and read.go
 // sends no operation call at all.

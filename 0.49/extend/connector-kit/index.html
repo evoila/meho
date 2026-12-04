@@ -3846,8 +3846,11 @@ operations you register, not <code>execute</code>.</p>
   result. When you catch it anyway and return <code>reachable=False</code>, MEHO does
   the same: it does not store your result, and it answers that it could
   not read the secret. A result with <code>reachable=True</code> is stored as usual.
-  When a later read of the secret in the same <code>fingerprint</code> works (a
-  retry), the failed read no longer counts.</li>
+  When a later read of the same secret in the same <code>fingerprint</code> works (a
+  retry), also under its other name (with or without <code>vault:</code>, or a
+  Google path with or without <code>/versions/latest</code>), the failed read no
+  longer counts. A good read of another secret
+  does not change this.</li>
 <li><strong>A failed sign-in at the system is the system's result.</strong> When your
   <code>auth_headers</code> also signs in at the system (for example to get a
   session ticket), a refused sign-in there is not a failed secret read.

@@ -451,14 +451,33 @@ def _build_real_site(tmp_path: Path, version: str) -> Path:
 def test_dev_pages_say_they_describe_the_next_release(tmp_path: Path) -> None:
     out = _build_real_site(tmp_path, "dev")
 
-    page = (out / "install" / "index.html").read_text()
-    assert _DEV_LINE in page
-    # From <site>/dev/install/ this is <site>/latest/install/.
-    assert '<a href="../../latest/install/">' in page
-    assert _DEV_LINE in (out / "index.html").read_text()
-    assert '<a href="./../latest/">' in (out / "index.html").read_text()
-    assert '<link rel="canonical" href="https://evoila.github.io/meho/latest/install/">' in page
+    # Each page links to the home page of `latest`, at any depth. From
+    # <site>/dev/<page>/ each link resolves to <site>/latest/.
+    links = {
+        "index.html": '<a href="././../latest/">',
+        "install/index.html": '<a href="./../../latest/">',
+        "install/login/ad-ldap/index.html": '<a href="./../../../../latest/">',
+    }
+    for path, link in links.items():
+        page = (out / path).read_text()
+        assert _DEV_LINE in page, path
+        assert link in page, path
+        assert "Go to the docs of the newest release." in page, path
+
+    install = (out / "install" / "index.html").read_text()
+    assert '<link rel="canonical" href="https://evoila.github.io/meho/latest/install/">' in install
     assert "https://evoila.github.io/meho/dev/" not in (out / "sitemap.xml").read_text()
+
+
+def test_dev_page_link_never_names_the_page(tmp_path: Path) -> None:
+    # A page that is new on main may not exist in the newest release.
+    out = _build_real_site(tmp_path, "dev")
+
+    page = (out / "install" / "try-on-laptop" / "index.html").read_text()
+    banner = page[page.index('class="md-banner') :]
+    banner = banner[: banner.index("</aside>")]
+    assert '<a href="./../../../latest/">' in banner
+    assert "try-on-laptop" not in banner
 
 
 def test_release_pages_show_no_dev_line(tmp_path: Path) -> None:

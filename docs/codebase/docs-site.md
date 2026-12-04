@@ -137,9 +137,10 @@ message.
 ## What a reader of `dev` sees
 
 - Every `dev` page shows one line at the top: the pages describe the
-  next release, which is not released yet. The line links to the same
-  page under `latest`. A page that is new on main has no such page under
-  `latest` yet, so that link answers 404.
+  next release, which is not released yet. The line links to the home
+  page of `latest`, on every page. A page that is new on main has no
+  copy under `latest` yet, and the build of `dev` cannot know which
+  pages a release has, so the link never names the page.
 - How it works: mike sets the variable `MIKE_DOCS_VERSION` while it
   builds a version. `mkdocs.yml` copies it into `extra.docs_version`
   (`!ENV`). `docs-site-overrides/main.html` fills Material's `announce`

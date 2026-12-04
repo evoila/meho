@@ -285,6 +285,25 @@ def test_a_deleted_or_destroyed_version_has_no_key_names_and_no_error(
     assert answer == {**_GOOD_ANSWER_METADATA, **answer_metadata, "keys": []}
 
 
+@pytest.mark.parametrize(
+    "gone",
+    [{"deletion_time": _PAST}, {"destroyed": True}],
+    ids=["deleted", "destroyed"],
+)
+def test_a_gone_version_with_a_data_map_has_no_key_names(gone: dict[str, Any]) -> None:
+    answer = ops_kv_read_hidden.hidden_answer(_payload(data={"username": _MARKER}, **gone))
+    assert answer["keys"] == []
+    assert "username" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("form", [[_MARKER], 7749, _MARKER, True, {7749: _MARKER}])
+def test_a_gone_version_with_a_data_part_of_another_shape_is_an_error(form: Any) -> None:
+    with pytest.raises(ops_kv_read_hidden.VaultKvAnswerShapeError) as caught:
+        ops_kv_read_hidden.hidden_answer(_payload(data=form, destroyed=True))
+    assert "'data.data'" in str(caught.value)
+    assert _MARKER not in str(caught.value)
+
+
 def test_a_version_deleted_later_keeps_its_key_names() -> None:
     answer = ops_kv_read_hidden.hidden_answer(_payload(deletion_time=_FUTURE))
     assert answer == {**_GOOD_ANSWER_METADATA, "deletion_time": _FUTURE, "keys": ["user"]}

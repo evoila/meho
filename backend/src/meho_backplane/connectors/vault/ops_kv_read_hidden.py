@@ -188,14 +188,15 @@ def _key_names(secret_data: Any, *, gone: bool) -> list[str]:
     """The sorted key names of *secret_data*.
 
     The data may be missing only for a version that is *gone* (destroyed, or
-    deleted at a time that has passed); such a version has no key names.
+    deleted at a time that has passed). A gone version has no key names,
+    also when the data is there; its shape is still checked.
     """
     if secret_data is None and gone:
         return []
     secret = _map(secret_data, "data.data")
     if not all(isinstance(key, str) for key in secret):
         raise VaultKvAnswerShapeError("the Vault answer has a key at 'data.data' that is no text")
-    return sorted(secret)
+    return [] if gone else sorted(secret)
 
 
 def hidden_answer(payload: Any) -> dict[str, Any]:
@@ -209,7 +210,8 @@ def hidden_answer(payload: Any) -> dict[str, Any]:
     the parsed value; an empty ``deletion_time`` becomes ``None``.
 
     ``data.data`` may be missing only when the version is destroyed, or its
-    ``deletion_time`` has passed; then the answer has no key names. Anything
+    ``deletion_time`` has passed. Such a version has no key names, also when
+    ``data.data`` is there (its shape is still checked). Anything
     else raises :class:`VaultKvAnswerShapeError` for the whole call; the
     error names the part, never a value.
     """

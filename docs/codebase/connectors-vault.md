@@ -771,7 +771,8 @@ metadata. It never returns a value.
   The answer holds the parsed values: times are written again in UTC, and
   an empty `deletion_time` becomes `null`.
 - `data.data` may be missing only when the version is destroyed, or its
-  `deletion_time` has passed. Then `keys` is `[]`. A missing `data.data`
+  `deletion_time` has passed. Such a version has `keys: []`, also when
+  `data.data` is there; its shape is still checked. A missing `data.data`
   with a deletion time in the future is an error.
 - Anything else is an error for the whole call. The error names the part
   (for example `data.metadata.deletion_time`), never a value.

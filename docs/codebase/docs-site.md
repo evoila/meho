@@ -23,6 +23,7 @@ force nav curation of files that were never written for outsiders.
 |---|---|---|
 | `mkdocs.yml` | repo root | Site config: Material theme (light/dark toggle), strict mode, nav skeleton, mike version provider |
 | `docs-site/` | repo root | Page sources; one directory per top-level nav section, `index.md` each |
+| `docs-site-overrides/main.html` | repo root | Theme override (`theme.custom_dir`): the line at the top of the `dev` pages |
 | `.github/workflows/docs-site.yml` | workflows | PR check (`mkdocs build --strict`) + tag-push deploy (mike → gh-pages) |
 | `scripts/ci/docs_deploy.sh` | scripts/ci | The deploy step: which version a tag publishes under, and whether it moves `latest` |
 | `scripts/ci/docs_publish_dev.sh` | scripts/ci | The main step: publishes main as the version `dev`; never moves `latest` |
@@ -95,7 +96,8 @@ the install guide a person reads fits the release they install: it
 never names a chart value or a CLI flag that came after that release.
 Main is ahead of the newest release, so it has its own version.
 
-1. A push to `main` that changes `docs-site/**` or `mkdocs.yml` runs the
+1. A push to `main` that changes `docs-site/**`, `docs-site-overrides/**`
+   or `mkdocs.yml` runs the
    same `deploy` job (a manual run of the workflow on `main` does too).
 2. The deploy step runs `scripts/ci/docs_publish_dev.sh`.
 3. `mike deploy --title "next release (not released yet)" dev` builds
@@ -131,6 +133,26 @@ both scripts fetch it again, build again and push again
 the tags again: has its minor got a final tag? The main publish checks
 its guards again. Each script tries at most 3 times, then fails with a
 message.
+
+## What a reader of `dev` sees
+
+- Every `dev` page shows one line at the top: the pages describe the
+  next release, which is not released yet. The line links to the same
+  page under `latest`. A page that is new on main has no such page under
+  `latest` yet, so that link answers 404.
+- How it works: mike sets the variable `MIKE_DOCS_VERSION` while it
+  builds a version. `mkdocs.yml` copies it into `extra.docs_version`
+  (`!ENV`). `docs-site-overrides/main.html` fills Material's `announce`
+  block only when that value is `dev`. For every other version, and for
+  a plain `mkdocs build`, the block is empty and the theme shows no
+  banner.
+- The mike plugin has `canonical_version: latest`. So the canonical link
+  of each page and the sitemap of each version point at `latest`, and
+  search engines treat the pages of the newest release as the main
+  ones. This holds for every version built from now on; versions already
+  on `gh-pages` keep their old pages until they are built again.
+- `backend/tests/test_ci_docs_deploy.py` builds the real site as `dev`
+  and as a release and checks the line, the link and the canonical link.
 
 ## Local development
 

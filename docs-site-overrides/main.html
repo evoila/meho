@@ -1,0 +1,20 @@
+{#- SPDX-License-Identifier: Apache-2.0 -#}
+{#- Copyright (c) 2026 evoila Group -#}
+{#-
+  Theme override of the docs site (custom_dir in mkdocs.yml).
+
+  The pages of the version `dev` (built from main) show one line at the
+  top: they describe the next release, with a link to the same page of
+  the newest release (`latest`). mike sets MIKE_DOCS_VERSION while it
+  builds a version; mkdocs.yml copies it into `extra.docs_version`.
+  Every other build renders no line: the block is empty, so the theme
+  shows no banner.
+-#}
+{% extends "base.html" %}
+
+{% block announce -%}
+  {%- if config.extra.docs_version == "dev" -%}
+    These pages describe the next release, which is not released yet.
+    <a href="{{ base_url }}/../latest/{{ page.url }}">Read this page for the newest release.</a>
+  {%- endif -%}
+{%- endblock %}

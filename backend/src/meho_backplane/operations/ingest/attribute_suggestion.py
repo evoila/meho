@@ -3,9 +3,10 @@
 
 """A suggestion of the nine attributes of an imported operation.
 
-:func:`suggest_attributes` is pure. It reads the HTTP verb, the path and the
-marks of the floors (the credential class and the caller-address mark, which come from
-the connector's code and its spec corrections). MEHO calls it only to show a
+:func:`suggest_attributes` is pure. It reads the HTTP verb, the path, the
+import's delete decision and the marks of the floors (the credential class
+and the caller-address mark, which come from the connector's code and its
+spec corrections). MEHO calls it only to show a
 suggestion to a person, and when a person confirms a group "as suggested".
 The suggestion is never stored on its own and never decides anything.
 """
@@ -37,19 +38,23 @@ def floor_marks_of(descriptor: EndpointDescriptor) -> FloorMarks:
     return FloorMarks(credential=facts.credential, caller_address=bool(facts.caller_address))
 
 
-def suggest_attributes(method: str, floors: FloorMarks, *, path: str) -> OperationFacts:
+def suggest_attributes(
+    method: str, floors: FloorMarks, *, path: str, import_deletes: bool = False
+) -> OperationFacts:
     """Suggest the nine attributes of an operation from its HTTP *method*, *path* and *floors*.
 
     ``GET`` and ``HEAD`` give ``read``. ``DELETE`` gives ``change`` that
-    deletes and cannot be undone. Every other verb gives ``change``. A path
-    whose name says that it deletes (the import's rule in
+    deletes and cannot be undone. Every other verb gives ``change``. The
+    import's own delete decision (*import_deletes*, stored on the row; it
+    also reads the ``operationId``) and a path whose name says that it
+    deletes (the import's rule in
     :func:`~meho_backplane.delete_names.destructive_action_name_in_path`, for
-    example ``POST /VirtualMachine/{moId}/Destroy_Task``) also gives
+    example ``POST /VirtualMachine/{moId}/Destroy_Task``) also give
     "deletes". Every other yes-or-no attribute is ``False``.
     """
     verb = method.upper()
     is_delete = verb == "DELETE"
-    deletes = is_delete or destructive_action_name_in_path(path) is not None
+    deletes = is_delete or import_deletes or destructive_action_name_in_path(path) is not None
     return OperationFacts(
         effect="read" if verb in _READ_VERBS else "change",
         credential=floors.credential,

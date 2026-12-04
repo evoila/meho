@@ -253,7 +253,15 @@ def _resolve_answers(
 
     if answers is None:
         return [
-            (row, suggest_attributes(row.method or "", floor_marks_of(row), path=row.path or ""))
+            (
+                row,
+                suggest_attributes(
+                    row.method or "",
+                    floor_marks_of(row),
+                    path=row.path or "",
+                    import_deletes=bool(row.import_deletes),
+                ),
+            )
             for row in rows
         ]
     by_op_id = {row.op_id: row for row in rows}

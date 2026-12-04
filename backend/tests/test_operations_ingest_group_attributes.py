@@ -308,6 +308,13 @@ def test_suggestion_of_a_post_without_a_delete_name_does_not_delete(path: str) -
     assert suggest_attributes("POST", _NO_FLOORS, path=path).deletes is False
 
 
+def test_suggestion_carries_the_import_delete_decision() -> None:
+    facts = suggest_attributes("POST", _NO_FLOORS, path="/items/{id}/action", import_deletes=True)
+    assert facts.effect == "change"
+    assert facts.deletes is True
+    assert facts.cannot_be_undone is False
+
+
 # ---------------------------------------------------------------------------
 # Whole path: import, confirm as suggested, read the rows back
 # ---------------------------------------------------------------------------
@@ -378,6 +385,42 @@ async def test_confirm_as_suggested_does_not_lower_any_level(
         assert order.index(level) >= order.index(stored[op_id]), (op_id, level, stored[op_id])
     assert level_in_force(rows[_DESTROY], high_risk=False).level == "dangerous"
     assert level_in_force(rows[_SEARCH], high_risk=False).level == stored[_SEARCH]
+
+
+_ACTION = "POST:/items/{id}/action"
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_keeps_the_import_delete_decision(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    spec = (
+        _spec()
+        + """
+  /items/{id}/action:
+    post:
+      operationId: DeleteItem
+      summary: Run an action on an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Done.}}
+"""
+    )
+    assign = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _ACTION), "items"))
+    await _import(embedding, spec, llm=[_PROPOSE, assign])
+    rows = await _rows()
+    assert rows[_ACTION].import_deletes is True
+    assert rows[_ACTION].requires_approval is True
+    assert rows[_ADD].import_deletes is False
+
+    await _confirm()
+
+    rows = await _rows()
+    assert rows[_ACTION].deletes is True
+    assert rows[_ACTION].effect == "change"
+    assert rows[_LIST].effect == "read"
+    assert rows[_ADD].deletes is False
 
 
 @pytest.mark.asyncio

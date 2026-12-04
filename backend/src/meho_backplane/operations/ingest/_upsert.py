@@ -380,6 +380,7 @@ def _build_new_descriptor(
         runs_caller_code=None,
         turns_off_safeguard=None,
         interrupts_service=None,
+        import_deletes=ctx.proto.import_deletes,
         is_enabled=False,
         needs_reingest=False,
         embedding=embedding,
@@ -427,8 +428,11 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
 
     An imported operation has no ``hard_to_undo``: each re-import clears it.
     Its nine attributes are kept or cleared by :func:`_apply_attributes`.
+    The import's delete decision is a fact of the API file, so each re-import
+    writes it again.
     """
     existing.hard_to_undo = None
+    existing.import_deletes = ctx.proto.import_deletes
     if ctx.proto.op_class is not None and existing.op_class not in SECRET_CLASSES:
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):

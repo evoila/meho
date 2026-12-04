@@ -24,13 +24,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 import structlog
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.op_classes import declare_op_classes
-from meho_backplane.operations.ingest import parse_openapi, register_ingested_operations
+from meho_backplane.operations import typed_register
+from meho_backplane.operations.ingest import (
+    connector_op_classes,
+    parse_openapi,
+    register_ingested_operations,
+)
 from meho_backplane.operations.ingest.connector_op_classes import (
     apply_connector_op_classes,
     lock_connector_op_classes,
@@ -277,3 +282,26 @@ async def test_an_ingest_waits_until_the_start_commits(pg_engine: None) -> None:
             await session.execute(
                 delete(EndpointDescriptor).where(EndpointDescriptor.product == "lockreal")
             )
+
+
+async def _lock_is_free(product: str) -> bool:
+    async with get_sessionmaker()() as session, session.begin():
+        return bool(
+            await session.scalar(
+                text("SELECT pg_try_advisory_xact_lock(:k)"),
+                {"k": connector_op_classes._lock_key(product, f"{product}-rest")},
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_start_releases_the_connector_lock_when_it_commits(
+    pg_engine: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(typed_register, "_TYPED_OP_REGISTRARS", [])
+    monkeypatch.setattr(typed_register, "assert_connector_declarations_valid", AsyncMock())
+    with kept_op_class_state():
+        declare_op_classes(write=(_OP_ID,), product="lockend", impl_id="lockend-rest")
+        async with typed_register.operation_catalog_write():
+            assert not await _lock_is_free("lockend")
+        assert await _lock_is_free("lockend")

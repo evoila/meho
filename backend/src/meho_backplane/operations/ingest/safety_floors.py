@@ -250,9 +250,10 @@ def apply_safety_floor(
     An ingest that stores the class passes no *stored_row*: two different
     secret classes from the floor and the package stop it. A read of a
     stored row passes the row and never stops: the row's stored class
-    counts.
+    counts, and the switch check of the schema is left to the caller.
     """
-    check_switch_names(proto.parameter_schema, op_id=proto.op_id)
+    if stored_row is None:
+        check_switch_names(proto.parameter_schema, op_id=proto.op_id)
     floor = _FLOORS.get((product, impl_id))
     floored = floor(version, proto) if floor is not None else proto
     _check_op_class(floored)

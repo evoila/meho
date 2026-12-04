@@ -43,9 +43,11 @@ from meho_backplane.connectors.registry import (
     _import_connector_subpackages,
     registered_product_tokens,
 )
+from meho_backplane.op_classes import connector_op_class_marks, generic_op_key
 from meho_backplane.operations import typed_register
 from meho_backplane.settings import get_settings
 from meho_backplane.version import version as version_route
+from tests._op_class_state import kept_op_class_state
 
 _PKG = "fakemeho_conn"
 _BUILTIN_DIST = "fake-meho-core"
@@ -318,6 +320,26 @@ def test_listed_package_is_imported_and_registers_its_operations(
             "folders": ["acme_widget"],
         }
     ]
+
+
+_MARKING_INIT = (
+    "from meho_backplane.op_classes import declare_op_classes\n"
+    "declare_op_classes(\n"
+    "    credential_write=('POST:/v1/users/{id}',), product='acme', impl_id='acme-rest'\n"
+    ")\n"
+)
+
+
+def test_listed_package_declares_its_marks_when_meho_imports_it(site: Path, tmp_path: Path) -> None:
+    _add_listed_package(site, tmp_path)
+    _write(site / _PKG / "connectors" / "acme_widget" / "__init__.py", _MARKING_INIT)
+
+    with kept_op_class_state():
+        _import_connector_subpackages(_connectors_pkg())
+
+        assert connector_op_class_marks()[("acme", "acme-rest")] == {
+            generic_op_key("POST:/v1/users/{id}"): "credential_write"
+        }
 
 
 @pytest.fixture

@@ -36,6 +36,7 @@ from meho_backplane.operations.ingest.safety_floors import (
     secret_classes_that_differ,
 )
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
+from meho_backplane.operations.switch_registration import switch_names_problem
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
@@ -132,6 +133,12 @@ def build_delete_review(
                 f"the connector's floor gives the secret class {two_classes[0]}, and the "
                 f"package's mark gives {two_classes[1]}. They must agree before a new "
                 "ingest of the connector can run."
+            )
+        switch_problem = switch_names_problem(row.parameter_schema, op_id=row.op_id)
+        if switch_problem is not None:
+            reason = (
+                f"the stored parameter schema fails the check that a new ingest runs first: "
+                f"{switch_problem}. A new ingest of the same schema stops."
             )
         report.append(
             ConnectorReviewDeleteOp(

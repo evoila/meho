@@ -570,6 +570,35 @@ async def test_review_of_a_delete_with_two_secret_classes_asks_for_agreement_fir
 
 
 @pytest.mark.asyncio
+async def test_review_answers_for_a_stored_schema_that_fails_the_switch_check() -> None:
+    """A row an older MEHO version stored with an unknown switch: the review lists it."""
+    op_id = "DELETE:/v1/users/{id}"
+    tenant_id = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_id, group_count=1, ops_per_group=1)
+    await _add_stored_write(
+        tenant_id=tenant_id, op_id=op_id, safety_level="caution", requires_approval=False
+    )
+    schema = {
+        "type": "object",
+        "properties": {"note": {"type": "string", "x-meho-switch": "gone_switch"}},
+    }
+    async with get_sessionmaker()() as session, session.begin():
+        row = await session.scalar(
+            select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+        )
+        assert row is not None
+        row.parameter_schema = schema
+
+    payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+        "vmware-rest-9.0", tenant_id
+    )
+
+    [entry] = [item for item in payload.delete_ops_below_destructive if item.op_id == op_id]
+    assert "unknown switch 'gone_switch'" in entry.reason
+    assert "A new ingest of the same schema stops." in entry.reason
+
+
+@pytest.mark.asyncio
 async def test_review_payload_reports_stored_vendor_delete_action_names() -> None:
     """#4632: a stored VI-JSON delete that an earlier ingest left too weak is listed.
 

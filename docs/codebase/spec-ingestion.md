@@ -595,7 +595,10 @@ declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="examp
   the same inputs as the ingest: the row's stored texts, tags and
   schemas. So it says what a new ingest gives, or, for a stored delete
   with two secret classes, its `reason` says that the floor and the mark
-  must agree before a new ingest can run. `meho connector review` prints
+  must agree before a new ingest can run. A stored parameter schema that
+  fails the switch check a new ingest runs first (for example a switch
+  name this version does not know) does not stop the review either: its
+  `reason` says so. `meho connector review` prints
   each listed row's `reason` and adds no advice of its own. At start,
   `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
   wrote, so no new ingest is needed. It runs in the start-up transaction

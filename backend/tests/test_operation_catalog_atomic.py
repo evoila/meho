@@ -481,6 +481,32 @@ def test_start_that_fails_on_purpose_after_registration_changes_no_row(
         assert asyncio.run(_stored_op_class(ingested_id)) == "credential_write"
 
 
+def test_the_start_imports_the_connector_folders_before_it_stores_marked_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The marks a package declares at import are there when the start step runs."""
+    from meho_backplane import main
+
+    _use_registrars(monkeypatch, widget_registrar)
+    order: list[str] = []
+    real_import = main._eager_import_connectors
+    real_step = connector_op_classes.apply_connector_op_classes
+
+    def import_connectors() -> None:
+        real_import()
+        order.append("import")
+
+    async def start_step(session: AsyncSession) -> int:
+        order.append("start step")
+        return await real_step(session)
+
+    monkeypatch.setattr(main, "_eager_import_connectors", import_connectors)
+    monkeypatch.setattr(connector_op_classes, "apply_connector_op_classes", start_step)
+    with TestClient(main.app):
+        assert order == ["import", "start step"]
+        assert asyncio.run(_stored_release()) is not None
+
+
 def test_start_that_fails_while_starting_background_loops_changes_no_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

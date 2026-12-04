@@ -9,12 +9,14 @@ connector kind of the core registry. On the release it records the answers
 ``tests/fixtures/probe_release_v0_49_0.json``. On this tree, with the switch
 ``TARGETS_PROBE_REASON`` off, the REST answer and the ``targets.probe``
 answer must equal the release's for every kind and case, and the stored
-record may differ only by the closed list :data:`_ALLOWED`. One case differs
-on purpose: when MEHO's read of the target's secret fails and the kind
+record may differ only by the closed list :data:`_ALLOWED`. Two cases differ
+on purpose. When MEHO's read of the target's secret fails and the kind
 catches that error itself, the release stored the kind's "not reachable";
 this tree answers what the release gave when the error left the probe, with
 a fixed message in place of the error's text, and keeps the record
-(:func:`_let_out`).
+(:func:`_let_out`). When the kind lets an error of that read at the store
+out of the probe, the status and the error class are the release's, and
+only the message differs: the fixed message in place of the store's text.
 
 The faults go in at the transport, through each kind's real read:
 
@@ -778,9 +780,16 @@ def _assert_secret_read_case(
     assert product not in _READS_NO_SECRET, key
     kept = (release["stored_after_rest"] or {}).get("probe_method") == "an earlier probe"
     if kept and key not in _CAUGHT_WITH_A_MARK:
-        # The release let the error out (500) and kept the record: exactly that.
-        assert observed == release, key
-        return
+        # Differs on purpose, and only here: the connector let an error of a
+        # secret read at the store out of the probe. The release answered it
+        # with the store's text. The status and the error class stay those of
+        # the release; only the message differs: MEHO's fixed message in place
+        # of the store's text (_with_fixed_message changes nothing else).
+        assert observed["rest"]["status"] == release["rest"]["status"], key
+        assert (
+            observed["rest"]["body"]["detail"]["exception_class"]
+            == (release["rest"]["body"]["detail"]["exception_class"])
+        ), key
     # A case of the table: the recorded answer, with the fixed message as the
     # error's message. Else the kind's catch returns its own result: the
     # expected answer is the kind's let-out answer (:func:`_let_out`), with the

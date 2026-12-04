@@ -170,8 +170,9 @@ operations you register, not `execute`.
   the same: it does not store your result, and it answers that it could
   not read the secret. A result with `reachable=True` is stored as usual.
   When a later read of the same secret in the same `fingerprint` works (a
-  retry), also under its other name (with or without `vault:`), the
-  failed read no longer counts. A good read of another secret
+  retry), also under its other name (with or without `vault:`, or a
+  Google path with or without `/versions/latest`), the failed read no
+  longer counts. A good read of another secret
   does not change this.
 - **A failed sign-in at the system is the system's result.** When your
   `auth_headers` also signs in at the system (for example to get a

@@ -84,24 +84,25 @@ __all__ = [
 ]
 
 #: Why one read of a target's secret failed: no secret path, a path in a
-#: wrong form, no store of that kind, or the store failed or was not reached.
-SecretReadFault = Literal["missing", "wrong_form", "unknown_kind", "store_error"]
+#: wrong form, no store of that kind, a refusal by MEHO's own check before
+#: any call to the store, or the store failed or was not reached.
+SecretReadFault = Literal["missing", "wrong_form", "unknown_kind", "refused", "store_error"]
 
 
 @dataclasses.dataclass(frozen=True)
 class SecretReadFailure:
     """The one record of a failed read of a target's secret.
 
-    ``kind``, ``mount`` and ``path`` name the secret as MEHO resolved it, not
-    as it was typed. ``fault`` is set where the read failed. Every later step
-    reads this record and works nothing out again from the target's path.
+    ``kind`` and ``place`` name the secret as MEHO parsed it, not as it was
+    typed: two names of one secret give one place. ``fault`` is set where the
+    read failed. Every later step reads this record and works nothing out
+    again from the target's path.
     """
 
     error: BaseException
     fault: SecretReadFault
     kind: str
-    mount: str
-    path: str
+    place: tuple[str, ...]
 
 
 #: One list for each open :func:`watch_secret_reads`, the innermost last. Each
@@ -119,7 +120,7 @@ def watch_secret_reads() -> Iterator[list[SecretReadFailure]]:
     The probe uses it to tell MEHO's own failure from the target's: the
     place of the failure decides, not the class of the error. A watch inside
     another one does not hide an error from the outer one. A later read of
-    the same secret (the same store kind, mount and path, under any name) that
+    the same secret (the same store kind and parsed place, under any name) that
     works removes the errors of that secret: a failed
     read that a retry repaired is not the cause of what the probe found. A
     good read of another secret removes nothing.
@@ -138,10 +139,10 @@ def note_secret_read_failure(failure: SecretReadFailure) -> None:
         failures.append(failure)
 
 
-def note_secret_read_success(*, kind: str, mount: str, path: str) -> None:
+def note_secret_read_success(*, kind: str, place: tuple[str, ...]) -> None:
     """Note that MEHO's read of this secret worked: its earlier failures no longer count."""
     for failures in _secret_read_failures.get():
-        failures[:] = [f for f in failures if (f.kind, f.mount, f.path) != (kind, mount, path)]
+        failures[:] = [f for f in failures if (f.kind, f.place) != (kind, place)]
 
 
 class CredentialsReadError(Exception):

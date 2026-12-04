@@ -158,7 +158,8 @@ async def _probe(
     except Exception as exc:
         if not failed_reads:
             raise
-        failed = secret_read_answer(exc, failed_reads) or CaughtSecretReadError(exc)
+        # Any other error after a failed read: the fixed message, HTTP 500.
+        failed = secret_read_answer(exc, failed_reads) or CaughtSecretReadError(failed_reads[-1])
     raise failed  # outside the handler, so it has no link to the store's error
 
 

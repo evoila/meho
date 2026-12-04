@@ -50,6 +50,7 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.secret_field_map import check_secret_field_map_sources
 
 from ._log_marker import marker_check
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -446,11 +447,108 @@ async def test_a_store_error_raised_as_an_http_error_keeps_its_status(
     assert status == 503
     assert detail == _FIXED
     assert answer["status"] == "error"
-    assert _FIXED in str(answer)
+    # The operation error keeps the store's status.
+    assert f"503: {_FIXED}" in str(answer)
     assert _PASSWORD not in str(answer)
     assert not hits, [hit[:40] for hit in hits]
     assert await _stored("rest-t") == _GOOD
     assert await _stored("op-t") == _GOOD
+
+
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+async def test_a_store_error_with_no_status_answers_without_its_text(
+    monkeypatch: pytest.MonkeyPatch, catches: bool
+) -> None:
+    # Any error class of the store: MEHO's usual answer for a failed secret
+    # read, with the error's class and the fixed message, never its text.
+    connector = _CatchesEverything if catches else _LetsTheReadOut
+    monkeypatch.setattr(
+        targets_api,
+        "resolve_connector_or_label",
+        lambda t, for_probe=False: (connector, None, None),
+    )
+    _use_store(monkeypatch, ValueError(f"made-up store failure {_PASSWORD}"))
+    await _target("rest-t")
+    await _target("op-t")
+
+    with marker_check(_PASSWORD) as hits:
+        status, detail = await _rest("rest-t")
+        answer = await _operation("op-t")
+
+    assert status == 500
+    assert detail["error"] == "fingerprint_failed"
+    assert detail["exception_class"] == "ValueError"
+    assert detail["exception_message"] == _FIXED
+    assert answer["status"] == "error"
+    assert _FIXED in str(answer)
+    assert _PASSWORD not in str(detail)
+    assert _PASSWORD not in str(answer)
+    assert not hits, [hit[:40] for hit in hits]
+    assert await _stored("rest-t") == _GOOD
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status"),
+    [
+        (HTTPException(503, detail=f"made-up store answer: {_PASSWORD}"), 503),
+        (ValueError(f"made-up store failure {_PASSWORD}"), 500),
+    ],
+    ids=["http-503", "valueerror"],
+)
+async def test_the_field_map_read_answers_from_the_record(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, expected_status: int
+) -> None:
+    # The real field map check reads the secret first, under the probe's watch.
+    monkeypatch.setattr(
+        targets_api, "check_secret_field_map_sources", check_secret_field_map_sources
+    )
+    _use_store(monkeypatch, error)
+    await _insert_target(
+        tenant_id=_TENANT_ID,
+        name="rest-t",
+        product="caughtprod",
+        host="up.test",
+        secret_ref="made-up:tenants/x/t",
+        secret_field_map={"username": "user"},
+        fingerprint=dict(_GOOD),
+    )
+
+    with marker_check(_PASSWORD) as hits:
+        status, detail = await _rest("rest-t")
+
+    assert status == expected_status
+    assert _FIXED in str(detail)
+    assert _PASSWORD not in str(detail)
+    assert not hits, [hit[:40] for hit in hits]
+    assert _CatchesEverything.calls == 0
+    assert await _stored("rest-t") == _GOOD
+
+
+async def test_a_retry_of_a_google_secret_in_its_other_form_repairs_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Without a version, a Google secret is read at version latest: one place.
+    monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "example-project")
+    get_settings.cache_clear()
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "gsm", _FirstReadFails())
+    operator = Operator(
+        sub="caught-secret-read",
+        name=None,
+        email=None,
+        raw_jwt="",
+        tenant_id=_TENANT_ID,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+    )
+    short = SimpleNamespace(name="t", host="up.test", secret_ref="gsm:example-project/login")
+    long_ref = "gsm:example-project/login/versions/latest#password"
+    full = SimpleNamespace(name="t", host="up.test", secret_ref=long_ref)
+    with watch_secret_reads() as failures:
+        with pytest.raises(httpx.ConnectError):
+            await load_vault_secret_data(short, operator)
+        assert [f.place for f in failures] == [("example-project", "login", "latest")]
+        await load_vault_secret_data(full, operator)
+        assert failures == []
 
 
 class _FailsForOneSecret:
@@ -621,8 +719,8 @@ async def test_a_good_read_under_another_mount_keeps_the_error(
         with pytest.raises(httpx.ConnectError):
             await load_vault_secret_data(secret, operator, mount="secret")
         await load_vault_secret_data(secret, operator, mount="other")
-        assert [(f.kind, f.mount, f.path, f.fault) for f in failures] == [
-            ("vault", "secret", "tenants/x/t", "store_error")
+        assert [(f.kind, f.place, f.fault) for f in failures] == [
+            ("vault", ("secret", "tenants/x/t"), "store_error")
         ]
         await load_vault_secret_data(secret, operator, mount="secret")
         assert failures == []
@@ -630,7 +728,7 @@ async def test_a_good_read_under_another_mount_keeps_the_error(
 
 def _failure(error: BaseException, path: str) -> SecretReadFailure:
     """The record of a failed read of *path* in a made-up store."""
-    return SecretReadFailure(error, "store_error", "made-up", "secret", path)
+    return SecretReadFailure(error, "store_error", "made-up", (path,))
 
 
 def test_a_watch_inside_another_one_hides_no_error() -> None:
@@ -644,12 +742,12 @@ def test_a_watch_inside_another_one_hides_no_error() -> None:
     with watch_secret_reads() as outer:
         with watch_secret_reads() as inner:
             note_secret_read_failure(error)
-            note_secret_read_success(kind="made-up", mount="secret", path="a")
+            note_secret_read_success(kind="made-up", place=("a",))
         assert inner == []
     assert outer == []
     # Outside a watch a note goes nowhere and raises nothing.
     note_secret_read_failure(error)
-    note_secret_read_success(kind="made-up", mount="secret", path="a")
+    note_secret_read_success(kind="made-up", place=("a",))
 
 
 def test_a_good_read_clears_only_the_errors_of_the_same_secret() -> None:
@@ -658,11 +756,11 @@ def test_a_good_read_clears_only_the_errors_of_the_same_secret() -> None:
     with watch_secret_reads() as failures:
         note_secret_read_failure(first)
         note_secret_read_failure(second)
-        note_secret_read_success(kind="made-up", mount="secret", path="c")
+        note_secret_read_success(kind="made-up", place=("c",))
         assert failures == [first, second]
-        note_secret_read_success(kind="other-kind", mount="secret", path="b")
+        note_secret_read_success(kind="other-kind", place=("b",))
         assert failures == [first, second]
-        note_secret_read_success(kind="made-up", mount="secret", path="b")
+        note_secret_read_success(kind="made-up", place=("b",))
         assert failures == [first]
-        note_secret_read_success(kind="made-up", mount="secret", path="a")
+        note_secret_read_success(kind="made-up", place=("a",))
         assert failures == []

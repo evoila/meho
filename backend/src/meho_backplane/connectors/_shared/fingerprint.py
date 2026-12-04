@@ -28,7 +28,7 @@ an error of the target that a connector lets out also ends as a
 from __future__ import annotations
 
 import ssl
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -68,6 +68,7 @@ __all__ = [
     "SECRET_READ_PATH_ERRORS",
     "CaughtSecretReadError",
     "FingerprintFailureReason",
+    "SecretReadAnswer",
     "address_refusal",
     "failure_reason",
     "fingerprint_or_unreachable",
@@ -278,18 +279,28 @@ SECRET_READ_CAUGHT_MESSAGE = "MEHO could not read the secret of the target from 
 
 
 class CaughtSecretReadError(Exception):
-    """MEHO's own read of the target's secret failed, and the connector caught the error.
+    """MEHO's own read of a secret failed, and that read ended the probe.
 
-    It holds only the kind of the store's error (``kind``), its HTTP status
-    when the store raised an HTTP error (``status_code``), and the fixed
+    It holds only the reason in the record of that read (``fault``), the
+    kind of the store's error (``kind``), its HTTP status when the store
+    raised an HTTP error (``status_code``), and the fixed
     :data:`SECRET_READ_CAUGHT_MESSAGE`. It holds no text of the store's error
     and no link to it, because that text can hold a secret.
     """
 
-    def __init__(self, error: BaseException) -> None:
+    def __init__(self, failure: SecretReadFailure) -> None:
         super().__init__(SECRET_READ_CAUGHT_MESSAGE)
-        self.kind = type(error).__name__
-        self.status_code = store_error_status(error)
+        self.fault = failure.fault
+        self.kind = type(failure.error).__name__
+        self.status_code = store_error_status(failure.error)
+
+
+class SecretReadAnswer(HTTPException):
+    """A probe's answer to a failed read at the store: its HTTP status and the fixed message."""
+
+    def __init__(self, caught: CaughtSecretReadError, status_code: int) -> None:
+        super().__init__(status_code, detail=SECRET_READ_CAUGHT_MESSAGE)
+        self.fault = caught.fault
 
 
 def store_error_status(error: BaseException) -> int | None:
@@ -302,19 +313,20 @@ def store_error_status(error: BaseException) -> int | None:
 
 def secret_read_answer(
     exc: BaseException, failed_reads: list[SecretReadFailure]
-) -> HTTPException | None:
-    """The probe's answer when *exc* is an HTTP error of the secret store, else ``None``.
+) -> Exception | None:
+    """The answer of every probe way when *exc* ended it after a failed read at the store.
 
-    *exc* must be the error noted for a read that failed at the store, or a
-    :class:`CaughtSecretReadError` made from one. The answer has the store's
-    status and the fixed message, never the store's text.
+    Built from the record, never from the error's text: the store's status
+    (:class:`SecretReadAnswer`), else the :class:`CaughtSecretReadError` that
+    the caller answers as every failed secret read. Any other error: ``None``.
     """
-    if isinstance(exc, CaughtSecretReadError):
-        status = exc.status_code
-    else:
-        noted = any(exc is f.error and f.fault == "store_error" for f in failed_reads)
-        status = store_error_status(exc) if noted else None
-    return HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE) if status else None
+    caught = exc if isinstance(exc, CaughtSecretReadError) else None
+    for failure in failed_reads:
+        if failure.error is exc and failure.fault == "store_error":
+            caught = CaughtSecretReadError(failure)
+    if caught is None or isinstance(exc, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
+        return None
+    return SecretReadAnswer(caught, caught.status_code) if caught.status_code else caught
 
 
 #: The errors of catches that v0.49.0 did not have, during one
@@ -331,6 +343,7 @@ async def fingerprint_or_unreachable(
     *,
     target_errors: list[Exception] | None = None,
     failed_reads: list[SecretReadFailure] | None = None,
+    check_first: Callable[[], Awaitable[None]] | None = None,
 ) -> FingerprintResult:
     """The connector's fingerprint of *target*; an error of the target is returned, not raised.
 
@@ -374,6 +387,8 @@ async def fingerprint_or_unreachable(
 
     *failed_reads* gets the record of each failed secret read that no later
     read repaired, also when the call raises. The caller answers from it.
+    *check_first*, MEHO's own check that reads the secret too (the field
+    map), runs first under the same watch; its errors pass unchanged.
     """
     if getattr(connector, "probes_meho_secret_store", False):
         return await connector.fingerprint(target, operator=operator)
@@ -381,6 +396,8 @@ async def fingerprint_or_unreachable(
     token = _released_as_errors.set(released)
     try:
         with watch_secret_reads() as secret_read_failures:
+            if check_first is not None:
+                await check_first()
             try:
                 result = await connector.fingerprint(target, operator=operator)
             except Exception as exc:
@@ -394,11 +411,12 @@ async def fingerprint_or_unreachable(
             failed_reads.extend(secret_read_failures)
     if secret_read_failures and not result.reachable:
         # The connector caught MEHO's own failed secret read and made its own
-        # "not reachable" result: not a fact about the target.
-        error = secret_read_failures[0].error
-        if isinstance(error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
-            raise error
-        raise CaughtSecretReadError(error)
+        # "not reachable" result: not a fact about the target. The newest
+        # failed read that no good read cleared is the one that ended it.
+        ended = secret_read_failures[-1]
+        if isinstance(ended.error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
+            raise ended.error
+        raise CaughtSecretReadError(ended)
     if target_errors is not None:
         target_errors.extend(released)
     return result

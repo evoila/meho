@@ -1711,18 +1711,23 @@ async def probe_and_store_fingerprint(
         # Connectors whose fingerprint does not touch Vault ignore it.
         # #3711: a mis-mapped secret_field_map fails here with a 422 naming
         # the missing source fields, not later in the middle of a dispatch.
-        await check_secret_field_map_sources(t, operator)
+        # The check reads the secret too, so it runs under the probe's watch.
         # An error of the target ends as a ``reachable=False`` result.
         # Only MEHO's own failure raises here (see the helper).
         caught: list[Exception] = []
         failed_reads: list[SecretReadFailure] = []
-        answer: HTTPException | None = None
+        answer: Exception | None = None
         try:
             fp = await fingerprint_or_unreachable(
-                cls(), t, operator, target_errors=caught, failed_reads=failed_reads
+                cls(),
+                t,
+                operator,
+                target_errors=caught,
+                failed_reads=failed_reads,
+                check_first=lambda: check_secret_field_map_sources(t, operator),
             )
         except Exception as exc:
-            # An HTTP error of the secret store: its status and the fixed message.
+            # A failed read at the store: the answer is built from its record.
             answer = secret_read_answer(exc, failed_reads)
             if answer is None:
                 raise

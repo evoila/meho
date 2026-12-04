@@ -510,8 +510,9 @@ def test_a_failed_secret_read_says_meho_could_not_read_the_secret(
         ("no-such-kind:tenants/x/tc-1", "not in a form MEHO can read"),
         ("secret/data/tenants/x/tc-1", "not in a form MEHO can read"),
         ("gsm:example-project", "not in a form MEHO can read"),
+        ("gsm:other-project/login", "list of allowed projects"),
     ],
-    ids=["no_path", "unknown_kind", "vault_api_form", "gsm_no_secret_name"],
+    ids=["no_path", "unknown_kind", "vault_api_form", "gsm_no_secret_name", "gsm_not_allowed"],
 )
 def test_a_secret_read_that_never_called_the_store_says_so(
     monkeypatch: pytest.MonkeyPatch, secret_ref: str | None, expected: str, catches: bool
@@ -573,6 +574,36 @@ def test_the_card_names_the_fault_of_the_read_that_failed(
     assert "MEHO did not call the secret store." in response.text
     assert "Check that the secret store works" not in response.text
     assert _PING not in _audit_op_ids()
+
+
+class _FirstCaughtThenUnknownKind(_ReadsSecret):
+    """Catches a store error of the target's secret, then lets out an unknown-kind read."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        try:
+            await load_vault_secret_data(target, operator)
+        except Exception:
+            second = SimpleNamespace(name=target.name, host=target.host, secret_ref="nokind:x")
+            await load_vault_secret_data(second, operator)
+        return _fingerprint()
+
+
+def test_the_card_shows_the_read_that_ended_the_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two failed reads with different causes: the card names the one that ended the probe."""
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY,
+        "made-up",
+        _FailingStore(httpx.ConnectError("made-up store failure")),
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_FirstCaughtThenUnknownKind)
+    _seed_op(_PING)
+    _seed_target(secret_ref="made-up:tenants/x/tc-1")
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "not in a form MEHO can read" in response.text
+    assert "Check that the secret store works" not in response.text
 
 
 @pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])

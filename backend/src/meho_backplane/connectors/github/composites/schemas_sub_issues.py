@@ -68,16 +68,7 @@ SUB_ISSUE_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": _REQUIRED,
-    "properties": {
-        **_PROPERTIES,
-        "replace_parent": {
-            "type": "boolean",
-            "description": (
-                "Not taken: any value is refused. To move a sub-issue that already "
-                "has a parent, call gh.composite.sub_issue_move."
-            ),
-        },
-    },
+    "properties": _PROPERTIES,
     "description": (
         "Parameters for gh.composite.sub_issue_add. Wraps "
         "POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues."

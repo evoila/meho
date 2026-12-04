@@ -15,12 +15,14 @@ Coverage:
 * Add, child with a parent -- refused before any write; the text names the
   move operation.
 * Add with ``replace_parent`` -- refused as ``invalid_params`` by the
-  params check, with a text that names the move operation.
+  schema check, like any unknown field; the add's description names the move.
 * Move -- posts ``replace_parent=true``, also when the old parent is in
   another repository, and returns ``status="moved"``.
 * Refusals before any write: another repository than the target's, a
   target with no repository, a child that answers from another repository
   (a moved issue), a child that is a pull request, a child with no id.
+* Add, child linked by another caller between the read and the write --
+  GitHub's 422 becomes the refusal that names the move operation.
 * A failed read or write (``httpx.HTTPStatusError``) propagates for the
   dispatcher's outer branch to classify, and a failed read writes nothing.
 """
@@ -34,10 +36,10 @@ from uuid import UUID
 import httpx
 import pytest
 
-import meho_backplane.connectors.github.composites._register  # noqa: F401  (registers checks)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.github.composites._scope import TicketWriteScopeError
 from meho_backplane.connectors.github.composites._sub_issues import (
+    SUB_ISSUE_COMPOSITES,
     SubIssueHasParentError,
     sub_issue_add_composite,
     sub_issue_move_composite,
@@ -140,12 +142,9 @@ async def _link(connector: _RecordingConnector, target: Any = _TARGET, **extra: 
     )
 
 
-async def _move(connector: _RecordingConnector, target: Any = _TARGET) -> Any:
+async def _move(connector: Any, **extra: Any) -> Any:
     return await sub_issue_move_composite(
-        operator=_make_operator(),
-        target=target,
-        params=_params(),
-        connector=connector,  # type: ignore[arg-type]
+        operator=_make_operator(), target=_TARGET, params=_params(**extra), connector=connector
     )
 
 
@@ -209,16 +208,23 @@ async def test_sub_issue_add_parent_read_error_propagates_and_writes_nothing() -
     assert connector.post_calls == []
 
 
-@pytest.mark.parametrize("value", [True, False])
-def test_sub_issue_add_refuses_replace_parent_as_invalid_params(value: bool) -> None:
+def test_sub_issue_add_schema_has_no_replace_parent_and_names_the_move() -> None:
+    assert "replace_parent" not in SUB_ISSUE_ADD_PARAMETER_SCHEMA["properties"]
+    (add,) = [spec for spec in SUB_ISSUE_COMPOSITES if spec.op_id == _ADD_OP_ID]
+    assert "To move a child to another parent, use gh.composite.sub_issue_move." in " ".join(
+        add.description.split()
+    )
+
+
+@pytest.mark.parametrize("value", [True, False, None, "yes"])
+def test_sub_issue_add_refuses_replace_parent_as_invalid_params(value: object) -> None:
+    """The schema check refuses the field like any unknown field, before anything is sent."""
     params = _params(replace_parent=value)
     problems = params_errors(
         _ADD_OP_ID, params, validate_params(SUB_ISSUE_ADD_PARAMETER_SCHEMA, params)
     )
-    assert len(problems) == 1
-    assert problems[0]["path"] == "replace_parent"
-    assert problems[0]["validator"] == "params_check"
-    assert "gh.composite.sub_issue_move" in problems[0]["remediation"]
+    assert [p["validator"] for p in problems] == ["additionalProperties"]
+    assert "replace_parent" in problems[0]["expected"]
 
 
 def test_sub_issue_add_params_check_still_checks_names() -> None:
@@ -265,12 +271,7 @@ async def test_sub_issue_move_posts_replace_parent(repository: str) -> None:
 async def test_sub_issue_move_refuses_another_repository() -> None:
     connector = _RecordingConnector(_child(), {"number": 100})
     with pytest.raises(TicketWriteScopeError, match="not the repository of target"):
-        await sub_issue_move_composite(
-            operator=_make_operator(),
-            target=_TARGET,
-            params={**_params(), "repo": "other"},
-            connector=connector,  # type: ignore[arg-type]
-        )
+        await _move(connector, repo="other")
     assert connector.get_calls == []
     assert connector.post_calls == []
 
@@ -351,7 +352,35 @@ async def test_sub_issue_add_failed_child_read_writes_nothing() -> None:
 
 @pytest.mark.asyncio
 async def test_sub_issue_add_propagates_http_error() -> None:
-    """A 422 from GitHub propagates for the dispatcher to map."""
+    """A 422 from GitHub propagates for the dispatcher to map, when the child has no parent."""
     connector = _RecordingConnector(_child(), _http_error(422))
     with pytest.raises(httpx.HTTPStatusError):
         await _link(connector)
+    assert connector.get_calls == [_CHILD_PATH, _PARENT_PATH, _PARENT_PATH]
+
+
+class _LinkedInTheMeantime(_RecordingConnector):
+    """The child has no parent at MEHO's read; another caller links it before the write."""
+
+    def __init__(self) -> None:
+        super().__init__(_child(), _http_error(422))
+        self.parents: list[Any] = [_http_error(404), _old_parent("acme/widgets")]
+
+    async def _get_json(
+        self, target: Any, path: str, *, operator: Operator, params: Any = None
+    ) -> Any:
+        if path.endswith("/parent"):
+            self._parent = self.parents.pop(0)
+        return await super()._get_json(target, path, operator=operator, params=params)
+
+
+@pytest.mark.asyncio
+async def test_sub_issue_add_names_a_parent_linked_in_the_meantime() -> None:
+    connector = _LinkedInTheMeantime()
+    with pytest.raises(SubIssueHasParentError) as caught:
+        await _link(connector)
+    text = str(caught.value)
+    assert "got a parent in the meantime" in text
+    assert "acme/widgets#50" in text
+    assert "gh.composite.sub_issue_move" in text
+    assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)

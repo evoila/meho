@@ -17,6 +17,7 @@ side-effect import wires the registrar onto the lifespan list.
 from __future__ import annotations
 
 import importlib
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -25,6 +26,8 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.permissions import resolve_verdict
 from meho_backplane.connectors.github.composites import (
     branch_commit_files_composite,
     git_ref_view_composite,
@@ -39,7 +42,7 @@ from meho_backplane.connectors.github.composites import (
 )
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationGroup
+from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
 from meho_backplane.operations.typed_register import (
@@ -579,6 +582,54 @@ async def test_projectv2_and_sub_issue_ops_carry_discovery_tags(
     assert "projectv2" in rows["gh.composite.project_view"].tags
     assert "sub_issue" in rows["gh.composite.sub_issue_add"].tags
     assert "sub_issue" in rows["gh.composite.sub_issue_move"].tags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "verdict"),
+    [("off", PermissionVerdict.AUTO_EXECUTE), ("on", PermissionVerdict.DENY)],
+)
+async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    verdict: PermissionVerdict,
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """The move keeps what ``sub_issue_add`` with ``replace_parent=true`` had.
+
+    That call was ``safe`` with no approval: an agent with no grant ran it at
+    once, and with ``AGENT_GRANT_REQUIRED=on`` it was refused.
+    """
+    monkeypatch.setenv("AGENT_GRANT_REQUIRED", mode)
+    get_settings.cache_clear()
+    await register_github_composite_operations(embedding_service=stub_embedding_service)
+    async with get_sessionmaker()() as fresh:
+        row = (
+            await fresh.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.op_id == "gh.composite.sub_issue_move"
+                )
+            )
+        ).scalar_one()
+        assert (row.safety_level, row.requires_approval) == ("safe", False)
+        agent = Operator(
+            sub="agent-sub-issue-move",
+            name="agent",
+            email=None,
+            raw_jwt="<test-jwt>",
+            tenant_id=uuid.UUID("00000000-0000-0000-0000-00000000c1c1"),
+            tenant_role=TenantRole.OPERATOR,
+            principal_kind=PrincipalKind.AGENT,
+            client_id="agent:sub-issue-move",
+        )
+        got, _ = await resolve_verdict(
+            session=fresh,
+            operator=agent,
+            op_id=row.op_id,
+            safety_level=row.safety_level,
+            target_id=None,
+        )
+    assert got is verdict
 
 
 @pytest.mark.asyncio

@@ -27,9 +27,10 @@ multiple L2 sub-ops into one governed call. T4 ships the first one,
 
 - **`composites/_register.py`** — `_COMPOSITES` tuple and the
   `register_github_composite_operations` async registrar. The tuple holds
-  14 rows, all on the same pattern: `pr_status_summary`, the board and
-  sub-issue composites, the issue, repository and git composites (see the
-  sections below).
+  the rows of `pr_status_summary` and of the board, issue, repository and
+  git composites, and it collects the rows of the sub-issue composites
+  from `_sub_issues.py` (`SUB_ISSUE_COMPOSITES`). The row type is in
+  `_spec.py` (see the sections below).
 - **`composites/_names.py`** — the one check for owner and repository
   names (`check_github_name`: letters, digits, `.`, `-` and `_`, not `.`
   or `..`). `_register.py` registers its params check
@@ -152,14 +153,19 @@ gh catalog ingest.
     parent first (`GET .../issues/{sub_issue_number}/parent`, a 404
     means none) and refuses a child that has a parent, with a text that
     names that parent and `gh.composite.sub_issue_move`. Nothing is
-    written then. A call that sends `replace_parent` is refused as
-    `invalid_params` before the policy check, with the same pointer.
+    written then. Its schema has no `replace_parent` field, so a call
+    that sends it is refused as `invalid_params` before anything is sent,
+    like any unknown field. Its description names `gh.composite.sub_issue_move`.
+    When another caller links the child between MEHO's read and its
+    write, GitHub refuses the write (422). MEHO reads the parent again
+    and gives the same refusal: the child got a parent in the meantime.
     Attributes: a change, no delete, can be undone.
   - `gh.composite.sub_issue_move` moves a child that has a parent under
     a new parent: it sends `replace_parent=true`. The old parent can be
     in another repository. MEHO links only inside the target's
     repository, so it cannot always link the child back. Attributes: a
-    change, deletes the old link, cannot be undone. The rule table gives
+    change, deletes the old link, cannot be undone. An agent grant or
+    deny rule for `sub_issue_add` does not cover the move. The rule table gives
     `destructive`; its stored level stays `safe` until the registration
     step moves every level up to the table.
   The caller names the parent (`issue_number`) and the child

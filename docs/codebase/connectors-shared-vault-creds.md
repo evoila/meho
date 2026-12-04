@@ -78,6 +78,9 @@ dispatcher's `connector_error` branch.
   isn't installed. Connector probe / fingerprint handlers catch the base.
 - **`VaultCredentialsReadError`** — the Vault subclass: read-phase failure
   (empty JWT, unset `secret_ref`, malformed payload, missing field).
+  An empty JWT raises its own subclass, `OperatorTokenRequiredError`: the
+  call has no person's token. A caller that treats this as an expected
+  outcome, such as the topology scheduler, catches that subclass.
   Deliberately distinct from `auth.vault.VaultClientError` (login-phase:
   Vault unreachable, role denied), so a caller can render an
   operator-actionable detail string per phase. A missing field never
@@ -132,7 +135,8 @@ dispatcher's `connector_error` branch.
    `operator.raw_jwt` is empty — a system-initiated call: topology
    scheduler, readiness probe, or the sensor check-runner with no
    principal configured — raise
-   `VaultCredentialsReadError` before any Vault network round-trip. Vault's
+   `OperatorTokenRequiredError` (a `VaultCredentialsReadError`) before any
+   Vault network round-trip. Vault's
    only auth model here is the operator's JWT, so such a call must error
    rather than silently fall back to a backplane identity (the decision's
    system-call carve-out). Synthetic operators pointed at Vault must carry

@@ -58,7 +58,7 @@ Source: `backend/src/meho_backplane/connectors/hetzner_robot/`.
   shared `_shared/vault_creds.load_basic_credentials` helper (#2079) — the
   same read harbor, argocd and github use. The Webservice-user credential is
   read under the operator's Vault identity; a system-initiated call
-  (`raw_jwt=""`) fails closed with `VaultCredentialsReadError` rather than
+  (`raw_jwt=""`) fails closed with `OperatorTokenRequiredError` rather than
   falling back.
 - **`ROBOT_CORE_GROUPS`** (`core_ops.py`) — 3 curated `RobotCoreGroup`
   entries with operator-reviewed `when_to_use` hints spanning the read-only

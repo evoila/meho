@@ -20,8 +20,9 @@ have on main until #7337: the credential kind can be decided by the op id (the
 op id lists and the ``audit.`` prefix), and an empty "changes rights" counts
 as no.
 
-No decision of MEHO uses this module yet (docs/codebase/policy-classification.md,
-"The rule table (decisions do not use it)").
+Registration compares the level of every operation with :func:`lowest_level`
+(:mod:`meho_backplane.operations.level_fit`). The policy gate does not call
+it (docs/codebase/policy-classification.md, "The rule table").
 """
 
 from __future__ import annotations
@@ -34,10 +35,11 @@ from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.credential_read import has_credential_read_floor
-from meho_backplane.operations.ingest.schemas import SafetyLevel
 
+# Types only: the ingest package imports much of MEHO, and registration imports this module.
 if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.operations.ingest.schemas import SafetyLevel
 
 __all__ = ["RULES", "Decision", "OperationFacts", "Rule", "facts_of", "lowest_level"]
 

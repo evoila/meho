@@ -1,0 +1,373 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Registration compares an operation's level with the rule table.
+
+* A built-in operation that breaks a check is left out, and the log names it.
+  One that keeps the check registers.
+* A connector package operation keeps the level and the approval mark it
+  declares. A missing fact, or a level below the table with all six facts
+  declared, gives one warning that names it. A level above the table stays,
+  with a warning.
+* ``level_reason`` is one line of text.
+
+The fake handler lives in this test module, so it counts as a package
+operation; a test that needs a built-in one patches ``is_built_in``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from structlog.testing import capture_logs
+
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations import _left_out, level_exceptions, level_fit
+from meho_backplane.operations.typed_register import (
+    register_composite_operation,
+    register_typed_operation,
+)
+from meho_backplane.settings import get_settings
+from tests.fixtures.composites.handlers import composite_dispatch_child_handler
+
+_PRODUCT, _VERSION, _IMPL = "level-demo", "1.x", "level-demo"
+_OP = "level-demo.widget.work"
+
+_READ: dict[str, Any] = {
+    "effect": "read",
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+}
+_CHANGE: dict[str, Any] = {**_READ, "effect": "change"}
+
+
+@pytest.fixture(autouse=True)
+def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setattr(_left_out, "_LEFT_OUT", frozenset())
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+async def session() -> AsyncIterator[AsyncSession]:
+    async with get_sessionmaker()() as s:
+        yield s
+
+
+@pytest.fixture
+def built_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(level_fit, "is_built_in", lambda handler_ref: True)
+
+
+async def widget_handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    return {"ok": True}
+
+
+async def _register(
+    session: AsyncSession, kind: str = "typed", **fields: Any
+) -> EndpointDescriptor | None:
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+    common: dict[str, Any] = {
+        "product": _PRODUCT,
+        "version": _VERSION,
+        "impl_id": _IMPL,
+        "op_id": _OP,
+        "summary": "Work on a widget.",
+        "description": "Works on one widget of a made-up product.",
+        "parameter_schema": {"type": "object", "properties": {}},
+        "when_to_use": None,
+        "session": session,
+        "embedding_service": embedding,
+        **fields,
+    }
+    if kind == "typed":
+        await register_typed_operation(handler=widget_handler, **common)
+    else:
+        await register_composite_operation(handler=composite_dispatch_child_handler, **common)
+    await session.commit()
+    session.expire_all()
+    return (
+        await session.execute(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.product == _PRODUCT, EndpointDescriptor.op_id == _OP
+            )
+        )
+    ).scalar_one_or_none()
+
+
+def _events(logs: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    return [entry for entry in logs if entry.get("event") == name]
+
+
+_CAUTION = {"safety_level": "caution", "requires_approval": True}
+
+#: (name, fields that break the check, fields that keep it, words of the reason)
+_CHECKS = [
+    (
+        "missing fact",
+        {**_CAUTION, **{k: v for k, v in _CHANGE.items() if k != "interrupts_service"}},
+        {**_CAUTION, **_CHANGE},
+        "leaves out interrupts_service",
+    ),
+    (
+        "read says yes",
+        {**_CAUTION, **_READ, "interrupts_service": True},
+        {**_CAUTION, **_READ},
+        "says yes to interrupts_service",
+    ),
+    (
+        "level below the table",
+        {"safety_level": "caution", "requires_approval": True, **_CHANGE, "deletes": True},
+        {"safety_level": "dangerous", "requires_approval": True, **_CHANGE, "deletes": True},
+        "below the level of the rule table: 'dangerous' (rule deletes)",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+@pytest.mark.parametrize(
+    ("name", "breaks", "keeps", "reason"), _CHECKS, ids=[c[0] for c in _CHECKS]
+)
+async def test_a_built_in_operation_that_breaks_a_check_is_left_out_and_named(
+    session: AsyncSession, name: str, breaks: dict[str, Any], keeps: dict[str, Any], reason: str
+) -> None:
+    with capture_logs() as logs:
+        assert await _register(session, **breaks) is None
+    left_out = _events(logs, "operation_left_out")
+    assert len(left_out) == 1
+    assert left_out[0]["op_id"] == _OP
+    assert reason in left_out[0]["reason"]
+
+    row = await _register(session, **keeps)
+    assert row is not None
+    assert row.safety_level == keeps["safety_level"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_built_in_hard_to_undo_mark_that_does_not_fit_the_facts_is_not_checked(
+    session: AsyncSession,
+) -> None:
+    """The check of the ``hard_to_undo`` mark against the facts is not part of this check."""
+    with capture_logs() as logs:
+        row = await _register(session, **_CAUTION, **_CHANGE, hard_to_undo="overwrites")
+    assert row is not None
+    assert (row.safety_level, row.hard_to_undo) == ("caution", "overwrites")
+    assert not _events(logs, "operation_left_out")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("level", "approval", "facts"),
+    [
+        ("safe", False, {k: v for k, v in _READ.items() if k != "interrupts_service"}),
+        ("caution", True, {k: v for k, v in _CHANGE.items() if k != "interrupts_service"}),
+    ],
+    ids=["read", "write-with-mark"],
+)
+async def test_a_package_operation_with_a_missing_fact_keeps_its_level_and_mark(
+    session: AsyncSession, level: str, approval: bool, facts: dict[str, Any]
+) -> None:
+    with capture_logs() as logs:
+        row = await _register(session, safety_level=level, requires_approval=approval, **facts)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == (level, approval)
+    warning = _events(logs, "operation_facts_warning")
+    assert [(w["op_id"], w["reason"]) for w in warning] == [(_OP, "leaves out interrupts_service")]
+    assert not _events(logs, "operation_left_out")
+
+
+@pytest.mark.asyncio
+async def test_a_package_operation_that_leaves_out_every_fact_gets_one_warning_with_all_six(
+    session: AsyncSession,
+) -> None:
+    with capture_logs() as logs:
+        row = await _register(session, safety_level="safe", requires_approval=False)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("safe", False)
+    warning = _events(logs, "operation_facts_warning")
+    assert len(warning) == 1
+    assert warning[0]["reason"] == (
+        "leaves out effect, deletes, cannot_be_undone, runs_caller_code, "
+        "turns_off_safeguard, interrupts_service"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("level", "approval", "facts", "table"),
+    [
+        ("safe", False, _CHANGE, ("caution", "change")),
+        (
+            "caution",
+            True,
+            {**_CHANGE, "deletes": True, "cannot_be_undone": True},
+            ("destructive", "cannot_be_undone"),
+        ),
+    ],
+    ids=["change-at-safe", "delete-at-caution"],
+)
+async def test_a_package_operation_below_the_table_keeps_its_level_with_a_warning(
+    session: AsyncSession,
+    level: str,
+    approval: bool,
+    facts: dict[str, Any],
+    table: tuple[str, str],
+) -> None:
+    with capture_logs() as logs:
+        row = await _register(session, safety_level=level, requires_approval=approval, **facts)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == (level, approval)
+    warning = _events(logs, "operation_facts_warning")
+    assert [(w["reason"], w["table_level"], w["rule"]) for w in warning] == [
+        (f"level {level!r} is below the table", *table)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_package_operation_at_the_table_gets_no_warning(session: AsyncSession) -> None:
+    with capture_logs() as logs:
+        row = await _register(session, safety_level="caution", requires_approval=True, **_CHANGE)
+    assert row is not None
+    assert not _events(logs, "operation_facts_warning")
+    assert not _events(logs, "operation_level_above_table")
+
+
+@pytest.mark.asyncio
+async def test_a_level_above_the_table_stays_with_a_warning_that_carries_the_reason(
+    session: AsyncSession,
+) -> None:
+    with capture_logs() as logs:
+        row = await _register(
+            session,
+            safety_level="dangerous",
+            requires_approval=True,
+            level_reason="The vendor sends no undo for this call.",
+            **_CHANGE,
+        )
+    assert row is not None
+    assert row.safety_level == "dangerous"
+    above = _events(logs, "operation_level_above_table")
+    assert len(above) == 1
+    assert above[0]["table_level"] == "caution"
+    assert above[0]["level_reason"] == "The vendor sends no undo for this call."
+    assert not _events(logs, "operation_facts_warning")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["", "  ", "two\nlines"])
+async def test_a_level_reason_must_be_one_line_of_text(session: AsyncSession, bad: str) -> None:
+    with pytest.raises(ValueError, match="level_reason"):
+        await _register(
+            session, safety_level="dangerous", requires_approval=True, level_reason=bad, **_CHANGE
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_listed_built_in_operation_may_wait_at_dangerous_but_no_lower(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(level_fit, "NO_BLAST_RADIUS_PREVIEW_YET", frozenset({_OP}))
+    undone = {**_CHANGE, "cannot_be_undone": True}
+    with capture_logs() as logs:
+        assert (
+            await _register(session, safety_level="caution", requires_approval=True, **undone)
+            is None
+        )
+        assert (
+            await _register(session, safety_level="dangerous", requires_approval=False, **undone)
+            is None
+        )
+    assert len(_events(logs, "operation_left_out")) == 2
+    row = await _register(session, safety_level="dangerous", requires_approval=True, **undone)
+    assert row is not None
+    assert row.safety_level == "dangerous"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_pinned_built_in_operation_registers_only_at_its_pinned_level_and_mark(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pinned = {_OP: ("caution", False)}
+    monkeypatch.setattr(level_exceptions, "AS_ON_MAIN", pinned)
+    monkeypatch.setattr(level_fit, "AS_ON_MAIN", pinned)
+    deletes = {**_CHANGE, "deletes": True}
+    with capture_logs() as logs:
+        for level, approval in (("caution", True), ("safe", False)):
+            assert (
+                await _register(session, safety_level=level, requires_approval=approval, **deletes)
+                is None
+            )
+    assert len(_events(logs, "operation_left_out")) == 2
+    row = await _register(session, safety_level="caution", requires_approval=False, **deletes)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("caution", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_built_in_operation_off_the_list_below_destructive_is_left_out(
+    session: AsyncSession,
+) -> None:
+    undone = {**_CHANGE, "cannot_be_undone": True}
+    with capture_logs() as logs:
+        assert (
+            await _register(session, safety_level="dangerous", requires_approval=True, **undone)
+            is None
+        )
+    assert "(rule cannot_be_undone)" in _events(logs, "operation_left_out")[0]["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_the_mark_checks_read_the_level_a_package_operation_declares(
+    session: AsyncSession, kind: str
+) -> None:
+    """A package operation with no facts keeps its level, and no mark check leaves it out."""
+    with capture_logs() as logs:
+        row = await _register(
+            session, kind, safety_level="caution", requires_approval=True, hard_to_undo="stops"
+        )
+    assert not _events(logs, "operation_left_out")
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("caution", True)
+    assert [w["op_id"] for w in _events(logs, "operation_facts_warning")] == [_OP]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_package_delete_without_an_undo_answer_is_left_out(
+    session: AsyncSession, kind: str
+) -> None:
+    """A delete with no ``cannot_be_undone`` answer is left out, as for a built-in one."""
+    fields = {k: v for k, v in _CHANGE.items() if k != "cannot_be_undone"}
+    with capture_logs() as logs:
+        row = await _register(
+            session,
+            kind,
+            safety_level="caution",
+            requires_approval=True,
+            **{**fields, "deletes": True},
+        )
+    assert row is None
+    left_out = _events(logs, "operation_left_out")
+    assert [(e["op_id"], e["reason"]) for e in left_out] == [
+        (_OP, "a delete must answer cannot_be_undone with True or False")
+    ]

@@ -174,9 +174,21 @@ def embedding(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 # ---------------------------------------------------------------------------
 
 
+_READ_FACTS: dict[str, Any] = {
+    "effect": "read",
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+}
+_CHANGE_FACTS: dict[str, Any] = {**_READ_FACTS, "effect": "change"}
+
+
 def _common(op_id: str, **extra: Any) -> dict[str, Any]:
     group = _WIPE_GROUP if op_id == _WIPE else "boxes"
     fields: dict[str, Any] = {
+        **(_CHANGE_FACTS if op_id == _RENAME else _READ_FACTS),
         "product": _PRODUCT,
         "version": _VERSION,
         "impl_id": _IMPL,

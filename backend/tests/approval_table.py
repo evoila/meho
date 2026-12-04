@@ -15,6 +15,11 @@ They come only from declared sources: the stored columns, the parameter
 schema, and the op class. The nine attributes are read through
 ``facts_of`` (``meho_backplane.operations.attribute_rules``); only
 ``hard_to_undo`` is read from its column here.
+Three more columns say who may call and what a grant may cover:
+``role_floor`` (the lowest role a person needs, or ``null``),
+``requester_check`` (the operation has its own check of who may ask for a
+call) and ``never_covered_custom_policy`` (``never_covered`` with the switch
+``CUSTOM_POLICY`` on; ``never_covered`` is the answer with it off).
 ``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -33,6 +38,9 @@ operation made from an API file at run time. The test turns
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any
 from unittest.mock import AsyncMock
@@ -43,9 +51,11 @@ from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.attribute_rules import facts_of
+from meho_backplane.operations.role_floors import has_requester_check, role_floor_for
 from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.policy.store import connector_id_of
+from meho_backplane.settings import get_settings
 
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
@@ -69,14 +79,36 @@ async def register_all_descriptors() -> list[EndpointDescriptor]:
     return rows
 
 
+@contextmanager
+def _custom_policy(on: bool) -> Iterator[None]:
+    """Run the block with the switch ``CUSTOM_POLICY`` set to *on*, then put it back."""
+    before = os.environ.get("CUSTOM_POLICY")
+    os.environ["CUSTOM_POLICY"] = "true" if on else "false"
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("CUSTOM_POLICY", None)
+        else:
+            os.environ["CUSTOM_POLICY"] = before
+        get_settings.cache_clear()
+
+
+def _never_kind(descriptor: EndpointDescriptor, *, custom_policy: bool) -> str | None:
+    with _custom_policy(custom_policy):
+        never = never_covered_reason(descriptor)
+    return never[0] if never else None
+
+
 def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     """One row for each built-in descriptor, sorted by operation id, then connector id."""
     rows: list[Row] = []
     for descriptor in descriptors:
         if descriptor.tenant_id is not None:
             continue
-        never = never_covered_reason(descriptor)
         op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
+        role = role_floor_for(descriptor.op_id)
         rows.append(
             {
                 "op_id": descriptor.op_id,
@@ -84,7 +116,10 @@ def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 "class": op_class,
                 "risk_level": descriptor.safety_level,
                 "needs_approval": bool(descriptor.requires_approval),
-                "never_covered": never[0] if never else None,
+                "never_covered": _never_kind(descriptor, custom_policy=False),
+                "never_covered_custom_policy": _never_kind(descriptor, custom_policy=True),
+                "role_floor": role.value if role is not None else None,
+                "requester_check": has_requester_check(descriptor.op_id),
                 "hard_to_undo": descriptor.hard_to_undo,
                 **asdict(facts_of(descriptor)),
             }

@@ -158,6 +158,7 @@ from meho_backplane.operations._left_out import (
     publish_left_out_ops,
     without_written_keys,
 )
+from meho_backplane.operations.attribute_rules import LEVELS, OperationFacts
 from meho_backplane.operations.built_in_check_upgrade import restore_built_in_check_defaults
 from meho_backplane.operations.caller_address import raise_for_caller_address
 from meho_backplane.operations.catalog_release import record_catalog_release
@@ -174,6 +175,15 @@ from meho_backplane.operations.embed import (
     build_embedding_text,
     compute_embedding_text_hash,
     encode_endpoint_text,
+)
+from meho_backplane.operations.level_fit import (
+    Fit,
+    below_table_allowed,
+    fit_to_table,
+    missing_facts,
+    read_says_yes,
+    registration_facts,
+    validate_level_reason,
 )
 from meho_backplane.operations.switch_registration import check_switch_names
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -1131,13 +1141,20 @@ def _validate_yes_no_facts(op_id: str, **facts: bool | None) -> None:
 
 
 class _Marks(NamedTuple):
-    """The risk level of an operation and the marks it sets in its code."""
+    """The risk level of an operation and the marks it sets in its code.
+
+    *fit* is the comparison with the rule table (:func:`fit_to_table`);
+    ``None`` skips the table checks. *declared* holds the six declared facts.
+    """
 
     safety_level: str
     hard_to_undo: str | None
     changes_rights: bool
     deletes: bool | None = None
     cannot_be_undone: bool | None = None
+    fit: Fit | None = None
+    facts: OperationFacts | None = None
+    declared: Mapping[str, object] | None = None
 
 
 def _hard_to_undo_on_safe(marks: _Marks) -> str | None:
@@ -1166,16 +1183,93 @@ def _delete_without_undo_answer(marks: _Marks) -> str | None:
     return "a delete must answer cannot_be_undone with True or False"
 
 
+def _built_in_fact_missing(marks: _Marks) -> str | None:
+    if marks.fit is None or not marks.fit.built_in or marks.declared is None:
+        return None
+    if not (missing := missing_facts(marks.declared)):
+        return None
+    return f"a built-in operation declares all six facts; it leaves out {', '.join(missing)}"
+
+
+def _built_in_read_says_yes(marks: _Marks) -> str | None:
+    if marks.fit is None or not marks.fit.built_in or marks.facts is None:
+        return None
+    if not (yes := read_says_yes(marks.facts)):
+        return None
+    return f"effect='read' says yes to {', '.join(yes)}; a read changes nothing"
+
+
+def _built_in_level_below_table(marks: _Marks) -> str | None:
+    fit = marks.fit
+    if fit is None or not fit.built_in:
+        return None
+    if LEVELS.index(fit.level) >= LEVELS.index(fit.table.level):
+        return None
+    if below_table_allowed(fit):
+        return None
+    return (
+        f"safety_level {fit.level!r} is below the level of the rule table: "
+        f"{fit.table.level!r} (rule {fit.table.rule})"
+    )
+
+
 #: The checks of an operation's marks against its risk level and against
-#: each other (a delete must answer ``cannot_be_undone``). Each returns
-#: why the marks do not fit, or ``None``. An operation that fails one is
-#: left out at registration (:func:`_left_out_for_misfit`), and the start
-#: goes on. A new check is one more entry here.
+#: each other (a delete must answer ``cannot_be_undone``), and of a
+#: built-in operation's facts against the rule table. Each returns why the
+#: marks do not fit, or ``None``. An operation that fails one is left out
+#: at registration (:func:`_left_out_for_misfit`), and the start goes on.
+#: The table checks leave out only a built-in operation
+#: (:mod:`meho_backplane.operations.level_fit`). A new check is one more
+#: entry here.
 _MARK_FIT_CHECKS: tuple[Callable[[_Marks], str | None], ...] = (
     _hard_to_undo_on_safe,
     _changes_rights_on_safe,
     _delete_without_undo_answer,
+    _built_in_fact_missing,
+    _built_in_read_says_yes,
+    _built_in_level_below_table,
 )
+
+
+def _fit_marks(
+    op_id: str,
+    *,
+    handler_ref: str,
+    parameter_schema: dict[str, Any],
+    safety_level: str,
+    level: str,
+    approval: bool,
+    hard_to_undo: str | None,
+    changes_rights: bool,
+    declared: dict[str, Any],
+    level_reason: str | None,
+) -> _Marks:
+    """The marks of an operation, with its comparison with the rule table."""
+    facts = registration_facts(
+        op_id,
+        parameter_schema=parameter_schema,
+        changes_rights=changes_rights,
+        declared=declared,
+    )
+    fit = fit_to_table(
+        op_id=op_id,
+        handler_ref=handler_ref,
+        level=level,
+        requires_approval=approval,
+        facts=facts,
+        declared=declared,
+        level_reason=level_reason,
+    )
+    return _Marks(
+        safety_level,
+        hard_to_undo,
+        changes_rights,
+        deletes=declared["deletes"],
+        cannot_be_undone=declared["cannot_be_undone"],
+        fit=fit,
+        facts=facts,
+        declared=declared,
+    )
 
 
 def _left_out_for_misfit(
@@ -1507,6 +1601,7 @@ async def register_typed_operation(
     runs_caller_code: bool | None = None,
     turns_off_safeguard: bool | None = None,
     interrupts_service: bool | None = None,
+    level_reason: str | None = None,
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1634,7 +1729,21 @@ async def register_typed_operation(
 
         Each of these four is ``True``, ``False`` or ``None`` (default, not
         declared); any other value raises :class:`ValueError`. Stored on
-        the row; no rule reads them yet.
+        the row.
+
+        The rule table (:mod:`meho_backplane.operations.attribute_rules`)
+        gives the lowest level for the facts. A built-in operation (its
+        handler in MEHO's own code) is left out when it leaves out one of
+        ``effect``, ``deletes``, ``cannot_be_undone``, ``runs_caller_code``,
+        ``turns_off_safeguard`` and ``interrupts_service``, when a read says
+        yes to a change fact, or when its level is below the table. Any
+        other operation (a
+        connector package) keeps its level and its approval mark; a missing
+        fact, or a level below the table, gives one warning
+        (:mod:`meho_backplane.operations.level_fit`).
+    level_reason
+        Optional: one line that says why the level is above the rule table.
+        The warning for a level above the table carries it. Not stored.
     llm_instructions
         Optional structured agent guidance ("when to call",
         "parameter hints", "output format"). The agent prompt
@@ -1719,6 +1828,7 @@ async def register_typed_operation(
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
     )
+    validate_level_reason(op_id, level_reason)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     _reject_composite_handler(handler)
     handler_ref = derive_handler_ref(handler)
@@ -1738,19 +1848,32 @@ async def register_typed_operation(
         safety_level=safety_level,
         requires_approval=requires_approval,
     )
+    marks = _fit_marks(
+        op_id,
+        handler_ref=handler_ref,
+        parameter_schema=parameter_schema,
+        safety_level=safety_level,
+        level=level,
+        approval=approval,
+        hard_to_undo=hard_to_undo,
+        changes_rights=changes_rights,
+        declared={
+            "effect": effect,
+            "deletes": deletes,
+            "cannot_be_undone": cannot_be_undone,
+            "runs_caller_code": runs_caller_code,
+            "turns_off_safeguard": turns_off_safeguard,
+            "interrupts_service": interrupts_service,
+        },
+        level_reason=level_reason,
+    )
     if _left_out_for_misfit(
         product=product,
         version=version,
         impl_id=impl_id,
         op_id=op_id,
         handler_ref=handler_ref,
-        marks=_Marks(
-            safety_level,
-            hard_to_undo,
-            changes_rights,
-            deletes=deletes,
-            cannot_be_undone=cannot_be_undone,
-        ),
+        marks=marks,
     ):
         return
 
@@ -1851,6 +1974,7 @@ async def register_composite_operation(
     runs_caller_code: bool | None = None,
     turns_off_safeguard: bool | None = None,
     interrupts_service: bool | None = None,
+    level_reason: str | None = None,
     llm_instructions: dict[str, Any] | None = None,
     custom_description: str | None = None,
     session: AsyncSession | None = None,
@@ -1914,6 +2038,8 @@ async def register_composite_operation(
     hard_to_undo, changes_rights, effect, deletes
         Identical to :func:`register_typed_operation`.
     cannot_be_undone, runs_caller_code, turns_off_safeguard, interrupts_service
+        Identical to :func:`register_typed_operation`.
+    level_reason
         Identical to :func:`register_typed_operation`.
     llm_instructions, custom_description, session, embedding_service
         Identical to :func:`register_typed_operation`.
@@ -1982,6 +2108,7 @@ async def register_composite_operation(
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
     )
+    validate_level_reason(op_id, level_reason)
     when_to_use = _validate_when_to_use_pairing(group_key, when_to_use)
     validate_composite_handler_signature(handler)
     handler_ref = derive_handler_ref(handler)
@@ -2001,19 +2128,32 @@ async def register_composite_operation(
         safety_level=safety_level,
         requires_approval=requires_approval,
     )
+    marks = _fit_marks(
+        op_id,
+        handler_ref=handler_ref,
+        parameter_schema=parameter_schema,
+        safety_level=safety_level,
+        level=level,
+        approval=approval,
+        hard_to_undo=hard_to_undo,
+        changes_rights=changes_rights,
+        declared={
+            "effect": effect,
+            "deletes": deletes,
+            "cannot_be_undone": cannot_be_undone,
+            "runs_caller_code": runs_caller_code,
+            "turns_off_safeguard": turns_off_safeguard,
+            "interrupts_service": interrupts_service,
+        },
+        level_reason=level_reason,
+    )
     if _left_out_for_misfit(
         product=product,
         version=version,
         impl_id=impl_id,
         op_id=op_id,
         handler_ref=handler_ref,
-        marks=_Marks(
-            safety_level,
-            hard_to_undo,
-            changes_rights,
-            deletes=deletes,
-            cannot_be_undone=cannot_be_undone,
-        ),
+        marks=marks,
     ):
         return
 

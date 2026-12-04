@@ -371,8 +371,9 @@ answer is left out at registration.
 and `cannot_be_undone=True`; `overwrites` means `cannot_be_undone=True`;
 `stops` gives no first answer. The coder checks each.
 
-`effect`, `deletes` and the four yes/no facts are optional, and no
-operation declares them yet.
+`effect`, `deletes` and the four yes/no facts are optional for a connector
+package. A built-in operation must declare all six; registration leaves it
+out otherwise (see "Registration checks the level" below).
 
 - Registration refuses any `cannot_be_undone`, `runs_caller_code`,
   `turns_off_safeguard` or `interrupts_service` value other than yes, no
@@ -393,9 +394,9 @@ operation declares them yet.
   values from the code again. Operations from an imported API spec start
   with both NULL, until a person confirms their group or a pack declares
   them.
-- No rule of MEHO reads `effect`, `deletes` or the four yes/no facts. No
-  call waits, runs or is refused because of them, and no risk level
-  changes.
+- Registration reads them through the rule table and checks the level
+  (see "Registration checks the level" below). No other rule of MEHO reads
+  them: no call waits, runs or is refused because of them alone.
 - The approval table (`backend/tests/snapshots/approval_table.json`) shows
   them on every row, next to `credential`, `changes_rights`,
   `caller_address` and `hard_to_undo`, so a pull request diff shows each
@@ -500,8 +501,9 @@ count.
   read site is `_delete_shaped_reason_by_descriptor` in
   `operations/service_grants.py`. With the switch off, `hard_to_undo`
   changes no answer.
-- No rule of MEHO reads `changes_rights`. No call waits, runs or is
-  refused because of it.
+- Registration reads `changes_rights` through the rule table to check the
+  level (see "Registration checks the level" below). No other rule of MEHO
+  reads it: no call waits, runs or is refused because of it.
 - A delivery call of the Argo CD or Kubernetes connector (it deploys or
   runs a workload) carries no `hard_to_undo` on the whole operation. Its
   `changes_rights` stays as it is. `tests/test_delivery_calls_marks.py`
@@ -530,11 +532,12 @@ count.
   - `tests/test_delivery_call_delete_sign.py` sends each call through
     `call_operation` and `preview_operation`, with the switch on and off.
 
-## The rule table (decisions do not use it)
+## The rule table
 
 `operations/attribute_rules.py` turns the nine attributes of an operation
-into the lowest risk level it may have. Nothing in MEHO calls it in a
-decision yet, so no answer and no risk level changes.
+into the lowest risk level it may have. Registration uses it to check the
+level of every operation (next section). The policy gate does not call it,
+so no level changes because of it.
 
 - `lowest_level(facts)` is one pure function. It reads only the facts it
   gets: no database, no setting, no switch, no op id, no name, no HTTP verb.
@@ -594,6 +597,66 @@ declared" today. `level_in_force` (`policy/level.py`) reads an empty
 the review list: the built-in operations whose level today is below or
 above the table, and a count per rule of those not declared yet. Run it
 with `pytest -s` to see the list.
+
+## Registration checks the level
+
+`register_typed_operation` and `register_composite_operation` read the
+facts an operation declares with `facts_of` (the same function that reads a
+stored row) and ask `lowest_level` for the table's level. The code is in
+`operations/level_fit.py`; the checks are entries of `_MARK_FIT_CHECKS` in
+`operations/typed_register.py`.
+
+A **built-in** operation has its handler in MEHO's own package and in no
+connector package (`connector_package_of(handler_ref)` is `None`). It is left
+out at registration, with one `operation_left_out` log line that names the
+operation and the reason, when:
+
+- it leaves out one of `effect`, `deletes`, `cannot_be_undone`,
+  `runs_caller_code`, `turns_off_safeguard` and `interrupts_service`;
+- it is a read (`effect="read"`) and says yes to `deletes`,
+  `cannot_be_undone`, `interrupts_service`, `turns_off_safeguard` or
+  `changes_rights`;
+- its level is below the table. The line names the table's level and its
+  rule.
+
+The approval table snapshot (`tests/cross/test_approval_table_snapshot.py`)
+fails in CI when a built-in operation is left out: its row is gone.
+
+Three named lists in `operations/level_exceptions.py` are the only built-in
+operations that may stay below the table. Each list may only get shorter
+(`tests/test_level_fit_exceptions.py`):
+
+- `AS_ON_MAIN`: every built-in operation that is below the table in the
+  release that brought this check (180 operations). Each one keeps exactly
+  the level and the approval mark that the list names. Any other level or
+  mark below the table leaves it out.
+- `NO_BLAST_RADIUS_PREVIEW_YET`: the table gives `destructive`, but the
+  operation has no preview with a blast-radius statement, and MEHO refuses
+  every `destructive` call without one. It may register at `dangerous` with
+  `requires_approval=True` while it has no such preview.
+- `MOVES_WITH_SWITCH`: operations without an approval mark whose higher
+  level would make calls wait. Each one is also on `AS_ON_MAIN`, so it keeps
+  exactly its level and mark.
+
+Any **other** operation (a connector package, or code outside MEHO's own
+package) keeps the level and the approval mark it declares. These checks
+never leave it out:
+
+- a fault gives one warning; the level and the approval mark stay as
+  declared. The warning `operation_facts_warning` names the operation and
+  the facts it leaves out. When it declares all six facts and its level is
+  below the table, the warning names the gap: its level, the table's level
+  and the rule.
+
+The older mark checks (`hard_to_undo` or `changes_rights` on a `safe`
+level, a delete with no `cannot_be_undone` answer) run on every operation.
+They read what the operation declares.
+
+A level **above** the table registers as it is, with one
+`operation_level_above_table` warning. The optional keyword `level_reason`
+(one line of text, on both register functions and in the connector kit from
+kit 1.15) says why; the warning carries it. It is not stored and not
+required.
 
 ## Known limits
 

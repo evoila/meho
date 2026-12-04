@@ -316,9 +316,10 @@ passes a real mark yet.
    (`imported_by_table`, [policy-classification.md](policy-classification.md),
    "The rule table"), and its stored level (`imported_stored_level`). So
    the confirmed facts can raise the level of an imported operation, never
-   lower it. With no declared facts the rule table gives `destructive`. An
-   empty `changes_rights` of such a row counts as not declared, so the row
-   is `destructive`. A stored level that is not one of the four counts as
+   lower it. When the two levels are the same, the reason is
+   `imported_by_table`. With no declared facts the rule table gives
+   `destructive`. An empty `changes_rights` of such a row counts as not
+   declared, so the row is `destructive`. A stored level that is not one of the four counts as
    `destructive` (`unknown_is_destructive`), for every row.
 2. Each raise of the install (`raised_by_install`) and of the tenant
    (`raised_by_tenant`). A raise never lowers. An override that turns

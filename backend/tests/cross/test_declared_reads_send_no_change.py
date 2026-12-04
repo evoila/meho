@@ -3,20 +3,22 @@
 
 """A built-in operation declared as a read sends no HTTP request that can change something.
 
-An operation that declares ``effect="read"`` is ``safe``, so every agent may
-run it at once, without approval. A wrong "read" declaration is therefore a
-real risk. This test calls the handler of every built-in typed operation that
-declares ``effect="read"`` and whose connector talks HTTP through ``httpx``
-(a file in the handler's connector package imports ``httpx``). It calls each
-handler with example parameters, against a recording HTTP transport:
+Most operations that declare ``effect="read"`` are ``safe``, so every agent
+may run them at once, without approval. A wrong "read" declaration is
+therefore a real risk. This test calls the handler of every built-in typed or
+composite operation that declares ``effect="read"`` and whose connector talks
+HTTP through ``httpx`` (a file in the handler's connector package imports
+``httpx``). It calls each handler with example parameters, against a
+recording HTTP transport:
 
 * ``httpx.AsyncHTTPTransport.handle_async_request`` (and the sync one) are
   replaced. So every ``httpx`` client of every connector is covered, without
   a change of connector code. The transport answers every request with one
   fixed, harmless answer (:data:`ANSWER`) and writes down the method, the
-  host and the path.
-* No other network call leaves the test: name lookups and socket connects
-  fail.
+  host, the path and the command in the body (the FreeIPA JSON-RPC method,
+  the SOAP action, the GraphQL operation type).
+* No other network call leaves the test: name lookups, socket connects,
+  datagram sends and the Kubernetes client's requests fail.
 * The example parameters come from the operation's parameter schema: the
   first example, with each ``<placeholder>`` replaced by a plain value of the
   field's type, and every missing required field filled the same way. The
@@ -29,23 +31,18 @@ handler with example parameters, against a recording HTTP transport:
 The test fails when a request with a method other than ``GET`` or ``HEAD``
 leaves, unless it is a login (the client marks it, or it is in
 :data:`UNMARKED_LOGINS`) or the operation is in :data:`NON_GET_READS`: a
-vendor that reads by ``POST``, with the reason. An operation that sends no
-request at all must be named in :data:`NOT_REACHED` or
-:data:`NOT_REACHED_CONNECTORS`, with the reason. Both lists only hold what
-is still true, so a stale entry fails the test too. The test prints the
-operations it checked (counts by connector), the "not reached" list and the
-allowed list.
+vendor that reads by ``POST``, with the one request and command the read may
+send, and the reason. An operation whose handler ran and sent no request must
+be named in :data:`NOT_REACHED`, with the reason. A read whose handler only
+calls other operations is not run; it is named in :data:`NOT_RUN`, with the
+reason. The lists hold single
+operations and only what is still true: a listed operation that sends a
+request, or an allowed one that sends only ``GET`` or ``HEAD``, fails the
+test. The test prints the operations it checked (counts by connector), the
+"not reached" list, the "not run" list and the allowed list.
 
-Connectors out of reach of an HTTP recorder are not called here:
-
-* ``vault`` uses the ``hvac`` library;
-* ``kubernetes`` sends most calls through its own client library
-  (``kubernetes_asyncio``), so its reads are on the "not reached" list;
-* ``mssql``, ``mongodb`` and ``postgres`` use database drivers;
-* ``linux``, ``winsrv``, ``msad``, ``hyperv``, ``pfsense``, ``bind9``,
-  ``rke2``, ``wsfc`` and ``windows_dns`` run commands over SSH or WinRM;
-* the ``net.*`` probes in :data:`NOT_RUN` use raw sockets or a command.
-
+The connectors with no ``httpx`` in their package (``vault`` with ``hvac``,
+the database drivers, the SSH and WinRM connectors) are not called here.
 Their read declarations are covered by the second, independent check on each
 declaration pull request, and by the live read probes on a test install.
 """
@@ -53,6 +50,8 @@ declaration pull request, and by the live read probes on a test install.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import re
 import socket
 from collections import Counter
@@ -66,6 +65,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from kubernetes_asyncio.client.rest import RESTClientObject
 from sqlalchemy import select
 
 import meho_backplane.connectors as connectors_package
@@ -76,7 +76,7 @@ from meho_backplane.connectors.gcloud.connector import GcloudConnector
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, Target
-from meho_backplane.operations._branches import dispatch_typed
+from meho_backplane.operations._branches import dispatch_composite, dispatch_typed
 from meho_backplane.operations._handler_resolve import import_handler, is_unbound_method
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
@@ -99,9 +99,9 @@ _HANDLER_PREFIX: Final[str] = "meho_backplane.connectors."
 _ZERO_GUID: Final[str] = "00000000-0000-0000-0000-000000000000"
 _TENANT_ID: Final[UUID] = UUID(int=5)
 
-#: ``op_id`` -> the one non-GET request the read may send, and why that
-#: request changes nothing on the target. Each entry is a vendor that reads
-#: by ``POST``.
+#: ``op_id`` -> the one non-GET request the read may send (method, path and,
+#: for FreeIPA, SOAP and GraphQL, the command in the body), and why that request
+#: changes nothing on the target. Each entry is a vendor that reads by ``POST``.
 NON_GET_READS: Final[Mapping[str, tuple[str, str]]] = {
     "azure.avs.quota.show": (
         r"POST /subscriptions/[^/]+/providers/Microsoft\.AVS/.+/checkQuotaAvailability",
@@ -142,34 +142,37 @@ NON_GET_READS: Final[Mapping[str, tuple[str, str]]] = {
         r"POST /v1/projects/[^/]+/serviceAccounts/[^/]+:getIamPolicy",
         "Google reads an IAM policy by POST getIamPolicy; it changes nothing",
     ),
+    "gh.composite.project_view": (
+        r"POST /graphql query",
+        "GitHub reads a Projects board only by a GraphQL query sent by POST; a query only reads",
+    ),
     **{
         f"freeipa.{name}": (
-            r"POST /ipa/session/json",
-            "FreeIPA's JSON-RPC API takes every call by POST; this one runs a find, "
-            "show, ping or hbactest command, which only reads",
+            f"POST /ipa/session/json {command}",
+            f"FreeIPA's JSON-RPC API takes every call by POST; {command} only reads",
         )
-        for name in (
-            "about",
-            "group.list",
-            "group.show",
-            "hbac.test",
-            "hbacrule.list",
-            "hbacrule.show",
-            "host.list",
-            "host.show",
-            "hostgroup.list",
-            "hostgroup.show",
-            "pwpolicy.show",
-            "role.list",
-            "role.show",
-            "sudorule.list",
-            "sudorule.show",
-            "user.list",
-            "user.show",
+        for name, command in (
+            ("about", "ping"),
+            ("group.list", "group_find"),
+            ("group.show", "group_show"),
+            ("hbac.test", "hbactest"),
+            ("hbacrule.list", "hbacrule_find"),
+            ("hbacrule.show", "hbacrule_show"),
+            ("host.list", "host_find"),
+            ("host.show", "host_show"),
+            ("hostgroup.list", "hostgroup_find"),
+            ("hostgroup.show", "hostgroup_show"),
+            ("pwpolicy.show", "pwpolicy_show"),
+            ("role.list", "role_find"),
+            ("role.show", "role_show"),
+            ("sudorule.list", "sudorule_find"),
+            ("sudorule.show", "sudorule_show"),
+            ("user.list", "user_find"),
+            ("user.show", "user_show"),
         )
     },
     "net.fingerprint": (
-        r"POST /sdk",
+        r"POST /sdk RetrieveServiceContent",
         "the vSphere SOAP API answers RetrieveServiceContent by POST; it only reads",
     ),
 }
@@ -181,24 +184,61 @@ UNMARKED_LOGINS: Final[Mapping[str, str]] = {
     ),
 }
 
-#: Connectors whose reads send no request through ``httpx``, and why.
-NOT_REACHED_CONNECTORS: Final[Mapping[str, str]] = {
-    "k8s": "the Kubernetes reads send through kubernetes_asyncio (aiohttp), not httpx",
+#: Reads whose handler ran here and sent no request through ``httpx``, and why.
+NOT_REACHED: Final[Mapping[str, str]] = {
+    **dict.fromkeys(
+        (
+            "k8s.about",
+            "k8s.admission_webhook.list",
+            "k8s.auth.can_i",
+            "k8s.auth.rules",
+            "k8s.configmap.info",
+            "k8s.configmap.list",
+            "k8s.cr.info",
+            "k8s.cr.list",
+            "k8s.crd.list",
+            "k8s.cronjob.list",
+            "k8s.deployment.info",
+            "k8s.deployment.list",
+            "k8s.event.list",
+            "k8s.ingress.list",
+            "k8s.job.info",
+            "k8s.job.list",
+            "k8s.logs",
+            "k8s.logs.read",
+            "k8s.ls",
+            "k8s.namespace.list",
+            "k8s.node.disk",
+            "k8s.node.images",
+            "k8s.node.list",
+            "k8s.persistentvolume.list",
+            "k8s.persistentvolumeclaim.list",
+            "k8s.pod.info",
+            "k8s.pod.list",
+            "k8s.secret.compare_to_ref",
+            "k8s.secret.info",
+            "k8s.secret.list",
+            "k8s.service.list",
+            "k8s.storageclass.list",
+            "k8s.workload.list",
+        ),
+        "it sends through the Kubernetes client (kubernetes_asyncio over aiohttp), not httpx",
+    ),
+    "net.dns_lookup": "a DNS query over a UDP socket, no HTTP",
+    "net.ntp_check": "an NTP query over a UDP socket, no HTTP",
+    "net.path_mtu": "UDP datagrams with the do-not-fragment flag, no HTTP",
+    "net.ping": "ICMP echo over a datagram socket, no HTTP",
+    "net.ssh_keyscan": "an SSH handshake over a TCP socket, no HTTP",
+    "net.tcp_check": "a TCP connect, no HTTP",
+    "net.tls_inspect": "a TLS handshake over a TCP socket, no HTTP",
+    "net.trace": "UDP datagrams with a growing TTL, no HTTP",
 }
 
-#: Reads that send no request through ``httpx`` here, and why.
-NOT_REACHED: Final[Mapping[str, str]] = {}
-
-#: Reads of an HTTP connector that this test does not call, and why.
+#: Reads of an HTTP connector that this test does not run, and why.
 NOT_RUN: Final[Mapping[str, str]] = {
-    "net.dns_lookup": "a DNS query over a raw socket, no HTTP",
-    "net.ntp_check": "an NTP query over a raw socket, no HTTP",
-    "net.path_mtu": "a ping command, no HTTP",
-    "net.ping": "a ping command, no HTTP",
-    "net.ssh_keyscan": "an SSH handshake over a raw socket, no HTTP",
-    "net.tcp_check": "a TCP connect over a raw socket, no HTTP",
-    "net.tls_inspect": "a TLS handshake over a raw socket, no HTTP",
-    "net.trace": "a traceroute command, no HTTP",
+    "proxmox.migration.inventory": (
+        "the handler sends nothing itself, it only calls other operations"
+    ),
 }
 
 #: Settings of the test target that a connector checks before it sends.
@@ -220,6 +260,7 @@ TARGET_SETTINGS: Final[Mapping[str, Mapping[str, Any]]] = {
 SECRETS: Final[Mapping[str, Mapping[str, str]]] = {
     "azure-arm": {"tenant_id": _ZERO_GUID, "client_id": _ZERO_GUID, "client_secret": "fake"},
     "entra-graph": {"tenant_id": _ZERO_GUID, "client_id": _ZERO_GUID, "client_secret": "fake"},
+    "gh-rest": {"token": "fake-token"},
     "keycloak-admin": {"username": "fake-user", "password": "fake-password"},
 }
 
@@ -228,6 +269,7 @@ PARAMS: Final[Mapping[str, Mapping[str, Any]]] = {
     "gcloud.iam.service_account_keys.list": {
         "service_account_email": "example@example-project.iam.gserviceaccount.com"
     },
+    "k8s.meho.release.info": {"namespace": "meho", "host": "meho.example.com"},
     "loki.get": {"path": "/loki/api/v1/labels"},
     "net.http_probe": {"url": "https://example.com/"},
     "prometheus.get": {"path": "/api/v1/status/buildinfo"},
@@ -262,9 +304,27 @@ class SentRequest:
     host: str
     path: str
     login: bool
+    command: str | None = None
 
     def __str__(self) -> str:
-        return f"{self.method} {self.path}"
+        return " ".join(part for part in (self.method, self.path, self.command) if part)
+
+
+_GRAPHQL_COMMAND: Final[re.Pattern[str]] = re.compile(r"\s*(query|mutation|subscription)\b")
+_SOAP_COMMAND: Final[re.Pattern[bytes]] = re.compile(rb"<(?:\w+:)?Body\b[^>]*>\s*<(?:\w+:)?(\w+)")
+
+
+def _command(body: bytes) -> str | None:
+    """The FreeIPA JSON-RPC method, the GraphQL operation type or the SOAP action in *body*."""
+    with contextlib.suppress(ValueError):
+        data = json.loads(body)
+        if isinstance(data, dict) and isinstance(data.get("method"), str):
+            return str(data["method"])
+        graphql = _GRAPHQL_COMMAND.match(data.get("query", "")) if isinstance(data, dict) else None
+        if graphql:
+            return graphql.group(1)
+    found = _SOAP_COMMAND.search(body)
+    return found.group(1).decode() if found else None
 
 
 def _is_unmarked_login(method: str, host: str, path: str) -> bool:
@@ -274,7 +334,7 @@ def _is_unmarked_login(method: str, host: str, path: str) -> bool:
 def _record(sent: list[SentRequest], request: httpx.Request) -> httpx.Response:
     method, host, path = request.method, request.url.host, request.url.path
     login = in_login_request() or is_login(request) or _is_unmarked_login(method, host, path)
-    sent.append(SentRequest(method, host, path, login))
+    sent.append(SentRequest(method, host, path, login, _command(request.content)))
     return httpx.Response(
         200,
         json=ANSWER,
@@ -293,9 +353,11 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[SentRequest]:
     requests: list[SentRequest] = []
 
     async def handle_async(_self: object, request: httpx.Request) -> httpx.Response:
+        await request.aread()
         return _record(requests, request)
 
     def handle(_self: object, request: httpx.Request) -> httpx.Response:
+        request.read()
         return _record(requests, request)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle_async)
@@ -303,6 +365,9 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[SentRequest]:
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
     monkeypatch.setattr(socket.socket, "connect", _no_network)
     monkeypatch.setattr(socket.socket, "connect_ex", _no_network)
+    monkeypatch.setattr(socket.socket, "sendto", _no_network)
+    monkeypatch.setattr(socket.socket, "sendmsg", _no_network)
+    monkeypatch.setattr(RESTClientObject, "request", _no_network)
     return requests
 
 
@@ -327,14 +392,23 @@ def check_requests(
     ]
 
 
+async def _no_sub_operation(*_args: object, **_kwargs: object) -> Any:
+    raise RuntimeError("a read here runs no sub-operation")
+
+
 async def run_handler(
     handler: Callable[..., Awaitable[Any]],
     *,
     target: Any,
     params: dict[str, Any],
     sent: list[SentRequest],
+    composite_of: Any = None,
 ) -> tuple[list[SentRequest], str | None]:
-    """Run *handler* once; return the requests it sent and its error, if any."""
+    """Run *handler* once; return the requests it sent and its error, if any.
+
+    *composite_of* is the connector of a composite operation: the handler
+    then runs the way the dispatcher runs a composite, with that connector.
+    """
     sent.clear()
     operator = Operator(
         sub="declared-reads-test",
@@ -344,11 +418,22 @@ async def run_handler(
         tenant_id=_TENANT_ID,
         tenant_role=TenantRole.OPERATOR,
     )
-    try:
-        await asyncio.wait_for(
-            dispatch_typed(handler=handler, operator=operator, target=target, params=params),
-            HANDLER_TIME_LIMIT_S,
+    run = (
+        dispatch_typed(handler=handler, operator=operator, target=target, params=params)
+        if composite_of is None
+        else dispatch_composite(
+            handler=handler,
+            operator=operator,
+            op_id="declared-reads-test",
+            target=target,
+            params=params,
+            dispatch_child=_no_sub_operation,
+            audit_id=uuid4(),
+            connector_instance=composite_of,
         )
+    )
+    try:
+        await asyncio.wait_for(run, HANDLER_TIME_LIMIT_S)
     except Exception as exc:  # the request record is the result, not the answer
         return list(sent), type(exc).__name__
     return list(sent), None
@@ -453,12 +538,13 @@ def http_package(handler_ref: str) -> str | None:
 
 @dataclass(frozen=True)
 class DeclaredRead:
-    """One typed operation declared ``effect="read"``."""
+    """One typed or composite operation declared ``effect="read"``."""
 
     impl_id: str
     op_id: str
     handler_ref: str
     parameter_schema: Mapping[str, Any]
+    composite: bool = False
 
 
 def _stub_embedding_service() -> AsyncMock:
@@ -470,39 +556,47 @@ def _stub_embedding_service() -> AsyncMock:
 
 
 async def declared_http_reads() -> list[DeclaredRead]:
-    """Every built-in typed read whose connector talks HTTP through ``httpx``."""
+    """Every built-in typed or composite read whose connector talks HTTP through ``httpx``."""
     await run_typed_op_registrars(embedding_service=_stub_embedding_service())
     async with get_sessionmaker()() as session:
         rows = (
             await session.scalars(
                 select(EndpointDescriptor).where(
                     EndpointDescriptor.tenant_id.is_(None),
-                    EndpointDescriptor.source_kind == "typed",
+                    EndpointDescriptor.source_kind.in_(("typed", "composite")),
                     EndpointDescriptor.effect == "read",
                 )
             )
         ).all()
     return sorted(
         (
-            DeclaredRead(row.impl_id, row.op_id, row.handler_ref or "", row.parameter_schema or {})
+            DeclaredRead(
+                row.impl_id,
+                row.op_id,
+                row.handler_ref or "",
+                row.parameter_schema or {},
+                row.source_kind == "composite",
+            )
             for row in rows
-            if http_package(row.handler_ref or "")
+            if http_package(row.handler_ref or "") or row.op_id in NOT_RUN
         ),
         key=lambda read: read.op_id,
     )
 
 
-def _bound_handler(read: DeclaredRead) -> tuple[Callable[..., Awaitable[Any]], Any]:
-    """The handler of *read*, bound to a new connector, and its test target."""
+def _bound_handler(read: DeclaredRead) -> tuple[Callable[..., Awaitable[Any]], Any, Any]:
+    """The handler of *read*, its test target, and the connector of a composite."""
     classes = {impl_id: cls for (_, _, impl_id), cls in all_connectors_v2().items()}
     handler = import_handler(read.handler_ref)
     cls = classes.get(read.impl_id)
     if cls is None:
         # A connector with no class (the net tools) runs without a target.
-        return handler, None
+        return handler, None, None
+    if read.composite:
+        return handler, example_target(read.impl_id, cls.product), cls()
     if is_unbound_method(handler, cls):
         handler = handler.__get__(cls(), cls)
-    return handler, example_target(read.impl_id, cls.product)
+    return handler, example_target(read.impl_id, cls.product), None
 
 
 # ---------------------------------------------------------------------------
@@ -557,11 +651,6 @@ class RunReport:
         return "\n".join(lines)
 
 
-def _not_reached_reason(read: DeclaredRead) -> str | None:
-    """Why *read* sends nothing, from the lists; ``None`` when no list names it."""
-    return NOT_REACHED.get(read.op_id) or NOT_REACHED_CONNECTORS.get(read.impl_id)
-
-
 async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[DeclaredRead], RunReport]:
     """Run each declared HTTP read once and check what it sent."""
     reads = await declared_http_reads()
@@ -569,11 +658,13 @@ async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[Declare
     for read in reads:
         if read.op_id in NOT_RUN:
             continue
-        handler, target = _bound_handler(read)
+        handler, target, composite_of = _bound_handler(read)
         params = example_params(read.op_id, read.parameter_schema)
-        requests, error = await run_handler(handler, target=target, params=params, sent=sent)
+        requests, error = await run_handler(
+            handler, target=target, params=params, sent=sent, composite_of=composite_of
+        )
         if not [request for request in requests if not request.login]:
-            reason = _not_reached_reason(read)
+            reason = NOT_REACHED.get(read.op_id)
             report.not_reached[read.op_id] = reason or f"not listed (error: {error})"
             if reason is None:
                 report.problems.append(
@@ -590,22 +681,18 @@ async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[Declare
 
 def stale_list_entries(reads: list[DeclaredRead], report: RunReport) -> list[str]:
     """Entries of the lists that are no longer true, so each list stays short."""
-    op_ids = {read.op_id for read in reads}
-    not_reached_impls = {read.impl_id for read in reads if read.op_id in report.not_reached}
     messages = [
-        f"NOT_RUN names {op_id}, which is no declared read of an HTTP connector"
-        for op_id in sorted(set(NOT_RUN) - op_ids)
+        f"NOT_RUN names {op_id}, which is no declared read here; take it off the list"
+        for op_id in sorted(set(NOT_RUN) - {read.op_id for read in reads})
     ]
     messages += [
-        f"NOT_REACHED names {op_id}, which now sends a request; remove it"
+        f"NOT_REACHED names {op_id}, which sends a request or is no declared read here; "
+        "take it off the list"
         for op_id in sorted(set(NOT_REACHED) - set(report.not_reached))
     ]
     messages += [
-        f"NOT_REACHED_CONNECTORS names {impl_id}, whose reads all send a request; remove it"
-        for impl_id in sorted(set(NOT_REACHED_CONNECTORS) - not_reached_impls)
-    ]
-    messages += [
-        f"NON_GET_READS names {op_id}, which sends no request other than GET or HEAD; remove it"
+        f"NON_GET_READS names {op_id}, which sends no request other than GET or HEAD; "
+        "take it off the list"
         for op_id in sorted(set(NON_GET_READS) - report.non_get_seen)
     ]
     return messages
@@ -626,12 +713,14 @@ async def test_declared_reads_send_no_change(sent: list[SentRequest]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _fake_read(method: str) -> Callable[..., Awaitable[Any]]:
-    """A fake operation declared a read whose handler sends *method*."""
+def _fake_read(
+    method: str, path: str = "/api/things", body: Any = None
+) -> Callable[..., Awaitable[Any]]:
+    """A fake operation declared a read whose handler sends *method* to *path*."""
 
     async def handler(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
         async with httpx.AsyncClient(base_url="https://target.example.com") as client:
-            return (await client.request(method, "/api/things")).json()
+            return (await client.request(method, path, json=body)).json()
 
     return handler
 
@@ -662,3 +751,25 @@ async def test_a_read_that_sends_only_get_passes(sent: list[SentRequest]) -> Non
 
     assert [str(request) for request in requests] == ["GET /api/things"]
     assert check_requests("fake.thing.list", requests, non_get_reads={}) == []
+
+
+@pytest.mark.asyncio
+async def test_a_write_command_on_the_allowed_path_fails(sent: list[SentRequest]) -> None:
+    body = {"method": "user_del", "params": [["alice"], {}], "id": 0}
+    handler = _fake_read("POST", "/ipa/session/json", body)
+    requests, _ = await run_handler(handler, target=None, params={}, sent=sent)
+
+    assert check_requests("freeipa.user.show", requests) == [
+        "freeipa.user.show is declared a read but sends POST /ipa/session/json user_del"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_graphql_mutation_sent_as_a_read_fails(sent: list[SentRequest]) -> None:
+    body = {"query": "mutation { deleteProjectV2(input: {}) { clientMutationId } }"}
+    handler = _fake_read("POST", "/graphql", body)
+    requests, _ = await run_handler(handler, target=None, params={}, sent=sent)
+
+    assert check_requests("gh.composite.project_view", requests) == [
+        "gh.composite.project_view is declared a read but sends POST /graphql mutation"
+    ]

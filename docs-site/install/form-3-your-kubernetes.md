@@ -448,6 +448,39 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 ### k3s
 
+No cluster yet? On a Linux machine, one command starts a k3s cluster
+with one node ([k3s quick start](https://docs.k3s.io/quick-start)):
+
+```bash
+curl -sfL https://get.k3s.io | sh -
+```
+
+Then wait until the node is ready and Traefik has an address:
+
+```bash
+sudo k3s kubectl wait --for=condition=Ready node --all --timeout=5m
+sudo k3s kubectl -n kube-system get svc traefik
+```
+
+Traefik is ready when the second command shows an address under
+`EXTERNAL-IP`. That takes about a minute. If the command says the
+Service is not found, wait a little and run it again.
+
+Helm and `kubectl` need the login file of the cluster,
+`/etc/rancher/k3s/k3s.yaml`. Only root can read it. Copy it for your
+user:
+
+```bash
+mkdir -p ~/.kube
+sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
+sudo chown "$(id -u):$(id -g)" ~/.kube/config
+chmod 600 ~/.kube/config
+```
+
+The file points to `https://127.0.0.1:6443`. To work from another
+machine, copy the file there and change that address to the address of
+the k3s machine.
+
 k3s brings Traefik, in the namespace `kube-system`, and enforces
 network rules. Use the example file
 [`values-k3s.yaml`](https://github.com/evoila/meho/blob/main/deploy/values-examples/values-k3s.yaml).
@@ -497,9 +530,8 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 MEHO's call to its own address works when the name `ingress.host`
 resolves to an address that `kubectl -n kube-system get svc traefik`
 shows under `EXTERNAL-IP`. k3s then sends the call straight to Traefik.
-We read this from the k3s and Kubernetes sources. It is not yet tested on
-a live k3s cluster. [Issue 6922](https://github.com/evoila/meho/issues/6922)
-checks it.
+The install test of MEHO release 0.49.0 on a fresh k3s cluster showed
+that this works.
 If the name resolves to another address (for example a public address
 that a router translates, or a proxy in front), the file's rule does not
 match. Add a rule for that address in `networkPolicy.extraEgress`.
@@ -573,3 +605,42 @@ steps above stay the same, with these differences:
 One message is normal: right after the install, the Pods of PostgreSQL
 and OpenBao show the warning "unbound immediate PersistentVolumeClaims"
 for about 20 seconds. It goes away when vSphere has made the disks.
+
+## Remove the install fully
+
+`helm uninstall` leaves three kinds of objects behind: the two disks,
+the Secrets with the passwords and keys, and the objects of the setup
+Jobs. Delete them together, or none of them. New passwords do not match
+old data, and old passwords do not match a new database.
+
+The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release.
+
+```bash
+helm uninstall meho -n meho --wait
+kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
+kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
+kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
+```
+
+You should see `release "meho" uninstalled`, then the two disks, the
+Secrets and four other objects deleted. The last command shows only the
+account `default` and the ConfigMap `kube-root-ca.crt` that every
+namespace has, plus what you made yourself (for example your own TLS
+Secret).
+
+If Step 4 made the namespace only for MEHO, delete it too:
+
+```bash
+kubectl delete namespace meho
+```
+
+Check with `kubectl get pv` that no disk of the install is left. A
+storage class that keeps its disks after the claim is gone (reclaim
+policy `Retain`) leaves them there. Delete them by hand with
+`kubectl delete pv <name>`. The default class of k3s, `local-path`,
+deletes them by itself.
+
+On VKS, follow
+[Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

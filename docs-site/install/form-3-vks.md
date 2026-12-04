@@ -831,7 +831,7 @@ kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernet
 kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 ```
 
-You should see `release "meho" uninstalled`, then the two disks, 15
+You should see `release "meho" uninstalled`, then the two disks, 17
 Secrets and four other objects deleted. The last command shows only
 what the cluster admin made in Step 1 and Step 2: the installer account
 and its RoleBinding, the pull secret and the TLS Secret, plus the

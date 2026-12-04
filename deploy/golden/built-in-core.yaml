@@ -3938,6 +3938,26 @@ data:
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
+# Made empty before the `secrets` Job (-30), which writes the CA certificate
+# of the made TLS Secret into it. Only on install and upgrade: the default
+# delete policy makes it again, empty, before each run of the Job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: golden-core-ca
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-40"
+data: {}
+---
+# Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -3982,14 +4002,11 @@ rules:
       - "golden-core-console-admin"
       - "golden-core-ci-login"
   # The CA certificate of the made TLS Secret, which is public, goes into
-  # one ConfigMap. `create` cannot be limited to a name; creating a
-  # ConfigMap that already exists fails with 409 and changes nothing.
+  # one ConfigMap. The chart makes it (below), because Kubernetes cannot
+  # limit `create` to a name. The Job may only fill this one ConfigMap.
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["get"]
+    verbs: ["get", "update", "patch"]
     resourceNames:
       - "golden-core-ca"
 ---

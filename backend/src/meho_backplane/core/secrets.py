@@ -24,8 +24,10 @@ Rules (docs/codebase/core-secrets.md):
   holds a value.
 * For the made TLS Secret, the CA certificate also goes into a ConfigMap
   (``ca_config_map`` of the ``tls`` entry), so a person can read it without
-  rights on Secrets. A CA certificate is public. An existing ConfigMap is
-  kept. On an upgrade of an older install the CA comes from the kept Secret.
+  rights on Secrets. The chart makes the ConfigMap empty before this Job. On
+  every run the Job writes into it the one certificate of ``ca.crt`` that
+  signed ``tls.crt``, written again from the parsed certificate, so no other
+  PEM block ever reaches it. No such certificate stops the Job.
 
 Exit code ``0`` on success, ``1`` on any failure, with the reason on stderr as
 ``core_secrets_failed: <sentence>``.
@@ -45,7 +47,10 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol, assert_never
 from urllib.parse import quote
 
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import serialization
 from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client.exceptions import ApiException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -62,6 +67,7 @@ __all__ = [
     "Plan",
     "SecretStore",
     "build_data",
+    "issuing_ca",
     "load_plan",
     "main",
     "new_password",
@@ -183,17 +189,18 @@ class SecretStore(Protocol):
         """
         ...
 
-    async def read_data(self, name: str) -> dict[str, str] | None:
-        """Return the Secret's decoded values, or ``None`` if it does not exist."""
-        ...
+    async def read_values(self, name: str, keys: tuple[str, ...]) -> dict[str, bytes] | None:
+        """Return the decoded bytes of these keys only, or ``None`` if the Secret does not exist.
 
-    async def read_config_map(self, name: str) -> dict[str, str] | None:
-        """Return the ConfigMap's data, or ``None`` if it does not exist."""
-        ...
+        A key the Secret does not hold is left out. Any other failure raises
+        :class:`CoreSecretsError`.
+        """
 
-    async def create_config_map(self, name: str, data: Mapping[str, str]) -> bool:
-        """Create the ConfigMap: ``True`` if created, ``False`` if it already existed."""
-        ...
+    async def write_config_map(self, name: str, data: Mapping[str, str]) -> None:
+        """Set these keys of the existing ConfigMap.
+
+        Any failure, also "not found", raises :class:`CoreSecretsError`.
+        """
 
 
 def new_password() -> str:
@@ -253,64 +260,89 @@ def _say(name: str, result: str, what: str = "secret") -> None:
     print(f"{what} {name}: {result}", flush=True)
 
 
-@dataclass
-class _CaMap:
-    """The CA ConfigMap of one made TLS Secret, and what to do with it."""
-
-    entry: MakeEntry
-    name: str
-    exists: bool
-    ca: str | None = None
-    # The kept ConfigMap holds another CA than the kept Secret, for example
-    # after the Secret got the customer's certificate.
-    stale: bool = False
+# The only keys of a TLS Secret the Job reads; ``tls.key`` is never read.
+_CA_KEYS = ("ca.crt", "tls.crt")
+_CA_FIX = (
+    "put the CA that signed the certificate into ca.crt, "
+    "or delete the Secret so the install makes a new one"
+)
 
 
-async def _read_ca_maps(plan: Plan, store: SecretStore, missing: list[MakeEntry]) -> list[_CaMap]:
-    """Read every CA ConfigMap, and the CA of each kept TLS Secret that needs one."""
-    maps: list[_CaMap] = []
+def _certificates(secret: str, key: str, pem: bytes | None) -> list[x509.Certificate]:
+    """Parse the PEM certificates of one key. Other PEM blocks are skipped."""
+    try:
+        certificates = x509.load_pem_x509_certificates(pem or b"")
+    except ValueError:
+        certificates = []
+    if not certificates:
+        # The parser's own message is not passed on: it may quote the input.
+        raise CoreSecretsError(
+            f'Secret "{secret}" key "{key}" holds no PEM certificate; {_CA_FIX}.'
+        )
+    return certificates
+
+
+def _issued(cert: x509.Certificate, issuer: x509.Certificate) -> bool:
+    try:
+        cert.verify_directly_issued_by(issuer)
+    except (ValueError, TypeError, InvalidSignature):
+        return False
+    return True
+
+
+def issuing_ca(secret: str, values: Mapping[str, bytes]) -> str:
+    """Return the certificate of ``ca.crt`` that signed ``tls.crt``, as fresh PEM.
+
+    ``tls.crt`` may hold the server certificate and then its intermediate
+    CAs; the Job follows that chain by signatures. The check is always the
+    signature, never the name. The PEM is written again from the parsed
+    certificate, so a private key or any other block in ``ca.crt`` never
+    comes out.
+    """
+    chain = _certificates(secret, "tls.crt", values.get("tls.crt"))
+    path = [chain[0]]
+    for cert in chain[1:]:
+        if not _issued(path[-1], cert):
+            break
+        path.append(cert)
+    cas = _certificates(secret, "ca.crt", values.get("ca.crt"))
+    for cert in path:
+        for ca in cas:
+            if _issued(cert, ca):
+                return ca.public_bytes(serialization.Encoding.PEM).decode("ascii")
+    raise CoreSecretsError(
+        f'Secret "{secret}" key "ca.crt" holds no certificate that signed its "tls.crt"; {_CA_FIX}.'
+    )
+
+
+async def _stored_ca(store: SecretStore, secret: str) -> str:
+    values = await store.read_values(secret, _CA_KEYS)
+    if values is None:
+        raise CoreSecretsError(
+            f'Secret "{secret}" does not exist; run the install or upgrade again.'
+        )
+    return issuing_ca(secret, values)
+
+
+async def _write_cas(
+    plan: Plan,
+    store: SecretStore,
+    made: Mapping[str, Mapping[str, str]],
+    kept_cas: Mapping[str, str],
+) -> None:
+    """Write the CA of each TLS Secret into its ConfigMap, replacing what was there."""
     for entry in plan.make:
         if not entry.ca_config_map:
             continue
-        stored = await store.read_config_map(entry.ca_config_map)
-        if stored is not None and entry in missing:
-            raise CoreSecretsError(
-                f'ConfigMap "{entry.ca_config_map}" exists, but Secret "{entry.name}" '
-                "does not, so the ConfigMap would keep an old CA; delete the ConfigMap "
-                "and run the upgrade again."
-            )
-        ca_map = _CaMap(entry, entry.ca_config_map, stored is not None)
-        if entry not in missing:
-            ca_map.ca = ((await store.read_data(entry.name)) or {}).get("ca.crt")
-            ca_map.stale = stored is not None and stored.get("ca.crt") != ca_map.ca
-        maps.append(ca_map)
-    return maps
-
-
-async def _write_ca_maps(
-    maps: list[_CaMap], made: Mapping[str, Mapping[str, str]], store: SecretStore
-) -> None:
-    for ca_map in maps:
-        if ca_map.stale:
-            _say(
-                ca_map.name,
-                f'kept, but it holds another CA than Secret "{ca_map.entry.name}"; '
-                "delete the ConfigMap so the next upgrade makes it again",
-                "configmap",
-            )
-            continue
-        if ca_map.exists:
-            _say(ca_map.name, "kept", "configmap")
-            continue
-        ca = ca_map.ca or made.get(ca_map.entry.name, {}).get("ca.crt")
-        if ca is None:
+        if entry.name in made:
+            ca = issuing_ca(entry.name, {key: made[entry.name][key].encode() for key in _CA_KEYS})
+        elif entry.name in kept_cas:
+            ca = kept_cas[entry.name]
+        else:
             # The Secret was made by someone else at the same time (409).
-            ca = ((await store.read_data(ca_map.entry.name)) or {}).get("ca.crt")
-        if not ca:
-            _say(ca_map.name, f'not made, Secret "{ca_map.entry.name}" holds no CA', "configmap")
-            continue
-        created = await store.create_config_map(ca_map.name, {"ca.crt": ca})
-        _say(ca_map.name, "created" if created else "kept", "configmap")
+            ca = await _stored_ca(store, entry.name)
+        await store.write_config_map(entry.ca_config_map, {"ca.crt": ca})
+        _say(entry.ca_config_map, "written", "configmap")
 
 
 async def reconcile(plan: Plan, store: SecretStore) -> None:
@@ -336,7 +368,11 @@ async def reconcile(plan: Plan, store: SecretStore) -> None:
             _KINDS[entry.kind].keys,
             "add the key, or delete the Secret so the install makes a new one",
         )
-    ca_maps = await _read_ca_maps(plan, store, missing)
+    kept_cas = {
+        entry.name: await _stored_ca(store, entry.name)
+        for entry in plan.make
+        if entry.ca_config_map and entry not in missing
+    }
 
     for check in plan.check:
         _say(check.name, f"checked (named in {check.values_key})")
@@ -350,7 +386,7 @@ async def reconcile(plan: Plan, store: SecretStore) -> None:
         if created:
             made[entry.name] = data
         _say(entry.name, "created" if created else "kept")
-    await _write_ca_maps(ca_maps, made, store)
+    await _write_cas(plan, store, made, kept_cas)
 
 
 def _describe(exc: ApiException) -> str:
@@ -418,33 +454,24 @@ class KubernetesSecretStore:
             raise CoreSecretsError(f'cannot create Secret "{name}": {_describe(exc)}') from None
         return True
 
-    async def read_config_map(self, name: str) -> dict[str, str] | None:
+    async def read_values(self, name: str, keys: tuple[str, ...]) -> dict[str, bytes] | None:
+        data = await self._read(name)
+        if data is None:
+            return None
+        return {key: base64.b64decode(data[key]) for key in keys if key in data}
+
+    async def write_config_map(self, name: str, data: Mapping[str, str]) -> None:
         try:
-            config_map = await self._api.read_namespaced_config_map(
-                name, self._namespace, _request_timeout=_API_TIMEOUT_S
+            await self._api.patch_namespaced_config_map(
+                name, self._namespace, {"data": dict(data)}, _request_timeout=_API_TIMEOUT_S
             )
         except ApiException as exc:
             if exc.status == 404:
-                return None
-            raise CoreSecretsError(f'cannot read ConfigMap "{name}": {_describe(exc)}') from None
-        return dict(config_map.data or {})
-
-    async def create_config_map(self, name: str, data: Mapping[str, str]) -> bool:
-        body = client.V1ConfigMap(
-            api_version="v1",
-            kind="ConfigMap",
-            metadata=client.V1ObjectMeta(name=name, labels=dict(MANAGED_BY_LABELS)),
-            data=dict(data),
-        )
-        try:
-            await self._api.create_namespaced_config_map(
-                self._namespace, body, _request_timeout=_API_TIMEOUT_S
-            )
-        except ApiException as exc:
-            if exc.status == 409:
-                return False
-            raise CoreSecretsError(f'cannot create ConfigMap "{name}": {_describe(exc)}') from None
-        return True
+                raise CoreSecretsError(
+                    f'ConfigMap "{name}" does not exist; the chart makes it before this Job, '
+                    "so run the install or upgrade again with this chart."
+                ) from None
+            raise CoreSecretsError(f'cannot write ConfigMap "{name}": {_describe(exc)}') from None
 
     async def put(self, name: str, data: Mapping[str, str]) -> None:
         """Create the Secret, or replace the values of these keys if it exists.

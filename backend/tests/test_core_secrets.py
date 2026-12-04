@@ -10,6 +10,7 @@ the length, alphabet and format of made values, never a fixed value.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import string
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 import pytest
 from cryptography import x509
 from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from kubernetes_asyncio.client.exceptions import ApiException
@@ -91,10 +93,12 @@ class FakeStore:
         config_maps: Mapping[str, Mapping[str, str]] | None = None,
     ) -> None:
         self.secrets: dict[str, dict[str, str]] = {k: dict(v) for k, v in (existing or {}).items()}
+        # The chart makes the CA ConfigMap, empty, before the Job runs.
         self.config_maps: dict[str, dict[str, str]] = {
-            k: dict(v) for k, v in (config_maps or {}).items()
+            k: dict(v)
+            for k, v in ({"rel-core-ca": {}} if config_maps is None else config_maps).items()
         }
-        self.created_config_maps: list[str] = []
+        self.value_reads: list[tuple[str, tuple[str, ...]]] = []
         self.types: dict[str, str] = {}
         self.created: list[str] = []
         self.reads: list[str] = []
@@ -116,20 +120,17 @@ class FakeStore:
         self.created.append(name)
         return True
 
-    async def read_data(self, name: str) -> dict[str, str] | None:
+    async def read_values(self, name: str, keys: tuple[str, ...]) -> dict[str, bytes] | None:
+        self.value_reads.append((name, keys))
         secret = self.secrets.get(name)
-        return None if secret is None else dict(secret)
+        if secret is None:
+            return None
+        return {key: secret[key].encode() for key in keys if key in secret}
 
-    async def read_config_map(self, name: str) -> dict[str, str] | None:
-        config_map = self.config_maps.get(name)
-        return None if config_map is None else dict(config_map)
-
-    async def create_config_map(self, name: str, data: Mapping[str, str]) -> bool:
-        if name in self.config_maps:
-            return False
-        self.config_maps[name] = dict(data)
-        self.created_config_maps.append(name)
-        return True
+    async def write_config_map(self, name: str, data: Mapping[str, str]) -> None:
+        if name not in self.config_maps:
+            raise CoreSecretsError(f'ConfigMap "{name}" does not exist')
+        self.config_maps[name].update(data)
 
 
 def _plan(**overrides: Any) -> Plan:
@@ -156,18 +157,36 @@ async def test_fresh_install_makes_every_secret_with_its_keys(
         assert f"secret {name}: created" in out
 
 
+def _private_key_pem() -> str:
+    """A fresh private key in PEM, made at run time."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    ).decode("ascii")
+
+
+def _key_body_lines(pem: str) -> list[str]:
+    return [line for line in pem.splitlines() if line and not line.startswith("-----")]
+
+
 async def test_fresh_install_puts_the_ca_of_the_made_certificate_into_the_config_map(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     store = FakeStore()
     await reconcile(_plan(), store)
 
-    assert store.created_config_maps == ["rel-core-ca"]
-    assert store.config_maps["rel-core-ca"] == {"ca.crt": store.secrets["rel-core-tls"]["ca.crt"]}
-    assert "configmap rel-core-ca: created" in capfd.readouterr().out
+    tls = store.secrets["rel-core-tls"]
+    assert store.config_maps["rel-core-ca"] == {"ca.crt": tls["ca.crt"]}
+    leaf = x509.load_pem_x509_certificate(tls["tls.crt"].encode())
+    leaf.verify_directly_issued_by(
+        x509.load_pem_x509_certificate(store.config_maps["rel-core-ca"]["ca.crt"].encode())
+    )
+    assert "configmap rel-core-ca: written" in capfd.readouterr().out
 
 
-async def test_upgrade_of_an_older_install_copies_the_ca_from_the_kept_secret(
+async def test_upgrade_of_an_older_install_writes_the_ca_of_the_kept_secret(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
     store = FakeStore()
@@ -180,88 +199,169 @@ async def test_upgrade_of_an_older_install_copies_the_ca_from_the_kept_secret(
     assert store.created == []
     assert store.secrets == older
     assert store.config_maps == {"rel-core-ca": {"ca.crt": older["rel-core-tls"]["ca.crt"]}}
-    assert "configmap rel-core-ca: created" in capfd.readouterr().out
+    assert "configmap rel-core-ca: written" in capfd.readouterr().out
 
 
-async def test_existing_ca_config_map_is_kept(capfd: pytest.CaptureFixture[str]) -> None:
-    store = FakeStore()
-    await reconcile(_plan(), store)
-    first = dict(store.config_maps["rel-core-ca"])
-    store.created_config_maps.clear()
-
+async def test_old_config_map_with_another_ca_is_overwritten_with_the_right_one() -> None:
+    other_ca = self_signed_tls("other.example.org")["ca.crt"]
+    store = FakeStore(config_maps={"rel-core-ca": {"ca.crt": other_ca}})
     await reconcile(_plan(), store)
 
-    assert store.created_config_maps == []
-    assert store.config_maps["rel-core-ca"] == first
-    assert "configmap rel-core-ca: kept" in capfd.readouterr().out
+    assert store.config_maps["rel-core-ca"] == {"ca.crt": store.secrets["rel-core-tls"]["ca.crt"]}
 
 
-async def test_ca_config_map_with_another_ca_than_the_secret_is_kept_and_named(
+async def test_kept_secret_whose_ca_did_not_sign_its_certificate_fails_the_job(
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    store = FakeStore()
-    await reconcile(_plan(), store)
-    store.secrets["rel-core-tls"]["ca.crt"] = "customer-ca"
-    old = dict(store.config_maps["rel-core-ca"])
-    capfd.readouterr()
-
-    await reconcile(_plan(), store)
-
-    assert store.config_maps["rel-core-ca"] == old
-    out = capfd.readouterr().out
-    assert (
-        'configmap rel-core-ca: kept, but it holds another CA than Secret "rel-core-tls"; '
-        "delete the ConfigMap so the next upgrade makes it again"
-    ) in out
-    assert "customer-ca" not in out
-
-
-async def test_own_tls_secret_makes_no_ca_config_map() -> None:
-    store = FakeStore()
-    await reconcile(_plan(make=[e for e in _FULL_PLAN["make"] if e["kind"] != "tls"]), store)
-
-    assert store.config_maps == {}
-    assert "rel-core-tls" not in store.secrets
-
-
-async def test_ca_config_map_without_its_secret_fails_and_creates_nothing() -> None:
-    store = FakeStore(config_maps={"rel-core-ca": {"ca.crt": "old"}})
+    tls = self_signed_tls("meho.example.org")
+    other_ca = self_signed_tls("other.example.org")["ca.crt"]
+    store = FakeStore(existing={"rel-core-tls": {**tls, "ca.crt": other_ca}})
 
     with pytest.raises(CoreSecretsError) as caught:
         await reconcile(_plan(), store)
 
     message = str(caught.value)
-    assert 'ConfigMap "rel-core-ca"' in message
-    assert '"rel-core-tls"' in message
-    assert "delete the ConfigMap" in message
+    assert message.startswith('Secret "rel-core-tls" key "ca.crt" holds no certificate that signed')
+    assert "-----" not in message
     assert store.created == []
-    assert store.config_maps == {"rel-core-ca": {"ca.crt": "old"}}
+    assert store.config_maps == {"rel-core-ca": {}}
+    assert "-----" not in capfd.readouterr().out
+
+
+def _ca_chain() -> tuple[str, str, str]:
+    """A root CA, an intermediate CA and a server certificate, made at run time."""
+    from cryptography.hazmat.primitives import hashes
+
+    now = datetime.now(UTC)
+
+    def issue(
+        name: str, key: ec.EllipticCurvePrivateKey, signer: Any, issuer: str, ca: bool
+    ) -> x509.Certificate:
+        return (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+            .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=30))
+            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+            .sign(signer, hashes.SHA256())
+        )
+
+    root_key, mid_key, leaf_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(3))
+    root = issue("Test Root", root_key, root_key, "Test Root", True)
+    mid = issue("Test Intermediate", mid_key, root_key, "Test Root", True)
+    leaf = issue("meho.example.org", leaf_key, mid_key, "Test Intermediate", False)
+
+    def pem(cert: x509.Certificate) -> str:
+        return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
+
+    return pem(leaf), pem(mid), pem(root)
+
+
+async def test_customer_chain_in_tls_crt_publishes_the_root_of_ca_crt() -> None:
+    """A customer's tls.crt holds the server certificate and its intermediate."""
+    leaf, mid, root = _ca_chain()
+    tls = {"tls.crt": leaf + mid + root, "tls.key": "k", "ca.crt": root}
+    store = FakeStore(existing={"rel-core-tls": tls})
+
+    await reconcile(_plan(), store)
+
+    assert store.config_maps["rel-core-ca"] == {"ca.crt": root}
+
+
+async def test_intermediate_without_its_root_in_ca_crt_fails_the_job() -> None:
+    leaf, mid, _ = _ca_chain()
+    _, _, other_root = _ca_chain()
+    store = FakeStore(
+        existing={"rel-core-tls": {"tls.crt": leaf + mid, "tls.key": "k", "ca.crt": other_root}}
+    )
+
+    with pytest.raises(CoreSecretsError, match="holds no certificate that signed"):
+        await reconcile(_plan(), store)
+
+
+async def test_ca_with_a_private_key_publishes_the_certificate_only(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    tls = self_signed_tls("meho.example.org")
+    key = _private_key_pem()
+    store = FakeStore(existing={"rel-core-tls": {**tls, "ca.crt": tls["ca.crt"] + key}})
+
+    await reconcile(_plan(), store)
+
+    published = store.config_maps["rel-core-ca"]["ca.crt"]
+    assert published == tls["ca.crt"]
+    assert "PRIVATE KEY" not in published
+    captured = capfd.readouterr()
+    for line in _key_body_lines(key):
+        assert line not in published
+        assert line not in captured.out + captured.err
+
+
+async def test_ca_with_a_private_key_and_no_certificate_fails_without_the_key() -> None:
+    tls = self_signed_tls("meho.example.org")
+    key = _private_key_pem()
+    store = FakeStore(existing={"rel-core-tls": {**tls, "ca.crt": key}})
+
+    with pytest.raises(CoreSecretsError) as caught:
+        await reconcile(_plan(), store)
+
+    message = str(caught.value)
+    assert message.startswith('Secret "rel-core-tls" key "ca.crt" holds no PEM certificate')
+    for line in _key_body_lines(key):
+        assert line not in message
+    assert store.config_maps == {"rel-core-ca": {}}
+
+
+async def test_kept_tls_secret_with_an_empty_ca_fails_the_job() -> None:
+    tls = self_signed_tls("meho.example.org")
+    store = FakeStore(existing={"rel-core-tls": {**tls, "ca.crt": ""}})
+
+    with pytest.raises(CoreSecretsError, match=re.escape('Secret "rel-core-tls" key "ca.crt"')):
+        await reconcile(_plan(), store)
+    assert store.created == []
+
+
+async def test_the_job_reads_only_ca_and_certificate_of_the_tls_secret() -> None:
+    store = FakeStore()
+    await reconcile(_plan(), store)
+    await reconcile(_plan(), store)
+
+    assert store.value_reads == [("rel-core-tls", ("ca.crt", "tls.crt"))]
+
+
+async def test_own_tls_secret_makes_no_ca_config_map() -> None:
+    store = FakeStore(config_maps={})
+    await reconcile(_plan(make=[e for e in _FULL_PLAN["make"] if e["kind"] != "tls"]), store)
+
+    assert store.config_maps == {}
+    assert "rel-core-tls" not in store.secrets
+    assert store.value_reads == []
+
+
+async def test_missing_ca_config_map_fails_the_job() -> None:
+    store = FakeStore(config_maps={})
+
+    with pytest.raises(CoreSecretsError, match='ConfigMap "rel-core-ca" does not exist'):
+        await reconcile(_plan(), store)
 
 
 async def test_tls_secret_made_at_the_same_time_gives_its_stored_ca() -> None:
+    theirs = self_signed_tls("meho.example.org")
+
     class RacingStore(FakeStore):
         async def create(self, name: str, data: Mapping[str, str], secret_type: str) -> bool:
             if name == "rel-core-tls":
-                self.secrets[name] = {"tls.crt": "c", "tls.key": "k", "ca.crt": "other-ca"}
+                self.secrets[name] = dict(theirs)
                 return False
             return await super().create(name, data, secret_type)
 
     store = RacingStore()
     await reconcile(_plan(), store)
 
-    assert store.config_maps["rel-core-ca"] == {"ca.crt": "other-ca"}
-
-
-async def test_kept_tls_secret_with_an_empty_ca_makes_no_config_map(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    store = FakeStore(existing={"rel-core-tls": {"tls.crt": "c", "tls.key": "k", "ca.crt": ""}})
-    await reconcile(_plan(), store)
-
-    assert store.config_maps == {}
-    assert 'configmap rel-core-ca: not made, Secret "rel-core-tls" holds no CA' in (
-        capfd.readouterr().out
-    )
+    assert store.config_maps["rel-core-ca"] == {"ca.crt": theirs["ca.crt"]}
 
 
 def test_only_the_tls_entry_may_name_a_ca_config_map() -> None:
@@ -577,14 +677,14 @@ class _FakeCoreV1:
             raise self._error(self.create_status)
         return body
 
-    async def read_namespaced_config_map(self, name: str, namespace: str, **kwargs: Any) -> Any:
+    async def patch_namespaced_config_map(
+        self, name: str, namespace: str, body: Any, **kwargs: Any
+    ) -> Any:
         assert kwargs == {"_request_timeout": 30}
-        if self.read_status is not None:
-            raise self._error(self.read_status)
-        return SimpleNamespace(data={"ca.crt": "pem"})
-
-    async def create_namespaced_config_map(self, namespace: str, body: Any, **kwargs: Any) -> Any:
-        return await self.create_namespaced_secret(namespace, body, **kwargs)
+        self.bodies.append((name, namespace, body))
+        if self.create_status is not None:
+            raise self._error(self.create_status)
+        return body
 
 
 async def test_kubernetes_store_reads_key_names_and_maps_not_found() -> None:
@@ -640,29 +740,34 @@ def test_web_push_key_is_a_p256_private_key() -> None:
     assert len(public_key_for(first["vapid_private_key"])) == 87
 
 
-async def test_kubernetes_store_reads_a_config_map_and_maps_not_found() -> None:
-    assert await KubernetesSecretStore(_FakeCoreV1(), "ns").read_config_map("x") == {
-        "ca.crt": "pem"
-    }
-    assert (
-        await KubernetesSecretStore(_FakeCoreV1(read_status=404), "ns").read_config_map("x") is None
-    )
-    with pytest.raises(CoreSecretsError, match=r'cannot read ConfigMap "x": HTTP 403 Reason'):
-        await KubernetesSecretStore(_FakeCoreV1(read_status=403), "ns").read_config_map("x")
-
-
-async def test_kubernetes_store_creates_a_config_map_with_the_managed_by_label_only() -> None:
+async def test_kubernetes_store_writes_the_config_map_and_names_a_missing_one() -> None:
     api = _FakeCoreV1()
-    assert await KubernetesSecretStore(api, "ns").create_config_map("rel-core-ca", {"ca.crt": "p"})
-    body = api.bodies[0]
-    assert body.kind == "ConfigMap"
-    assert body.metadata.name == "rel-core-ca"
-    assert body.metadata.labels == dict(MANAGED_BY_LABELS)
-    assert body.data == {"ca.crt": "p"}
+    await KubernetesSecretStore(api, "ns").write_config_map("rel-core-ca", {"ca.crt": "p"})
+    assert api.bodies == [("rel-core-ca", "ns", {"data": {"ca.crt": "p"}})]
 
-    conflict = KubernetesSecretStore(_FakeCoreV1(create_status=409), "ns")
-    assert await conflict.create_config_map("x", {"ca.crt": "p"}) is False
-    with pytest.raises(CoreSecretsError, match=r'cannot create ConfigMap "x": HTTP 422 Reason'):
-        await KubernetesSecretStore(_FakeCoreV1(create_status=422), "ns").create_config_map(
+    with pytest.raises(CoreSecretsError, match=r'ConfigMap "x" does not exist; the chart makes it'):
+        await KubernetesSecretStore(_FakeCoreV1(create_status=404), "ns").write_config_map(
             "x", {"ca.crt": "p"}
         )
+    with pytest.raises(CoreSecretsError, match=r'cannot write ConfigMap "x": HTTP 403 Reason'):
+        await KubernetesSecretStore(_FakeCoreV1(create_status=403), "ns").write_config_map(
+            "x", {"ca.crt": "p"}
+        )
+
+
+async def test_tls_secret_with_a_binary_key_gives_its_ca() -> None:
+    """Only ``ca.crt`` and ``tls.crt`` are decoded; other keys may hold any bytes."""
+    tls = self_signed_tls("meho.example.org")
+    stored = {key: base64.b64encode(value.encode()).decode() for key, value in tls.items()}
+    stored["keystore.p12"] = base64.b64encode(b"\xff\xfe\x00\x80").decode()
+
+    class _TlsCoreV1(_FakeCoreV1):
+        async def read_namespaced_secret(self, name: str, namespace: str, **kwargs: Any) -> Any:
+            return SimpleNamespace(data=stored)
+
+    api = _TlsCoreV1()
+    plan = Plan.model_validate({"make": [_FULL_PLAN["make"][-1]]})
+
+    await reconcile(plan, KubernetesSecretStore(api, "ns"))
+
+    assert api.bodies == [("rel-core-ca", "ns", {"data": {"ca.crt": tls["ca.crt"]}})]

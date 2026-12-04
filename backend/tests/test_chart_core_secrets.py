@@ -198,8 +198,8 @@ def test_role_grants_exactly_the_designed_rights() -> None:
     )
 
 
-def test_role_may_create_and_read_only_the_ca_config_map_when_it_makes_the_tls() -> None:
-    """The CA ConfigMap adds exactly one right: create a ConfigMap, read this one."""
+def test_role_may_only_fill_the_one_ca_config_map_when_it_makes_the_tls() -> None:
+    """The CA ConfigMap adds one rule: get, update and patch on its one name, no create."""
     own_tls = _core_objects(_render(*_CORE_ON))["Role"]["rules"]
     made_tls = _core_objects(
         _render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls")
@@ -208,15 +208,39 @@ def test_role_may_create_and_read_only_the_ca_config_map_when_it_makes_the_tls()
     assert all(rule["resources"] == ["secrets"] for rule in own_tls)
     added = [rule for rule in made_tls if rule not in own_tls]
     assert added == [
-        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create"]},
         {
             "apiGroups": [""],
             "resources": ["configmaps"],
-            "verbs": ["get"],
+            "verbs": ["get", "update", "patch"],
             "resourceNames": [f"{_RELEASE}-core-ca"],
         },
     ]
+    assert not any(
+        "create" in rule["verbs"] for rule in made_tls if "configmaps" in rule["resources"]
+    )
     assert [rule for rule in made_tls if rule in own_tls] == own_tls
+
+
+def _ca_config_maps(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-ca")]
+
+
+def test_chart_makes_the_ca_config_map_empty_before_the_secrets_job() -> None:
+    docs = _render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls")
+
+    (config_map,) = _ca_config_maps(docs)
+    meta = config_map["metadata"]
+    assert meta["name"] == f"{_RELEASE}-core-ca"
+    assert config_map["data"] == {}
+    assert meta["annotations"]["helm.sh/hook"] == "pre-install,pre-upgrade"
+    job_weight = int(_core_objects(docs)["Job"]["metadata"]["annotations"]["helm.sh/hook-weight"])
+    assert int(meta["annotations"]["helm.sh/hook-weight"]) < job_weight
+    # The removal commands of the install pages delete ConfigMaps by this label.
+    assert meta["labels"]["app.kubernetes.io/instance"] == _RELEASE
+
+
+def test_own_tls_secret_gives_no_ca_config_map() -> None:
+    assert _ca_config_maps(_render(*_CORE_ON)) == []
 
 
 def test_role_has_no_operator_rule_when_nothing_is_named() -> None:

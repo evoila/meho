@@ -153,13 +153,17 @@ wait until every part is ready. This takes up to 20 minutes, so the
 command waits that long:
 
 ```bash
-helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+if [ -n "$TAG" ]; then
+  helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --version "${TAG#v}" \
   --namespace meho --create-namespace \
   -f values-kind.yaml \
   --set image.tag="$TAG" \
   --set coreKeycloak.firstTenantId="$TENANT" \
   --wait --wait-for-jobs --timeout 20m
+else
+  echo "The release lookup failed, so run the lookup block of step 4 again." >&2
+fi
 ```
 
 What happens:
@@ -230,6 +234,8 @@ case "$(uname -m)" in
 esac
 if [ -z "$ARCH" ]; then
   echo "The meho CLI has no build for this processor type: $(uname -m)." >&2
+elif [ -z "$TAG" ]; then
+  echo "The release lookup failed, so run the lookup block of step 4 again." >&2
 else
   TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
   curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}"

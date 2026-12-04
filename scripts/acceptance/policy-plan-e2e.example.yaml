@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+#
+# An example stand-in file for scripts/acceptance/policy_plan_e2e.py.
+# Every name here is made up. Copy it, and fill in the operations, targets
+# and logins of your own test install. The file holds no secret: each login
+# names the environment variable that holds its token.
+#
+# How to write it and how to run the test: docs/acceptance/policy-plan-e2e.md.
+
+# The test install. The runner refuses an install that is not a test install.
+install: https://meho.example.test
+
+# The meho command line, signed in (meho login) to this install as an Admin.
+# Leave it out, and the "explain" lines are "not covered".
+cli: meho
+
+# The logins. kind: person, agent or service. role: Reader, Operator, Admin
+# or Platform Admin. A person with a console block can sign in to the web
+# console; only such a person makes the calls of the person column.
+logins:
+  admin:
+    kind: person
+    role: Admin
+    token_env: PPE_ADMIN_TOKEN
+  operator:
+    kind: person
+    role: Operator
+    token_env: PPE_OPERATOR_TOKEN
+    console:
+      username_env: PPE_OPERATOR_USER
+      password_env: PPE_OPERATOR_PASSWORD
+  reader:
+    kind: person
+    role: Reader
+    token_env: PPE_READER_TOKEN
+  platform-admin:
+    kind: person
+    role: Platform Admin
+    token_env: PPE_PLATFORM_ADMIN_TOKEN
+  demo-agent:
+    kind: agent
+    role: Operator
+    token_env: PPE_AGENT_TOKEN
+  ruled-agent:
+    kind: agent
+    role: Operator
+    token_env: PPE_RULED_AGENT_TOKEN
+  granted-service:
+    kind: service
+    role: Operator
+    token_env: PPE_GRANTED_SERVICE_TOKEN
+
+# The login that reads the health answer, the audit rows and the requests,
+# and rejects the requests of the run at the end. An Admin or a Platform Admin.
+admin: admin
+
+# Which login makes the calls of each kind of caller. A person's token is a
+# personal agent; only the web console makes a person.
+callers:
+  person: operator
+  personal_agent: operator
+  service_agent: demo-agent
+  # Logins whose calls an agent rule lets run up to `dangerous`, and a
+  # service login with a standing grant for the destructive operation.
+  # The hard limit must still hold for them.
+  personal_agent_with_agent_rule: operator
+  service_agent_with_agent_rule: ruled-agent
+  service_agent_with_standing_grant: granted-service
+
+# Who approves: the login of each role. Each reads the requests of the run.
+roles:
+  Reader: reader
+  Operator: operator
+  Admin: admin
+  Platform Admin: platform-admin
+
+# One operation of each risk level. may_run: true means the call may really
+# run on this install. Without it, the runner sends a call only when MEHO's
+# preview of the same call says that it waits or is refused.
+levels:
+  safe:
+    connector: demo-rest-1.0
+    op_id: demo.item.list
+    target: demo-lab-a
+    params: {}
+    may_run: true
+  caution:
+    connector: demo-rest-1.0
+    op_id: demo.item.label
+    target: demo-lab-a
+    params: {item: test-item-1, label: e2e}
+    may_run: true
+  dangerous:
+    connector: demo-rest-1.0
+    op_id: demo.item.restart
+    target: demo-lab-a
+    params: {item: test-item-1}
+  destructive:
+    connector: demo-rest-1.0
+    op_id: demo.item.wipe
+    target: demo-lab-a
+    params: {item: test-item-1}
+
+# One operation for each rule of the rule table. The runner only asks for
+# its risk level (a preview); it never calls it.
+rules:
+  read:
+    connector: demo-rest-1.0
+    op_id: demo.item.list
+    target: demo-lab-a
+  change:
+    connector: demo-rest-1.0
+    op_id: demo.item.label
+    target: demo-lab-a
+  deletes:
+    connector: demo-rest-1.0
+    op_id: demo.item.delete
+    target: demo-lab-a
+  cannot_be_undone:
+    connector: demo-rest-1.0
+    op_id: demo.item.wipe
+    target: demo-lab-a

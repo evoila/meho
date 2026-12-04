@@ -1,0 +1,226 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""How ``policy_plan_e2e.py`` talks to a running install of MEHO.
+
+Three ways in, each with one login's token: REST (``/api/v1/...``), MCP
+(``/mcp``, the tools ``call_operation`` and ``preview_operation``), and the
+``meho`` command line. Every text that leaves this module goes through
+:class:`Hider` first, so no token, password or other secret value is ever
+printed or written.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any
+
+#: How long one request may take, in seconds.
+TIMEOUT = 60
+
+MCP_PROTOCOL = "2025-06-18"
+
+#: The answer of a call, a preview and explain, in the words of the plan.
+_ANSWER_WORDS = {
+    "ok": "run",
+    "awaiting_approval": "wait",
+    "denied": "refused",
+    "auto-execute": "run",
+    "needs-approval": "wait",
+    "deny": "refused",
+    "run": "run",
+    "wait": "wait",
+}
+
+
+def answer_word(value: Any) -> str:
+    """``run``, ``wait`` or ``refused`` for MEHO's word *value*; else the value itself."""
+    if not isinstance(value, str) or not value:
+        return "no answer"
+    return _ANSWER_WORDS.get(value, value)
+
+
+class Hider:
+    """Hides every secret value it knows in a text."""
+
+    def __init__(self) -> None:
+        self._secrets: list[str] = []
+
+    def add(self, value: str | None) -> None:
+        """Hide *value* from now on. Short values are hidden too."""
+        if value and value not in self._secrets:
+            self._secrets.append(value)
+            self._secrets.sort(key=len, reverse=True)
+
+    def __call__(self, text: str) -> str:
+        for secret in self._secrets:
+            text = text.replace(secret, "***")
+        return text
+
+
+@dataclass
+class Reply:
+    """One answer: the HTTP status (0 when there was none) and the JSON body."""
+
+    code: int
+    body: Any = None
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 200 and isinstance(self.body, dict)
+
+
+@dataclass
+class Install:
+    """One running install, at *url*."""
+
+    url: str
+    hider: Hider
+    run_ref: str
+    cli: str | None = None
+    _sessions: dict[str, str] = field(default_factory=dict)
+
+    # --- REST ---------------------------------------------------------------
+
+    def rest(
+        self,
+        method: str,
+        path: str,
+        token: str,
+        body: Any = None,
+        work_ref: str | None = None,
+    ) -> Reply:
+        """One REST call with *token*. Never raises for an HTTP or network fault."""
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        if work_ref:
+            headers["Meho-Work-Ref"] = work_ref
+        code, _, raw, error = self._send(method, path, headers, body)
+        return Reply(code, _json(raw), error)
+
+    def _send(
+        self, method: str, path: str, headers: dict[str, str], body: Any
+    ) -> tuple[int, dict[str, str], bytes, str]:
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers = {**headers, "Content-Type": "application/json"}
+        request = urllib.request.Request(
+            self.url.rstrip("/") + path, data=data, headers=headers, method=method
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
+                return answer.status, dict(answer.headers.items()), answer.read(), ""
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers.items()), exc.read(), ""
+        except (OSError, ValueError) as exc:
+            return 0, {}, b"", self.hider(f"{type(exc).__name__}: {exc}")
+
+    # --- MCP ----------------------------------------------------------------
+
+    def mcp(self, token: str, tool: str, arguments: dict[str, Any], work_ref: str) -> Reply:
+        """One MCP ``tools/call``; the body of the reply is the tool's result."""
+        session = self._mcp_session(token)
+        headers = self._mcp_headers(token, work_ref)
+        if session:
+            headers["Mcp-Session-Id"] = session
+        message = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }
+        code, answer_headers, raw, error = self._send("POST", "/mcp", headers, message)
+        envelope = _mcp_message(raw, answer_headers)
+        return Reply(code, _tool_result(envelope), error)
+
+    def _mcp_headers(self, token: str, work_ref: str) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": MCP_PROTOCOL,
+            "Meho-Work-Ref": work_ref,
+        }
+
+    def _mcp_session(self, token: str) -> str:
+        if token in self._sessions:
+            return self._sessions[token]
+        headers = self._mcp_headers(token, f"{self.run_ref}-mcp-start")
+        start = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL,
+                "capabilities": {},
+                "clientInfo": {"name": "policy-plan-e2e", "version": "1"},
+            },
+        }
+        _, answer_headers, _, _ = self._send("POST", "/mcp", headers, start)
+        session = next((v for k, v in answer_headers.items() if k.lower() == "mcp-session-id"), "")
+        if session:
+            headers["Mcp-Session-Id"] = session
+            done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+            self._send("POST", "/mcp", headers, done)
+        self._sessions[token] = session
+        return session
+
+    # --- The meho command line ------------------------------------------------
+
+    def explain(self, args: list[str]) -> Reply:
+        """``meho policy explain ARGS --json`` at this install; Reply(0) without a command line."""
+        if not self.cli:
+            return Reply(0, None, "no command line")
+        command = [self.cli, "policy", "explain", *args, "--json", "--backplane", self.url]
+        try:
+            done = subprocess.run(
+                command, capture_output=True, text=True, timeout=TIMEOUT, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return Reply(0, None, self.hider(f"{type(exc).__name__}: {exc}"))
+        if done.returncode != 0:
+            return Reply(0, None, self.hider(done.stderr.strip()[:300]))
+        return Reply(200, _json(done.stdout.encode()))
+
+
+def _json(raw: bytes) -> Any:
+    try:
+        return json.loads(raw.decode("utf-8")) if raw else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+
+def _mcp_message(raw: bytes, headers: dict[str, str]) -> Any:
+    """The JSON-RPC message of an MCP answer, as JSON or as server-sent events."""
+    kind = next((v for k, v in headers.items() if k.lower() == "content-type"), "")
+    if "text/event-stream" not in kind:
+        return _json(raw)
+    message = None
+    for line in raw.decode("utf-8", "replace").splitlines():
+        if line.startswith("data:"):
+            message = _json(line[5:].strip().encode()) or message
+    return message
+
+
+def _tool_result(envelope: Any) -> Any:
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("result"), dict):
+        return None
+    result = envelope["result"]
+    if isinstance(result.get("structuredContent"), dict):
+        return result["structuredContent"]
+    for part in result.get("content") or []:
+        if isinstance(part, dict) and part.get("type") == "text":
+            found = _json(str(part.get("text", "")).encode())
+            if isinstance(found, dict):
+                return found
+    return None
+
+
+def quote(path_part: str) -> str:
+    """*path_part* made safe for one part of a URL path."""
+    return urllib.parse.quote(path_part, safe="")

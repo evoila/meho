@@ -70,7 +70,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared import credential_backend
-from meho_backplane.connectors._shared.login_mark import in_login_request, is_login
+from meho_backplane.connectors._shared.login_mark import in_login_request, is_login, login_request
 from meho_backplane.connectors.gcloud.connector import GcloudConnector
 from meho_backplane.connectors.github.composites import _board
 from meho_backplane.connectors.registry import all_connectors_v2
@@ -757,6 +757,10 @@ async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[Declare
             children=children,
         )
         report.children += [(read.op_id, *child) for child in children]
+        # The one place where the recorded requests are judged, before any class.
+        report.problems += check_requests(read.op_id, requests)
+        if any(r.method not in READ_METHODS and not r.login for r in requests):
+            report.non_get_seen.add(read.op_id)
         if not [request for request in requests if not request.login]:
             report.classes[read.op_id] = "not reached"
             reason = NOT_REACHED.get(read.op_id)
@@ -769,9 +773,6 @@ async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[Declare
             continue
         report.checked[read.impl_id] += 1
         report.classes[read.op_id] = "checked"
-        report.problems += check_requests(read.op_id, requests)
-        if any(r.method not in READ_METHODS and not r.login for r in requests):
-            report.non_get_seen.add(read.op_id)
     return reads, report
 
 
@@ -932,3 +933,28 @@ def test_a_child_call_on_another_connector_fails() -> None:
 def test_the_allowed_graphql_documents_are_queries() -> None:
     first_words = [document.split(None, 1)[0] for document in PROJECT_VIEW_DOCUMENTS]
     assert first_words == ["query", "query"], "the project_view template is no longer a query"
+
+
+@pytest.mark.parametrize("broken", [True, False])
+@pytest.mark.asyncio
+async def test_a_read_that_sends_only_a_login_is_judged(
+    sent: list[SentRequest], monkeypatch: pytest.MonkeyPatch, broken: bool
+) -> None:
+    async def handler(operator: Operator, target: Any, params: dict[str, Any]) -> None:
+        async with httpx.AsyncClient(base_url="https://target.example.com") as client:
+            with login_request():
+                await client.post("/login", content=_BrokenStream() if broken else b"{}")
+
+    async def only_this_read() -> list[DeclaredRead]:
+        return [DeclaredRead("fake", "k8s.node.list", "fake.handler", {})]
+
+    monkeypatch.setattr(f"{__name__}.declared_reads", only_this_read)
+    monkeypatch.setattr(f"{__name__}.import_handler", lambda _ref: handler)
+    _reads, report = await run_every_declared_read(sent)
+
+    assert report.classes == {"k8s.node.list": "not reached"}
+    assert report.problems == (
+        ["k8s.node.list is declared a read but sends POST /login, whose body stream failed"]
+        if broken
+        else []
+    )

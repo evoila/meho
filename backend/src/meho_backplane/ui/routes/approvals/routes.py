@@ -148,6 +148,10 @@ from meho_backplane.auth.rbac import require_approvals_access
 from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations.approval_chain_blocks import (
+    ChainBlock,
+    pending_chain_blocks,
+)
 from meho_backplane.operations.approval_context import (
     ReviewerContext,
     resolve_reviewer_context,
@@ -396,17 +400,23 @@ async def _list_pending_for_session(session: UISessionContext) -> list[ApprovalR
 
 async def _list_panel_for_session(
     session: UISessionContext,
-) -> tuple[list[ApprovalRequest], dict[uuid.UUID, ChainPosition]]:
+) -> tuple[
+    list[ApprovalRequest],
+    dict[uuid.UUID, ChainPosition],
+    dict[uuid.UUID, tuple[ChainBlock, ...]],
+]:
     """List the pending requests for the bell panel, with chain steps (#3596).
 
     When any change ticket (``work_ref``) has two or more pending requests,
     the panel lists oldest first, so a chain reads in the order it was sent
     and the approver meets step 1 before step 2. Otherwise it keeps the
-    newest-first order. Returns the rows and the step of each grouped row.
+    newest-first order. Returns the rows, the step of each grouped row, and
+    the earlier steps of each row's ticket that did not run OK.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
         positions = await pending_chain_positions(db_session, tenant_id=session.tenant_id)
+        blocks = await pending_chain_blocks(db_session, tenant_id=session.tenant_id)
         rows = await list_pending(
             db_session,
             tenant_id=session.tenant_id,
@@ -414,7 +424,7 @@ async def _list_panel_for_session(
             limit=_PENDING_LIMIT,
             order="oldest" if positions else "newest",
         )
-    return rows, positions
+    return rows, positions, blocks
 
 
 async def _list_history_for_session(
@@ -562,7 +572,13 @@ async def _get_request_or_404(session: UISessionContext, request_id: uuid.UUID) 
 
 async def _get_request_with_context_or_404(
     session: UISessionContext, request_id: uuid.UUID
-) -> tuple[ApprovalRequest, ReviewerContext, Delegation | None, ChainPosition | None]:
+) -> tuple[
+    ApprovalRequest,
+    ReviewerContext,
+    Delegation | None,
+    ChainPosition | None,
+    tuple[ChainBlock, ...],
+]:
     """Fetch one request + its resolved reviewer context in one session (#3353).
 
     The redacted, human-legible judging context (resolved target name,
@@ -578,7 +594,10 @@ async def _get_request_with_context_or_404(
     (#3596) is read in the same session too: a pending request that shares
     its ``work_ref`` with other pending requests is "step k of N", so the
     modal can name it and ask for one more confirm before an out-of-order
-    approve -- whichever link opened the modal.
+    approve -- whichever link opened the modal. The earlier steps of the
+    ticket that are finished and did not run OK are read in the same
+    session: those leave the step numbers, so without them a request whose
+    prerequisite was refused would read as step 1 with nothing said.
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as db_session:
@@ -596,12 +615,17 @@ async def _get_request_with_context_or_404(
         reviewer_context = await resolve_reviewer_context(db_session, row)
         delegation = await get_decision_delegation(db_session, row)
         chain: ChainPosition | None = None
+        blocked: tuple[ChainBlock, ...] = ()
         if row.status == "pending" and row.work_ref is not None:
             positions = await pending_chain_positions(
                 db_session, tenant_id=session.tenant_id, work_ref=row.work_ref
             )
             chain = positions.get(row.id)
-    return row, reviewer_context, delegation, chain
+            blocks = await pending_chain_blocks(
+                db_session, tenant_id=session.tenant_id, work_ref=row.work_ref
+            )
+            blocked = blocks.get(row.id, ())
+    return row, reviewer_context, delegation, chain, blocked
 
 
 def build_approvals_router() -> APIRouter:
@@ -755,12 +779,15 @@ async def _list_baseline(session: UISessionContext, tab: str) -> int | None:
 
 async def _render_panel(request: Request, session: UISessionContext) -> HTMLResponse:
     """Render the pending-requests panel (the modal body listing the queue)."""
-    pending, positions = await _list_panel_for_session(session)
+    pending, positions, blocks = await _list_panel_for_session(session)
     operations = await operations_for(get_sessionmaker(), tenant_id=session.tenant_id, rows=pending)
     context: dict[str, object] = {
         "requests": [
             project_request_to_view(
-                row, chain=positions.get(row.id), operation=operation_of(operations, row)
+                row,
+                chain=positions.get(row.id),
+                operation=operation_of(operations, row),
+                chain_blocks=blocks.get(row.id, ()),
             )
             for row in pending
         ],
@@ -835,6 +862,9 @@ async def _build_history_context(
         positions = await pending_chain_positions(
             db_session, tenant_id=session.tenant_id, work_ref=work_ref_filter
         )
+        blocks = await pending_chain_blocks(
+            db_session, tenant_id=session.tenant_id, work_ref=work_ref_filter
+        )
     pending_tab = tab in ("pending", _FOR_YOU_TAB)
     resolved_order: ApprovalListOrder
     if order_choice == "oldest" or (order_choice == "" and pending_tab and positions):
@@ -895,6 +925,7 @@ async def _build_history_context(
                     chain=positions.get(row.id),
                     target_name=target_names.get(row.target_id) if row.target_id else None,
                     operation=operation_of(operations, row),
+                    chain_blocks=blocks.get(row.id, ()),
                 ),
                 "live": live.get(row.id),
                 "waiting_for_me": row.id in waiting,
@@ -1096,7 +1127,7 @@ async def _render_detail_modal(
     either way.
     """
     operator = await _resolve_operator(session)
-    approval, reviewer_context, delegation, chain = await _get_request_with_context_or_404(
+    approval, reviewer_context, delegation, chain, blocked = await _get_request_with_context_or_404(
         session, request_id
     )
 
@@ -1117,6 +1148,7 @@ async def _render_detail_modal(
             delegation,
             chain,
             operation=operation_of(operations, approval),
+            chain_blocks=blocked,
             reader=operator,
         ),
         # Redacted reviewer context (#3353), resolved from the shared

@@ -953,7 +953,9 @@ nine attribute rules. Do not edit the tables below by hand. Change the file,
 then write the docs again from `backend/`:
 `uv run python -m scripts.write_policy_plan_tables`.
 `backend/tests/test_policy_plan_tables.py` fails when a table here differs
-from the file, and names the table, the row and the cell.
+from the file, and names the table, the row and the cell. The same file
+gives the test cases that run on a test install
+([policy-plan-e2e.md](../acceptance/policy-plan-e2e.md)).
 `backend/tests/test_policy_level.py` runs each cell of the table of the
 level of an imported operation through `level_in_force`.
 

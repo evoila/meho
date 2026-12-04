@@ -321,6 +321,57 @@ tar xzf ${TARBALL}
 sudo install -m 0755 meho /usr/local/bin/meho
 ```
 
+### Finish the first sign-in in the web console
+
+Do this before you run `meho login`. At the first sign-in, the login
+system (Keycloak) asks the first admin for three more steps. They can
+take longer than the code of `meho login` is valid (10 minutes). The
+web console uses no such code, so do them there.
+
+Have this ready:
+
+- **A one-time code app** on your phone, for example FreeOTP, Google
+  Authenticator or Microsoft Authenticator.
+- **The admin's login.** The install made one Admin login with a
+  temporary password (`admin`, in `MEHO-Admins` and
+  `MEHO-Platform-Admins`). It is in the Secret `meho-core-first-login`.
+  Read it with:
+
+    ```bash
+    kubectl -n meho get secret meho-core-first-login \
+      -o jsonpath='{.data.admin_username}' | base64 -d; echo
+    kubectl -n meho get secret meho-core-first-login \
+      -o jsonpath='{.data.admin_password}' | base64 -d; echo
+    ```
+
+    The output goes to your screen and not to a file, and no password
+    goes into your shell history.
+
+- **An email address, a first name and a last name** for the admin.
+- **A safe place** for a new password and for twelve recovery codes,
+  for example your own key store.
+
+Then:
+
+1. Open `https://meho.example.com/ui/` in a browser. Do this only when
+   the browser trusts the certificate of the install. That is your own
+   certificate from Step 2, or the self-signed one. For the self-signed
+   certificate, add its authority, the file `meho-ca.crt` from Step 5,
+   to the trust store of your system, as the documentation of your
+   system says. If the browser shows a certificate warning, stop. Do
+   not type the password.
+2. Sign in with the user name and the temporary password.
+3. **Set up the one-time code app.** Scan the QR code with the app and
+   type the code that the app shows. Keycloak then shows twelve
+   recovery codes once. Save them in your safe place.
+4. **Set a new password.** Keep it in your own key store.
+5. **Fill in the profile:** email, first name and last name.
+
+The web console opens. The first sign-in is done, and the temporary
+password no longer works.
+
+### Log in with the CLI
+
 With the self-signed certificate, name its authority when you log in:
 the file `meho-ca.crt` from Step 5. Later commands against this
 backplane keep trusting it:
@@ -342,21 +393,17 @@ to the system trust store instead; see
 
 The CLI prints an address and a short code. Open the address on any
 device with a browser and enter the code. No browser opens on the
-machine where the CLI runs, and nothing comes back to it.
-
-The install made one Admin login with a temporary password
-(`admin`, in `MEHO-Admins` and `MEHO-Platform-Admins`). It is in the
-Secret `meho-core-first-login`. Read the admin's login with:
+machine where the CLI runs, and nothing comes back to it. Sign in with
+the admin's user name, the new password and a code from the app. The
+code of the CLI is valid for 10 minutes. If it runs out, run the whole
+command again, with the address:
 
 ```bash
-kubectl -n meho get secret meho-core-first-login \
-  -o jsonpath='{.data.admin_username}' | base64 -d; echo
-kubectl -n meho get secret meho-core-first-login \
-  -o jsonpath='{.data.admin_password}' | base64 -d; echo
+meho login https://meho.example.com --ca-file meho-ca.crt
 ```
 
-Keep these passwords in your own key store. The output goes to your
-screen and not to a file, and no password goes into your shell history.
+With a certificate your workstation already trusts, leave `--ca-file`
+out here too.
 
 Prove the whole chain:
 

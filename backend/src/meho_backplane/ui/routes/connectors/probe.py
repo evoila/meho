@@ -34,7 +34,9 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
      set and the fix (set ``target.preferred_impl_id`` to one of
      them).
    * a secret field map that names a field the secret does not have
-     (422) -> an alert naming the missing fields.
+     (422 with ``kind`` ``secret_field_map_source_missing``) -> an alert
+     naming the missing fields. Any other 422, for example one a
+     connector raises, leaves with its own status and text.
    * a target secret MEHO cannot read (422) -> an alert with the
      answer a call gets, with no Vault text and no Vault address.
 
@@ -140,8 +142,25 @@ class TargetProbeFailedError(RuntimeError):
 _ALERT_TITLES: dict[int, str] = {
     501: "No matching connector",
     409: "Connector resolution ambiguous",
-    422: "The secret field map does not match the secret",
 }
+
+#: The ``kind`` of the shared probe's refusal of a secret field map.
+_FIELD_MAP_REFUSAL = "secret_field_map_source_missing"
+
+
+def _alert_title(exc: HTTPException) -> str | None:
+    """The alert title for *exc*, or ``None`` when the card shows no alert for it.
+
+    A 422 gets the field-map alert only when it is the field-map refusal
+    itself (its ``kind``). Any other 422, for example one of a connector,
+    leaves with its own text.
+    """
+    if exc.status_code == 422:
+        detail = exc.detail
+        if isinstance(detail, dict) and detail.get("kind") == _FIELD_MAP_REFUSAL:
+            return "The secret field map does not match the secret"
+        return None
+    return _ALERT_TITLES.get(exc.status_code)
 
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
@@ -195,7 +214,7 @@ async def _do_probe(
     except SecretReadAnswer:
         raise  # a failed read at the store: its HTTP status and the fixed message
     except HTTPException as exc:
-        title = _ALERT_TITLES.get(exc.status_code)
+        title = _alert_title(exc)
         if title is None:
             raise
         return _render_alert(

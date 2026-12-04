@@ -449,10 +449,23 @@ def _check_shared_role_list(settings: Settings, tenant_id: UUID) -> None:
     if settings.vault_oidc_role_tenants and not _tenant_in_csv(
         settings.vault_oidc_role_tenants, tenant_id
     ):
-        raise VaultRoleDeniedError(
-            f"This tenant has no Vault login role (tenant {tenant_id}). "
-            "Ask the admin to add it to VAULT_OIDC_ROLE_BY_TENANT."
+        raise _refused_before_store(
+            VaultRoleDeniedError(
+                f"This tenant has no Vault login role (tenant {tenant_id}). "
+                "Ask the admin to add it to VAULT_OIDC_ROLE_BY_TENANT."
+            )
         )
+
+
+def _refused_before_store(error: VaultRoleDeniedError) -> VaultRoleDeniedError:
+    """Mark a role refusal MEHO makes itself, before any Vault call.
+
+    A denial that Vault returns stays unmarked. Imported here, not at module
+    level: the connectors package imports this module.
+    """
+    from meho_backplane.connectors._shared.credential_backend import refused_before_store
+
+    return refused_before_store(error)
 
 
 async def _login_or_raise(
@@ -550,10 +563,12 @@ async def vault_client_for_operator(
         # Vault takes the role from the token, not from the Operator. This
         # agent token says ``tenant_admin``, but the agent acts as an
         # ``operator`` (:func:`meho_backplane.auth.jwt._cap_agent_role`).
-        raise VaultRoleDeniedError(
-            "MEHO does not send this agent's token to Vault: the token says "
-            "tenant_role=tenant_admin, and an agent acts with the operator role. "
-            "Revoke the agent and register it again, so its token says operator."
+        raise _refused_before_store(
+            VaultRoleDeniedError(
+                "MEHO does not send this agent's token to Vault: the token says "
+                "tenant_role=tenant_admin, and an agent acts with the operator role. "
+                "Revoke the agent and register it again, so its token says operator."
+            )
         )
     settings = get_settings()
     client = _build_client(settings)

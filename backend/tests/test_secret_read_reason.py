@@ -18,7 +18,9 @@ from uuid import UUID
 
 import pytest
 
+from meho_backplane.auth import vault as vault_module
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.vault import VaultRoleDeniedError
 from meho_backplane.connectors._shared import credential_backend as cb
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
@@ -190,3 +192,55 @@ async def test_the_place_of_a_failed_read_is_a_name_or_a_path_never_a_value(
     assert failure.place == place
     assert "made-up-wrapping-token" not in repr(failure.place)
     assert "password" not in repr(failure.place)
+
+
+async def test_a_tenant_meho_gives_no_vault_role_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MEHO itself denies the shared login role to a tenant not on its list: no Vault login."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", str(UUID(int=8)))
+    get_settings.cache_clear()
+
+    async def _no_login(*_: Any, **__: Any) -> None:
+        raise AssertionError("MEHO tried a Vault login")
+
+    monkeypatch.setattr(vault_module, "_to_thread_jwt_login", _no_login)
+    failure = await _failed_read("tenants/x/t", _operator())
+    assert isinstance(failure.error, VaultRoleDeniedError)
+    assert failure.fault == "refused"
+
+
+async def test_a_role_denial_that_vault_returns_stays_a_store_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _vault_denies(*_: Any, **__: Any) -> None:
+        raise VaultRoleDeniedError("made-up denial of the store")
+
+    monkeypatch.setattr(vault_module, "_to_thread_jwt_login", _vault_denies)
+    failure = await _failed_read("tenants/x/t", _operator())
+    assert isinstance(failure.error, VaultRoleDeniedError)
+    assert failure.fault == "store_error"
+
+
+class _UnwrapsOnlyTokenB:
+    """A wrapped-credential store whose unwrap of token A fails and of token B works."""
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        if secret_ref != "token-b":
+            raise ConnectionError("made-up failed unwrap")
+        return {"username": "u", "password": "p"}
+
+
+async def test_a_good_unwrap_of_one_token_keeps_the_failed_unwrap_of_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each wrapped token is read once, so its good read repairs no other failed read."""
+    monkeypatch.setitem(
+        cb.CREDENTIAL_BACKEND_REGISTRY, cb.WRAPPED_CREDENTIAL_SCHEME, _UnwrapsOnlyTokenB()
+    )
+    with watch_secret_reads() as failures:
+        with pytest.raises(ConnectionError):
+            await load_vault_secret_data(_Target("wrapped:token-a"), _operator())
+        await load_vault_secret_data(_Target("wrapped:token-b"), _operator())
+    assert [f.kind for f in failures] == [cb.WRAPPED_CREDENTIAL_SCHEME]
+    assert "token-a" not in repr(failures[0].place)

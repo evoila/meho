@@ -746,7 +746,10 @@ async def _resolve_and_load(
             fault = "refused"
         note_secret_read_failure(SecretReadFailure(exc, fault, step.kind, step.place))
         raise
-    note_secret_read_success(kind=step.kind, place=step.place)
+    if step.kind != WRAPPED_CREDENTIAL_SCHEME:
+        # A wrapped credential has no place (its ref is a token), and each
+        # token is read once: its good read repairs no other failed read.
+        note_secret_read_success(kind=step.kind, place=step.place)
     return read
 
 

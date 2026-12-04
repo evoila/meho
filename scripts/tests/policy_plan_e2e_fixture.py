@@ -1,0 +1,518 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""A made-up install of MEHO for the tests of ``policy_plan_e2e.py``.
+
+:class:`FakeInstall` is a small HTTP server on 127.0.0.1. It answers the
+routes the runner calls (health, preview, call, MCP, explain, audit rows,
+approval requests, reject) as a build that equals the plan does: it reads
+the answers from the plan's data file. A test breaks one thing with its
+knobs. A stand-in ``meho`` program sends its questions to the same server.
+Nothing here contacts a real install.
+
+The audit rule of each answer comes from :data:`FAKE_RULES`, not from the
+generator, so a wrong rule in the generator shows as a failed line.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/acceptance"))
+
+import policy_plan_cases as cases_module
+
+PLAN = cases_module.load_plan(cases_module.PLAN)
+
+LOGINS = {
+    "admin": {"kind": "person", "role": "Admin"},
+    "operator": {"kind": "person", "role": "Operator"},
+    "reader": {"kind": "person", "role": "Reader"},
+    "platform": {"kind": "person", "role": "Platform Admin"},
+    "agent": {"kind": "agent", "role": "Operator"},
+    # An agent login with nobody known behind it.
+    "lone": {"kind": "agent", "role": "Operator"},
+}
+
+#: The made-up tokens of the logins, made at run time: no file holds one.
+#: A test searches every output for them.
+TOKENS = {name: "-".join(("made", "up", name, uuid.uuid4().hex[:10])) for name in LOGINS}
+#: The platform login's token holds a quote, a backslash and a letter that
+#: JSON writes escaped.
+TOKENS["platform"] = " ".join((TOKENS["platform"], '"x"', "w" + chr(0xF6) + "rd" + chr(0x5C)))
+SECRET = TOKENS["platform"]
+
+#: The made-up tenant: its ID, and a short name that names it too.
+TENANT = str(uuid.uuid5(uuid.NAMESPACE_DNS, "lab-test.example.test"))
+TENANT_NAMES = {"lab-test": TENANT}
+
+#: The audit rule of the fake's answers, by (level, column of the caller).
+FAKE_RULES = {
+    **{("safe", c): "model:safe_runs" for c in ("person", "personal_agent", "service_agent")},
+    ("caution", "person"): "model:person_runs_caution",
+    ("caution", "personal_agent"): "model:waits_for_person",
+    ("caution", "service_agent"): "model:waits_for_person",
+    **{
+        ("dangerous", c): "model:waits_for_person"
+        for c in ("person", "personal_agent", "service_agent")
+    },
+    **{
+        ("destructive", c): "model:destructive_waits"
+        for c in ("person", "personal_agent", "service_agent")
+    },
+}
+
+#: The operation of each level, and of each rule of the rule table.
+LEVEL_OPS = {level: f"demo.{level}" for level in PLAN["levels"]}
+RULE_OPS = {row["rule"]: (f"demo.rule.{row['rule']}", row["level"]) for row in PLAN["rule_table"]}
+
+
+def stand_in_text(url: str, cli: str | None) -> str:
+    """A stand-in file for the made-up install; every part filled in."""
+    logins = {}
+    for name, login in LOGINS.items():
+        logins[name] = {**login, "token_env": f"PPE_{name.upper()}_TOKEN"}
+    data: dict[str, Any] = {
+        "install": url,
+        "admin": "admin",
+        "logins": logins,
+        "callers": {
+            "person": "operator",
+            "personal_agent": "operator",
+            "service_agent": "agent",
+        },
+        "roles": {"Reader": "reader", "Operator": "operator", "Admin": "admin"},
+        "requesters": {"any_agent": "agent", "unknown_requester": "lone"},
+        "levels": {
+            level: {
+                "connector": "demo-1.0",
+                "op_id": op,
+                "target": "demo-a",
+                # The safe operation takes no parameters: explain can ask its call.
+                "params": {} if level == "safe" else {"name": "x"},
+                "may_run": True,
+            }
+            for level, op in LEVEL_OPS.items()
+        },
+        "rules": {
+            rule: {"connector": "demo-1.0", "op_id": op} for rule, (op, _) in RULE_OPS.items()
+        },
+    }
+    data["roles"]["Platform Admin"] = "platform"
+    if cli:
+        data["cli"] = cli
+    return json.dumps(data, indent=2)
+
+
+def stand_in_env() -> dict[str, str]:
+    return {f"PPE_{name.upper()}_TOKEN": token for name, token in TOKENS.items()}
+
+
+def _answer(level: str, column: str) -> str:
+    row = next(r for r in PLAN["default_policy"] if r["level"] == level)
+    return row[column]["answer"]
+
+
+def _relation_kind(column: str) -> str:
+    return {"person": "other_person"}.get(column, "any_agent")
+
+
+class FakeInstall:
+    """The made-up install. Each knob below breaks one thing."""
+
+    def __init__(self) -> None:
+        self.health: dict[str, Any] = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "on"}
+        #: (level, column) whose REST call answers the other way.
+        self.wrong_rest_answer: tuple[str, str] | None = None
+        #: A text that the wrong answer echoes in its error.
+        self.echo: str = ""
+        #: (level, column) whose audit row names a wrong rule.
+        self.wrong_rule: tuple[str, str] | None = None
+        #: (level, column) whose REST call stores its request and then gives no answer.
+        self.no_reply: tuple[str, str] | None = None
+        #: (code, address): every route answers with this redirect.
+        self.redirect: tuple[int, str] | None = None
+        #: Logins whose previews answer HTTP 500.
+        self.preview_fails: set[str] = set()
+        #: op_id -> the status its preview answers with HTTP 200.
+        self.preview_status: dict[str, str] = {}
+        #: The tenants of each login (default: the one made-up tenant).
+        self.tenants: dict[str, set[str]] = {}
+        #: A value the preview shows as the only approver group.
+        self.approvers_echo = ""
+        #: The status every MCP preview answers with HTTP 200.
+        self.mcp_preview_status = ""
+        #: The lookup at the end shows the requests without their id.
+        self.lookup_without_id = False
+        #: Fields put over each answer: "preview", "call", "row" (audit) or "approval".
+        self.override: dict[str, dict[str, Any]] = {}
+        #: (code, body) of every reject; and a reject whose answer breaks off.
+        self.reject_answer: tuple[int, Any] | None = None
+        self.broken_reject_once = False
+        self.no_approvers = False
+        self.no_may_approve = False
+        #: Someone approved every request before the end: a reject answers 409.
+        self.approved_first = False
+        #: Per agent login: what its requests say in people_behind_known.
+        self.people_behind_known: dict[str, bool] = {"agent": True, "lone": False}
+        #: The detail of the 403 that a Reader gets when it reads a request.
+        self.reader_403_detail = "insufficient_role"
+        #: A request ID that every waiting call gives back instead of its own.
+        self.call_gives_request: str | None = None
+        #: The lookup by work reference finds nothing (the request comes later).
+        self.lookup_empty = False
+        #: A reject that answers well but changes nothing.
+        self.reject_does_nothing = False
+        #: (level, login) whose waiting call saves its request and then fails.
+        self.audit_commit_failed: tuple[str, str] | None = None
+        #: The HTTP code of every audit row read by its ID (default: the row).
+        self.audit_show_code: int | None = None
+        self.log: list[dict[str, Any]] = []
+        self.requests: dict[str, dict[str, Any]] = {}
+        self.rows: dict[str, dict[str, Any]] = {}
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def __enter__(self) -> FakeInstall:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    # --- who calls ----------------------------------------------------------
+
+    def login_of(self, headers: Any) -> str | None:
+        auth = headers.get("Authorization", "")
+        token = auth.removeprefix("Bearer ")
+        return next((name for name, t in TOKENS.items() if t == token), None)
+
+    @staticmethod
+    def column_of(login: str) -> str:
+        return "personal_agent" if LOGINS[login]["kind"] == "person" else "service_agent"
+
+    # --- answers ------------------------------------------------------------
+
+    def level_of(self, op_id: str) -> str | None:
+        for level, op in LEVEL_OPS.items():
+            if op == op_id:
+                return level
+        return next((lvl for op, lvl in RULE_OPS.values() if op == op_id), None)
+
+    def approvers(self, level: str, column: str) -> list[str]:
+        return cases_module._approvers(PLAN, level, _relation_kind(column))
+
+    def decide(self, level: str, column: str, login: str, op_id: str) -> tuple[str, str]:
+        """The answer and its rule: the plan's cell, with the fake's own rule names."""
+        return _answer(level, column), FAKE_RULES[(level, column)]
+
+    def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
+        level = self.level_of(body.get("op_id", ""))
+        if level is None:
+            return {"status": "error", "extras": {"error_code": "unknown_op"}}
+        answer = "run"
+        if level in LEVEL_OPS:
+            answer = self.decide(level, self.column_of(login), login, body["op_id"])[0]
+        verdict = {"run": "auto-execute", "wait": "needs-approval"}[answer]
+        reply = {
+            "status": self.preview_status.get(body["op_id"], "ok"),
+            "safety_level": level,
+            "policy_verdict": verdict,
+            "preview_hash": f"hash-{level}",
+            "approvers": self.approvers(level, self.column_of(login)) if answer == "wait" else [],
+        }
+        if self.no_approvers:
+            del reply["approvers"]
+        elif self.approvers_echo and answer == "wait":
+            reply["approvers"] = [self.approvers_echo]
+        return {**reply, **self.override.get("preview", {})}
+
+    def call(
+        self, body: dict[str, Any], login: str, ref: str, column: str, way: str
+    ) -> dict[str, Any]:
+        level = self.level_of(body.get("op_id", ""))
+        if level is None:
+            return {"status": "error", "extras": {"error_code": "unknown_op"}}
+        if level == "destructive" and way != "console" and not body.get("preview_hash"):
+            return {"status": "error", "extras": {"error_code": "preview_required"}}
+        answer, rule = self.decide(level, column, login, body["op_id"])
+        wrong = way == "rest" and self.wrong_rest_answer == (level, column)
+        if wrong:
+            answer, rule = ("run", "model:agent_cell_runs") if answer == "wait" else ("wait", "")
+        row_id = str(uuid.uuid4())
+        self.rows[row_id] = {
+            "id": row_id,
+            "op_id": body["op_id"],
+            "work_ref": ref,
+            "policy_decision": answer,
+            "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
+            "caller_kind": column,
+            **self.override.get("row", {}),
+        }
+        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        if wrong and self.echo:
+            reply["error"] = self.echo
+        reply["audit_id"] = row_id if way != "console" else None
+        if answer == "wait" and self.call_gives_request:
+            reply["extras"] = {"approval_request_id": self.call_gives_request}
+        elif answer == "wait":
+            request = str(uuid.uuid4())
+            self.requests[request] = {
+                "id": request,
+                "status": "pending",
+                "level": level,
+                "login": login,
+                "via": "console" if way == "console" else "token",
+                "column": column,
+                "work_ref": ref,
+            }
+            reply["extras"] = {"approval_request_id": request}
+            if self.audit_commit_failed == (level, login):
+                # The request is saved, but the call fails after it (MEHO's
+                # ``audit_commit_failed`` answer): the answer still names it.
+                reply = {
+                    "status": "error",
+                    "audit_id": None,
+                    "extras": {
+                        "error_code": "audit_commit_failed",
+                        "execution_outcome": "uncertain",
+                        "approval_request_id": request,
+                    },
+                }
+        return {**reply, **self.override.get("call", {})}
+
+    def explain(self, body: dict[str, Any]) -> dict[str, Any]:
+        level = self.level_of(body.get("op_id", ""))
+        if level is None:
+            return {"status": "error"}
+        principal, via = body.get("principal", "person"), body.get("via")
+        column = (
+            "service_agent"
+            if principal != "person"
+            else ("person" if via == "web" else "personal_agent")
+        )
+        answer = _answer(level, column)
+        reply: dict[str, Any] = {"status": "ok", "answer": answer}
+        if answer == "wait":
+            groups = [f"MEHO-{g}" for g in self.approvers(level, column)]
+            reply["approvers"] = {"groups": groups, "rule": "default"}
+        return reply
+
+    def approval(self, request: str, reader: str) -> tuple[int, Any]:
+        found = self.requests.get(request)
+        if found is None:
+            return 404, {"detail": "approval_request_not_found"}
+        role = LOGINS[reader]["role"]
+        if role == "Reader":
+            return 403, {"detail": self.reader_403_detail}
+        requester = found["login"]
+        known = None
+        if found["login"] == reader:
+            relation = "own" if found["via"] == "console" else "own_agent"
+        elif LOGINS[requester]["kind"] != "person":
+            known = self.people_behind_known.get(requester, True)
+            relation = "any_agent" if requester != "lone" else "unknown_requester"
+        else:
+            relation = "other_person" if found["via"] == "console" else "any_agent"
+        row = next(r for r in PLAN["approve"] if r["role"] == role and r["level"] == found["level"])
+        may = found["status"] == "pending" and row[relation] == "yes"
+        reply = {**found, "may_approve": may, "may_approve_reason": "ok" if may else "role_too_low"}
+        if known is not None and LOGINS[reader]["kind"] == "person":
+            reply["people_behind_known"] = known
+        reply.update(self.override.get("approval", {}))
+        if self.no_may_approve:
+            del reply["may_approve"]
+        return 200, reply
+
+    # --- the HTTP side --------------------------------------------------------
+
+    def _handler(self) -> type[BaseHTTPRequestHandler]:
+        install = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_: Any) -> None:
+                return
+
+            def _send(self, code: int, body: Any, extra: dict[str, str] | None = None) -> None:
+                data = json.dumps(body).encode()
+                kind = "application/json"
+                if (extra or {}).pop("X-Fake-Sse", None):
+                    # The MCP server may answer as server-sent events.
+                    data = b"event: message\ndata: " + data + b"\n\n"
+                    kind = "text/event-stream"
+                self.send_response(code)
+                self.send_header("Content-Type", kind)
+                for key, value in (extra or {}).items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _body(self) -> Any:
+                size = int(self.headers.get("Content-Length") or 0)
+                return json.loads(self.rfile.read(size) or b"null")
+
+            def do_GET(self) -> None:
+                install.route(self, "GET", None)
+
+            def do_POST(self) -> None:
+                install.route(self, "POST", self._body())
+
+        return Handler
+
+    def route(self, h: Any, method: str, body: Any) -> None:
+        parts = urlsplit(h.path)
+        path, query = parts.path, parse_qs(parts.query)
+        login = self.login_of(h.headers)
+        ref = h.headers.get("Meho-Work-Ref", "")
+        tenant = h.headers.get("Meho-Tenant")
+        self.log.append({"method": method, "path": path, "login": login, "tenant": tenant})
+        if self.redirect:
+            h.send_response(self.redirect[0])
+            h.send_header("Location", self.redirect[1])
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return
+        if path == "/api/v1/policy/explain" and h.headers.get("X-Fake-Cli") == "1":
+            h._send(200, self.explain(body))
+            return
+        if login is None:
+            h._send(401, {"detail": "not signed in"})
+            return
+        if path == "/api/v1/health":
+            h._send(*self.health_of(login, tenant))
+            return
+        if path == "/api/v1/operations/preview" and LOGINS[login]["role"] == "Reader":
+            h._send(403, {"detail": "insufficient_role"})
+            return
+        if path.endswith("/reject") and self.broken_reject_once:
+            self.broken_reject_once = False
+            h.send_response(200)
+            h.send_header("Content-Length", "100")
+            h.end_headers()
+            h.wfile.write(b'{"de')
+            h.close_connection = True
+            return
+        if path == "/api/v1/operations/preview" and login in self.preview_fails:
+            h._send(500, {"detail": "internal error"})
+            return
+        if path == "/api/v1/operations/call" and self.no_reply:
+            level = self.level_of(body.get("op_id", ""))
+            if (level, self.column_of(login)) == self.no_reply:
+                # The request is stored, but the caller gets no answer.
+                self.call(body, login, ref, self.column_of(login), "rest")
+                h.close_connection = True
+                return
+        h._send(*self._answer(method, path, query, body, login, ref, h))
+
+    def health_of(self, login: str, tenant: str | None) -> tuple[int, Any]:
+        """Health as MEHO answers it: the tenant check first, then the role check."""
+        tenants = self.tenants.get(login, {TENANT})
+        wanted = TENANT_NAMES.get(tenant, tenant) if tenant else None
+        if wanted is None and len(tenants) > 1:
+            return 200, {"yolo_mode": self.health.get("yolo_mode"), "operator": {"tenant_id": None}}
+        if wanted is not None and wanted not in tenants:
+            return 403, {"detail": "tenant_not_member: this login is not in that tenant"}
+        if LOGINS[login]["role"] == "Reader":
+            return 403, {"detail": "insufficient_role"}
+        operator = {"tenant_id": wanted or next(iter(tenants)), "sub": login}
+        return 200, {**self.health, "operator": operator}
+
+    def _answer(
+        self, method: str, path: str, query: Any, body: Any, login: str, ref: str, h: Any
+    ) -> tuple[Any, ...]:
+        if path == "/api/v1/operations/preview":
+            return 200, self.preview(body, login)
+        if path == "/api/v1/operations/call":
+            return 200, self.call(body, login, ref, self.column_of(login), "rest")
+        if path == "/api/v1/policy/explain":
+            return 200, self.explain(body)
+        if path == "/mcp":
+            return self.mcp(body, login, ref)
+        if path.startswith("/api/v1/audit/show/"):
+            if self.audit_show_code:
+                return self.audit_show_code, {"detail": "unavailable"}
+            row = self.rows.get(path.rsplit("/", 1)[1])
+            return (200, row) if row else (404, {})
+        if path.startswith("/api/v1/audit/by-work-ref/"):
+            wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
+            return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
+        if path == "/api/v1/approvals":
+            wanted = query.get("work_ref", [None])[0]
+            status = query.get("status", ["pending"])[0]
+            found = [
+                r
+                for r in self.requests.values()
+                if status in ("all", r["status"]) and r["work_ref"] == wanted
+            ]
+            if self.lookup_empty:
+                found = []
+            if self.lookup_without_id and status == "all":
+                found = [{k: v for k, v in r.items() if k != "id"} for r in found]
+            return 200, found
+        if path.endswith("/reject"):
+            request = self.requests.get(path.split("/")[-2])
+            if request is None:
+                return 404, {}
+            if self.approved_first:
+                request["status"] = "approved"
+                return 409, {"detail": "approval_request_already_approved"}
+            if self.reject_answer:
+                return self.reject_answer
+            answer = {"approval_request_id": request["id"], "decision": "rejected"}
+            if self.reject_does_nothing:
+                return 200, answer
+            request["status"] = "rejected"
+            request["reason"] = body["reason"]
+            return 200, {**answer, "reason": body["reason"]}
+        if path.startswith("/api/v1/approvals/"):
+            return self.approval(path.rsplit("/", 1)[1], login)
+        return 404, {"detail": "no such route"}
+
+    def mcp(self, body: Any, login: str, ref: str) -> tuple[Any, ...]:
+        if body.get("method") == "initialize":
+            return 200, {"jsonrpc": "2.0", "id": 1, "result": {}}, {"Mcp-Session-Id": "s-1"}
+        if body.get("method") != "tools/call":
+            return 202, {}
+        args = body["params"]["arguments"]
+        if body["params"]["name"] == "preview_operation":
+            result = self.preview(args, login)
+            result["status"] = self.mcp_preview_status or result["status"]
+        else:
+            result = self.call(args, login, ref, self.column_of(login), "mcp")
+        message = {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": result}}
+        return 200, message, {"X-Fake-Sse": "1"}
+
+
+#: The stand-in meho program. It asks the made-up install's explain route.
+CLI_SCRIPT = """#!{python}
+import json, os, sys, urllib.request
+args = sys.argv[1:]
+def flag(name):
+    return args[args.index(name) + 1] if name in args else None
+body = {{"connector_id": args[2], "op_id": args[3], "groups": [flag("--groups")],
+        "principal": flag("--principal")}}
+if flag("--via"):
+    body["via"] = flag("--via")
+request = urllib.request.Request(flag("--backplane") + "/api/v1/policy/explain",
+    data=json.dumps(body).encode(), method="POST",
+    headers={{"X-Fake-Cli": "1", "Content-Type": "application/json",
+             "Meho-Tenant": os.environ.get("MEHO_TENANT", "")}})
+print(urllib.request.urlopen(request, timeout=10).read().decode())
+"""
+
+
+def write_cli(folder: Path) -> Path:
+    path = folder / "meho"
+    path.write_text(CLI_SCRIPT.format(python=sys.executable), encoding="utf-8")
+    path.chmod(0o755)
+    return path

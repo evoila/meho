@@ -85,9 +85,9 @@ from meho_backplane.auth.store_errors import (
     store_status,
     store_text_for_log,
 )
-from meho_backplane.connectors._shared.log_host import host_for_log
-from meho_backplane.connectors.base import ConnectorOwnMessage
+from meho_backplane.connectors._shared.log_host import UNPARSEABLE_ADDRESS, host_for_log
 from meho_backplane.health import ProbeResult
+from meho_backplane.own_message import ConnectorOwnMessage
 from meho_backplane.settings import Settings, get_settings
 
 _log = structlog.get_logger(__name__)
@@ -99,7 +99,7 @@ __all__ = [
     "VaultRoleDeniedError",
     "VaultUnreachableError",
     "plain_login_mount",
-    "session_without_redirects",
+    "stop_at_redirect",
     "vault_client_for_operator",
     "vault_readiness_probe",
 ]
@@ -160,7 +160,7 @@ class VaultRedirectError(ConnectorOwnMessage, VaultClientError):
 
     The message is the fixed sentence :data:`STORE_REDIRECT_TEXT`. It names
     no address, so the answer shows it also for an operation that sends a
-    secret (:class:`~meho_backplane.connectors.base.ConnectorOwnMessage`).
+    secret (:class:`~meho_backplane.own_message.ConnectorOwnMessage`).
     The status is in ``store_status``.
     """
 
@@ -176,24 +176,39 @@ def _end_at_redirect(response: requests.Response, *args: Any, **kwargs: Any) -> 
     status = response.status_code
     if not 300 <= status < 400:
         return
-    location = response.headers.get("Location")
     _log.warning(
         "vault_redirect_not_followed",
         store_status=status,
-        redirect_host=host_for_log(urljoin(response.url, location)) if location else None,
+        redirect_host=_redirect_host(response.url, response.headers.get("Location")),
     )
     response.close()
     raise VaultRedirectError(STORE_REDIRECT_TEXT, kind="redirect", store_status=status)
 
 
-def session_without_redirects() -> requests.Session:
-    """Return a session for a Vault client: a 3xx answer raises :class:`VaultRedirectError`.
+def _redirect_host(request_url: str, location: str | None) -> str | None:
+    """Return the host of the redirect address for the log, or a fixed mark.
 
-    Pass it to :class:`hvac.Client` with ``allow_redirects=False``.
+    ``None`` when the answer has no ``Location``. A ``Location`` that cannot
+    be read gives :data:`UNPARSEABLE_ADDRESS`.
     """
-    session = requests.Session()
+    if not location:
+        return None
+    try:
+        address = urljoin(request_url, location)
+    except ValueError:
+        return UNPARSEABLE_ADDRESS
+    return host_for_log(address)
+
+
+def stop_at_redirect(session: requests.Session) -> None:
+    """Make a 3xx answer on *session* raise :class:`VaultRedirectError`.
+
+    Use it on the session that :class:`hvac.Client` makes itself, with
+    ``allow_redirects=False``. So the client keeps every transport setting
+    of hvac: the CA file (``VAULT_CACERT``), the client certificate, the
+    proxies and the timeout.
+    """
     session.hooks["response"].append(_end_at_redirect)
-    return session
 
 
 class VaultNotConfiguredError(VaultClientError):
@@ -237,8 +252,8 @@ def _build_client(settings: Settings, *, token: str | None = None) -> hvac.Clien
         timeout=settings.vault_timeout_seconds,
         token=token,
         allow_redirects=False,
-        session=session_without_redirects(),
     )
+    stop_at_redirect(client.session)
     # Each request of the client passes the block check of the running call
     # (:mod:`meho_backplane.auth.send_check`).
     for prefix in ("http://", "https://"):
@@ -326,13 +341,17 @@ def _do_jwt_login(client: hvac.Client, *, role: str, jwt: str, mount_path: str) 
 def _do_revoke_self(client: hvac.Client) -> None:
     """Best-effort revoke of the per-request Vault token.
 
-    Swallows every exception class hvac and requests can raise. The
+    Swallows every exception class hvac and requests can raise, and a
+    :class:`VaultClientError` such as :class:`VaultRedirectError` (a
+    redirect is logged and not followed). The
     request has already returned to the operator; a failed revoke does
-    not invalidate the secret read that succeeded a moment earlier, and
-    the Vault token will expire on its own TTL. Defence-in-depth
-    measure — its failure is not actionable.
+    not invalidate the secret read or write that succeeded a moment
+    earlier, and the Vault token will expire on its own TTL.
+    Defence-in-depth measure — its failure is not actionable.
     """
-    with suppress(hvac.exceptions.VaultError, requests.exceptions.RequestException):
+    with suppress(
+        hvac.exceptions.VaultError, requests.exceptions.RequestException, VaultClientError
+    ):
         client.auth.token.revoke_self()
 
 

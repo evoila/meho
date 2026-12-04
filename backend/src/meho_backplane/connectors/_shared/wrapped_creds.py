@@ -71,9 +71,10 @@ import hvac.exceptions
 import requests.exceptions
 import structlog
 
+from meho_backplane.auth.store_errors import STORE_REDIRECT_TEXT
 from meho_backplane.auth.vault import (
-    VaultClientError,
-    session_without_redirects,
+    VaultRedirectError,
+    stop_at_redirect,
     vault_client_for_operator,
 )
 from meho_backplane.connectors._shared.credential_backend import (
@@ -284,14 +285,15 @@ def _build_unwrap_client(wrapping_token: str) -> hvac.Client:
             "per-work-item credentials"
         )
     namespace = os.environ.get(_UNWRAP_VAULT_NAMESPACE_ENV) or None
-    return hvac.Client(
+    client = hvac.Client(
         url=addr.strip().rstrip("/"),
         namespace=namespace,
         timeout=_unwrap_timeout(),
         token=wrapping_token,
         allow_redirects=False,
-        session=session_without_redirects(),
     )
+    stop_at_redirect(client.session)
+    return client
 
 
 def _unwrap_payload(response: object, *, target_name: str) -> dict[str, object]:
@@ -337,17 +339,18 @@ class WrappedCredentialBackend:
         event loop, then returns the unwrapped secret-field dict.
 
         Raises :class:`WrappedCredentialError` when the token is expired,
-        already consumed, or invalid, when the outbound dial fails, or when the
-        unwrapped payload is malformed.
+        already consumed, or invalid, when the outbound dial fails, when Vault
+        answers with a redirect (the message then holds the fixed redirect
+        sentence), or when the unwrapped payload is malformed.
         """
         client = _build_unwrap_client(secret_ref)
         try:
             response = await asyncio.to_thread(client.sys.unwrap)
-        except (
-            hvac.exceptions.VaultError,
-            requests.exceptions.RequestException,
-            VaultClientError,
-        ) as exc:
+        except VaultRedirectError as exc:
+            raise WrappedCredentialError(
+                f"unwrap failed for target {target_name!r}: {STORE_REDIRECT_TEXT}"
+            ) from exc
+        except (hvac.exceptions.VaultError, requests.exceptions.RequestException) as exc:
             raise WrappedCredentialError(
                 f"unwrap failed for target {target_name!r}: the single-use wrapped "
                 "credential is expired, already consumed, or invalid, or Vault was "

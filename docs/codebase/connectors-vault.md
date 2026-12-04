@@ -1284,17 +1284,39 @@ surfaces a raw traceback to the agent.
 The Vault client follows no redirect, also not on the same host. Both
 places that build a Vault client set this: `_build_client` in
 `auth/vault.py` and the unwrap client of the satellite runner in
-`connectors/_shared/wrapped_creds.py` (`session_without_redirects`). A
-3xx answer ends the call with `VaultRedirectError` (a
+`connectors/_shared/wrapped_creds.py`. Each passes
+`allow_redirects=False` to hvac and adds one response hook
+(`stop_at_redirect`) to the session that hvac makes itself. So the client
+keeps the transport settings of hvac: the CA file (`VAULT_CACERT`), the
+client certificate, the proxies and the timeout.
+
+A 3xx answer ends the call with `VaultRedirectError` (a
 `VaultClientError`), and no request goes to the redirect address. The
 answer holds the fixed sentence "The secret store answered with a
 redirect. MEHO does not follow a redirect." It names no address. The
 server log event `vault_redirect_not_followed` holds the status
 (`store_status`) and the host of the redirect (`redirect_host`), with no
-path and no query. A standby node of a Vault cluster forwards a request
-to the active node and sends no redirect. It answers with a redirect to
-the active node only when it cannot forward the request. In that case,
-point `VAULT_ADDR` at the active node.
+path and no query. A `Location` that cannot be read gives the same
+sentence and the same event, with `<unparseable-location>` as the host.
+
+Every caller handles this error like its other Vault failures:
+
+- The scheduler's token check answers "not ok", and its renew logs the
+  failure. Neither raises.
+- A scheduler read or write raises `SchedulerVaultBrokerError`, so the
+  read falls back to the environment value.
+- The health probe answers "not ok".
+- The token revoke at the end of a call is a clean-up. A redirect there
+  is logged and not followed, and the call keeps its own result.
+- The runner's unwrap error holds the fixed redirect sentence.
+
+The address settings must be the final address of Vault: `VAULT_ADDR` for
+the backplane and `MEHO_RUNNER_VAULT_ADDR` for the satellite runner. A
+proxy in front of Vault that answers with a redirect (for example from
+http to https) ends the call. A standby node of a Vault cluster forwards
+a request to the active node and sends no redirect. It answers with a
+redirect to the active node only when it cannot forward the request. In
+that case, point the address at the active node.
 
 Two pre-flight rejections raise **before** any Vault round-trip and so
 land as read-phase `connector_error`s with their own

@@ -343,7 +343,11 @@ async def _maybe_renew_scheduler_token(client: hvac.Client) -> None:
     """
     try:
         await asyncio.to_thread(_renew_scheduler_token_blocking, client)
-    except (requests.exceptions.RequestException, hvac.exceptions.VaultError) as exc:
+    except (
+        requests.exceptions.RequestException,
+        hvac.exceptions.VaultError,
+        VaultClientError,
+    ) as exc:
         _log.warning("scheduler_vault_token_renew_failed", reason=type(exc).__name__)
         return
     _log.debug("scheduler_vault_token_renewed")
@@ -505,7 +509,11 @@ async def _execute_with_self_heal[T](
             # A missing path on the healed client is a legitimate result for a
             # read, not a heal failure — let the caller map it to ``None``.
             raise
-        except (requests.exceptions.RequestException, hvac.exceptions.VaultError) as retry_exc:
+        except (
+            requests.exceptions.RequestException,
+            hvac.exceptions.VaultError,
+            VaultClientError,
+        ) as retry_exc:
             _log.error(
                 "scheduler_vault_self_heal_retry_failed",
                 reason=type(retry_exc).__name__,
@@ -517,7 +525,8 @@ async def _execute_with_self_heal[T](
             ) from retry_exc
         _log.info("scheduler_vault_self_healed", check=check)
         return payload, healed
-    except hvac.exceptions.VaultError as exc:
+    except (hvac.exceptions.VaultError, VaultClientError) as exc:
+        # A VaultClientError here is a redirect that was not followed.
         raise SchedulerVaultBrokerError(
             f"vault rejected {check} at {api_path!r}: {type(exc).__name__}"
         ) from exc
@@ -729,7 +738,7 @@ async def _scheduler_token_rejected(
         await asyncio.to_thread(_lookup_self_blocking, client)
     except hvac.exceptions.Forbidden:
         return True
-    except hvac.exceptions.VaultError as exc:
+    except (hvac.exceptions.VaultError, VaultClientError) as exc:
         _log.warning(
             "scheduler_vault_token_lookup_inconclusive",
             reason=type(exc).__name__,
@@ -824,9 +833,10 @@ async def verify_scheduler_token(*, reason: str = "check") -> SchedulerTokenStat
         return SchedulerTokenStatus(
             configured=True, ok=False, detail=f"unreachable:{type(exc).__name__}"
         )
-    except hvac.exceptions.VaultError as exc:
+    except (hvac.exceptions.VaultError, VaultClientError) as exc:
         # Forbidden (403) is the dead/expired-token signature — the exact
-        # failure this filing exists to make visible. Log it loudly.
+        # failure this filing exists to make visible. Log it loudly. A
+        # VaultClientError here is a redirect that was not followed.
         _log.error(
             "scheduler_vault_token_dead",
             reason=type(exc).__name__,

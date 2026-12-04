@@ -598,6 +598,65 @@ async def test_review_answers_for_a_stored_schema_that_fails_the_switch_check() 
     assert "A new ingest of the same schema stops." in entry.reason
 
 
+_SWITCH_REASON = (
+    "the stored parameter schema fails the check that a new ingest runs first: "
+    "op 'DELETE:/v1/users/{id}' names the unknown switch 'gone_switch' in "
+    "'x-meho-switch'; the known switches are ['file_ref_params']. A new ingest of the "
+    "same schema stops."
+)
+_CLASS_REASON = (
+    "the connector's floor gives the secret class credential_read, and the package's "
+    "mark gives credential_write. They must agree before a new ingest of the connector "
+    "can run."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bad_switch", "two_classes", "reason"),
+    [
+        (True, False, _SWITCH_REASON),
+        (False, True, _CLASS_REASON),
+        (True, True, f"{_SWITCH_REASON} {_CLASS_REASON}"),
+    ],
+    ids=["switch", "classes", "both"],
+)
+async def test_the_review_reason_names_every_problem_that_stops_a_new_ingest(
+    monkeypatch: pytest.MonkeyPatch, bad_switch: bool, two_classes: bool, reason: str
+) -> None:
+    op_id = "DELETE:/v1/users/{id}"
+    tenant_id = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_id, group_count=1, ops_per_group=1)
+    await _add_stored_write(
+        tenant_id=tenant_id, op_id=op_id, safety_level="caution", requires_approval=False
+    )
+    if bad_switch:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.scalar(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+            )
+            assert row is not None
+            row.parameter_schema = {
+                "type": "object",
+                "properties": {"note": {"type": "string", "x-meho-switch": "gone_switch"}},
+            }
+
+    def floor(version: str, proto: Any) -> Any:
+        if two_classes and proto.op_id == op_id:
+            return proto.model_copy(update={"op_class": "credential_read"})
+        return proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, ("vmware", "vmware-rest"), floor)
+    with kept_op_class_state():
+        declare_op_classes(credential_write=(op_id,), product="vmware", impl_id="vmware-rest")
+        payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+            "vmware-rest-9.0", tenant_id
+        )
+
+    [entry] = [item for item in payload.delete_ops_below_destructive if item.op_id == op_id]
+    assert entry.reason == reason
+
+
 @pytest.mark.asyncio
 async def test_review_payload_reports_stored_vendor_delete_action_names() -> None:
     """#4632: a stored VI-JSON delete that an earlier ingest left too weak is listed.

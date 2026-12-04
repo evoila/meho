@@ -128,17 +128,19 @@ def build_delete_review(
             expected_level=expected_level,
             expected_approval=expected_approval,
         )
+        # Every problem that stops a new ingest, in the order the ingest meets them.
+        stops: list[str] = []
+        switch_problem = switch_names_problem(row.parameter_schema, op_id=row.op_id)
+        if switch_problem is not None:
+            stops.append(
+                f"the stored parameter schema fails the check that a new ingest runs first: "
+                f"{switch_problem}. A new ingest of the same schema stops."
+            )
         if two_classes is not None:
-            reason = (
+            stops.append(
                 f"the connector's floor gives the secret class {two_classes[0]}, and the "
                 f"package's mark gives {two_classes[1]}. They must agree before a new "
                 "ingest of the connector can run."
-            )
-        switch_problem = switch_names_problem(row.parameter_schema, op_id=row.op_id)
-        if switch_problem is not None:
-            reason = (
-                f"the stored parameter schema fails the check that a new ingest runs first: "
-                f"{switch_problem}. A new ingest of the same schema stops."
             )
         report.append(
             ConnectorReviewDeleteOp(
@@ -150,7 +152,7 @@ def build_delete_review(
                 expected_safety_level=expected_level,
                 expected_requires_approval=expected_approval,
                 needs_correction=needs_correction,
-                reason=reason,
+                reason=" ".join(stops) if stops else reason,
             )
         )
     return report

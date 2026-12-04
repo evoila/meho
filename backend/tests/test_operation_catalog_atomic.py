@@ -448,13 +448,15 @@ def test_start_that_fails_on_purpose_after_registration_changes_no_row(
     _use_registrars(monkeypatch, widget_registrar)
     from meho_backplane.main import app
 
+    # Seeded before the first start, while no class mark is active.
+    ingested_id = asyncio.run(_seed_ingested_row())
     with TestClient(app):
         pass
     before = asyncio.run(_built_in_rows())
     stored_before = asyncio.run(_stored_release())
     assert before[_OP_ID]["is_enabled"] is True
     assert stored_before is not None
-    ingested_id = asyncio.run(_seed_ingested_row())
+    assert asyncio.run(_stored_op_class(ingested_id)) is None
 
     monkeypatch.setenv("GIT_SHA", "new0000000000000000000000000000000000000")
     monkeypatch.setenv("MEHO_TEST_FAIL_START_AFTER_REGISTRATION", "1")

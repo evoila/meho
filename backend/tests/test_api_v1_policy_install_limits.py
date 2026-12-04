@@ -76,6 +76,7 @@ from meho_backplane.operations.typed_register import (
     clear_typed_op_snapshot,
     register_typed_operation,
 )
+from meho_backplane.policy import service
 from meho_backplane.policy.limits import install_personal_agent_limit
 from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED
 from meho_backplane.policy.store import connector_id_of, load_classification
@@ -526,6 +527,66 @@ def test_the_plan_compare_does_not_count_the_order_of_a_list() -> None:
     other_order = {**plan, "diff": {"operations_changed": rows[::-1]}, "warnings": ["a note"]}
     assert plan_as_text(plan) == plan_as_text(other_order)
     assert plan_as_text(plan) != plan_as_text({**plan, "diff": {"operations_changed": rows[:1]}})
+    # The same two rows with their keys in another order, as PostgreSQL may give them back.
+    built = [
+        {"op_id": "example.a", "level": "dangerous"},
+        {"op_id": "example.z", "level": "caution"},
+    ]
+    stored = [
+        {"level": "dangerous", "op_id": "example.a"},
+        {"level": "caution", "op_id": "example.z"},
+    ]
+    assert plan_as_text({**plan, "diff": {"runs_at_once": built}}) == plan_as_text(
+        {**plan, "diff": {"runs_at_once": stored}}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_the_run_saves_only_the_plan_it_compared(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation joins the catalog while the run waits for the policy lock: nothing saved."""
+    await h.setup_ops(embedding)
+    asked = await h.dispatch_apply(h.person("admin-a", web=False), h.FILE_L)
+    assert asked.status == "awaiting_approval", asked
+    (request,) = await h.requests()
+    take_lock = service._lock_tenant_policy
+
+    async def _op_joins_then_lock(session: Any, lock_id: Any) -> None:
+        await _add_stop_op(embedding)
+        await take_lock(session, lock_id)
+
+    monkeypatch.setattr(service, "_lock_tenant_policy", _op_joins_then_lock)
+    result = await h.approve(request.id, h.person("platform-b"))
+    assert result.status != "ok", result
+    assert PLAN_NOT_THE_SAME in str(result.error) + str(result.extras)
+    assert await h.stored_install() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_with_same_call_reuse_a_request_that_cannot_run_is_not_given_out_again(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation joins while an import waits: the same file again gets a new request."""
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true")
+    get_settings.cache_clear()
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-inslim-reuse")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        first = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        await _add_stop_op(embedding)
+        again = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        old, new = (uuid.UUID(x.json()["approval_request_id"]) for x in (first, again))
+        assert old != new
+        refused = await h.console_approve(client, key, old, sub="platform-b")
+        assert PLAN_NOT_THE_SAME in refused.text
+        clicked = await h.console_approve(client, key, new, sub="platform-b")
+    assert clicked.status_code == 200, clicked.text
+    assert [r.id for r in await h.pending_requests()] == [old]
+    assert (await h.stored_install() or {})["limits"] == {"personal_agent_up_to": "dangerous"}
 
 
 @pytest.mark.asyncio

@@ -1811,17 +1811,29 @@ changed stored policy depend on the moment, so they can still turn up at
 the run. An admin's run at once in the web console has no card; there the
 import plans the file itself and its own checks refuse it.
 
-The last check runs only on a stored card, at the approve click and at the
-run (the hook's `stored` flag). MEHO makes the plan again, now, from the
-stored file and the state of now, and compares what it does (the diff, the
-mistakes and the no-change part, with every list sorted; not the warnings)
-with the card. When they differ, nobody can approve and the run refuses
-before its first change: "The import would do something else now than the
-card shows, so nobody can approve it. Make a new request." This catches any
-stored change that alters the import, also one no named check knows, for
-example a removed risk-level edit or a new operation in the catalog. The
-store and the preview are not compared: their card was just built, and the
-preview's card is the short form.
+At the click the compare is the last check inside `import_refusal`, after
+the named checks (`import_named_refusal`); it runs only on a stored card
+(the hook's `stored` flag): at the approve click, and when same-call reuse
+looks for a waiting request of the same call. MEHO makes the plan again, now, from the stored file and the
+state of now, and compares what it does (the diff, the mistakes and the
+no-change part, in one fixed form: every object with its keys sorted, every
+list sorted by that form; not the warnings) with the card. When they
+differ, nobody can approve: "The import would do something else now than
+the card shows, so nobody can approve it. Make a new request." This catches
+any stored change that alters the import, also one no named check knows,
+for example a removed risk-level edit or a new operation in the catalog.
+
+At the run the compare is inside `apply_policy`, on the one plan it builds
+under the policy lock: the run calls the named checks
+(`import_named_refusal`), then `apply_policy` compares that plan with the
+card (`check_plan`) and saves that same plan; a different plan is refused
+with the same sentence before the first change.
+With `APPROVAL_SAME_CALL_REUSE` on, a waiting request whose card does not
+match the plan of now is not given out again: the same call gets a new request
+with a new card. The old request waits until its time limit ends it; every
+approve click on it is refused, and a reject clears it. The store and the
+preview are not compared: their card was just built, and the preview's card
+is the short form.
 
 **The audit row of a refused click in the web console.** The console
 answers a refused click on Approve or Reject with a page, often with HTTP

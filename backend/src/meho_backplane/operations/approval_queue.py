@@ -1554,6 +1554,11 @@ async def _find_same_call_pending_request(
             and existing.work_ref == work_ref_var.get()
             and asker.asked(existing)
             and not _is_overdue_pending(existing)
+            # A request whose card cannot run now is not given out again.
+            and await nobody_approves_reason(
+                op_id, existing.proposed_effect, existing.params, tenant_id, stored=True
+            )
+            is None
         ):
             return existing
     return None

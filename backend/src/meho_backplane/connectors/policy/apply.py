@@ -91,6 +91,7 @@ __all__ = [
     "POLICY_APPLY_OP_ID",
     "SWITCH_OFF_IMPORT",
     "build_policy_apply_preview",
+    "import_named_refusal",
     "import_refusal",
     "install_import_approver_refusal",
     "policy_apply",
@@ -289,7 +290,7 @@ def plan_as_text(plan: dict[str, Any]) -> str:
         if isinstance(value, dict):
             return {key: _sorted(item) for key, item in value.items()}
         if isinstance(value, list):
-            return sorted((_sorted(item) for item in value), key=lambda item: json.dumps(item))
+            return sorted((_sorted(i) for i in value), key=lambda i: json.dumps(i, sort_keys=True))
         return value
 
     parts = {k: plan.get(k) for k in ("diff", "mistakes", "no_change")}
@@ -307,9 +308,30 @@ async def import_refusal(
     the import waits, every approve click, and ``preview_operation``
     (``register_nobody_approves``). The switch, the ``CUSTOM_POLICY`` value
     and a stored policy that changed after the plan depend on the moment:
-    they can still turn up at the run. The last check, for a *stored* card
-    only (the click and the run): the plan made now equals the card's plan.
+    they can still turn up at the run. First the named checks
+    (:func:`import_named_refusal`), then, for a *stored* card (the click), the
+    plan made now must equal the card's plan. The run calls the named checks
+    itself and compares the one plan it saves, under the policy lock
+    (``apply_policy``'s *check_plan*).
     """
+    refusal = await import_named_refusal(card, params, tenant_id)
+    if refusal is not None or not stored:
+        return refusal
+    async with get_sessionmaker()() as session:
+        plan = await build_plan(
+            session,
+            scope=card["scope"],
+            tenant_id=tenant_id,
+            content=str(params.get("file", "")).encode("utf-8"),
+            custom_policy=custom_policy_on(get_settings()),
+        )
+    return _not_the_card(vars(plan), card)
+
+
+async def import_named_refusal(
+    card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID
+) -> str | None:
+    """The named checks of :func:`import_refusal`, without the compare of the plan."""
     if not classification_enabled():
         return SWITCH_OFF_IMPORT
     if "scope" not in card:
@@ -329,16 +351,6 @@ async def import_refusal(
         install = card.get(PLANNED_WITH_INSTALL_KEY)
         if custom_policy and install and install != await install_limits_sha256(session):
             return INSTALL_POLICY_CHANGED
-        if stored:
-            plan = await build_plan(
-                session,
-                scope=scope,
-                tenant_id=tenant_id,
-                content=str(params.get("file", "")).encode("utf-8"),
-                custom_policy=custom_policy,
-            )
-            if plan_as_text(vars(plan)) != plan_as_text(card):
-                return PLAN_NOT_THE_SAME
     return None
 
 
@@ -391,7 +403,7 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
     The admin who approves may be the person who asked.
     """
     card = approved_preview(POLICY_APPLY_OP_ID)
-    refusal = None if card is None else await import_refusal(card, params, operator.tenant_id, True)
+    refusal = None if card is None else await import_named_refusal(card, params, operator.tenant_id)
     if refusal is not None:
         raise ValueError(refusal)
     if not classification_enabled():
@@ -419,7 +431,12 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
             imported_by=importer,
             approved_by=operator.sub,
             custom_policy=custom_policy,
+            check_plan=None if card is None else lambda now: _not_the_card(now, card),
         )
+
+
+def _not_the_card(plan: dict[str, Any], card: dict[str, Any]) -> str | None:
+    return None if plan_as_text(plan) == plan_as_text(card) else PLAN_NOT_THE_SAME
 
 
 async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:

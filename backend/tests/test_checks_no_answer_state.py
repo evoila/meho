@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""A Dashboard whose ``no_answer_state`` is ``critical``, through the real check runner.
+
+A refused sign-in is stored as ``unknown``. On a Dashboard with the setting
+``critical`` it turns the Dashboard red and sends one mail, also when the
+Dashboard mails only at ``critical``. After the third refused sign-in MEHO
+pauses the check: the Dashboard stays red and no recovery mail goes out.
+After a resume and a good read the Dashboard turns green and the all-clear
+mail goes out. A second Dashboard with the same check and the default
+setting behaves as before.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from meho_backplane.checks import notify
+from meho_backplane.checks.auth_park import AUTH_PARK_REASON
+from meho_backplane.checks.runner import run_one_sensor_tick
+from meho_backplane.checks.sensor_pause import set_sensor_status
+from meho_backplane.connectors.mail.transport import MailSendResult
+from meho_backplane.connectors.schemas import OperationResult
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import CheckDashboard, CheckDashboardSensor, Sensor, SensorStatus
+from meho_backplane.settings import get_settings
+
+from .test_sensor_runner import (
+    _create_interval_sensor,
+    _drain_in_flight,
+    _force_due,
+    _get_sensor,
+    _ok_result,
+)
+from .test_sensor_runner import _settings_env as _runner_settings_env
+
+_ = _runner_settings_env
+
+_RED = "red@example.com"
+_PLAIN = "plain@example.com"
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
+    monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "3")
+    monkeypatch.setenv("MAIL_RECIPIENT_ALLOWLIST", "example.com")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _refused_sign_in() -> OperationResult:
+    return OperationResult(
+        status="error",
+        op_id="vmware.vm.list",
+        error="connector_auth_failed: the login was refused",
+        duration_ms=1.0,
+        extras={"error_code": "connector_auth_failed"},
+    )
+
+
+async def _add_dashboard(
+    sensor_id: uuid.UUID, email: str, no_answer_state: str | None
+) -> uuid.UUID:
+    row = await _get_sensor(sensor_id)
+    dashboard_id = uuid.uuid4()
+    extra = {} if no_answer_state is None else {"no_answer_state": no_answer_state}
+    async with get_sessionmaker()() as session:
+        session.add(
+            CheckDashboard(
+                id=dashboard_id,
+                tenant_id=row.tenant_id,
+                name=f"board-{dashboard_id.hex[:6]}",
+                notify_email=email,
+                notify_min_state="critical",
+                created_by_sub="op-admin",
+                **extra,
+            )
+        )
+        await session.flush()
+        session.add(CheckDashboardSensor(dashboard_id=dashboard_id, sensor_id=sensor_id))
+        await session.commit()
+    return dashboard_id
+
+
+async def _board_state(dashboard_id: uuid.UUID) -> str | None:
+    async with get_sessionmaker()() as session:
+        row = await session.get(CheckDashboard, dashboard_id)
+        assert row is not None
+        return row.last_rollup_state
+
+
+async def _tick(sensor_id: uuid.UUID) -> Sensor:
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+    await run_one_sensor_tick()
+    await _drain_in_flight()
+    await notify._await_pending_notifications()
+    return await _get_sensor(sensor_id)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_sign_in_turns_the_board_red_until_a_good_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mails: list[dict[str, Any]] = []
+    pause_mails: list[list[str]] = []
+
+    async def _send_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        mails.append({"to": list(to), "subject": subject})
+        return MailSendResult(sent=True)
+
+    async def _send_pause_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        pause_mails.append(list(to))
+        return MailSendResult(sent=True)
+
+    results: list[Callable[[], OperationResult]] = []
+
+    async def _dispatch(**_kwargs: Any) -> OperationResult:
+        return results.pop(0)()
+
+    monkeypatch.setattr(notify, "send_email", _send_email)
+    monkeypatch.setattr("meho_backplane.checks.park_notify.send_email", _send_pause_email)
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
+    good: Callable[[], OperationResult] = lambda: _ok_result({"count": 1})  # noqa: E731
+    results.extend([good, _refused_sign_in, _refused_sign_in, _refused_sign_in, good])
+
+    sensor_id = await _create_interval_sensor()
+    red = await _add_dashboard(sensor_id, _RED, "critical")
+    plain = await _add_dashboard(sensor_id, _PLAIN, None)
+    boards: Callable[[], Awaitable[tuple[str | None, str | None]]] = lambda: _both(red, plain)  # noqa: E731
+
+    assert (await _tick(sensor_id)).last_state == "ok"
+    assert await boards() == ("ok", "ok")
+    assert mails == []
+
+    # A refused sign-in: stored as unknown, the board with the setting is red, one mail.
+    row = await _tick(sensor_id)
+    assert (row.last_state, row.status) == ("unknown", "active")
+    assert await boards() == ("critical", "degraded")
+    assert [m["to"] for m in mails] == [[_RED]]
+
+    # The second refused sign-in changes nothing; the third pauses the check.
+    await _tick(sensor_id)
+    row = await _tick(sensor_id)
+    assert (row.status, row.status_reason) == ("paused", AUTH_PARK_REASON)
+    # The board with the setting stays red and sends no recovery mail. The
+    # board without it leaves the paused check out, as before.
+    assert await boards() == ("critical", "skip")
+    assert [m["to"] for m in mails] == [[_RED]]
+    assert len(pause_mails) == 2
+
+    # Resumed and a good read: green, and the all-clear mail goes out.
+    resumed = await set_sensor_status(row.tenant_id, sensor_id, SensorStatus.ACTIVE)
+    assert resumed is not None
+    row = await _tick(sensor_id)
+    assert (row.last_state, row.status) == ("ok", "active")
+    assert await boards() == ("ok", "ok")
+    assert [m["to"] for m in mails] == [[_RED], [_RED]]
+    assert results == []
+
+
+async def _both(red: uuid.UUID, plain: uuid.UUID) -> tuple[str | None, str | None]:
+    return await _board_state(red), await _board_state(plain)

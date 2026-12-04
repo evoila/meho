@@ -698,3 +698,35 @@ async def test_import_writes_an_audit_row(client: TestClient, key: Any) -> None:
         "items-c": "create",
     }
     assert rows[0].tenant_id == _TENANT_B
+
+
+#: The Dashboard fields of a file that the last release reads. Its importer
+#: refuses any other field, so an export at the defaults must hold only these.
+_LAST_RELEASE_DASHBOARD_FIELDS = {"name", "description", "notify_min_state", "investigator_prompt"}
+
+
+@pytest.mark.asyncio
+async def test_no_answer_state_goes_through_the_file(client: TestClient, key: Any) -> None:
+    exported = await _setup(client, key)
+    # At the default the export leaves the setting out: the last release imports it.
+    assert set(exported["dashboard"]) == _LAST_RELEASE_DASHBOARD_FIELDS
+    headers_a, headers_b = _headers(key, tenant_id=_TENANT_A), _headers(key, tenant_id=_TENANT_B)
+    listed = client.get("/api/v1/checks/dashboards", headers=headers_a).json()["items"]
+    url_a = f"/api/v1/checks/dashboards/{listed[0]['id']}"
+    resp = client.patch(url_a, json={"no_answer_state": "critical"}, headers=headers_a)
+    assert resp.status_code == 200, resp.text
+
+    red = client.get(_EXPORT, params={"name": "estate"}, headers=headers_a).json()
+    assert red["dashboard"]["no_answer_state"] == "critical"
+    resp = client.post(_IMPORT, json={"file": red, "target_map": _MAP_B}, headers=headers_b)
+    assert resp.status_code == 200, resp.text
+    url_b = f"/api/v1/checks/dashboards/{resp.json()['dashboard_id']}"
+    assert client.get(url_b, headers=headers_b).json()["no_answer_state"] == "critical"
+    again = client.post(_IMPORT, json={"file": red, "target_map": _MAP_B}, headers=headers_b)
+    assert again.json()["dashboard_action"] == "unchanged"
+
+    # A file without the field sets the default again.
+    resp = client.post(_IMPORT, json={"file": exported, "target_map": _MAP_B}, headers=headers_b)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["dashboard_action"] == "update"
+    assert client.get(url_b, headers=headers_b).json()["no_answer_state"] == "degraded"

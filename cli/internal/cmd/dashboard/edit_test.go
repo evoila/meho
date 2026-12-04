@@ -93,6 +93,31 @@ func TestRunEditNotifyOffSendsEmptyEmail(t *testing.T) {
 	}
 }
 
+func TestRunEditSendsNoAnswerState(t *testing.T) {
+	var raw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &raw)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(fakeDashboardDetail(t))
+	}))
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	_, stderr, err := runEditCmd(t, stubDashboardID, "--no-answer-state", "critical", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("edit: %v; stderr=%s", err, stderr)
+	}
+	if raw["no_answer_state"] != "critical" {
+		t.Errorf("no_answer_state wrong: %v", raw["no_answer_state"])
+	}
+	for field, value := range raw {
+		if field != "no_answer_state" && value != nil {
+			t.Errorf("unset field %s sent with a value: %v", field, value)
+		}
+	}
+}
+
 func TestRunEditRejectsBadInputLocally(t *testing.T) {
 	cases := [][]string{
 		{"not-a-uuid", "--name", "x"},
@@ -100,6 +125,8 @@ func TestRunEditRejectsBadInputLocally(t *testing.T) {
 		{stubDashboardID, "--add-sensor", "nope"},
 		{stubDashboardID, "--remove-sensor", "nope"},
 		{stubDashboardID, "--notify-min-state", "ok"},
+		{stubDashboardID, "--no-answer-state", "unknown"},
+		{stubDashboardID, "--no-answer-state", ""},
 		{stubDashboardID, "--notify-email", "a@example.com", "--notify-off"},
 		{stubDashboardID, "--name", "x", "--tenant", "nope"},
 	}

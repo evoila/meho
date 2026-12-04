@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from meho_backplane.checks.rollup import (
     MemberState,
     evaluate_member,
@@ -205,3 +207,88 @@ def test_zero_members_rolls_up_unknown() -> None:
 def test_all_skip_rolls_up_skip() -> None:
     """A dashboard whose every member is skip rolls up to skip."""
     assert rollup([_member(status="paused"), _member(status="paused")], _NOW) == "skip"
+
+
+# ---------------------------------------------------------------------------
+# A check without an answer: the Dashboard's ``no_answer_state``
+# ---------------------------------------------------------------------------
+
+_LATE = _NOW - timedelta(minutes=10)
+
+#: (case, member, effective state with ``degraded`` (the default), with ``critical``)
+_NO_ANSWER_TABLE = [
+    ("ok", _member(last_state="ok"), "ok", "ok"),
+    ("degraded", _member(last_state="degraded"), "degraded", "degraded"),
+    ("critical", _member(last_state="critical"), "critical", "critical"),
+    ("last result unknown", _member(last_state="unknown"), "degraded", "critical"),
+    ("late", _member(last_state="ok", next_fire_at=_LATE), "degraded", "critical"),
+    (
+        "never ran",
+        _member(last_state="unknown", last_evaluated_at=None, state_since=None),
+        "degraded",
+        "degraded",
+    ),
+    (
+        "never ran and late",
+        _member(last_state="unknown", last_evaluated_at=None, next_fire_at=_LATE),
+        "degraded",
+        "degraded",
+    ),
+    (
+        "paused after refused sign-ins",
+        MemberState(
+            last_state="unknown",
+            status="paused",
+            severity="critical",
+            for_seconds=0,
+            last_evaluated_at=_NOW - timedelta(seconds=30),
+            next_fire_at=_NOW + timedelta(seconds=60),
+            state_since=_NOW - timedelta(hours=1),
+            paused_after_refused_sign_in=True,
+        ),
+        "skip",
+        "critical",
+    ),
+    ("paused by a person", _member(last_state="unknown", status="paused"), "skip", "skip"),
+    (
+        "unknown, severity degraded",
+        _member(last_state="unknown", severity="degraded"),
+        "degraded",
+        "degraded",
+    ),
+    (
+        "unknown, still in the hold time",
+        _member(last_state="unknown", for_seconds=600, state_since=_NOW - timedelta(seconds=30)),
+        "ok",
+        "ok",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("member", "with_degraded", "with_critical"),
+    [pytest.param(m, d, c, id=case) for case, m, d, c in _NO_ANSWER_TABLE],
+)
+def test_no_answer_state_table(member: MemberState, with_degraded: str, with_critical: str) -> None:
+    """Each member state, with the setting at its default and at ``critical``."""
+    assert evaluate_member(member, _NOW).effective_state == with_degraded
+    assert evaluate_member(member, _NOW, "degraded").effective_state == with_degraded
+    assert evaluate_member(member, _NOW, "critical").effective_state == with_critical
+
+
+def test_a_member_paused_after_refused_sign_ins_turns_the_dashboard_red() -> None:
+    """With ``critical`` the paused member is not left out; by default it is."""
+    paused = MemberState(
+        last_state="unknown",
+        status="paused",
+        severity="critical",
+        for_seconds=0,
+        last_evaluated_at=_NOW - timedelta(seconds=30),
+        next_fire_at=None,
+        state_since=_NOW - timedelta(hours=1),
+        paused_after_refused_sign_in=True,
+    )
+    assert rollup([paused, _member()], _NOW) == "ok"
+    assert rollup([paused], _NOW) == "skip"
+    assert rollup([paused, _member()], _NOW, "critical") == "critical"
+    assert evaluate_member(paused, _NOW, "critical").raw_state == "unknown"

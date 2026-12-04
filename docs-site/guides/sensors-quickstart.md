@@ -212,6 +212,11 @@ with these rules:
 - `skip` members are excluded from the fold; `unknown` members
   contribute as `degraded` — a sensor that cannot evaluate is a
   problem, not a pass.
+- A dashboard created or edited with `--no-answer-state critical`
+  counts a member without an answer as `critical` instead: a member
+  whose last result is `unknown`, a late member, and a member that MEHO
+  paused after refused sign-ins. A member that never ran, and a member
+  a person paused, count as before.
 - Each member's contribution is capped at its `severity`.
 - A failing state inside its `for:` window contributes `ok` and shows
   as *pending* in the member breakdown.

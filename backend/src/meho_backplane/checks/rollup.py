@@ -57,6 +57,18 @@ is not held.
 
 **Fold:** worst-of over contributions (``ok < degraded < critical``). Zero
 members -> ``unknown``; ``>= 1`` member but all ``skip`` -> ``skip``.
+
+**A check without an answer** (the Dashboard's ``no_answer_state``):
+
+* ``degraded`` (the default) -- every rule above holds as written.
+* ``critical`` -- a member whose raw state is ``unknown`` and that ran at
+  least once (its last result is ``unknown``, or it is overdue) contributes
+  ``critical``. A member that MEHO paused after refused sign-ins
+  (:attr:`MemberState.paused_after_refused_sign_in`) is not left out: its
+  raw state is ``unknown`` and it contributes ``critical``. A member that a
+  person paused stays ``skip``. A member that never ran still contributes
+  ``degraded``. The severity cap and the hold time apply as for any
+  failing member.
 """
 
 from __future__ import annotations
@@ -64,12 +76,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from meho_backplane.checks.assertions import CheckState
 
 __all__ = [
     "MemberEvaluation",
     "MemberState",
+    "NoAnswerState",
     "evaluate_member",
     "fold",
     "rollup",
@@ -86,6 +100,9 @@ _STALE_GRACE_SECONDS = 60
 #: ``degraded`` before folding), so they carry no rank here. Used for both
 #: the worst-of fold and the per-Sensor severity cap.
 _FOLD_ORDER: dict[str, int] = {"ok": 0, "degraded": 1, "critical": 2}
+
+#: What a member check without an answer counts as on a Dashboard.
+NoAnswerState = Literal["degraded", "critical"]
 
 
 @dataclass(frozen=True)
@@ -115,6 +132,10 @@ class MemberState:
     #: When the current ``last_state`` began (bumped transition-only by
     #: ``record_sensor_result``); the hysteresis clock.
     state_since: datetime | None
+    #: ``True`` when MEHO (not a person) paused the Sensor after refused
+    #: sign-ins. Read only on a Dashboard whose ``no_answer_state`` is
+    #: ``critical``.
+    paused_after_refused_sign_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,9 +179,11 @@ def _cap(state: str, severity: str) -> CheckState:
     return severity  # type: ignore[return-value]
 
 
-def _derive_raw(state: MemberState, now: datetime) -> CheckState:
+def _derive_raw(state: MemberState, now: datetime, no_answer_state: NoAnswerState) -> CheckState:
     """Derive the member's current raw state (see the module rules)."""
     if state.status == "paused":
+        if no_answer_state == "critical" and state.paused_after_refused_sign_in:
+            return "unknown"
         return "skip"
     if state.last_evaluated_at is None:
         return "unknown"
@@ -171,9 +194,24 @@ def _derive_raw(state: MemberState, now: datetime) -> CheckState:
     return state.last_state
 
 
-def evaluate_member(state: MemberState, now: datetime) -> MemberEvaluation:
-    """Evaluate one member into its ``(raw, effective, pending)`` verdict."""
-    raw = _derive_raw(state, now)
+def _no_answer_contribution(state: MemberState, no_answer_state: NoAnswerState) -> CheckState:
+    """What a raw ``unknown`` contributes. A member that never ran stays ``degraded``."""
+    if state.last_evaluated_at is None:
+        return "degraded"
+    return no_answer_state
+
+
+def evaluate_member(
+    state: MemberState,
+    now: datetime,
+    no_answer_state: NoAnswerState = "degraded",
+) -> MemberEvaluation:
+    """Evaluate one member into its ``(raw, effective, pending)`` verdict.
+
+    *no_answer_state* is the Dashboard's setting for a check without an
+    answer (see the module rules).
+    """
+    raw = _derive_raw(state, now, no_answer_state)
     if raw == "skip":
         return MemberEvaluation(raw_state="skip", effective_state="skip", pending=False)
     if raw == "ok":
@@ -181,7 +219,9 @@ def evaluate_member(state: MemberState, now: datetime) -> MemberEvaluation:
         return MemberEvaluation(raw_state="ok", effective_state="ok", pending=False)
 
     # raw is one of degraded / critical / unknown -> a failing contribution.
-    contribution: CheckState = "degraded" if raw == "unknown" else raw
+    contribution: CheckState = (
+        _no_answer_contribution(state, no_answer_state) if raw == "unknown" else raw
+    )
     capped = _cap(contribution, state.severity)
 
     # Hysteresis: a failing state that has not yet held for ``for_seconds``
@@ -210,6 +250,10 @@ def fold(evaluations: Sequence[MemberEvaluation]) -> CheckState:
     return max(contributions, key=lambda e: _FOLD_ORDER[e.effective_state]).effective_state
 
 
-def rollup(members: Sequence[MemberState], now: datetime) -> CheckState:
+def rollup(
+    members: Sequence[MemberState],
+    now: datetime,
+    no_answer_state: NoAnswerState = "degraded",
+) -> CheckState:
     """Fold member Sensors into one Dashboard state (the read-path entry)."""
-    return fold([evaluate_member(m, now) for m in members])
+    return fold([evaluate_member(m, now, no_answer_state) for m in members])

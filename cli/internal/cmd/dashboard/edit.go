@@ -20,7 +20,7 @@ import (
 //
 //	meho dashboard edit <dashboard_id> [--add-sensor ID ...]
 //	  [--remove-sensor ID ...] [--name N] [--notify-email A | --notify-off]
-//	  [--notify-min-state S] [--tenant T] [--json] [--backplane <url>]
+//	  [--notify-min-state S] [--no-answer-state S] [--tenant T] [--json] [--backplane <url>]
 //
 // Role: tenant_admin. Only the flags the operator sets are sent. The id
 // and every setting the edit does not name stay.
@@ -37,7 +37,9 @@ func newEditCmd() *cobra.Command {
 			"one that is not, changes nothing, so the same edit is safe to " +
 			"run twice. --name gives a new name. --notify-email sets the " +
 			"comma-separated mail recipients; --notify-off turns mail off. " +
-			"--notify-min-state is degraded or critical.\n\n" +
+			"--notify-min-state is degraded or critical. --no-answer-state " +
+			"is what a check without an answer counts as: degraded or " +
+			"critical.\n\n" +
 			"An added sensor that is not in your tenant is refused 422 " +
 			"sensor_not_found; a name that is taken 409. A cross-tenant / " +
 			"absent id returns 404 dashboard_not_found. The audit log " +
@@ -58,6 +60,8 @@ func newEditCmd() *cobra.Command {
 	f.StringVar(&opts.NotifyEmail, "notify-email", "", "new comma-separated mail recipient(s)")
 	f.BoolVar(&opts.NotifyOff, "notify-off", false, "turn transition mail off")
 	f.StringVar(&opts.NotifyMinState, "notify-min-state", "", "new mail floor: degraded or critical")
+	f.StringVar(&opts.NoAnswerState, "no-answer-state", "",
+		"what a check without an answer counts as: degraded or critical")
 	f.StringVar(&opts.Tenant, "tenant", "",
 		"target tenant UUID (platform_admin cross-tenant edit)")
 	f.BoolVar(&opts.JSONOut, "json", false, "emit raw DashboardDetail JSON instead of the human summary")
@@ -74,6 +78,7 @@ type editOptions struct {
 	NotifyEmail       string
 	NotifyOff         bool
 	NotifyMinState    string
+	NoAnswerState     string
 	Tenant            string
 	JSONOut           bool
 	BackplaneOverride string
@@ -204,6 +209,16 @@ func buildEditBody(opts editOptions) (api.DashboardUpdate, bool, error) {
 		}
 		minState := api.DashboardUpdateNotifyMinState(opts.NotifyMinState)
 		body.NotifyMinState = &minState
+		anySet = true
+	}
+	if opts.isSet("no-answer-state") {
+		// Unlike create, an empty value is refused: it would change nothing.
+		if err := validateNoAnswerState(opts.NoAnswerState); err != nil || opts.NoAnswerState == "" {
+			return body, false, fmt.Errorf(
+				"--no-answer-state must be one of degraded, critical; got %q", opts.NoAnswerState)
+		}
+		noAnswer := api.DashboardUpdateNoAnswerState(opts.NoAnswerState)
+		body.NoAnswerState = &noAnswer
 		anySet = true
 	}
 	return body, anySet, nil

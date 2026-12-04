@@ -141,6 +141,7 @@ delivery — see `docs/codebase/checks-investigator.md`):
 |---|---|---|
 | `notify_email` | `text` NULL | One or more comma-separated recipients (#2764), each `EmailStr`-validated on the way in and stored comma-joined. **NULL = notifications off**, the state every pre-#2719 row backfills to. |
 | `notify_min_state` | `text` NOT NULL, default `'critical'`, CHECK `IN ('degraded','critical')` | The floor an edge must reach. |
+| `no_answer_state` | `text` NOT NULL, default `'degraded'`, CHECK `IN ('degraded','critical')` | What a member check without an answer counts as (migration `0201`). See "A check without an answer" below. |
 
 The `notify_email` column type is unchanged by #2764 — a lone address is
 stored and read back verbatim, and pre-#2764 single-address rows keep
@@ -171,6 +172,58 @@ Each recipient must be a plain address: the part before the `@` may
 hold only letters, digits and `.`, `_`, `+` and `-`
 (`connectors/mail/allowlist.py`). MEHO refuses any other recipient
 before it connects to the mail server.
+
+## A check without an answer (`no_answer_state`)
+
+A Dashboard has one setting for a member check that got no answer from
+its system. The values are `degraded` (the default) and `critical`. The
+rule is in `checks/rollup.py` (`evaluate_member`); both the read path
+(`checks/dashboard_service.py`) and the alert path
+(`checks/investigate.py`) pass the Dashboard's value to it.
+
+With `critical`:
+
+- A check whose last result is `unknown`, and a check that is late (past
+  `next_fire_at` plus 60 seconds), count as `critical`.
+- A check that MEHO paused after refused sign-ins
+  (`status_reason = 'auth_failed:ConnectorAuthError'`) counts as
+  `critical`. It is not left out of the Dashboard. A check that a person
+  paused is still left out (`skip`).
+- A check that never ran counts as `degraded`, as with the default.
+- The check's own `severity` still limits what it adds, and its
+  `for_seconds` hold time still applies.
+
+With `degraded` the Dashboard works as before: `unknown` counts as
+`degraded`, and every paused check is left out.
+
+So a daily Dashboard that asks only "does every system still answer" can
+use `no_answer_state=critical` with `notify_min_state=critical`. When a
+system stops answering, the Dashboard turns red and sends one mail. When
+MEHO pauses the check after the third refused sign-in, the Dashboard stays
+red and sends no recovery mail. After the check is resumed and a read is
+good, the Dashboard turns green and the all-clear mail goes out.
+
+What it cannot tell: MEHO stores every failed call of a check as
+`unknown`, whatever the reason. So with `critical` the Dashboard also
+turns red for a rate limit, a policy refusal, a call that waits for
+approval, a connector error, a timeout or a stalled runner. The setting
+says only "this check got no answer". It says nothing about why. The
+result details of the check (`last_evidence`) keep the reason.
+
+Where to set it:
+
+- Create: `POST /api/v1/checks/dashboards` (`no_answer_state`), or
+  `meho dashboard create --no-answer-state critical`.
+- Edit: `PATCH /api/v1/checks/dashboards/{id}`, or
+  `meho dashboard edit <id> --no-answer-state critical`. The audit row
+  records the old and the new value.
+- Dashboard file: `dashboard.no_answer_state`. The export leaves the field
+  out when it is `degraded`, so a file at the default still imports on an
+  older MEHO. An import of a file without the field sets `degraded`.
+
+A Dashboard and its member checks are judged per Dashboard. One check on
+two Dashboards can be `critical` on one and `degraded` on the other. No
+MCP tool sets or shows the setting.
 
 ## The sensor paused mail
 

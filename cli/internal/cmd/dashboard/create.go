@@ -20,7 +20,7 @@ import (
 //
 //	meho dashboard create --name N [--description D]
 //	  [--sensor-id ID ...] [--notify-email A] [--notify-min-state S]
-//	  [--investigator-prompt P] [--tenant T] [--json] [--backplane <url>]
+//	  [--no-answer-state S] [--investigator-prompt P] [--tenant T] [--json] [--backplane <url>]
 //
 // Role: tenant_admin.
 func newCreateCmd() *cobra.Command {
@@ -30,6 +30,7 @@ func newCreateCmd() *cobra.Command {
 		sensorIDs          []string
 		notifyEmail        string
 		notifyMinState     string
+		noAnswerState      string
 		investigatorPrompt string
 		tenant             string
 		jsonOut            bool
@@ -56,6 +57,12 @@ func newCreateCmd() *cobra.Command {
 			"from critical back to ok sends the all-clear while ok -> " +
 			"degraded stays silent. `meho dashboard edit` changes both " +
 			"later.\n\n" +
+			"--no-answer-state is what a check without an answer counts as: " +
+			"degraded (default) or critical. With critical, a check whose last " +
+			"result is unknown, a late check, and a check that MEHO paused " +
+			"after refused sign-ins count as critical (the check's severity " +
+			"still limits this). A check that never ran, and a check a person " +
+			"paused, count as before.\n\n" +
 			"--investigator-prompt adds operator context to the briefing the " +
 			"diagnose-only investigator receives when this dashboard goes " +
 			"non-green: what this dashboard means, where to look first, what is " +
@@ -75,6 +82,7 @@ func newCreateCmd() *cobra.Command {
 				SensorIDs:          sensorIDs,
 				NotifyEmail:        notifyEmail,
 				NotifyMinState:     notifyMinState,
+				NoAnswerState:      noAnswerState,
 				InvestigatorPrompt: investigatorPrompt,
 				Tenant:             tenant,
 				JSONOut:            jsonOut,
@@ -90,6 +98,8 @@ func newCreateCmd() *cobra.Command {
 		"comma-separated recipient(s) for transition mail (unset = notifications off)")
 	cmd.Flags().StringVar(&notifyMinState, "notify-min-state", "",
 		"notification floor: degraded or critical (server default: critical)")
+	cmd.Flags().StringVar(&noAnswerState, "no-answer-state", "",
+		"what a check without an answer counts as: degraded or critical (server default: degraded)")
 	cmd.Flags().StringVar(&investigatorPrompt, "investigator-prompt", "",
 		"operator context appended to the investigator's briefing (max 4096 chars)")
 	cmd.Flags().StringVar(&tenant, "tenant", "",
@@ -107,6 +117,7 @@ type createOptions struct {
 	SensorIDs          []string
 	NotifyEmail        string
 	NotifyMinState     string
+	NoAnswerState      string
 	InvestigatorPrompt string
 	Tenant             string
 	JSONOut            bool
@@ -131,6 +142,9 @@ func runCreate(cmd *cobra.Command, opts createOptions) error {
 			opts.JSONOut)
 	}
 	if err := validateNotifyMinState(opts.NotifyMinState); err != nil {
+		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), opts.JSONOut)
+	}
+	if err := validateNoAnswerState(opts.NoAnswerState); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), opts.JSONOut)
 	}
 	// Parse each --sensor-id CLI-side into a typed UUID so a malformed id
@@ -204,6 +218,17 @@ func validateNotifyMinState(value string) error {
 	return fmt.Errorf("--notify-min-state must be one of degraded, critical; got %q", value)
 }
 
+// validateNoAnswerState rejects a --no-answer-state other than degraded or
+// critical. An empty value means "omit the field" (the server default,
+// degraded, applies).
+func validateNoAnswerState(value string) error {
+	switch api.DashboardCreateNoAnswerState(value) {
+	case "", api.DashboardCreateNoAnswerStateDegraded, api.DashboardCreateNoAnswerStateCritical:
+		return nil
+	}
+	return fmt.Errorf("--no-answer-state must be one of degraded, critical; got %q", value)
+}
+
 // buildCreateBody assembles the typed POST body. Pulled out so the
 // wire-shape rendering (pointer-or-omit semantics for the optional fields)
 // stays unit-testable without an httptest.Server. An empty member slice is
@@ -252,6 +277,10 @@ func buildCreateBody(
 	if opts.NotifyMinState != "" {
 		minState := api.DashboardCreateNotifyMinState(opts.NotifyMinState)
 		body.NotifyMinState = &minState
+	}
+	if opts.NoAnswerState != "" {
+		noAnswer := api.DashboardCreateNoAnswerState(opts.NoAnswerState)
+		body.NoAnswerState = &noAnswer
 	}
 	if opts.InvestigatorPrompt != "" {
 		prompt := opts.InvestigatorPrompt

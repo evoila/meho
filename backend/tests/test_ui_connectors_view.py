@@ -2319,48 +2319,91 @@ class _CauseCycle(_FakeConnector):
         raise outer
 
 
-_OwnErrorAfterRead = type(
-    "_OwnErrorAfterRead",
-    (_RaisesItsOwnStatus,),
-    {"error": _VendorStatusError("made-up connector error")},
-)
+def _reads_then(after: str) -> type[_FakeConnector]:
+    """A connector that reads the target's secret and, when the read fails, does *after*."""
 
-#: The answer of main for a failed read of the target's secret.
-_FIXED = (CaughtSecretReadError, SECRET_READ_CAUGHT_MESSAGE)
+    class _ReadsThen(_FakeConnector):
+        async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+            try:
+                await load_vault_secret_data(target, operator)
+            except Exception as exc:
+                if after == "let_out":
+                    raise
+                if after == "not_reachable":
+                    return unreachable_fingerprint(
+                        exc, vendor="FakeVendor", product="fakeprod", probe_method="test"
+                    )
+                if after == "target_error":
+                    raise httpx.ConnectError("made-up connect error") from None
+                if after == "own_http_error":
+                    raise HTTPException(404, detail="made-up") from None
+                if after == "other_error":
+                    raise _VendorStatusError("made-up connector error") from None
+                # "ends": the connector goes on without the secret.
+            return await super().fingerprint(target, operator)
+
+    return _ReadsThen
+
 
 #: The store refs of the ways a read of the target's secret fails, by fault.
 _FAULT_REFS: dict[str, str | None] = {
     "store_error": "made-up:tenants/x/read-way",
+    "store_http_status": "made-up-http:tenants/x/read-way",
     "missing": None,
     "unknown_kind": "no-such-kind:tenants/x/read-way",
     "wrong_form": "secret/data/tenants/x/read-way",
     "refused": "gsm:not-an-allowed-project/read-way",
 }
 
-#: Each way a read of the target's secret can fail: the connector, the store
-#: ref and the error that leaves the re-probe (its type and its text). Every
+#: What a connector does after the read of the target's secret failed.
+_AFTER_READ = ("let_out", "not_reachable", "ends", "target_error", "own_http_error", "other_error")
+
+#: One answer of the re-probe: ``("leaves", error type, error text)``,
+#: ``("answers", HTTP status, text in the answer)`` or ``("stores", 200, "")``
+#: (the card, and the connector's new result is stored).
+_Outcome = tuple[str, Any, str]
+
+_FIXED_LEAVES: _Outcome = ("leaves", CaughtSecretReadError, SECRET_READ_CAUGHT_MESSAGE)
+
+
+def _main_answer(fault: str, after: str) -> _Outcome:
+    """Main's answer when a read fails with *fault* and the connector then does *after*."""
+    if after == "ends":
+        return ("stores", 200, "")
+    if fault == "store_http_status":
+        return ("answers", 503, SECRET_READ_CAUGHT_MESSAGE)
+    return _FIXED_LEAVES
+
+
+#: Each way a read of the target's secret fails, times what the connector does
+#: after it: the connector, the store ref and the answer of the re-probe. Every
 #: row is main's answer, except the one named ``field_missing_after_a_good_read``.
-_READ_WAYS: dict[str, tuple[type[_FakeConnector], str | None, tuple[type[Exception], str]]] = {
-    "store_error-caught": (_CatchesTheSecretRead, _FAULT_REFS["store_error"], _FIXED),
-    "store_error-let_out": (_LetsTheSecretReadOut, _FAULT_REFS["store_error"], _FIXED),
-    "store_error-failed_retry": (_RetriesTheSecretRead, _FAULT_REFS["store_error"], _FIXED),
-    "store_error-connector_error": (_OwnErrorAfterRead, _FAULT_REFS["store_error"], _FIXED),
+_READ_WAYS: dict[str, tuple[type[_FakeConnector], str | None, _Outcome]] = {
     **{
-        f"{fault}-{how}": (cls, _FAULT_REFS[fault], _FIXED)
-        for fault in ("missing", "unknown_kind", "wrong_form", "refused")
-        for how, cls in (("caught", _CatchesTheSecretRead), ("let_out", _LetsTheSecretReadOut))
+        f"{fault}-{after}": (_reads_then(after), ref, _main_answer(fault, after))
+        for fault, ref in _FAULT_REFS.items()
+        for after in _AFTER_READ
     },
+    "store_error-failed_retry": (_RetriesTheSecretRead, _FAULT_REFS["store_error"], _FIXED_LEAVES),
     # Main let out the loader's own error here, whose text names the secret
     # ref. The re-probe lets out the error of the target, without that text.
     "field_missing_after_a_good_read": (
         _NeedsBasicCredentials,
         f"tenants/{_TENANT_A}/read-way",
-        (TargetProbeFailedError, "the probe of the target failed: VaultCredentialsReadError: None"),
+        (
+            "leaves",
+            TargetProbeFailedError,
+            "the probe of the target failed: VaultCredentialsReadError: None",
+        ),
     ),
     "cause_cycle": (
         _CauseCycle,
         None,
-        (TargetProbeFailedError, "the probe of the target failed: ConnectError: connect_failed"),
+        (
+            "leaves",
+            TargetProbeFailedError,
+            "the probe of the target failed: ConnectError: connect_failed",
+        ),
     ),
 }
 
@@ -2372,6 +2415,9 @@ def _set_up_read_way(monkeypatch: pytest.MonkeyPatch, way: str) -> str | None:
     """Register the connector of *way*, set up its store, and return its store ref."""
     cls, secret_ref, _ = _READ_WAYS[way]
     monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FaultStore())
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up-http", _HttpErrorStore()
+    )
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
     get_settings.cache_clear()
@@ -2435,29 +2481,38 @@ def _reprobe_in_time(*, raise_errors: bool) -> Any:
 def test_reprobe_answer_for_each_way_a_secret_read_fails(
     monkeypatch: pytest.MonkeyPatch, way: str
 ) -> None:
-    """Each way a read of the target's secret fails: the error that leaves, by type and text.
+    """Each way a secret read fails, and what the connector does then: the re-probe's answer.
 
-    It is main's error, except for ``field_missing_after_a_good_read``. The
-    answer is a 500 with no store text and no class name of a store error;
-    the log line of the error that leaves has no such class name either; no
-    log line has store text; the stored result stays.
+    It is main's answer, except for ``field_missing_after_a_good_read``. An
+    error that leaves is checked by type and text. No answer has store text
+    or the class name of a store error; the log line of an error that leaves
+    has no such class name either; no log line has store text. The stored
+    result stays, except when the connector ended well.
     """
     _seed_read_way_target(_set_up_read_way(monkeypatch, way))
+    kind, expected, text = _READ_WAYS[way][2]
     with marker_check(_STORE_PASSWORD) as store_text_hits:
         response = _reprobe_in_time(raise_errors=False)
     assert not store_text_hits, [hit[:40] for hit in store_text_hits]
-    assert response.status_code == 500, response.text
     assert _STORE_PASSWORD not in response.text
     assert _STORE_CLASS_MARK not in response.text
-
-    with marker_check(_STORE_CLASS_MARK) as class_hits:
-        left = _reprobe_in_time(raise_errors=True)
-    expected_type, expected_text = _READ_WAYS[way][2]
-    assert type(left) is expected_type, repr(left)
-    assert str(left) == expected_text
-    assert left.__cause__ is None
-    assert left.__context__ is None
-    assert [hit[:60] for hit in class_hits if "Exception in ASGI application" in hit] == []
+    if kind == "stores":
+        assert response.status_code == 200, response.text
+        stored = _stored_fingerprint("read-way")
+        assert (stored["version"], stored["build"]) == ("1.0", "fake-build-42"), stored
+        return
+    if kind == "answers":
+        assert response.status_code == expected, response.text
+        assert text in response.text
+    else:
+        assert response.status_code == 500, response.text
+        with marker_check(_STORE_CLASS_MARK) as class_hits:
+            left = _reprobe_in_time(raise_errors=True)
+        assert type(left) is expected, repr(left)
+        assert str(left) == text
+        assert left.__cause__ is None
+        assert left.__context__ is None
+        assert [hit[:60] for hit in class_hits if "Exception in ASGI application" in hit] == []
     assert _stored_fingerprint("read-way") == _REPROBE_STORED
 
 

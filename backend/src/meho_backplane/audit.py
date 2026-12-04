@@ -141,6 +141,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from meho_backplane.answer_deadline import answer_deadline
 from meho_backplane.audit_cutover import (
     classified_record_id,
     close_classified_record_scope,
@@ -947,10 +948,26 @@ def _add_audit_id_header(buffered: list[Message], audit_id: uuid.UUID | None) ->
         return
 
 
+async def _send_buffered(send: Send, buffered: list[Message], audit_id: uuid.UUID | None) -> None:
+    """Send a buffered answer: the one place where it leaves MEHO.
+
+    The very last step: an answer whose deadline has passed
+    (:mod:`meho_backplane.answer_deadline`) is not sent; its stand-in is
+    sent instead, with the same ``Meho-Audit-Id``.
+    """
+    deadline = answer_deadline()
+    if deadline is not None and deadline.passed():
+        buffered = await deadline.instead()
+        _add_audit_id_header(buffered, audit_id)
+    for message in buffered:
+        await send(message)
+
+
 async def _forward_without_audit_row(
     send: Send,
     buffered: list[Message],
     result: _InnerAppResult,
+    audit_id: uuid.UUID | None = None,
 ) -> None:
     """Finish a request that gets no wrapper audit row.
 
@@ -962,8 +979,7 @@ async def _forward_without_audit_row(
         return
     if result.handler_exc is not None:
         raise result.handler_exc
-    for message in buffered:
-        await send(message)
+    await _send_buffered(send, buffered, audit_id)
 
 
 #: Path prefixes the chassis audit middleware skips entirely. The MCP
@@ -1237,8 +1253,9 @@ class AuditMiddleware:
             operator_sub=operator_sub,
         )
         if event_class is None:
-            _add_audit_id_header(buffered, classified_record_id(operator_sub))
-            await _forward_without_audit_row(send, buffered, result)
+            record_id = classified_record_id(operator_sub)
+            _add_audit_id_header(buffered, record_id)
+            await _forward_without_audit_row(send, buffered, result, record_id)
             return
         log = structlog.get_logger()
         tenant_id = _resolve_tenant_id(
@@ -1327,6 +1344,6 @@ class AuditMiddleware:
         # responses are flushed here.
         if result.streamed:
             return
-        _add_audit_id_header(buffered, classified_record_id(operator_sub) or audit_id)
-        for message in buffered:
-            await send(message)
+        record_id = classified_record_id(operator_sub) or audit_id
+        _add_audit_id_header(buffered, record_id)
+        await _send_buffered(send, buffered, record_id)

@@ -183,6 +183,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from functools import partial
 from typing import Any, Final
 from urllib.parse import urlencode
 
@@ -1111,6 +1112,9 @@ async def _render_call_result(
         return response
     # The shown row and the last sign-in check are one act; the value goes
     # out only when the written row says ``shown``.
+    late = partial(
+        _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
+    )
     written = await write_secret_value_row(
         operator,
         reason=None,
@@ -1119,9 +1123,10 @@ async def _render_call_result(
         connector_id=connector_id,
         target=form_target,
         fields=shown_field_names(op_id, envelope.get("result")),
+        late_answer=late,
     )
     if written is not None:
-        return _render_sign_in_needed(request, connector_id, op_id, form_target, during_read=True)
+        return late()
     return set_no_store(response)
 
 

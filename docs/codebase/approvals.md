@@ -2899,7 +2899,8 @@ for the person who asked, not a run. The code is in
   max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
   the `POST` that shows the value, not when the page opens: once ahead of
   the read, once more in the same act as the `shown` audit row, and last
-  when the answer is released, after the row is stored and read back.
+  in the audit middleware, as the very last step before the answer is
+  sent.
   The answer holds the value only when the stored row says `shown`. A
   sign-in that got too old after the row was stored adds a second row for
   the same try, `sign_in_too_old_after_write`, and shows nothing.

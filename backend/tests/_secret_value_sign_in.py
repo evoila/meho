@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import func, select
+from starlette.responses import Response
 
 from meho_backplane.auth import fresh_sign_in
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -139,7 +140,12 @@ async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
         principal_kind=PrincipalKind.USER,
     )
     reason = await audit.write_secret_value_row(
-        operator, reason=None, session_id=uuid.uuid4(), op_id="vault.kv.read", fields=["x"]
+        operator,
+        reason=None,
+        session_id=uuid.uuid4(),
+        op_id="vault.kv.read",
+        fields=["x"],
+        late_answer=Response,
     )
     assert reason is None
     async with get_sessionmaker()() as db:

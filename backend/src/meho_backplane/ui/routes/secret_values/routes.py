@@ -184,6 +184,13 @@ async def _show(
     The answer holds the value only when the written row says ``shown``.
     """
     attempt = _Try()
+
+    def _late() -> HTMLResponse:
+        # No value: the sign-in got too old, and the approval is used.
+        context = {**attempt.context, "envelope": None, "during_read": True, "approval_used": True}
+        context["sign_in_url"] = secret_sign_in_link(secret_value_page_path(request_id))
+        return _page(request, session, "secret_values/_value.html", context)
+
     try:
         response = await _try_show(request, session, operator, request_id, attempt)
     finally:
@@ -197,13 +204,9 @@ async def _show(
             target_id=row.target_id if row else None,
             approval_request_id=request_id,
             fields=attempt.fields,
+            late_answer=_late,
         )
-    if written == attempt.reason:
-        return response
-    # The sign-in got too old during the read: no value, and the approval is used.
-    context = {**attempt.context, "envelope": None, "during_read": True, "approval_used": True}
-    context["sign_in_url"] = secret_sign_in_link(secret_value_page_path(request_id))
-    return _page(request, session, "secret_values/_value.html", context)
+    return response if written == attempt.reason else _late()
 
 
 @dataclass

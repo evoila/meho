@@ -664,7 +664,11 @@ this stage it exposes:
   1.0.0; the pure-ASGI shape preserves the binding intact. The
   middleware buffers the inner app's `http.response.start` /
   `http.response.body` send messages until the audit insert
-  completes; on success it forwards them verbatim, on failure it
+  completes; on success it forwards them verbatim (`_send_buffered`,
+  the one place where a buffered answer leaves MEHO: as its very last
+  step it checks the answer deadline of the request,
+  `answer_deadline.py`, and after the deadline it sends the stand-in
+  answer of the deadline instead), on failure it
   discards them and emits a fresh 500
   `{"detail": "audit_write_failed"}` (fail-closed contract — an
   unaudited action is an unallowed action). Skip rules: requests

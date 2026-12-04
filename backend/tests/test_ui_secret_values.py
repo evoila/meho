@@ -30,6 +30,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
+from meho_backplane import audit as request_audit
+from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
@@ -183,6 +185,8 @@ def _requester(sub: str = _SUB, tenant_id: uuid.UUID = _TENANT) -> Operator:
 
 def _build_app() -> FastAPI:
     app = FastAPI()
+    # The production audit middleware: it sends each answer, as the last step.
+    app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
@@ -532,7 +536,7 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert SECRET_VALUE not in _all_visible_payloads()
 
 
-@pytest.mark.parametrize("slow", ["read", "audit-write", "audit-commit"])
+@pytest.mark.parametrize("slow", ["read", "audit-write", "audit-commit", "request-audit-write"])
 def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
@@ -547,6 +551,9 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     console = _Console(second_sign_in_age=290)
     if slow == "read":
         time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
+    elif slow == "request-audit-write":
+        # The request's own row, written by the audit middleware after the route.
+        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
     else:
         audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
 
@@ -559,7 +566,7 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     assert "Your sign-in got too old while MEHO read the value" in text
     assert "The approval of this request was used" in text
     assert "send a new request" in text
-    if slow == "audit-commit":
+    if slow in ("audit-commit", "request-audit-write"):
         assert _outcomes() == [("shown", None), ("refused", "sign_in_too_old_after_write")]
         assert len({row["try_id"] for row in _rows()}) == 1
         assert _rows()[1]["fields"] == []
@@ -611,3 +618,97 @@ def test_the_shown_row_is_stored_on_in_memory_sqlite(monkeypatch: pytest.MonkeyP
 
     rows = asyncio.run(_do())
     assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["x"])]
+
+
+def test_the_production_app_sends_the_three_pages_through_the_audit_middleware() -> None:
+    """The deadline of a shown value holds only where the audit middleware sends the answer."""
+    from meho_backplane.main import app as production_app
+
+    assert AuditMiddleware in [middleware.cls for middleware in production_app.user_middleware]
+    paths = set(production_app.openapi()["paths"])
+    assert {"/ui/secret-values/{request_id}", "/ui/vault/read", "/ui/operations/call"} <= paths
+
+
+def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, Any]:
+    """An approved ``secret.handoff.export`` of the requester, run by the real operation."""
+    from meho_backplane.auth import vault as vault_module
+    from meho_backplane.connectors.secret.handoff_ops import register_secret_handoff_operations
+    from tests.test_secret_broker_handoff import _FakeStore
+
+    for name, value in {
+        "VAULT_OIDC_ROLE": "meho-mcp",
+        "VAULT_OIDC_MOUNT_PATH": "jwt",
+        "VAULT_KV_TENANT_SCOPE_PREFIX": "secret/tenants/{tenant_id}/",
+    }.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    store = _FakeStore("a")
+    store.kv[f"tenants/{_TENANT}/targets/db"] = {"password": "made-up-" + "moved-7616"}
+    monkeypatch.setattr(
+        vault_module, "_build_client", lambda _s, *, token=None: store.client(token)
+    )
+    service = AsyncMock()
+    service.encode_one.return_value = [0.0] * EMBEDDING_DIMENSION
+    service.encode.return_value = [[0.0] * EMBEDDING_DIMENSION]
+    service.dimension = EMBEDDING_DIMENSION
+    asyncio.run(register_secret_handoff_operations(embedding_service=service))
+
+    async def _ask_and_approve() -> uuid.UUID:
+        requester = _requester()
+        parked = await dispatch(
+            operator=requester,
+            connector_id="secret-broker-1.x",
+            op_id="secret.handoff.export",
+            target=None,
+            params={"from": f"vault:tenants/{_TENANT}/targets/db#password", "reveal_secret": True},
+        )
+        assert parked.status == "awaiting_approval", parked.error
+        request_id = uuid.UUID(parked.extras["approval_request_id"])
+        reviewer = requester.model_copy(
+            update={"sub": "reviewer-7616", "tenant_role": TenantRole.TENANT_ADMIN}
+        )
+        async with get_sessionmaker()() as session:
+            approved = await approve_request(session, request_id, operator=reviewer)
+            await session.commit()
+        await resume_dispatch_after_approval(operator=reviewer, request=approved, params=None)
+        return request_id
+
+    return asyncio.run(_ask_and_approve()), store
+
+
+def test_the_real_handoff_export_shows_its_one_time_token_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller-only field counts as hidden: shown with a stored ``shown`` row, by name."""
+    request_id, store = _real_handoff_export(monkeypatch)
+    console = _Console()
+
+    shown = console.show(request_id)
+
+    assert shown.status_code == 200, shown.text
+    (token,) = store.handoffs
+    assert token in shown.text
+    assert _says_no_store(shown)
+    rows = _rows()
+    assert [(row["outcome"], row["fields"]) for row in rows] == [("shown", ["handoff_token"])]
+    assert token not in _all_visible_payloads()
+    assert "data-secret-value-refused" in console.show(request_id).text
+
+
+def test_the_real_handoff_export_with_an_old_sign_in_uses_up_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Too old: refused ahead of the fetch, so the approval still works after a new sign-in."""
+    request_id, store = _real_handoff_export(monkeypatch)
+    console = _Console(second_sign_in_age=301)
+
+    refused = console.show(request_id)
+
+    assert "data-secret-sign-in-needed" in refused.text
+    assert store.handoffs == {}
+    assert _outcomes() == [("refused", "sign_in_too_old")]
+    console.sign_in_again()
+    shown = console.show(request_id)
+    (token,) = store.handoffs
+    assert token in shown.text
+    assert _outcomes()[-1] == ("shown", None)

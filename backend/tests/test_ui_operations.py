@@ -48,6 +48,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from meho_backplane import audit as request_audit
+from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
@@ -155,9 +157,12 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_dispatcher_caches()
 
 
-def _build_app() -> FastAPI:
+def _build_app(*, audit: bool = False) -> FastAPI:
     """Construct a minimal FastAPI app wired for the operations UI tests."""
     app = FastAPI()
+    if audit:
+        # The production audit middleware: it sends each answer, as the last step.
+        app.add_middleware(AuditMiddleware)
     app.add_middleware(RequestContextMiddleware)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(UISessionMiddleware)
@@ -352,7 +357,7 @@ def _client_with_role_and_csrf(
         )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
-    client = TestClient(_build_app(), follow_redirects=False)
+    client = TestClient(_build_app(audit=second_sign_in_age is not None), follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     csrf_token = mint_csrf_token(str(session_id))
     client.cookies.set(CSRF_COOKIE_NAME, csrf_token)
@@ -1188,7 +1193,11 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert value not in str(rows)
 
 
-@pytest.mark.parametrize("slow", ["run", "audit-write", "audit-commit"])
+#: The slow steps after the stored ``shown`` row: a correction row follows it.
+_AFTER_WRITE = ("audit-commit", "request-audit-write")
+
+
+@pytest.mark.parametrize("slow", ["run", "audit-write", "audit-commit", "request-audit-write"])
 def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_during_the_run(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
@@ -1203,6 +1212,9 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     monkeypatch.setattr(operations_routes, "call_operation", _revealing_call)
     if slow == "run":
         time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
+    elif slow == "request-audit-write":
+        # The request's own row, written by the audit middleware after the route.
+        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 20)
     else:
         audit_write_takes(monkeypatch, 20, "commit" if slow == "audit-commit" else "flush")
     client, mock, csrf = _client_with_role_and_csrf(
@@ -1225,11 +1237,9 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     assert value not in response.text
     assert "Your sign-in got too old while MEHO read the value" in response.text
     rows = _secret_value_rows()
-    late = (
-        "sign_in_too_old_after_write" if slow == "audit-commit" else "sign_in_too_old_during_read"
-    )
+    late = "sign_in_too_old_after_write" if slow in _AFTER_WRITE else "sign_in_too_old_during_read"
     assert [(row["outcome"], row["reason"]) for row in rows][-1] == ("refused", late)
-    assert len(rows) == (2 if slow == "audit-commit" else 1)
+    assert len(rows) == (2 if slow in _AFTER_WRITE else 1)
 
 
 def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:

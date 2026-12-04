@@ -461,6 +461,13 @@ async def _render_read(
     if not mark.holds_secret:
         context["envelope"] = envelope
         return get_templates().TemplateResponse(request, "vault/_secret.html", context)
+
+    def _late() -> HTMLResponse:
+        # No value: the sign-in got too old.
+        late_context = {**context, "envelope": None, "during_read": True}
+        late_context["sign_in_url"] = secret_sign_in_link("/ui/vault")
+        return get_templates().TemplateResponse(request, "vault/_secret.html", late_context)
+
     # The shown row and the last sign-in check are one act; the value goes
     # out only when the written row says ``shown``.
     written = await write_secret_value_row(
@@ -471,10 +478,10 @@ async def _render_read(
         connector_id=connector_id,
         target=target.strip() or None,
         fields=shown_field_names(_OP_READ, envelope.get("result")),
+        late_answer=_late,
     )
     if written is not None:
-        context.update(sign_in_url=secret_sign_in_link("/ui/vault"), during_read=True)
-        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
+        return _late()
     context["envelope"] = envelope
     response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
     return set_no_store(response)

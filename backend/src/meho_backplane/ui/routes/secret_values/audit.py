@@ -21,18 +21,25 @@ own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
+from starlette.responses import Response
+from starlette.types import Message
+
+from meho_backplane.answer_deadline import AnswerDeadline, set_answer_deadline
 from meho_backplane.auth.client_identity import apply_client_block
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._secret_values import (
+    CALLER_ONLY_VALUE_MARK,
     fingerprint_hidden_values,
     fingerprinted_paths,
     hide_secret_values,
+    without_caller_only_fields,
 )
 from meho_backplane.ui.auth.approval_token_store import approval_operator
 from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_in
@@ -113,12 +120,20 @@ def shown_field_names(op_id: str, answer: Any) -> list[str]:
     These are the fields the default answer of *op_id* hides
     (:func:`~meho_backplane.operations._secret_values.hide_secret_values`),
     in the spelling of the redaction manifest (``data.password``,
-    ``items.0.token``). The values are not kept.
+    ``items.0.token``), and the top-level fields with a value that only the
+    caller gets (``register_caller_only_fields``, for example the one-time
+    ``handoff_token``). The values are not kept.
     """
     if answer is None:
         return []
     hidden = fingerprint_hidden_values(answer, hide_secret_values(op_id, answer, raw=answer))
-    return sorted(fingerprinted_paths(hidden))
+    marked = without_caller_only_fields(op_id, answer)
+    caller_only = (
+        [k for k, v in answer.items() if v and marked[k] is CALLER_ONLY_VALUE_MARK]
+        if isinstance(answer, dict)
+        else []
+    )
+    return sorted({*fingerprinted_paths(hidden), *caller_only})
 
 
 async def write_secret_value_row(
@@ -133,6 +148,7 @@ async def write_secret_value_row(
     approval_request_id: uuid.UUID | None = None,
     fields: list[str] | None = None,
     try_id: uuid.UUID | None = None,
+    late_answer: Callable[[], Response] | None = None,
 ) -> str | None:
     """Write and commit the ``secret_value.web_console`` row of a try.
 
@@ -142,10 +158,13 @@ async def write_secret_value_row(
     row, checks the sign-in, and commits. When the sign-in is too old by
     then, the ``shown`` row rolls back and the one row says
     ``sign_in_too_old_during_read``. After the commit MEHO reads the row
-    back: no value goes out without a stored ``shown`` row. Then the last
-    check runs, when the answer is released. When the sign-in is too old
-    by then, MEHO appends a second row for the same try (same
-    ``try_id``): ``sign_in_too_old_after_write``, the value was not sent.
+    back: no value goes out without a stored ``shown`` row. Then MEHO sets
+    the deadline of the answer (:mod:`meho_backplane.answer_deadline`):
+    the audit middleware checks the sign-in once more as its very last
+    step before it sends the answer. When the sign-in is too old by then,
+    the middleware sends *late_answer* instead, and the stand-in first
+    appends a second row for the same try (same ``try_id``):
+    ``sign_in_too_old_after_write``, the value was not sent.
 
     Returns the reason of the last row, ``None`` for ``shown``: the caller
     puts the value into its answer only then. A row lists ``fields`` only
@@ -170,7 +189,12 @@ async def write_secret_value_row(
     }
     apply_client_block(payload, operator)
     audit_id = uuid.uuid4()
-    proof = await approval_operator(session_id) if reason is None else None
+    proof = None
+    if reason is None:
+        if late_answer is None:
+            raise ValueError("a shown row needs the stand-in answer of its page")
+        stand_in_answer: Callable[[], Response] = late_answer
+        proof = await approval_operator(session_id)
     async with get_sessionmaker()() as session:
         session.add(
             AuditLog(
@@ -208,8 +232,10 @@ async def write_secret_value_row(
             stored = await session.get(AuditLog, audit_id)
         if stored is None or stored.payload.get("outcome") != SHOWN:
             raise RuntimeError("the shown row of a secret value is not stored")
-        if not is_fresh_secret_sign_in(operator, proof):
-            return await write_secret_value_row(
+
+        async def _instead() -> list[Message]:
+            # The middleware holds the value back: the correction row, then the stand-in.
+            await write_secret_value_row(
                 operator,
                 reason=SIGN_IN_TOO_OLD_AFTER_WRITE,
                 session_id=session_id,
@@ -220,4 +246,19 @@ async def write_secret_value_row(
                 approval_request_id=approval_request_id,
                 try_id=try_id,
             )
+            stand_in = stand_in_answer()
+            return [
+                {
+                    "type": "http.response.start",
+                    "status": stand_in.status_code,
+                    "headers": stand_in.raw_headers,
+                },
+                {"type": "http.response.body", "body": stand_in.body},
+            ]
+
+        set_answer_deadline(
+            AnswerDeadline(
+                passed=lambda: not is_fresh_secret_sign_in(operator, proof), instead=_instead
+            )
+        )
     return reason

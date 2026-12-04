@@ -1296,10 +1296,15 @@ The web console is the one place where MEHO shows a secret value.
   row, checks the sign-in, and commits. When the sign-in is too old by
   then, the `shown` row rolls back and the one row says `refused` /
   `sign_in_too_old_during_read`. After the commit MEHO reads the row back:
-  no value goes out without a stored `shown` row. The last check runs
-  when the answer is released. When the sign-in is too old by then, the
-  value is not sent, and MEHO appends a second row for the same try (the
-  same `try_id`): `refused` / `sign_in_too_old_after_write`. The audit
+  no value goes out without a stored `shown` row. Then the helper sets
+  the deadline of the answer (`answer_deadline.py`), with the page's
+  "sign in again" answer as its stand-in. The last check runs in one
+  place: the audit middleware's send function, as its very last step,
+  after the request's own audit row. When the sign-in is too old by then,
+  the value is not sent: the stand-in goes out, and it first appends a
+  second row for the same try (the same `try_id`): `refused` /
+  `sign_in_too_old_after_write`. The production app sends all three
+  pages through this middleware. The audit
   table is append-only, so this second row is the correction of the
   first. When the sign-in got too old during the read or the audit
   write, nothing is shown and the page shows the link to sign in again. On the value page
@@ -1329,7 +1334,10 @@ The web console is the one place where MEHO shows a secret value.
   ([`approvals.md`](approvals.md)). On the value page each try writes
   exactly one row, in one place, after the outcome is known; only
   `sign_in_too_old_after_write` adds a second row to the same try. A row
-  lists `fields` only when it says `shown`. The value page shows no field
+  lists `fields` only when it says `shown`. A field that the connector
+  marks as caller-only (for example the one-time `handoff_token` of
+  `secret.handoff.export`) counts as a hidden field: the page shows it
+  only with a stored `shown` row, and the row lists its name. The value page shows no field
   of a result unless its stored row says `shown`. On the Vault
   and Operations pages a try refused for the sign-in and a shown value
   write one row each. `outcome` is `shown`, `refused` or `failed`;

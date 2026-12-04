@@ -689,7 +689,8 @@ async def _collect_safety_changes(
     if not shifts:
         return ()
     connector_id = build_connector_id(coords.product, coords.version, coords.impl_id)
-    op_ids = [shift.op_id for shift in shifts]
+    # An op can change level more than once in one import; look it up once.
+    op_ids = list(dict.fromkeys(shift.op_id for shift in shifts))
     sensors_by_op: dict[str, list[AffectedSensor]] = {}
     # At most _SENSOR_BATCH op ids per query, so any number of changes fits
     # the driver's limit of values in one query. One op id is in one batch,

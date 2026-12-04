@@ -23,6 +23,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import hvac.exceptions
 import pytest
 from sqlalchemy import select
 
@@ -121,7 +122,7 @@ def test_the_answer_holds_key_names_and_metadata_but_no_value() -> None:
         "keys": ["api_key", "password", "username"],
         "version": 4,
         "created_time": "2026-12-01T10:00:00Z",
-        "deletion_time": "",
+        "deletion_time": None,
         "destroyed": False,
     }
     text = json.dumps(answer)
@@ -133,6 +134,9 @@ def test_the_answer_holds_key_names_and_metadata_but_no_value() -> None:
 #: A value that must never reach an answer or an error.
 _MARKER = "marker-" + "7749"
 
+_PAST = "2020-01-02T03:04:05Z"
+_FUTURE = "2999-01-02T03:04:05Z"
+
 _GOOD_METADATA: dict[str, Any] = {
     "version": 2,
     "created_time": "2026-12-01T10:00:00Z",
@@ -140,16 +144,46 @@ _GOOD_METADATA: dict[str, Any] = {
     "destroyed": False,
 }
 
-#: Malformed forms of every part: null, a list, a nested object, a wrong type.
-_BAD_FORMS: list[Any] = [None, [_MARKER], {"inner": _MARKER}, 7749]
+#: What a good ``_GOOD_METADATA`` gives in the answer.
+_GOOD_ANSWER_METADATA: dict[str, Any] = {**_GOOD_METADATA, "deletion_time": None}
 
+#: Forms that fit no part: null, a list, a nested object. Each part adds
+#: its own wrong types below.
+_BAD_FORMS: list[Any] = [None, [_MARKER], {"inner": _MARKER}]
 
-#: For each metadata field, values of a wrong type.
-_WRONG_TYPES: dict[str, list[Any]] = {
-    "version": ["7749", True, 2.5],
-    "created_time": [7749, False],
-    "deletion_time": [7749, True],
-    "destroyed": [0, "false", _MARKER],
+#: A wrong type for the parts that must be a map.
+_NOT_A_MAP: list[Any] = [*_BAD_FORMS, 7749, _MARKER]
+
+#: Texts that are no timestamp: a marker, a date only, a time without a
+#: zone, a month 13, a day 30 in February, a space for the ``T``, an
+#: hour 24 offset, digits that are not ASCII.
+_NO_TIMESTAMPS: list[Any] = [
+    _MARKER,
+    "2026-12-01",
+    "2026-12-01T10:00:00",
+    "2026-13-01T10:00:00Z",
+    "2026-02-30T10:00:00Z",
+    "2026-12-01 10:00:00Z",
+    "2026-12-01T10:00:00+24:00",
+    "\u0662\u0660\u0662\u0666-12-01T10:00:00Z",
+    "0001-01-01T00:00:00+01:00",
+]
+
+#: For each metadata field, more values of a wrong type or format.
+_WRONG_VALUES: dict[str, list[Any]] = {
+    "version": ["7749", True, False, 2.5, 0, -1, _MARKER],
+    "created_time": [7749, False, "", *_NO_TIMESTAMPS],
+    "deletion_time": [7749, True, *_NO_TIMESTAMPS],
+    "destroyed": [0, 1, "false", _MARKER],
+}
+
+#: Metadata that lets ``data.data`` be missing, for the cases where *field*
+#: is the bad one. So the error comes from *field*, not from the missing data.
+_GONE_METADATA: dict[str, dict[str, Any]] = {
+    "version": {"destroyed": True},
+    "created_time": {"destroyed": True},
+    "deletion_time": {"destroyed": True},
+    "destroyed": {"deletion_time": _PAST},
 }
 
 
@@ -163,37 +197,46 @@ def _payload(**parts: Any) -> dict[str, Any]:
     return {"data": data}
 
 
+def _part_cases(field: str) -> list[Any]:
+    forms = [*_BAD_FORMS, *_WRONG_VALUES[field]]
+    cases = [
+        pytest.param(_payload(**{field: form}), id=f"{field}-{i}") for i, form in enumerate(forms)
+    ]
+    cases += [
+        pytest.param(
+            _payload(data=None, **{**_GONE_METADATA[field], field: form}),
+            id=f"{field}-{i}-on-gone",
+        )
+        for i, form in enumerate(forms)
+    ]
+    missing = _payload()
+    del missing["data"]["metadata"][field]
+    cases.append(pytest.param(missing, id=f"{field}-missing"))
+    return cases
+
+
 def _bad_cases() -> list[Any]:
-    cases: list[Any] = [pytest.param(form, id=f"payload-{i}") for i, form in enumerate(_BAD_FORMS)]
-    cases += [pytest.param({"data": form}, id=f"data-{i}") for i, form in enumerate(_BAD_FORMS)]
+    cases: list[Any] = [pytest.param(form, id=f"payload-{i}") for i, form in enumerate(_NOT_A_MAP)]
+    cases += [pytest.param({"data": form}, id=f"data-{i}") for i, form in enumerate(_NOT_A_MAP)]
     cases += [
         pytest.param(_payload(metadata=form), id=f"metadata-{i}")
-        for i, form in enumerate(_BAD_FORMS)
+        for i, form in enumerate(_NOT_A_MAP)
     ]
     # data.data is a map; its values are never read, so only a map with a
     # key that is no text is a bad map.
     cases += [
         pytest.param(_payload(data=form), id=f"data.data-{i}")
-        for i, form in enumerate(_BAD_FORMS)
-        if not isinstance(form, dict) and form is not None
+        for i, form in enumerate([[_MARKER], 7749, _MARKER, True])
     ]
-    # A missing data.data is accepted only for a version marked as deleted.
+    cases.append(pytest.param(_payload(data={7749: _MARKER}), id="data.data-key-no-text"))
+    # A missing data.data is accepted only for a version that is gone.
     cases.append(pytest.param(_payload(data=None), id="data.data-null-not-deleted"))
     cases.append(pytest.param({"data": {"metadata": dict(_GOOD_METADATA)}}, id="data.data-gone"))
-    cases.append(pytest.param(_payload(data={7749: _MARKER}), id="data.data-key-no-text"))
+    cases.append(
+        pytest.param(_payload(data=None, deletion_time=_FUTURE), id="data.data-null-delete-later")
+    )
     for field in _GOOD_METADATA:
-        forms = [None, [_MARKER], {"inner": _MARKER}, *_WRONG_TYPES[field]]
-        cases += [
-            pytest.param(_payload(**{field: form}), id=f"{field}-{i}")
-            for i, form in enumerate(forms)
-        ]
-        cases += [
-            pytest.param(_payload(data=None, **{field: form}), id=f"{field}-{i}-on-deleted")
-            for i, form in enumerate(forms)
-        ]
-        missing = _payload()
-        del missing["data"]["metadata"][field]
-        cases.append(pytest.param(missing, id=f"{field}-missing"))
+        cases += _part_cases(field)
     return cases
 
 
@@ -201,21 +244,60 @@ def _bad_cases() -> list[Any]:
 def test_an_answer_of_another_shape_is_an_error_for_the_whole_call(payload: Any) -> None:
     with pytest.raises(ops_kv_read_hidden.VaultKvAnswerShapeError) as caught:
         ops_kv_read_hidden.hidden_answer(payload)
-    assert _MARKER not in str(caught.value)
+    message = str(caught.value)
+    assert _MARKER not in message
+    assert "7749" not in message
+    assert "data" in message
 
 
 @pytest.mark.parametrize(
-    ("deleted", "keys"),
+    ("field", "part"),
     [
-        ({"deletion_time": "2026-12-02T10:00:00Z"}, []),
-        ({"destroyed": True}, []),
+        ("version", "data.metadata.version"),
+        ("created_time", "data.metadata.created_time"),
+        ("deletion_time", "data.metadata.deletion_time"),
+        ("destroyed", "data.metadata.destroyed"),
     ],
 )
-def test_only_a_deleted_or_destroyed_version_may_have_no_data(
-    deleted: dict[str, Any], keys: list[str]
+def test_the_error_names_the_part(field: str, part: str) -> None:
+    with pytest.raises(ops_kv_read_hidden.VaultKvAnswerShapeError) as caught:
+        ops_kv_read_hidden.hidden_answer(_payload(**{field: [_MARKER]}))
+    assert repr(part) in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("gone", "answer_metadata"),
+    [
+        ({"deletion_time": _PAST}, {"deletion_time": _PAST}),
+        ({"destroyed": True}, {"destroyed": True}),
+        (
+            {"deletion_time": _PAST, "destroyed": True},
+            {"deletion_time": _PAST, "destroyed": True},
+        ),
+    ],
+    ids=["deleted", "destroyed", "deleted-and-destroyed"],
+)
+def test_a_deleted_or_destroyed_version_has_no_key_names_and_no_error(
+    gone: dict[str, Any], answer_metadata: dict[str, Any]
 ) -> None:
-    answer = ops_kv_read_hidden.hidden_answer(_payload(data=None, **deleted))
-    assert answer == {**_GOOD_METADATA, **deleted, "keys": keys}
+    answer = ops_kv_read_hidden.hidden_answer(_payload(data=None, **gone))
+    assert answer == {**_GOOD_ANSWER_METADATA, **answer_metadata, "keys": []}
+
+
+def test_a_version_deleted_later_keeps_its_key_names() -> None:
+    answer = ops_kv_read_hidden.hidden_answer(_payload(deletion_time=_FUTURE))
+    assert answer == {**_GOOD_ANSWER_METADATA, "deletion_time": _FUTURE, "keys": ["user"]}
+
+
+def test_times_are_written_again_from_the_parsed_value() -> None:
+    answer = ops_kv_read_hidden.hidden_answer(
+        _payload(
+            created_time="2026-12-01T12:00:00.123456789+02:00",
+            deletion_time="2999-01-02T03:04:05.5-01:00",
+        )
+    )
+    assert answer["created_time"] == "2026-12-01T10:00:00.123456Z"
+    assert answer["deletion_time"] == "2999-01-02T04:04:05.500000Z"
 
 
 def test_the_answer_holds_only_the_allow_list() -> None:
@@ -224,7 +306,7 @@ def test_the_answer_holds_only_the_allow_list() -> None:
     payload["data"]["extra"] = _MARKER
     payload["extra"] = _MARKER
     answer = ops_kv_read_hidden.hidden_answer(payload)
-    assert answer == {**_GOOD_METADATA, "keys": ["user"]}
+    assert answer == {**_GOOD_ANSWER_METADATA, "keys": ["user"]}
     assert _MARKER not in json.dumps(answer)
 
 
@@ -301,3 +383,67 @@ async def test_it_registers_as_a_safe_read() -> None:
             )
         ).scalar_one()
     assert (row.safety_level, row.requires_approval, row.effect) == ("safe", False, "read")
+
+
+def _raise_not_found(body: Any) -> Any:
+    def _read(**_: Any) -> Any:
+        raise hvac.exceptions.InvalidPath(json=body)
+
+    return _read
+
+
+def _use_client(monkeypatch: pytest.MonkeyPatch, read: Any) -> None:
+    client = SimpleNamespace(
+        secrets=SimpleNamespace(kv=SimpleNamespace(v2=SimpleNamespace(read_secret_version=read)))
+    )
+
+    @asynccontextmanager
+    async def _client(operator: Operator, target: Any) -> AsyncIterator[Any]:
+        yield client
+
+    monkeypatch.setattr(ops_kv_read_hidden, "vault_client_for_target", _client)
+    monkeypatch.setattr(ops_kv_read_hidden, "enforce_tenant_scope", lambda *a, **k: None)
+
+
+async def test_a_destroyed_version_vault_answers_with_404_has_no_key_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A destroyed version that was never deleted: Vault sends a 404 with the
+    # metadata, and hvac raises it because its deletion_time is empty.
+    _use_client(monkeypatch, _raise_not_found(_payload(data=None, destroyed=True)))
+    await _register()
+    result = await dispatch(
+        operator=_operator(),
+        connector_id="vault-1.x",
+        op_id="vault.kv.read_hidden",
+        target=None,
+        params={"path": "app/db"},
+    )
+    assert result.status == "ok", result.error
+    assert result.result == {**_GOOD_ANSWER_METADATA, "destroyed": True, "keys": []}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        {"errors": []},
+        _payload(data=None),
+        _payload(data=None, destroyed="true"),
+        _payload(),
+    ],
+    ids=["no-body", "no-secret", "not-destroyed", "destroyed-no-bool", "has-data"],
+)
+async def test_any_other_404_stays_an_error(monkeypatch: pytest.MonkeyPatch, body: Any) -> None:
+    _use_client(monkeypatch, _raise_not_found(body))
+    await _register()
+    result = await dispatch(
+        operator=_operator(),
+        connector_id="vault-1.x",
+        op_id="vault.kv.read_hidden",
+        target=None,
+        params={"path": "app/db"},
+    )
+    assert result.status == "error"
+    assert result.result is None
+    assert _MARKER not in result.model_dump_json()

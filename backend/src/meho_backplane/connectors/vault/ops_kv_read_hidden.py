@@ -14,9 +14,11 @@ when asked.
   ``version``, ``created_time``, ``deletion_time`` and ``destroyed``. The
   values are dropped inside MEHO. ``custom_metadata`` is left out: it is
   free text that a person may have filled with anything.
-* The answer of Vault must have the KV v2 shape. An answer of another shape
-  is an error, never a key list and never an empty read
-  (:func:`hidden_answer`).
+* Each part of Vault's answer is checked for its type and its format, and
+  the answer holds the parsed values: times are written again in UTC, never
+  copied. Only a destroyed version, or one whose deletion time has passed,
+  may have no data; it gives no key names. Anything else is an error for
+  the whole call that names the part, never a value (:func:`hidden_answer`).
 * A call with ``reveal_secret`` is refused with ``invalid_params``
   (:func:`~meho_backplane.operations._secret_values.register_reveal_refused`).
 * The op id is on ``broadcast.events._CREDENTIAL_READ_OPS``, so the flight
@@ -27,7 +29,11 @@ when asked.
 
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime
 from typing import Any, Final
+
+import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.secret_read_as import record_caller_kv_read
@@ -53,16 +59,22 @@ __all__ = [
 
 READ_HIDDEN_OP_ID: Final[str] = "vault.kv.read_hidden"
 
-#: The metadata fields the answer keeps, each with the one type it may have.
-#: Nothing else of Vault's answer is copied into the answer.
-_METADATA_TYPES: Final[dict[str, type]] = {
-    "version": int,
-    "created_time": str,
-    "deletion_time": str,
-    "destroyed": bool,
-}
-_METADATA_FIELDS: Final[tuple[str, ...]] = tuple(_METADATA_TYPES)
-_TYPE_WORDS: Final[dict[type, str]] = {int: "whole number", str: "text", bool: "true or false"}
+#: The metadata fields the answer keeps. Nothing else of Vault's answer is
+#: copied into the answer.
+_METADATA_FIELDS: Final[tuple[str, ...]] = (
+    "version",
+    "created_time",
+    "deletion_time",
+    "destroyed",
+)
+
+#: The RFC 3339 form Vault writes its times in, for example
+#: ``2026-12-01T10:00:00.123456789Z``. ``datetime.fromisoformat`` alone also
+#: takes a date without a time, a time without a zone and other forms.
+_TIMESTAMP: Final[re.Pattern[str]] = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})",
+    re.ASCII,
+)
 
 READ_HIDDEN_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -72,12 +84,16 @@ READ_HIDDEN_RESPONSE_SCHEMA: dict[str, Any] = {
             "items": {"type": "string"},
             "description": "The key names of the secret, sorted. Never a value.",
         },
-        "version": {"type": ["integer", "null"]},
-        "created_time": {"type": ["string", "null"]},
-        "deletion_time": {"type": ["string", "null"]},
-        "destroyed": {"type": ["boolean", "null"]},
+        "version": {"type": "integer", "minimum": 1},
+        "created_time": {"type": "string", "format": "date-time"},
+        "deletion_time": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When the version was or will be deleted; null when it is not.",
+        },
+        "destroyed": {"type": "boolean"},
     },
-    "required": ["keys"],
+    "required": ["keys", *_METADATA_FIELDS],
     "additionalProperties": False,
 }
 
@@ -107,9 +123,9 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
         "path": "Required. The path under the mount (no leading slash, no mount).",
     },
     "output_shape": (
-        "{'keys': [<key name>, ...], 'version': <int|null>, 'created_time': <str|null>, "
-        "'deletion_time': <str|null>, 'destroyed': <bool|null>}. A deleted latest "
-        "version gives keys: []."
+        "{'keys': [<key name>, ...], 'version': <int>, 'created_time': <UTC time>, "
+        "'deletion_time': <UTC time|null>, 'destroyed': <bool>}. A deleted or "
+        "destroyed latest version gives keys: []."
     ),
     "result_scalars": {"keys": list(_METADATA_FIELDS)},
 }
@@ -129,23 +145,52 @@ def _map(value: Any, name: str) -> dict[str, Any]:
     return value
 
 
-def _metadata(metadata: dict[str, Any]) -> dict[str, Any]:
-    """The four metadata fields, each checked for its one type."""
-    checked: dict[str, Any] = {}
-    for field, kind in _METADATA_TYPES.items():
-        value = metadata.get(field)
-        # ``bool`` is an ``int`` in Python; a version is a whole number only.
-        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
-            raise VaultKvAnswerShapeError(
-                f"the Vault answer has no {_TYPE_WORDS[kind]} at 'data.metadata.{field}'"
-            )
-        checked[field] = value
-    return checked
+def _shape_error(part: str, kind: str) -> VaultKvAnswerShapeError:
+    return VaultKvAnswerShapeError(f"the Vault answer has no {kind} at {part!r}")
 
 
-def _key_names(secret_data: Any, metadata: dict[str, Any]) -> list[str]:
-    """The sorted key names of *secret_data*; none for a deleted or destroyed version."""
-    if secret_data is None and (metadata["deletion_time"] or metadata["destroyed"]):
+def _timestamp(value: Any, part: str) -> datetime:
+    """The time in *value*, an RFC 3339 text with a time zone."""
+    if isinstance(value, str) and _TIMESTAMP.fullmatch(value):
+        try:
+            return datetime.fromisoformat(value).astimezone(UTC)
+        except (ValueError, OverflowError):
+            pass
+    raise _shape_error(part, "valid timestamp")
+
+
+def _utc_text(moment: datetime) -> str:
+    """*moment* written again in UTC, so the answer holds no text of Vault."""
+    return moment.isoformat().replace("+00:00", "Z")
+
+
+def _version(value: Any) -> int:
+    # ``bool`` is an ``int`` in Python; a version is a whole number only.
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    raise _shape_error("data.metadata.version", "whole number of 1 or more")
+
+
+def _destroyed(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise _shape_error("data.metadata.destroyed", "true or false")
+
+
+def _deletion_time(value: Any) -> datetime | None:
+    """``None`` for Vault's empty text (the version is not deleted), else the time."""
+    if value == "":
+        return None
+    return _timestamp(value, "data.metadata.deletion_time")
+
+
+def _key_names(secret_data: Any, *, gone: bool) -> list[str]:
+    """The sorted key names of *secret_data*.
+
+    The data may be missing only for a version that is *gone* (destroyed, or
+    deleted at a time that has passed); such a version has no key names.
+    """
+    if secret_data is None and gone:
         return []
     secret = _map(secret_data, "data.data")
     if not all(isinstance(key, str) for key in secret):
@@ -157,17 +202,56 @@ def hidden_answer(payload: Any) -> dict[str, Any]:
     """The key names and metadata of a ``read_secret_version`` *payload*, without a value.
 
     The answer is built only from an allow-list, each part checked for its
-    type: the key names of ``data.data`` (a map with text keys), and the
-    ``version`` (a whole number), ``created_time`` and ``deletion_time``
-    (text) and ``destroyed`` (true or false) of ``data.metadata``. Only a
-    version that the metadata marks as deleted or destroyed may have no
-    ``data.data`` (``null``); it gives ``keys: []``. Anything else raises
-    :class:`VaultKvAnswerShapeError` for the whole call; the error names the
-    part, never a value.
+    type and format: the key names of ``data.data`` (a map with text keys),
+    and of ``data.metadata`` the ``version`` (a whole number of 1 or more),
+    ``created_time`` (a timestamp), ``deletion_time`` (empty or a timestamp)
+    and ``destroyed`` (true or false). Times are written again in UTC from
+    the parsed value; an empty ``deletion_time`` becomes ``None``.
+
+    ``data.data`` may be missing only when the version is destroyed, or its
+    ``deletion_time`` has passed; then the answer has no key names. Anything
+    else raises :class:`VaultKvAnswerShapeError` for the whole call; the
+    error names the part, never a value.
     """
     data = _map(payload.get("data") if isinstance(payload, dict) else None, "data")
-    metadata = _metadata(_map(data.get("metadata"), "data.metadata"))
-    return {"keys": _key_names(data.get("data"), metadata), **metadata}
+    metadata = _map(data.get("metadata"), "data.metadata")
+    version = _version(metadata.get("version"))
+    created = _timestamp(metadata.get("created_time"), "data.metadata.created_time")
+    deleted = _deletion_time(metadata.get("deletion_time"))
+    destroyed = _destroyed(metadata.get("destroyed"))
+    gone = destroyed or (deleted is not None and deleted <= datetime.now(UTC))
+    return {
+        "keys": _key_names(data.get("data"), gone=gone),
+        "version": version,
+        "created_time": _utc_text(created),
+        "deletion_time": None if deleted is None else _utc_text(deleted),
+        "destroyed": destroyed,
+    }
+
+
+def _is_destroyed(body: Any) -> bool:
+    data = body.get("data") if isinstance(body, dict) else None
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    return isinstance(metadata, dict) and metadata.get("destroyed") is True
+
+
+def _read_version(client: Any, *, path: str, mount: str) -> Any:
+    """The answer of Vault to a read of the latest version, also when it is gone.
+
+    Vault answers a deleted or a destroyed version with a 404 that still
+    holds the metadata. hvac returns that answer for a deleted version, but
+    raises ``InvalidPath`` for a destroyed version that was never deleted
+    (its ``deletion_time`` is empty). This read keeps that answer too, so a
+    destroyed version gives no key names instead of an error.
+    """
+    try:
+        return client.secrets.kv.v2.read_secret_version(
+            path=path, mount_point=mount, raise_on_deleted_version=False
+        )
+    except hvac.exceptions.InvalidPath as error:
+        if _is_destroyed(error.json):
+            return error.json
+        raise
 
 
 async def vault_kv_read_hidden(
@@ -182,12 +266,7 @@ async def vault_kv_read_hidden(
     mount, path = _extract_mount_and_path(READ_HIDDEN_OP_ID, params)
     enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
     async with vault_client_for_target(operator, target) as client:
-        payload = await to_thread_checked(
-            client.secrets.kv.v2.read_secret_version,
-            path=path,
-            mount_point=mount,
-            raise_on_deleted_version=False,
-        )
+        payload = await to_thread_checked(_read_version, client, path=path, mount=mount)
         record_caller_kv_read(operator, payload)
         return hidden_answer(payload)
 

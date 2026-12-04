@@ -732,8 +732,9 @@ target registration) is documented in
 | `vault.kv.folder.delete` | `list_secrets` + `read_secret_metadata` + `delete_secret_versions` | dangerous | `write` |
 | `vault.kv.compare` | `read_secret_version` (per copy) | safe | `credential_read` |
 | `vault.kv.generate` | `read_secret_version` + `create_or_update_secret` | caution | `credential_mint` |
+| `vault.kv.read_hidden` | `read_secret_version` | safe | `credential_read` |
 
-All ten register into operation group `kv`.
+All eleven register into operation group `kv`.
 
 **What `vault.kv.read` returns.** The answer keeps the key names under
 `data` and the `version`. Every value is hidden as
@@ -748,9 +749,39 @@ value with "Show value" in the console or
 `meho secret read --approval <id> --field <name>`: the read runs then,
 once, within 15 minutes of the approval, and MEHO stores no value
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
-`vault.kv.list` and `vault.kv.compare` return no secret value, so they
-stay `safe` and run at once. See
+`vault.kv.list`, `vault.kv.compare` and `vault.kv.read_hidden` return
+no secret value, so they stay `safe` and run at once. See
 [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals).
+
+**Key names only (`vault.kv.read_hidden`, `ops_kv_read_hidden.py`).**
+Reads one entry with the caller's own Vault login and the same tenant guard
+as `vault.kv.read`, and returns only the key names and the version
+metadata. It never returns a value.
+
+- Params: those of `vault.kv.read`. A call with `reveal_secret` is refused
+  with `invalid_params` (`register_reveal_refused` in
+  `operations/_secret_values.py`).
+- Answer: `{keys, version, created_time, deletion_time, destroyed}`.
+  `keys` are the sorted key names of `data.data`. `custom_metadata` is
+  left out: a person may have filled it with anything.
+- Each part of Vault's answer is checked for its type and format:
+  `data.data` is a map with text keys, `version` a whole number of 1 or
+  more (not true or false), `created_time` an RFC 3339 timestamp,
+  `deletion_time` empty or such a timestamp, `destroyed` true or false.
+  The answer holds the parsed values: times are written again in UTC, and
+  an empty `deletion_time` becomes `null`.
+- `data.data` may be missing only when the version is destroyed, or its
+  `deletion_time` has passed. Then `keys` is `[]`. A missing `data.data`
+  with a deletion time in the future is an error.
+- Anything else is an error for the whole call. The error names the part
+  (for example `data.metadata.deletion_time`), never a value.
+- Vault answers a deleted or destroyed version with a `404` that still
+  holds the metadata. hvac raises that `404` for a destroyed version that
+  was never deleted, so the op keeps that answer when it marks the version
+  destroyed. Any other `404` stays an error.
+- The op id is on `_CREDENTIAL_READ_OPS` and on
+  `_VAULT_NO_SECRET_VALUE_OPS`: the backplane gets the values from Vault
+  and drops them, so the flight recorder never stores the vendor body.
 
 **Make a password (`vault.kv.generate`, `ops_kv_generate.py`).** Makes a
 random password that meets a product's rules and stores it in one KV field.
@@ -983,7 +1014,7 @@ The G6 broadcast publisher emits an aggregate-only payload for
 derived **from the op-id**, not a per-descriptor field:
 `broadcast.events.classify_op` consults the `_CREDENTIAL_READ_OPS`
 allowlist (for this connector `{vault.kv.read, vault.kv.list,
-vault.kv.compare}`), the
+vault.kv.compare, vault.kv.read_hidden}`), the
 `_CREDENTIAL_WRITE_OPS` allowlist (for this connector `{vault.kv.put,
 vault.kv.patch, vault.auth.userpass.write,
 vault.auth.userpass.update_password}`; the Kubernetes connector declares
@@ -1050,7 +1081,8 @@ once G11.7-T1 (#1401) routed human principals hitting a
 `requires_approval` op to the **approval queue** (park for review)
 instead of hard-denying — so the gate no longer blocks the operator,
 it parks the write. The read ops (`vault.kv.read` / `vault.kv.list` /
-`vault.kv.versions`, and `vault.kv.compare`) set it `False`. Every
+`vault.kv.versions`, `vault.kv.compare` and `vault.kv.read_hidden`) set
+it `False`. Every
 spec in `_KV_OP_SPECS` states `safety_level` and `requires_approval`,
 and the registration loop passes the spec through as it is.
 `safety_level` also decides what runs at once (`operations/_validate.py`):

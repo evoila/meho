@@ -724,6 +724,53 @@ async def test_kv_versions_against_dev_vault(
 
 
 @pytest.mark.asyncio
+async def test_kv_read_hidden_against_dev_vault(
+    vault_e2e: tuple[_VaultTarget, str],
+) -> None:
+    """``vault.kv.read_hidden`` on a good, a deleted and a destroyed version.
+
+    The good entry gives its key names and no value. The deleted and the
+    destroyed version give no key names and no error.
+    """
+    target, addr = vault_e2e
+    kv = _root_client(addr).secrets.kv.v2
+    value = "Pa55-" + "word-" + "hidden-e2e"
+    for name in ("good", "deleted", "destroyed"):
+        kv.create_or_update_secret(
+            path=f"app/hidden-{name}",
+            secret={"password": value, "username": "svc"},
+            mount_point=_KV_MOUNT,
+        )
+    kv.delete_latest_version_of_secret(path="app/hidden-deleted", mount_point=_KV_MOUNT)
+    kv.destroy_secret_versions(path="app/hidden-destroyed", versions=[1], mount_point=_KV_MOUNT)
+
+    operator = _make_operator(sub="op-kv-read-hidden")
+    answers: dict[str, Any] = {}
+    for name in ("good", "deleted", "destroyed"):
+        result = await dispatch(
+            operator=operator,
+            connector_id="vault-1.x",
+            op_id="vault.kv.read_hidden",
+            target=target,
+            params={"path": f"app/hidden-{name}"},
+        )
+        assert result.status == "ok", result.error
+        assert value not in result.model_dump_json()
+        answers[name] = result.result
+
+    assert answers["good"]["keys"] == ["password", "username"]
+    assert answers["good"]["deletion_time"] is None
+    assert answers["good"]["destroyed"] is False
+    assert answers["deleted"]["keys"] == []
+    assert answers["deleted"]["deletion_time"].endswith("Z")
+    assert answers["destroyed"]["keys"] == []
+    assert answers["destroyed"]["destroyed"] is True
+    for answer in answers.values():
+        assert answer["version"] == 1
+        assert answer["created_time"].endswith("Z")
+
+
+@pytest.mark.asyncio
 async def test_kv_delete_against_dev_vault(
     vault_e2e: tuple[_VaultTarget, str],
 ) -> None:

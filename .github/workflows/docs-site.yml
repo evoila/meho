@@ -12,7 +12,9 @@
 #                      MAJOR.MINOR version (one docs version per minor
 #                      — a patch tag republishes its minor in place)
 #                      and moves the `latest` alias, onto the gh-pages
-#                      branch that GitHub Pages serves. A pre-release
+#                      branch that GitHub Pages serves. Only the newest
+#                      release by version number moves `latest`: a tag of
+#                      an older line publishes its own version only. A pre-release
 #                      tag (v1.0.0-rc.1) never moves `latest` or the
 #                      site root, so the public site keeps showing the
 #                      last final release. It publishes under its
@@ -215,7 +217,8 @@ jobs:
       - name: Deploy versioned docs
         id: deploy
         # One docs version per minor: v0.26.3 publishes as "0.26" and
-        # re-points `latest`; the site root redirects to `latest`.
+        # re-points `latest` when it is the newest release by version
+        # number; the site root redirects to `latest`.
         # A pre-release tag (it has a `-`, like v1.0.0-rc.1) never moves
         # `latest` or the site root. It publishes under its minor while
         # that minor has no final tag yet, else under its own name

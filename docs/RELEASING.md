@@ -23,7 +23,7 @@ automatically on the tag push:
 | Claude Desktop `.mcpb` bundle | [releases](https://github.com/evoila/meho/releases) | [`cli-release.yml`](../.github/workflows/cli-release.yml) | `clients/claude-desktop-mcpb/build.sh` stamps the tag version |
 | Form-2 download `meho-linux-X.Y.Z-amd64.tar` (Linux server, no internet), with `SHA256SUMS-linux` and its `.cosign.bundle` | [releases](https://github.com/evoila/meho/releases) | [`linux-download.yml`](../.github/workflows/linux-download.yml), called by `cli-release.yml` | `deploy/linux-server/build-download.sh` takes the tag's chart, image and CLI, and writes `VERSION` |
 | Operation catalog `operation-catalog.json` and `operation-catalog-changes.json`, each with its `.cosign.bundle` | [releases](https://github.com/evoila/meho/releases) | [`operation-catalog.yml`](../.github/workflows/operation-catalog.yml), called by `cli-release.yml` | `backend/scripts/operation_catalog.py` writes the tag into the file |
-| Docs site version | <https://evoila.github.io/meho/> | [`docs-site.yml`](../.github/workflows/docs-site.yml) | mike publishes the tag's `MAJOR.MINOR` + moves `latest`; a docs merge on main publishes the `dev` version only |
+| Docs site version | <https://evoila.github.io/meho/> | [`docs-site.yml`](../.github/workflows/docs-site.yml) | mike publishes the tag's `MAJOR.MINOR` + moves `latest` when it is the newest release; a docs merge on main publishes the `dev` version only |
 
 The Desktop `.mcpb` bundle rides `cli-release.yml`, attached to the same
 GitHub Release as the CLI tarballs. Four workflows fire on the tag
@@ -43,8 +43,9 @@ released version goes public with the next release, or with a patch
 tag. To publish the docs of the newest release again (for example
 after a failed run), run `docs-site.yml` by hand on the tag of the
 newest release only (Actions → docs-site → Run workflow → pick that
-tag). A run on an older tag publishes that tag's pages and moves the
-default page to the older release.
+tag). Only the newest release by version number moves the default page.
+A publish from an older tag, or from a patch tag of an older release
+line, publishes only its own version and leaves the default page alone.
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until

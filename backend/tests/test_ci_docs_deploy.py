@@ -152,6 +152,74 @@ def test_rc_never_changes_the_pages_of_latest(site: Path) -> None:
     assert _shows(_published(site), "latest", "v1.0.1")
 
 
+def _redeploy(site: Path, tag: str) -> subprocess.CompletedProcess[str]:
+    """Run the script again on a tag that exists, like a hand run of the workflow."""
+    _git(site, "checkout", "-q", "-f", tag)
+    return _run(site, _MIKE, str(_SCRIPT), tag)
+
+
+def test_a_patch_of_an_older_line_does_not_move_latest(site: Path) -> None:
+    assert _deploy(site, "v0.9.0").returncode == 0
+    assert _deploy(site, "v0.10.0").returncode == 0
+
+    # The newest tag by date is v0.9.1, the newest release by version
+    # number is v0.10.0 (0.10 is newer than 0.9).
+    result = _deploy(site, "v0.9.1")
+    assert result.returncode == 0, result.stderr
+    assert "v0.10.0 is the newest release" in result.stdout
+    assert _output_version(site) == "version=0.9"
+    pages = _published(site)
+    assert _shows(pages, "0.9", "v0.9.1")
+    assert _shows(pages, "latest", "v0.10.0")
+    versions = _versions(pages)
+    assert versions["0.10"]["aliases"] == ["latest"]
+    assert versions["0.9"]["aliases"] == []
+    assert 'href="latest/"' in (pages / "index.html").read_text()
+
+    # A publish from the newest tag moves latest, as before.
+    result = _deploy(site, "v0.10.1")
+    assert result.returncode == 0, result.stderr
+    pages = _published(site)
+    assert _shows(pages, "latest", "v0.10.1")
+    assert _shows(pages, "0.9", "v0.9.1")
+
+
+def test_a_hand_run_on_an_older_tag_leaves_latest_alone(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _deploy(site, "v1.1.0").returncode == 0
+
+    result = _redeploy(site, "v1.0.0")
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=1.0"
+    pages = _published(site)
+    assert _shows(pages, "1.0", "v1.0.0")
+    assert _shows(pages, "latest", "v1.1.0")
+    assert _versions(pages)["1.1"]["aliases"] == ["latest"]
+
+    # A hand run on the newest tag keeps latest on it.
+    result = _redeploy(site, "v1.1.0")
+    assert result.returncode == 0, result.stderr
+    assert _shows(_published(site), "latest", "v1.1.0")
+
+
+def test_an_older_patch_of_the_same_minor_publishes_nothing(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _deploy(site, "v1.0.1").returncode == 0
+    head = _pages_head(site)
+
+    # Both tags publish into the folder 1.0, which latest serves: the older
+    # tag must not put its pages back there.
+    result = _redeploy(site, "v1.0.0")
+    assert result.returncode == 0, result.stderr
+    assert "v1.0.1 is newer than v1.0.0" in result.stdout
+    assert "Published docs version" not in result.stdout
+    assert _output_version(site) == "version=1.0"
+    assert _pages_head(site) == head
+    pages = _published(site)
+    assert _shows(pages, "1.0", "v1.0.1")
+    assert _shows(pages, "latest", "v1.0.1")
+
+
 def test_malformed_tag_publishes_nothing(site: Path) -> None:
     result = _deploy(site, "v1-hotfix")
     assert result.returncode == 1
@@ -250,6 +318,21 @@ def test_main_publish_without_a_release_publishes_nothing(site: Path) -> None:
     assert result.returncode == 1
     assert "a tag deploy makes it first" in result.stderr
     assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
+
+
+def test_main_publish_after_only_a_release_candidate(site: Path) -> None:
+    assert _deploy(site, "v1.0.0-rc.1").returncode == 0
+
+    result = _publish_dev(site, "main-fix")
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=dev"
+    pages = _published(site)
+    assert _shows(pages, "dev", "main-fix")
+    assert _shows(pages, "1.0", "v1.0.0-rc.1")
+    # No release yet, so nothing is the default page.
+    assert not (pages / "latest").exists()
+    assert not (pages / "index.html").exists()
+    assert all(v["aliases"] == [] for v in _versions(pages).values())
 
 
 def test_main_publish_pushes_nothing_when_the_site_is_the_same(site: Path) -> None:

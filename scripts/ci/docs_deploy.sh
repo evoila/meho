@@ -6,9 +6,18 @@
 # the remote `origin`. .github/workflows/docs-site.yml runs it; its header
 # explains the versions.
 #
-#   final tag (v1.0.0, v1.0.3)  publishes under MAJOR.MINOR (1.0), moves
-#                               `latest` there and points the site root at
-#                               `latest`.
+#   final tag (v1.0.0, v1.0.3)  publishes under MAJOR.MINOR (1.0). When it
+#                               is the newest release, it moves `latest`
+#                               there and points the site root at `latest`.
+#   final tag of an older line  publishes under MAJOR.MINOR (0.9) only.
+#   (v0.9.4 after v1.0.0)       `latest` and the site root stay on the
+#                               newest release.
+#   final tag, a newer patch    publishes nothing: the minor's folder holds
+#   of its minor exists         the newer patch's pages, and they stay.
+#   (v1.0.0 after v1.0.1)
+#
+# "Newest" is decided by the version numbers of the final tags on origin
+# (`sort -V`), not by the date of a tag.
 #   rc tag, minor not final yet publishes under MAJOR.MINOR (1.0): the rc
 #   (v1.0.0-rc.1, no v1.0.x)    docs are that minor's docs in progress.
 #                               `latest` and the site root stay where they
@@ -46,8 +55,21 @@ MINOR=$(printf '%s' "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')
 # shellcheck source=scripts/ci/docs_pages.sh
 . "$(dirname "${BASH_SOURCE[0]}")/docs_pages.sh"
 
+# newest_final_tag <glob>: prints the newest final tag (vMAJOR.MINOR[.PATCH],
+# no `-`) of origin that matches <glob>, by version number. TAG is counted
+# too. Returns 1 when origin cannot be read.
+newest_final_tag() {
+  local refs
+  refs=$(git ls-remote --tags origin "refs/tags/$1") || return 1
+  {
+    printf '%s\n' "${refs}" | awk '{print $2}' | sed -e 's#^refs/tags/##' -e 's#\^{}$##'
+    printf '%s\n' "${TAG}"
+  } | grep -E '^v[0-9]+(\.[0-9]+)+$' | sort -u -V | tail -n 1
+}
+
 attempt_deploy() {
   pages_fetch || return 1
+  NOTHING_PUBLISHED=0
   case "${TAG}" in
     *-*)
       # Read on every attempt: the final tag of the minor can arrive while
@@ -63,17 +85,34 @@ attempt_deploy() {
       ;;
     *)
       VERSION="${MINOR}"
-      "${MIKE[@]}" deploy --update-aliases "${VERSION}" latest || return 1
-      "${MIKE[@]}" set-default latest || return 1
+      # Read on every attempt, like the rc case: a newer tag can arrive
+      # while this run waits.
+      NEWEST=$(newest_final_tag "v${MINOR}.*") || return 1
+      if [ "${NEWEST}" != "${TAG}" ]; then
+        echo "${NEWEST} is newer than ${TAG} and has the same docs version ${VERSION}. Its pages stay — nothing to publish."
+        NOTHING_PUBLISHED=1
+        return 0
+      fi
+      NEWEST=$(newest_final_tag "v*") || return 1
+      if [ "${NEWEST}" = "${TAG}" ]; then
+        "${MIKE[@]}" deploy --update-aliases "${VERSION}" latest || return 1
+        "${MIKE[@]}" set-default latest || return 1
+      else
+        echo "${NEWEST} is the newest release, so \`latest\` and the site root stay on it."
+        "${MIKE[@]}" deploy "${VERSION}" || return 1
+      fi
       ;;
   esac
   git push origin gh-pages || return 2
 }
 
 VERSION=""
+NOTHING_PUBLISHED=0
 pages_publish attempt_deploy
 
-echo "Published docs version ${VERSION}."
+if [ "${NOTHING_PUBLISHED}" -eq 0 ]; then
+  echo "Published docs version ${VERSION}."
+fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   printf 'version=%s\n' "${VERSION}" >> "${GITHUB_OUTPUT}"
 fi

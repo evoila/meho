@@ -35,7 +35,10 @@ force nav curation of files that were never written for outsiders.
 One docs version **per minor**, with a `latest` alias:
 
 - Tag `v0.26.3` → mike deploys version `0.26` and re-points `latest`
-  (`mike deploy --push --update-aliases 0.26 latest`).
+  (`mike deploy --push --update-aliases 0.26 latest`), when it is the
+  newest release by version number. A final tag of an older line
+  deploys its version only (see "Control flow (publish from main)",
+  last part).
 - A patch tag republishes its minor's docs in place — no per-patch
   versions.
 - `mike set-default --push latest` keeps the site root redirecting to
@@ -118,8 +121,13 @@ A guide fix for a released version goes public with the next release,
 or with a patch tag (a patch tag publishes its minor again in place).
 To publish the docs of the newest release again (for example after a
 failed run), run the workflow by hand on the tag of the newest release
-only. A run on an older tag publishes that tag's pages and moves the
-default page to the older release.
+only. Only the newest release moves `latest` and the site root: the
+script compares the version numbers of the final tags on `origin`
+(`sort -V`), not their dates. A run on a tag of an older release line
+(for example a patch `v0.9.4` after `v1.0.0`) publishes that line's
+version and leaves `latest` alone. A run on a tag that has a newer patch
+in the same minor (`v1.0.0` after `v1.0.1`) publishes nothing, because
+that minor's folder holds the newer patch's pages.
 
 A tag deploy keeps the `docs-site-gh-pages`
 concurrency group and is never cancelled. The main publish has its own

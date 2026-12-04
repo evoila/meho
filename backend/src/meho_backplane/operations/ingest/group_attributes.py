@@ -252,10 +252,7 @@ def _resolve_answers(
     )
 
     if answers is None:
-        return [
-            (row, suggest_attributes(row.method or "", floor_marks_of(row), path=row.path or ""))
-            for row in rows
-        ]
+        return [(row, suggest_attributes(row.method or "", floor_marks_of(row))) for row in rows]
     by_op_id = {row.op_id: row for row in rows}
     unknown = sorted(set(answers) - set(by_op_id))
     if unknown:

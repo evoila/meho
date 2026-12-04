@@ -1603,16 +1603,11 @@ person confirms them, one group of operations at a time. Until then the
 stored attributes are empty, and the rule table gives `destructive` for
 the operation.
 
-- **The suggestion.** `suggest_attributes(method, floors, *, path)` in
-  `ingest/attribute_suggestion.py` reads the HTTP verb, the path and the
-  marks of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute
-  no. `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot
-  be undone. A path whose name says that it deletes also gives "deletes",
-  whatever the verb: the import's own rule for delete names
-  (`destructive_action_name_in_path` in `delete_names.py`, for example
-  `POST /items/{id}/Destroy` or `?action=delete`). An operation that
-  deletes is always `change`, also for `GET`: `read` means that a call
-  changes nothing. The credential class and the caller-address mark come from the
+- **The suggestion.** `suggest_attributes(method, floors)` in
+  `ingest/attribute_suggestion.py` reads only the HTTP verb and the marks
+  of the floors. `GET` and `HEAD`: `read`, every yes-or-no attribute no.
+  `POST`, `PUT`, `PATCH`: `change`. `DELETE`: `change`, deletes, cannot be
+  undone. The credential class and the caller-address mark come from the
   floors (the op class and `x-meho-caller-address` on the row). MEHO uses
   the suggestion only to show it, and when a person confirms "as
   suggested". It is never stored on its own and decides nothing.
@@ -1663,10 +1658,7 @@ the operation.
   it through `changes_rights_in_force` in `policy/fixed_rules.py`, which
   counts an imported row as no change of rights. The rule table reads the
   stored attributes of an imported row like those of a typed row
-  (`facts_of`); no decision reads the rule table yet. The new level code
-  (`level_in_force` in `policy/level.py`) takes the higher of the rule
-  table's level and the stored level, so a confirmation can raise the
-  level of an imported operation, never lower it below the stored level.
+  (`facts_of`); no decision reads the rule table yet.
 
 **A pack's declared attributes (`attributes_overlay`).** A catalog row can
 declare `attributes_overlay`: a list of entries, each with the exact

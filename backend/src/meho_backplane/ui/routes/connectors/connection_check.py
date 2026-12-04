@@ -54,8 +54,10 @@ from meho_backplane.api.v1.targets import (
 )
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
+from meho_backplane.auth.vault import VaultRoleDeniedError
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
+    split_credential_ref,
     watch_secret_reads,
 )
 from meho_backplane.connectors._shared.fingerprint import (
@@ -64,8 +66,13 @@ from meho_backplane.connectors._shared.fingerprint import (
     address_refusal,
     failure_reason,
 )
-from meho_backplane.connectors._shared.gsm_creds import is_gsm_project_allowed
+from meho_backplane.connectors._shared.gsm_creds import (
+    GcpSecretManagerReadError,
+    gsm_secret_place,
+    is_gsm_project_allowed,
+)
 from meho_backplane.connectors._shared.vault_creds import (
+    OperatorTokenRequiredError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     secret_field_map_of,
@@ -73,6 +80,7 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
 from meho_backplane.connectors.schemas import ProbeFailureReason
+from meho_backplane.connectors.vault.tenant_scope import VaultTenantScopeError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.db.models import Target as TargetORM
@@ -211,6 +219,53 @@ def _stored_step(stored: StoredStatus, path: str) -> Step:
     )
 
 
+#: MEHO's check of the target's secret path refused to save it again (step 1).
+_CREDENTIAL_PATH_REFUSED: Final[Step] = Step(
+    _TITLE_CREDENTIAL,
+    "failed",
+    "MEHO refused the target's secret path: it is outside what this tenant may read. "
+    "MEHO did not call the secret store.",
+    "Check the target's secret path on its edit page, then test again.",
+)
+_CREDENTIAL_PATH_WRONG_FORM: Final[Step] = Step(
+    _TITLE_CREDENTIAL,
+    "failed",
+    "The target's secret path is not in a form MEHO can read. MEHO did not call the secret store.",
+    "Check the secret path on the target's edit page: the kind of store before the colon, "
+    "and the path inside the store (for Google, the project and the secret name). Then "
+    "test again.",
+)
+_CREDENTIAL_PROJECT_REFUSED: Final[Step] = Step(
+    _TITLE_CREDENTIAL,
+    "failed",
+    "MEHO refused the target's secret path: its Google Cloud project is not on MEHO's "
+    "list of allowed projects. MEHO did not call the secret store.",
+    "Check the project setting GSM_PARAM_ALLOWED_PROJECTS: add the project, or move the "
+    "secret to a listed project. Then test again.",
+)
+
+
+def _secret_path_refusal_step(detail: Any) -> Step | None:
+    """Step 1's text when MEHO's check of the target's secret path refused to save it again.
+
+    Only fixed texts: the detail names the tenant's folder, which the page
+    does not show. ``None`` for any other refusal.
+    """
+    kind = detail.get("kind") if isinstance(detail, dict) else None
+    if kind == "secret_ref_outside_tenant_scope":
+        return _CREDENTIAL_PATH_REFUSED
+    if kind != "secret_ref_project_not_allowed":
+        return None
+    ref = str(detail.get("secret_ref", "")).strip()
+    _, store_ref = split_credential_ref(ref, default_backend="gsm")
+    try:
+        gsm_secret_place(store_ref, target_name="")
+    except GcpSecretManagerReadError:
+        # No project, or no secret name: no change of the allowed list fixes it.
+        return _CREDENTIAL_PATH_WRONG_FORM
+    return _CREDENTIAL_PROJECT_REFUSED
+
+
 async def _check_credential(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
     plan = await plan_credential_card(operator, target)
     if plan.state == "no_credential":
@@ -229,7 +284,7 @@ async def _check_credential(session: AsyncSession, operator: Operator, target: T
         await update_target(target.name, TargetUpdate(secret_ref=secret_ref), operator, session)
     except HTTPException as exc:
         # A fixed text: the detail of an error is not shown on the page.
-        return Step(
+        return _secret_path_refusal_step(exc.detail) or Step(
             _TITLE_CREDENTIAL,
             "failed",
             f"MEHO could not refresh the target's login (HTTP status {exc.status_code}).",
@@ -371,11 +426,34 @@ _GSM_PROJECT_REFUSED: Final[Step] = Step(
     "Check the project setting GSM_PARAM_ALLOWED_PROJECTS: add the project, or move the "
     "secret to a listed project. Then test again.",
 )
+_NO_OPERATOR_TOKEN: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "MEHO refused to read a secret of the probe: the call has no person's sign-in token, "
+    "and MEHO reads a Vault secret only with one. MEHO did not call the secret store.",
+    "Sign in to the console again, then test again.",
+)
+_NO_VAULT_ROLE: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "MEHO refused to read a secret of the probe: this tenant has no Vault login role. "
+    "MEHO did not call the secret store.",
+    "Ask the admin to give this tenant a Vault login role (the setting "
+    "VAULT_OIDC_ROLE_BY_TENANT), then test again.",
+)
 _OWN_CHECK_REFUSED: Final[Step] = Step(
     _TITLE_PRODUCT,
     "failed",
     "MEHO's own check refused to read a secret of the probe. MEHO did not call the secret store.",
     "Check MEHO's settings for the secret store, then test again.",
+)
+
+
+#: The text for a read that MEHO refused, by the class of the recorded error.
+_REFUSED_BY_ERROR: Final[tuple[tuple[type[BaseException], Step], ...]] = (
+    (VaultTenantScopeError, _VAULT_PATH_REFUSED),
+    (OperatorTokenRequiredError, _NO_OPERATOR_TOKEN),
+    (VaultRoleDeniedError, _NO_VAULT_ROLE),
 )
 
 
@@ -399,8 +477,9 @@ def _secret_read_step(failure: SecretReadFailure | None) -> Step:
         return _SECRET_READ_FAILED
     if failure.fault != "refused":
         return _SECRET_REF_FAULTS.get(failure.fault, _SECRET_READ_FAILED)
-    if failure.kind == "vault":
-        return _VAULT_PATH_REFUSED
+    for error_class, step in _REFUSED_BY_ERROR:
+        if isinstance(failure.error, error_class):
+            return step
     if failure.kind == "gsm" and not is_gsm_project_allowed(failure.place[0]):
         return _GSM_PROJECT_REFUSED
     return _OWN_CHECK_REFUSED

@@ -35,8 +35,10 @@ from structlog.testing import capture_logs
 from meho_backplane import op_classes
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors._shared import credential_backend, dial_guard
+from meho_backplane.connectors._shared.credential_backend import refused_before_store
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.vault_creds import (
+    OperatorTokenRequiredError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     load_vault_secret_data,
@@ -565,6 +567,74 @@ def test_a_vault_path_outside_the_tenant_says_so_without_the_folder(
     assert "list of allowed projects" not in response.text
     assert str(_TENANT_A) not in response.text
     assert _PING not in _audit_op_ids()
+
+
+def test_an_empty_operator_token_does_not_say_the_path_is_outside_the_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recorded error picks the advice: a missing token is fixed by signing in."""
+    error = refused_before_store(OperatorTokenRequiredError("made-up " + _PASSWORD))
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "vault", _FailingStore(error)
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_ReadsSecret)
+    _seed_op(_PING)
+    _seed_target(secret_ref=f"tenants/{_TENANT_A}/tc-1")
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "no person&#39;s sign-in token" in response.text
+    assert "MEHO did not call the secret store." in response.text
+    assert "outside what this tenant may read" not in response.text
+    assert _PASSWORD not in response.text
+
+
+def test_a_tenant_without_a_vault_role_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MEHO itself denies the shared Vault login role: the card names the missing role."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE_TENANTS", str(uuid.UUID(int=8)))
+    get_settings.cache_clear()
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_ReadsSecret)
+    _seed_op(_PING)
+    _seed_target(secret_ref=f"tenants/{_TENANT_A}/tc-1")
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "this tenant has no Vault login role" in response.text
+    assert "MEHO did not call the secret store." in response.text
+    assert "Check that the secret store works" not in response.text
+    assert str(_TENANT_A) not in response.text
+
+
+@pytest.mark.parametrize(
+    ("secret_ref", "expected"),
+    [
+        ("tenants/another-tenant/tc-1", "outside what this tenant may read"),
+        ("gsm:/login", "not in a form MEHO can read"),
+        ("gsm:other-project/login", "list of allowed projects"),
+    ],
+    ids=["vault_outside_tenant", "gsm_no_project", "gsm_not_allowed"],
+)
+def test_a_refused_secret_path_gets_its_advice_at_step_one(
+    monkeypatch: pytest.MonkeyPatch, secret_ref: str, expected: str
+) -> None:
+    """A connector that needs a credential: MEHO's path check refuses at step one."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", f"{_TENANT_A}=tenant-a-role")
+    monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "example-project")
+    monkeypatch.delenv("VAULT_KV_TENANT_SCOPE_PREFIX", raising=False)
+    get_settings.cache_clear()
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_NeedsCredential)
+    _seed_op(_PING)
+    _seed_target(secret_ref=secret_ref)
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["failed", "not_run", "not_run"]
+    assert expected in response.text
+    assert "MEHO did not call the secret store." in response.text
+    assert "could not refresh the target" not in response.text
+    assert str(_TENANT_A) not in response.text
 
 
 class _GoodStore:

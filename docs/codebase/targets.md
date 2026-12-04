@@ -849,9 +849,12 @@ A probe that cannot detect the system stores `reachable: false` and a
     has no secret path, or its path is in a wrong form (a kind of store
     that MEHO does not have, or a Vault path that starts with
     `secret/data/`, or a Google path with no project or no secret name),
-    or MEHO's own check refused the read. For a refused Vault path the card
-    says that the path is outside what this tenant may read, and to check
-    the target's secret path; it does not print the tenant's folder. A
+    or MEHO's own check refused the read. For a Vault read that MEHO
+    refused, the card picks its text from the recorded error: a path
+    outside what this tenant may read (check the target's secret path; the
+    card does not print the tenant's folder), a call with no person's
+    sign-in token (sign in again), or a tenant that MEHO gives no Vault
+    login role (the setting `VAULT_OIDC_ROLE_BY_TENANT`). A
     valid Google path in a project that is not on MEHO's list of allowed
     projects gets its own text, which names the project setting. Another
     refusal by MEHO's own check (for example Google sign-in settings that
@@ -869,8 +872,12 @@ A probe that cannot detect the system stores `reachable: false` and a
     change. A store backend marks the errors of its own checks before the
     store call with `refused_before_store`
     (`connectors/_shared/credential_backend.py`): the Vault backend for a
-    call with no person's token and a path outside the tenant, the Google
-    backend for its sign-in settings. The card shows the text for the
+    call with no person's token and a path outside the tenant, the Vault
+    login (`auth/vault.py`) when MEHO itself gives the tenant no login
+    role, and the Google backend for its sign-in settings. A role denial
+    that Vault returns stays an error of the store. A good read of a
+    wrapped credential clears no other failed read: each token is read
+    once, and its record holds no token. The card shows the text for the
     reason of the read that ended the probe: the newest failed read that no
     good read cleared. The answer carries that reason. The REST probe and
     `targets.probe` answer a read with the reason `refused` that the

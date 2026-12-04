@@ -28,7 +28,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock
 
 import httpx
@@ -39,6 +39,7 @@ from fastapi import HTTPException
 from httpx import ASGITransport
 from sqlalchemy import select, text, update
 
+from meho_backplane.api.v1.targets import update_target
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.base import Connector
@@ -62,6 +63,7 @@ from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, Ru
 from meho_backplane.operations.run_approvals import RunApprovalService
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.high_risk import is_high_risk
+from meho_backplane.targets.schemas import TargetUpdate
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
@@ -119,11 +121,14 @@ class _FakeKeycloak(Connector):
     credential_ways = ()
     #: What the product probe raises; ``None`` = it answers.
     error: BaseException | None = None
+    #: The host of each product probe (the credential step) in this test.
+    probed: ClassVar[list[str]] = []
 
     async def probe(self, target: Any) -> ProbeResult:
         raise NotImplementedError
 
     async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        _FakeKeycloak.probed.append(target.host)
         if self.error is not None:
             raise self.error
         return FingerprintResult(
@@ -170,6 +175,7 @@ async def _setup(pg_engine: None) -> AsyncIterator[_Setup]:
     name = f"kc-{uuid.uuid4().hex[:8]}"
     clear_registry()
     _FakeKeycloak.error = None
+    _FakeKeycloak.probed = []
     register_connector_v2(
         product="keycloak", version="26.x", impl_id="keycloak-fake", cls=_FakeKeycloak
     )
@@ -184,7 +190,7 @@ async def _setup(pg_engine: None) -> AsyncIterator[_Setup]:
                 host=_HOST,
                 auth_model="shared_service_account",
                 vpn_required=False,
-                extras={},
+                extras={"managed_realm": "apps"},
                 login_keys_other_address=_PROOF,
                 login_keys_checked_at=datetime.now(UTC),
             )
@@ -319,7 +325,8 @@ async def test_only_the_newest_of_two_overlapping_probes_stores_a_proof(_setup: 
     phase = "newer"
     assert await asyncio.wait_for(_operation(_setup), _WAIT_SECONDS) == "ok"
     go_on.set()
-    assert await asyncio.wait_for(older, _WAIT_SECONDS) == "ok"
+    # The older probe's check is no longer the newest: it ends with the 409.
+    assert await asyncio.wait_for(older, _WAIT_SECONDS) != "ok"
 
     row = await _row(_setup.name)
     assert (row.login_keys_other_address, row.login_keys_checked_at) == (None, None)
@@ -578,3 +585,68 @@ async def test_one_probe_of_a_service_login_records_one_run_approval_use(
         uses = await session.scalars(select(AuditLog).where(AuditLog.path == "approval.decision"))
         mine = [use for use in uses if use.payload.get("run_approval_id") == str(asked.id)]
     assert len(mine) == 1
+
+
+_MOVED = "kc-moved.test"
+
+
+@pytest.mark.parametrize("path", ["rest", "operation"])
+async def test_a_host_edit_after_the_key_check_ends_the_probe_with_the_409(
+    _setup: _Setup, path: str
+) -> None:
+    keys_read, go_on = asyncio.Event(), asyncio.Event()
+
+    async def _keys_then_wait(request: httpx.Request) -> httpx.Response:
+        keys_read.set()
+        await go_on.wait()
+        return _setup.meho_keys(request)
+
+    _setup.serve(_keys_then_wait, _plain_404)
+    await _register_probe_op()
+    before = await _row(_setup.name)
+    probe = asyncio.create_task(_PATHS[path](_setup))
+    await asyncio.wait_for(keys_read.wait(), _WAIT_SECONDS)
+    # A person changes the host (the change the PATCH route runs) while the
+    # probe reads the keys of the old host.
+    person = Operator(
+        sub=_SUB,
+        name=None,
+        email=None,
+        raw_jwt=_token(_setup.key),
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        await update_target(_setup.name, TargetUpdate(host=_MOVED), person, session)
+    go_on.set()
+    answer = await asyncio.wait_for(probe, _WAIT_SECONDS)
+
+    _refused_as_changed(path, answer)
+    after = await _row(_setup.name)
+    assert after.host == _MOVED
+    assert after.fingerprint == before.fingerprint
+    assert _FakeKeycloak.probed == []
+    assert await _audit_login_keys(before.id) == ["not_checked"]
+
+
+@pytest.mark.parametrize("path", ["rest", "operation"])
+async def test_a_host_edit_before_the_key_check_probes_only_the_new_host(
+    _setup: _Setup, path: str
+) -> None:
+    for host in (_HOST, _MOVED):
+        for prefix in ("", "/auth"):
+            url = f"https://{host}{prefix}/realms/meho/protocol/openid-connect/certs"
+            _setup.router.get(url).mock(side_effect=_other_keys if not prefix else _plain_404)
+    await _register_probe_op()
+    before = await _row(_setup.name)
+
+    answer = await _edit_while_the_probe_starts(
+        before.id, {"host": _MOVED}, lambda: _PATHS[path](_setup)
+    )
+
+    assert getattr(answer, "status_code", answer) in (200, "ok")
+    assert _FakeKeycloak.probed == [_MOVED]
+    assert {call.request.url.host for call in _setup.router.calls} - {"keycloak.test"} == {_MOVED}
+    after = await _row(_setup.name)
+    assert (after.host, after.login_keys_other_address) == (_MOVED, f"https://{_MOVED}")

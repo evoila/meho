@@ -36,7 +36,6 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
-from sqlalchemy.orm.attributes import set_committed_value
 
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.targets.high_risk import SOURCE_MEHO, is_keycloak, read_settings
@@ -287,7 +286,6 @@ async def probe_login_keys(
         detail = "MEHO could not start the login key check, so the probe proved nothing."
         raise HTTPException(status_code=503, detail=detail) from exc
     _checked_for.set((row.id, mine))
-    set_committed_value(row, "login_keys_check_number", mine)
     address = login_address(now)
     same = await same_login_keys(now)
     found = update(Target).where(Target.id == row.id)
@@ -303,6 +301,23 @@ async def probe_login_keys(
     result = _result(same)
     structlog.contextvars.bind_contextvars(audit_login_keys=result)
     return result
+
+
+async def live_probe_row(session: Any, row: Any) -> TargetORM:
+    """The live row, loaded and locked again after the key check; each probe path goes on with it.
+
+    A 404 when the target is gone; the 409 unless the key check counts for
+    it (:func:`require_probe_check`). Nothing of the earlier copy is used.
+    """
+    from fastapi import HTTPException
+
+    from meho_backplane.targets.resolver import resolve_target_by_id
+
+    live = await resolve_target_by_id(session, row.tenant_id, row.id, for_update=True)
+    if live is None:
+        raise HTTPException(status_code=404, detail=f"target {row.name!r} not found")
+    require_probe_check(live)
+    return live
 
 
 def require_probe_check(row: Any) -> None:

@@ -24,8 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.targets.probe import probe_refusal_now
 from meho_backplane.db.engine import get_raw_session
-from meho_backplane.targets.keycloak_same_login import probe_login_keys, require_probe_check
-from meho_backplane.targets.resolver import resolve_target, resolve_target_by_id
+from meho_backplane.targets.keycloak_same_login import live_probe_row, probe_login_keys
+from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.connection_check import (
     MAX_OP_ID_LENGTH,
@@ -66,12 +66,7 @@ def build_connection_router() -> APIRouter:
             await probe_login_keys(found, partial(probe_refusal_now, operator, policy=False))
             # Lock the row and read it again before step 1 reads its secret path,
             # so a change saved meanwhile is not written back with the old path.
-            target = await resolve_target_by_id(
-                db_session, session_ctx.tenant_id, found.id, for_update=True
-            )
-            if target is None:
-                raise HTTPException(status_code=404, detail=f"target {name!r} not found")
-            require_probe_check(target)  # the locked row is the row the key check saw
+            target = await live_probe_row(db_session, found)
             steps = await check_credential_and_product(db_session, operator, target)
         result = CheckResult(target_name=target.name, steps=steps)
         if len(steps) == 2:

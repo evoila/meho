@@ -390,10 +390,15 @@ def test_an_unusable_answer_is_stored_with_a_reason(
         get_settings.cache_clear()
 
     async def _probe() -> None:
+        nonlocal target
         if product == "keycloak":
             async with get_sessionmaker()() as session, session.begin():
                 session.add(target)
         await keycloak_same_login.probe_login_keys(target)
+        if product == "keycloak":
+            # Each probe path then goes on with the live row, as checked.
+            async with get_sessionmaker()() as session, session.begin():
+                target = await keycloak_same_login.live_probe_row(session, target)
         # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
         await targets_api.probe_and_store_fingerprint(
             _Session(), target, operator=operator, store_target_errors=True

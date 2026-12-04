@@ -463,11 +463,12 @@ A probe that cannot reach the target stores nothing, so the target
 counts as high risk. The audit row of the probe names the result in
 `login_keys`: `same_login_keys`, `other_login_keys` or `not_checked`.
 A check counts only for the row state it checked: the start step notes
-the check number it wrote. `probe_and_store_fingerprint`, and the console
-right after it locks the row, accept a Keycloak row only when its check
-number is that number. Else (no check, or the row became a Keycloak
-target or changed after the check) the probe ends with the same 409,
-before the credential step. Every way out of the key check names the
+the check number it wrote. After the key check, every probe path goes on
+with the live row, loaded and locked again (`live_probe_row`), and uses
+nothing of the copy it read before. It goes on only when that row's check
+number is the number this probe wrote. Else (no check, or the row became
+a Keycloak target or changed after the check) the probe ends with the
+same 409, before the credential step. Every way out of the key check names the
 result in the audit row; for the 409 it is `not_checked`.
 
 It never runs inside a call decision. Existing Keycloak rows start

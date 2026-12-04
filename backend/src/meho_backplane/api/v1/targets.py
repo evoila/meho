@@ -220,6 +220,7 @@ from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, m
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
 from meho_backplane.targets.keycloak_same_login import (
     check_login_keys,
+    live_probe_row,
     probe_login_keys,
     require_probe_check,
 )
@@ -1630,6 +1631,7 @@ async def probe_target(
 
     may_probe = partial(probe_refusal_now, operator, policy=not is_human_principal(operator))
     await probe_login_keys(t, may_probe)
+    t = await live_probe_row(session, t)
 
     switch_on = probe_reason_on()
     try:

@@ -29,7 +29,7 @@ import pytest
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.registry import all_connectors_v2, clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts, facts_of, lowest_level
@@ -1087,6 +1087,80 @@ async def test_new_caller_address_mark_from_the_code_clears_a_persons_mark(
         "value_before": False,
         "value_after": True,
     } in changes
+
+
+@pytest.mark.asyncio
+async def test_refused_first_import_leaves_the_connector_unregistered(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    bad = "    attributes_overlay:\n" + _overlay_entry(
+        "GET", "/tags", effect="read", credential="read"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + bad)
+    with pytest.raises(AttributesNotConfirmableError):
+        await IngestionPipelineService(
+            _operator(),
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: _StubLlm([]),
+        ).ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[
+                SpecSource(uri="items.yaml", content=_spec()),
+                SpecSource(uri="tags.yaml", content=_TAGS_SPEC),
+            ],
+            tenant_id=_TENANT,
+        )
+
+    assert (_PRODUCT, _VERSION, _IMPL_ID) not in all_connectors_v2()
+    assert await _rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_changes_of_two_files_go_into_one_audit_row_of_the_group(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    specs = [
+        SpecSource(uri="items.yaml", content=_spec()),
+        SpecSource(uri="tags.yaml", content=_TAGS_SPEC),
+    ]
+
+    async def ingest(llm: list[str]) -> None:
+        await IngestionPipelineService(
+            _operator(),
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: _StubLlm(llm),
+        ).ingest(
+            product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, specs=specs, tenant_id=_TENANT
+        )
+
+    await ingest(
+        [
+            _PROPOSE,
+            json.dumps({_LIST: "items", _ADD: "items", _DROP: "items", "GET:/tags": "items"}),
+        ]
+    )
+    await _confirm()
+
+    def floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+        if proto.path in ("/items/{id}", "/tags"):
+            return proto.model_copy(update={"op_class": "credential_write"})
+        return proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, (_PRODUCT, _IMPL_ID), floor)
+    await ingest([])
+
+    assert (await _group()).attributes_confirmed_by is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert {(c["op_id"], c["fact"]) for c in audit.payload["changes"]} == {
+        (_DROP, "credential"),
+        ("GET:/tags", "credential"),
+    }
 
 
 # ---------------------------------------------------------------------------

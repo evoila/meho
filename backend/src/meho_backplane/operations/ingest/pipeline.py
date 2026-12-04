@@ -80,6 +80,7 @@ exercised. Useful for operators validating a spec before committing.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -150,7 +151,7 @@ from meho_backplane.operations.ingest.openapi import (
 from meho_backplane.operations.ingest.register_ingested import (
     IngestionResult,
     SafetyChange,
-    register_ingested_operations,
+    register_ingested_specs,
 )
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
@@ -1181,25 +1182,18 @@ class IngestionPipelineService:
         """
         register_shim = execution_profile is None
         parsed = [await self._parse_spec(spec) for spec in specs]
-        partials: list[IngestionResult] = []
-        async with sessionmaker() as session:
-            for spec, (protos, _provenance) in zip(specs, parsed, strict=True):
-                partials.append(
-                    await register_ingested_operations(
-                        product=product,
-                        version=version,
-                        impl_id=impl_id,
-                        spec_source=spec.uri,
-                        operations=protos,
-                        base_url=base_url,
-                        tenant_id=tenant_id,
-                        session=session,
-                        embedding_service=self._embedding_service,
-                        register_shim=register_shim,
-                        operator=self._operator,
-                    )
-                )
-            await session.commit()
+        registered = await register_ingested_specs(
+            [(spec.uri, protos) for spec, (protos, _provenance) in zip(specs, parsed, strict=True)],
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            base_url=base_url,
+            tenant_id=tenant_id,
+            sessionmaker=sessionmaker,
+            embedding_service=self._embedding_service,
+            register_shim=register_shim,
+            operator=self._operator,
+        )
         for _protos, provenance in parsed:
             await upsert_spec_provenance(
                 sessionmaker,
@@ -1213,7 +1207,7 @@ class IngestionPipelineService:
                 operator_sub=self._operator.sub,
             )
         login_setup: LoginSetupOutcome | None = None
-        connector_registered = any(partial.connector_registered for partial in partials)
+        connector_registered = registered.connector_registered
 
         if execution_profile is not None:
             login_setup = await self._stamp_profiled_connector(
@@ -1227,17 +1221,8 @@ class IngestionPipelineService:
             )
             connector_registered = login_setup in LOGIN_SETUP_APPLIED or connector_registered
 
-        return IngestionResult(
-            inserted_count=sum(partial.inserted_count for partial in partials),
-            updated_count=sum(partial.updated_count for partial in partials),
-            skipped_count=sum(partial.skipped_count for partial in partials),
-            connector_registered=connector_registered,
-            operations_grouped=False,
-            safety_changes=tuple(c for partial in partials for c in partial.safety_changes),
-            dropped_count=sum(partial.dropped_count for partial in partials),
-            dropped_ops=tuple(op for partial in partials for op in partial.dropped_ops),
-            login_setup=login_setup,
-            refused_ops=tuple(op for partial in partials for op in partial.refused_ops),
+        return dataclasses.replace(
+            registered, connector_registered=connector_registered, login_setup=login_setup
         )
 
     @staticmethod

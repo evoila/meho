@@ -311,7 +311,7 @@ async def test_nondryrun_large_spec_ingest_keeps_event_loop_responsive(
     # whole-run count even if the register froze, so the register window is
     # measured on its own. Same shape as the sibling parse-offload test,
     # which stamps its injected block window.
-    real_register = _pipeline_mod.register_ingested_operations
+    real_register = _pipeline_mod.register_ingested_specs
     register_window: list[float] = []
 
     async def _timed_register(*args: Any, **kwargs: Any) -> Any:
@@ -320,7 +320,7 @@ async def test_nondryrun_large_spec_ingest_keeps_event_loop_responsive(
         register_window.append(time.monotonic())
         return result
 
-    monkeypatch.setattr(_pipeline_mod, "register_ingested_operations", _timed_register)
+    monkeypatch.setattr(_pipeline_mod, "register_ingested_specs", _timed_register)
 
     result, beats = await _run_with_heartbeat(
         service.ingest(

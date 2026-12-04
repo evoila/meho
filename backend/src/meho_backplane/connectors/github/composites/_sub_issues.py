@@ -17,7 +17,8 @@ depends on a parameter):
 
 * :func:`sub_issue_add_composite` (``gh.composite.sub_issue_add``) only
   adds a link. It refuses a child that already has a parent and names the
-  move operation. The link can be removed again, so it can be undone.
+  move operation, unless that parent is the one the call names. The link
+  can be removed again, so it can be undone.
 * :func:`sub_issue_move_composite` (``gh.composite.sub_issue_move``) moves
   a child that has a parent under a new parent (GitHub's
   ``replace_parent=true``). The old parent can be in another repository,
@@ -195,10 +196,15 @@ def _has_parent(
     repo: GitRepo, issue_number: int, sub_issue_number: int, parent: dict[str, Any], has: str
 ) -> SubIssueHasParentError:
     where = f"{parent['repository']}#{parent['number']}"
+    child = f"#{sub_issue_number} in {repo.owner}/{repo.repo}"
+    same_repo = parent["repository"].lower() == f"{repo.owner}/{repo.repo}".lower()
+    if same_repo and parent["number"] == issue_number:
+        return SubIssueHasParentError(
+            f"{child} is already a sub-issue of {where}. Nothing was changed."
+        )
     return SubIssueHasParentError(
-        f"#{sub_issue_number} in {repo.owner}/{repo.repo} {has} the parent "
-        f"{where}. Nothing was changed. To move it under #{issue_number}, "
-        f"call {MOVE_OP_ID} with the same parameters."
+        f"{child} {has} the parent {where}. Nothing was changed. To move it under "
+        f"#{issue_number}, call {MOVE_OP_ID} with the same parameters."
     )
 
 

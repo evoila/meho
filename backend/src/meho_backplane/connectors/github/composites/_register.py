@@ -208,14 +208,13 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
 
 
 def _feature_rows() -> tuple[_CompositeSpec, ...]:
-    """The ``COMPOSITES`` rows of each module of this package, by module name."""
+    """The ``COMPOSITES`` rows of each module of this package, sorted by op id."""
     package = __name__.rpartition(".")[0]
     rows: list[_CompositeSpec] = []
-    found = pkgutil.iter_modules(importlib.import_module(package).__path__)
-    for info in sorted(found, key=lambda m: m.name):
+    for info in pkgutil.iter_modules(importlib.import_module(package).__path__):
         module = importlib.import_module(f"{package}.{info.name}")
         rows.extend(getattr(module, "COMPOSITES", ()))
-    return tuple(rows)
+    return tuple(sorted(rows, key=lambda row: row.op_id))
 
 
 def _check_no_double_rows(rows: tuple[_CompositeSpec, ...]) -> None:

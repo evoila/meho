@@ -7,12 +7,14 @@ Three ways in, each with one login's token: REST (``/api/v1/...``), MCP
 (``/mcp``, the tools ``call_operation`` and ``preview_operation``), and the
 ``meho`` command line. Every text that leaves this module goes through
 :class:`Hider` first, so no token, password or other secret value is ever
-printed or written.
+printed or written. No HTTP call follows a redirect: the answer is the
+redirect itself, so a token never goes to another address.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import urllib.error
 import urllib.parse
@@ -45,6 +47,10 @@ def answer_word(value: Any) -> str:
     return _ANSWER_WORDS.get(value, value)
 
 
+class SecretLeftError(RuntimeError):
+    """A text still holds a secret value after hiding."""
+
+
 class Hider:
     """Hides every secret value it knows in a text."""
 
@@ -61,6 +67,39 @@ class Hider:
         for secret in self._secrets:
             text = text.replace(secret, "***")
         return text
+
+    def hide(self, value: Any) -> Any:
+        """*value* with every secret hidden in each text it holds, before it is encoded."""
+        if isinstance(value, str):
+            return self(value)
+        if isinstance(value, dict):
+            return {self(str(k)): self.hide(v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [self.hide(v) for v in value]
+        return value
+
+    def safe(self, text: str) -> str:
+        """*text* hidden; raises :class:`SecretLeftError` if a secret is still in it.
+
+        It looks for each secret as it is, and in each form that JSON writes it.
+        """
+        text = self(text)
+        for secret in self._secrets:
+            forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
+            if any(form in text for form in forms):
+                raise SecretLeftError("a secret value is still in the text after hiding")
+        return text
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect: urllib then gives the 3xx answer as an error."""
+
+    def redirect_request(self, *_: Any, **__: Any) -> None:
+        return None
+
+
+#: The one opener of every HTTP call of the runner.
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 @dataclass
@@ -84,6 +123,7 @@ class Install:
     hider: Hider
     run_ref: str
     cli: str | None = None
+    tenant: str | None = None
     _sessions: dict[str, str] = field(default_factory=dict)
 
     # --- REST ---------------------------------------------------------------
@@ -98,6 +138,8 @@ class Install:
     ) -> Reply:
         """One REST call with *token*. Never raises for an HTTP or network fault."""
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        if self.tenant:
+            headers["Meho-Tenant"] = self.tenant
         if work_ref:
             headers["Meho-Work-Ref"] = work_ref
         code, _, raw, error = self._send(method, path, headers, body)
@@ -114,10 +156,11 @@ class Install:
             self.url.rstrip("/") + path, data=data, headers=headers, method=method
         )
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
+            with _OPENER.open(request, timeout=TIMEOUT) as answer:
                 return answer.status, dict(answer.headers.items()), answer.read(), ""
         except urllib.error.HTTPError as exc:
-            return exc.code, dict(exc.headers.items()), exc.read(), ""
+            with exc:
+                return exc.code, dict(exc.headers.items()), exc.read(), ""
         except (OSError, ValueError) as exc:
             return 0, {}, b"", self.hider(f"{type(exc).__name__}: {exc}")
 
@@ -140,12 +183,15 @@ class Install:
         return Reply(code, _tool_result(envelope), error)
 
     def _mcp_headers(self, token: str, work_ref: str) -> dict[str, str]:
-        return {
+        headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": MCP_PROTOCOL,
             "Meho-Work-Ref": work_ref,
         }
+        if self.tenant:
+            headers["Meho-Tenant"] = self.tenant
+        return headers
 
     def _mcp_session(self, token: str) -> str:
         if token in self._sessions:
@@ -173,13 +219,18 @@ class Install:
     # --- The meho command line ------------------------------------------------
 
     def explain(self, args: list[str]) -> Reply:
-        """``meho policy explain ARGS --json`` at this install; Reply(0) without a command line."""
+        """``meho policy explain ARGS --json`` at this install, in the tenant of the stand-in file.
+
+        Reply(0) without a command line. The command line takes the tenant from
+        ``MEHO_TENANT``.
+        """
         if not self.cli:
             return Reply(0, None, "no command line")
         command = [self.cli, "policy", "explain", *args, "--json", "--backplane", self.url]
+        env = {**os.environ, "MEHO_TENANT": self.tenant} if self.tenant else None
         try:
             done = subprocess.run(
-                command, capture_output=True, text=True, timeout=TIMEOUT, check=False
+                command, capture_output=True, text=True, timeout=TIMEOUT, check=False, env=env
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return Reply(0, None, self.hider(f"{type(exc).__name__}: {exc}"))

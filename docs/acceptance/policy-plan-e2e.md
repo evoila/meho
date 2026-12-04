@@ -35,6 +35,10 @@ For each case it checks, on every way in that can show it:
 - who may approve it;
 - the audit row: the rule that decided, and the kind of caller.
 
+A line passes only when every check it expects was made. An answer that
+does not show who may approve, or a request that does not show
+`may_approve`, is a failed line.
+
 The cases hold every expected answer. The runner holds none.
 
 The ways in, for each kind of caller:
@@ -60,18 +64,36 @@ the test process. This test runs them on a whole running install.
 - It starts only on a test install: `/api/v1/health` says `yolo_mode: on`,
   or `sandbox_mode: on` while that field exists. Else it stops with exit
   code 2 before any other call.
+- The install address must be `https://`. Plain `http://` is only for
+  `localhost` and the loopback address.
+- No call follows a redirect. A redirect is the answer, so a token never
+  goes to another address.
+- It works in the tenant of the stand-in file (`tenant`): REST and MCP
+  calls send it, `meho policy explain` gets it in `MEHO_TENANT`, and the
+  browser chooses it. A login that is in several tenants, with no
+  `tenant` in the stand-in file, stops the run with exit code 2.
+- The browser types a password only on a page of the install's host, or
+  of the `sign_in_host` of the stand-in file.
 - It never approves a request.
 - It sends a call that can run (REST, MCP `call_operation`, the console)
-  only when the stand-in file marks the operation with `may_run: true`, or
-  when MEHO's preview of the same call (for the console: `explain` for a
-  person in the web console) says that it waits or is refused. Else that
-  line is "not covered".
-- At the end it rejects every request of the run that still waits. The
-  reason names the run. A request it cannot reject is a `[left]` line,
-  and the exit code is 1.
+  only when the stand-in file marks the operation with `may_run: true`.
+  One check decides this for every way in. Else that line is "not
+  covered". So the person who writes the stand-in file picks, for each
+  level, an operation that does no harm on the install, and marks it
+  `may_run: true`. The cells of a level without one are not covered.
+- It keeps the work reference of each call before it sends it. At the
+  end it looks up each call with no clear answer, then rejects every
+  request of the run. The reason names the run. A request it cannot
+  reject, or a lookup that fails, is a `[left]` line, and the exit code
+  is 1. A reject that answers HTTP 409 is a `[left]` line too: someone
+  may have approved the request.
 - It never prints or writes a token or a password. It hides every one it
-  read in every line.
-- A case that the install cannot run is "not covered", never passed.
+  read in every text value before it writes the result. Then it checks
+  the written text for each one, as it is and as JSON writes it. If one
+  is still there, it writes nothing and ends with exit code 1.
+- A case that the install cannot run is "not covered", never passed. A
+  failed preview, at the start or before a call, is a failed line.
+- If the run stops early, it still writes the lines that ran.
 
 ## Write the stand-in file
 
@@ -83,13 +105,15 @@ holds its token. An example with made-up names:
 
 | Key | What it holds |
 | --- | --- |
-| `install` | The address of the test install. |
+| `install` | The address of the test install: `https://`, or `http://` for `localhost` and the loopback address. |
+| `tenant` | The tenant to test in. Needed when a login is in several tenants. |
+| `sign_in_host` | The host of the web console's sign-in page, when it is not the install's host. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
 | `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. A person can have a `console` block with `username_env` and `password_env`. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
-| `callers` | The login of each kind of caller: `person` (a person with a `console` block), `personal_agent` (a person), `service_agent`. For the hard limit also `personal_agent_with_agent_rule`, `service_agent_with_agent_rule` and `service_agent_with_standing_grant`. |
+| `callers` | The login of each kind of caller: `person` (a person; its `console` block makes the console lines), `personal_agent` (a person), `service_agent`. For the hard limit also `personal_agent_with_agent_rule`, `service_agent_with_agent_rule` and `service_agent_with_standing_grant`. A login with the agent rule must differ from the login of `personal_agent` and of `service_agent`; with the same login, those cases are not covered. |
 | `roles` | The login of each role, for the "who approves" cases. |
-| `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. |
+| `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. |
 | `rules` | One operation for each rule of the rule table. The runner only asks its level. |
 
 Set up the agent rule and the standing grant before the run: an agent
@@ -101,7 +125,7 @@ policy.
 
 The runner checks the level of each operation of `levels` first. An
 operation with another level on this install makes its cases "not
-covered".
+covered". A preview that fails makes its cases fail.
 
 ## Run it
 
@@ -118,10 +142,11 @@ python3 scripts/acceptance/policy_plan_e2e.py \
 
 Exit codes:
 
-- `0`: no case failed, and no request of the run still waits.
-- `1`: a case failed, or a request of the run still waits.
-- `2`: wrong use, a variable is not set, or the install is not a test
-  install.
+- `0`: no case failed, and no request of the run may still wait.
+- `1`: a case failed, a request of the run may still wait, no cell was
+  covered, or the run stopped early.
+- `2`: wrong use, a variable is not set, the install is not a test
+  install, or a login is in several tenants and no tenant is named.
 
 ## Read the result
 
@@ -131,13 +156,14 @@ The summary, for example:
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
 cells: 114; covered: 66 (passed: 64, failed: 2); not covered: 48
 lines: pass 107, fail 2, not covered 48
-requests of this run rejected at the end: 34; still waiting: 0
+requests of this run rejected at the end: 34; may still wait: 0
 [FAIL] default_policy:caution:service_agent (rest): expected wait, got run; audit row 3f0c...
 ```
 
 - A cell is covered when at least one of its lines ran.
 - `[FAIL]` names the cell, the way in, what differs, and the audit row.
-- `[left]` names a request of the run that still waits.
+- `[left]` names a request of the run that may still wait, or a call
+  whose request could not be looked up.
 
 The result file (`--out`) has one JSON line per case and way in:
 

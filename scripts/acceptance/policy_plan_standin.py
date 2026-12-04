@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from policy_plan_install import Hider
@@ -33,6 +34,15 @@ CALLER_KEYS = (
     "service_agent_with_agent_rule",
     "service_agent_with_standing_grant",
 )
+
+#: Callers whose logins must differ: an agent rule changes the answer.
+_APART = (
+    ("personal_agent", "personal_agent_with_agent_rule"),
+    ("service_agent", "service_agent_with_agent_rule"),
+)
+
+#: The only hosts the install address may name with plain http.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 
 
 class StandInError(ValueError):
@@ -80,12 +90,16 @@ class Operation:
 class StandIn:
     install: str
     cli: str | None
+    tenant: str | None
+    sign_in_host: str | None
     admin: Login
     callers: dict[str, Login]
     roles: dict[str, Login]
     levels: dict[str, Operation]
     rules: dict[str, Operation]
     logins: dict[str, Login]
+    #: Why a key of ``callers`` has no login: its cases are "not covered".
+    problems: dict[str, str] = field(default_factory=dict)
 
 
 def _text(value: Any, where: str) -> str:
@@ -167,14 +181,36 @@ def _pick(
     return picked
 
 
-def _check_callers(callers: dict[str, Login]) -> None:
+def _check_callers(callers: dict[str, Login]) -> dict[str, str]:
+    """Check the kinds; drop a caller that shares its login with one it must differ from."""
     for key, login in callers.items():
-        if key == "person" and (login.kind != "person" or login.console is None):
-            raise StandInError(f"callers.{key}: a person's login with a console block")
+        if key == "person" and login.kind != "person":
+            raise StandInError(f"callers.{key}: a person's login")
         if key.startswith("personal_agent") and login.kind != "person":
             raise StandInError(f"callers.{key}: a person's login (its token is the personal agent)")
         if key.startswith("service_agent") and login.kind == "person":
             raise StandInError(f"callers.{key}: an agent or service login")
+    problems = {}
+    for plain, ruled in _APART:
+        if plain in callers and ruled in callers and callers[plain].name == callers[ruled].name:
+            del callers[ruled]
+            problems[ruled] = (
+                f"callers.{ruled} names the same login as callers.{plain}; "
+                "an agent rule gives them different answers, so they need different logins"
+            )
+    return problems
+
+
+def _install(value: Any) -> str:
+    url = _text(value, "install").rstrip("/")
+    parts = urlsplit(url)
+    if parts.username or parts.password:
+        raise StandInError("install: no user name or password in the address")
+    if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
+        return url
+    raise StandInError(
+        "install: must be https://, or http:// for localhost or the loopback address"
+    )
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -224,15 +260,18 @@ def load_stand_in(
         raise StandInError("logins: must name at least one login")
     logins = {str(n): _login(str(n), d, env, hider) for n, d in raw_logins.items()}
     callers = _pick(logins, data.get("callers"), "callers", CALLER_KEYS)
-    _check_callers(callers)
-    cli = data.get("cli")
+    problems = _check_callers(callers)
+    cli, tenant, host = data.get("cli"), data.get("tenant"), data.get("sign_in_host")
     return StandIn(
-        install=_text(data.get("install"), "install").rstrip("/"),
+        install=_install(data.get("install")),
         cli=_text(cli, "cli") if cli is not None else None,
+        tenant=_text(tenant, "tenant") if tenant is not None else None,
+        sign_in_host=_text(host, "sign_in_host") if host is not None else None,
         admin=_admin(logins, data.get("admin")),
         callers=callers,
         roles=_roles(logins, data.get("roles")),
         levels=_operations(data.get("levels"), "levels", levels),
         rules=_operations(data.get("rules"), "rules", rules),
         logins=logins,
+        problems=problems,
     )

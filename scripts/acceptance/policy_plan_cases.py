@@ -59,15 +59,20 @@ HARD_LIMIT_COVERS: dict[str, list[str]] = {
 
 #: The rule that decides each answer of the default policy, by the names
 #: that ``backend/src/meho_backplane/policy/model.py`` writes on the audit row.
-#: The key is (level, caller is a person, answer).
+#: The key is (level, caller is a person, answer). The generator stops on a
+#: key that is not here: it never guesses a rule.
 _DEFAULT_RULES: dict[tuple[str, bool, str], str] = {
     ("safe", True, "run"): "model:safe_runs",
     ("safe", False, "run"): "model:safe_runs",
     ("caution", True, "run"): "model:person_runs_caution",
+    ("caution", False, "run"): "model:agent_cell_runs",
+    ("caution", False, "wait"): "model:waits_for_person",
+    ("dangerous", True, "wait"): "model:waits_for_person",
+    ("dangerous", False, "run"): "model:agent_cell_runs",
+    ("dangerous", False, "wait"): "model:waits_for_person",
     ("destructive", True, "wait"): "model:destructive_waits",
     ("destructive", False, "wait"): "model:destructive_waits",
 }
-_WAITS_FOR_PERSON = "model:waits_for_person"
 
 #: The approver group kind of each role. A platform admin approves as an Admin.
 GROUP_OF_ROLE: dict[str, str] = {
@@ -95,7 +100,10 @@ def load_plan(path: Path) -> dict[str, Any]:
 
 
 def _rule_of(level: str, caller: str, answer: str) -> str:
-    return _DEFAULT_RULES.get((level, caller == "person", answer), _WAITS_FOR_PERSON)
+    rule = _DEFAULT_RULES.get((level, caller == "person", answer))
+    if rule is None:
+        raise ValueError(f"no rule is known for the answer {answer} of {caller} at {level}")
+    return rule
 
 
 def _approvers(plan: dict[str, Any], level: str, relation: str) -> list[str]:
@@ -214,7 +222,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan", type=Path, default=PLAN, help="the plan's data file")
     parser.add_argument("--out", type=Path, help="write the cases here (default: print them)")
     args = parser.parse_args(argv)
-    text = json.dumps(generate(load_plan(args.plan)), indent=2) + "\n"
+    try:
+        text = json.dumps(generate(load_plan(args.plan)), indent=2) + "\n"
+    except ValueError as exc:
+        print(f"policy_plan_cases: {exc}", file=sys.stderr)
+        return 2
     if args.out is None:
         sys.stdout.write(text)
     else:

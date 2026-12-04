@@ -20,11 +20,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
+from policy_plan_console import may_type_password
 from policy_plan_e2e_fixture import (
     PASSWORD,
     PLAN,
@@ -35,8 +37,8 @@ from policy_plan_e2e_fixture import (
     stand_in_text,
     write_cli,
 )
-from policy_plan_install import Hider
-from policy_plan_standin import load_stand_in
+from policy_plan_install import Hider, Install, SecretLeftError
+from policy_plan_standin import StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
 
@@ -82,9 +84,24 @@ class GeneratorTest(unittest.TestCase):
                 {"role": role, "level": "extreme", **{r["id"]: "no" for r in plan["relations"]}}
             )
         before = len(cases_module.generate(PLAN)["cases"])
-        after = cases_module.generate(plan)["cases"]
+        with self.assertRaisesRegex(ValueError, "answer wait of person at extreme"):
+            cases_module.generate(plan)
+        known = {("extreme", p, "wait"): "model:destructive_waits" for p in (True, False)}
+        with mock.patch.dict(cases_module._DEFAULT_RULES, known):
+            after = cases_module.generate(plan)["cases"]
         self.assertGreater(len(after), before)
         self.assertEqual(len(after), len(_cells(plan)))
+
+    def test_a_changed_cell_gets_its_own_rule_or_stops_the_generator(self) -> None:
+        plan = copy.deepcopy(PLAN)
+        row = next(r for r in plan["default_policy"] if r["level"] == "caution")
+        row["personal_agent"]["answer"] = "run"
+        cases = {c["id"]: c for c in cases_module.generate(plan)["cases"]}
+        expect = cases["default_policy:caution:personal_agent"]["expect"]
+        self.assertEqual((expect["answer"], expect["rule"]), ("run", "model:agent_cell_runs"))
+        row["person"]["answer"] = "wait"
+        with self.assertRaisesRegex(ValueError, "answer wait of person at caution"):
+            cases_module.generate(plan)
 
     def test_every_expected_answer_comes_from_the_data_file(self) -> None:
         cases = {c["id"]: c for c in cases_module.generate(PLAN)["cases"]}
@@ -117,6 +134,7 @@ class ExampleStandInTest(unittest.TestCase):
             "PPE_READER_TOKEN",
             "PPE_PLATFORM_ADMIN_TOKEN",
             "PPE_AGENT_TOKEN",
+            "PPE_RULED_PERSON_TOKEN",
             "PPE_RULED_AGENT_TOKEN",
             "PPE_GRANTED_SERVICE_TOKEN",
         ]
@@ -124,6 +142,77 @@ class ExampleStandInTest(unittest.TestCase):
         found = load_stand_in(EXAMPLE, env, Hider(), cases["levels"], rules)
         self.assertEqual(set(found.levels), set(PLAN["levels"]))
         self.assertEqual(found.callers["person"].console.username, env["PPE_OPERATOR_USER"])
+        self.assertTrue(all(op.may_run for op in found.levels.values()))
+        self.assertEqual(found.problems, {})
+        # Without the console block the person login still reads.
+        with tempfile.TemporaryDirectory() as folder:
+            text = EXAMPLE.read_text(encoding="utf-8")
+            start = text.index("    console:\n")
+            end = text.index("  reader:\n")
+            edited = Path(folder) / "stand-in.yaml"
+            edited.write_text(text[:start] + text[end:], encoding="utf-8")
+            found = load_stand_in(edited, env, Hider(), cases["levels"], rules)
+        self.assertIsNone(found.callers["person"].console)
+
+    def test_the_install_address_must_be_https_or_loopback(self) -> None:
+        env = {"T": "value"}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "stand-in.yaml"
+            for url, good in (
+                ("https://meho.example.test", True),
+                ("http://127.0.0.1:8000", True),
+                ("http://localhost:8000", True),
+                ("http://meho.example.test", False),
+                ("ftp://meho.example.test", False),
+                ("https://user:word@meho.example.test", False),
+            ):
+                data = {
+                    "install": url,
+                    "admin": "a",
+                    "logins": {"a": {"kind": "person", "role": "Admin", "token_env": "T"}},
+                }
+                path.write_text(json.dumps(data), encoding="utf-8")
+                if good:
+                    load_stand_in(path, env, Hider(), list(PLAN["levels"]), [])
+                else:
+                    with self.assertRaisesRegex(StandInError, "install:"):
+                        load_stand_in(path, env, Hider(), list(PLAN["levels"]), [])
+
+    def test_the_browser_types_a_password_only_on_a_known_host(self) -> None:
+        install = "https://meho.example.test"
+        self.assertTrue(may_type_password(f"{install}/ui/", install, None))
+        self.assertTrue(
+            may_type_password("https://login.example.test/x", install, "login.example.test")
+        )
+        self.assertFalse(
+            may_type_password("https://evil.example.test/x", install, "login.example.test")
+        )
+        self.assertFalse(may_type_password("about:blank", install, None))
+
+
+class HiderTest(unittest.TestCase):
+    def test_a_secret_in_any_form_that_json_writes_is_refused(self) -> None:
+        hider = Hider()
+        hider.add(PASSWORD)
+        value = {"note": f"echo: {PASSWORD}", "list": [PASSWORD]}
+        text = json.dumps(hider.hide(value))
+        self.assertEqual(hider.safe(text), text)
+        self.assertEqual(hider.safe(PASSWORD), "***")
+        for left in (json.dumps(value), json.dumps(value, ensure_ascii=False)):
+            with self.assertRaises(SecretLeftError):
+                hider.safe(left)
+
+
+class RedirectTest(unittest.TestCase):
+    def test_no_call_follows_a_redirect(self) -> None:
+        with FakeInstall() as install, FakeInstall() as elsewhere:
+            client = Install(install.url, Hider(), "run-1")
+            for code in (301, 302, 303, 307, 308):
+                install.redirect = (code, f"{elsewhere.url}/api/v1/health")
+                for method, body in (("GET", None), ("POST", {})):
+                    reply = client.rest(method, "/api/v1/health", TOKENS["admin"], body)
+                    self.assertEqual(reply.code, code)
+            self.assertEqual(elsewhere.log, [])
 
 
 class RunnerTest(unittest.TestCase):
@@ -190,7 +279,7 @@ class RunnerTest(unittest.TestCase):
         for request in self.install.requests.values():
             self.assertEqual(request["status"], "rejected")
             self.assertIn("policy-plan-e2e-", request["reason"])
-        self.assertIn("still waiting: 0", text)
+        self.assertIn("may still wait: 0", text)
 
     def test_a_wrong_answer_gives_one_fail_line_with_its_audit_row(self) -> None:
         self.install.wrong_rest_answer = ("dangerous", "personal_agent")
@@ -261,12 +350,182 @@ class RunnerTest(unittest.TestCase):
 
     def test_no_token_or_password_appears_in_any_output(self) -> None:
         self.install.wrong_rest_answer = ("caution", "service_agent")
-        code, text, err, _ = self.run_runner()
+        self.install.echo = f"echo of {PASSWORD} and {TOKENS['agent']}"
+        code, text, err, lines = self.run_runner()
         self.assertEqual(code, 1)
         written = (self.folder / "results.jsonl").read_text()
+        self.assertTrue(any("echo of ***" in x["note"] for x in lines))
         for secret in [*TOKENS.values(), PASSWORD]:
-            for output in (text, err, written):
-                self.assertNotIn(secret, output)
+            forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
+            for output in (text, err, written, json.dumps(lines, ensure_ascii=False)):
+                for form in forms:
+                    self.assertNotIn(form, output)
+
+    def test_a_redirect_at_the_start_sends_no_token_elsewhere(self) -> None:
+        with FakeInstall() as elsewhere:
+            self.install.redirect = (302, f"{elsewhere.url}/api/v1/health")
+            code, _, err, lines = self.run_runner()
+            self.assertEqual(elsewhere.log, [])
+        self.assertEqual(code, 2)
+        self.assertIn("HTTP 302", err)
+        self.assertEqual(lines, [])
+
+    def test_a_call_without_may_run_is_never_sent(self) -> None:
+        def no_run(data: dict[str, Any]) -> None:
+            del data["levels"]["dangerous"]["may_run"]
+
+        code, text, _, lines = self.run_runner(edit=no_run)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("demo.dangerous", {row["op_id"] for row in self.install.rows.values()})
+        calls = [
+            x
+            for x in lines
+            if x["cell"].startswith("default_policy:dangerous:")
+            and x["way"] in ("rest", "mcp_call", "console")
+        ]
+        self.assertEqual({x["way"] for x in calls}, {"rest", "mcp_call", "console"})
+        self.assertTrue(all(x["result"] == "not covered" for x in calls))
+        self.assertIn("does not let demo.dangerous run", calls[0]["note"])
+
+    def test_a_missing_list_of_approvers_or_may_approve_fails(self) -> None:
+        self.install.no_approvers = True
+        self.install.no_may_approve = True
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        waits = [
+            x for x in lines if x["way"] == "mcp_preview" and x["expected"]["answer"] == "wait"
+        ]
+        self.assertTrue(waits)
+        self.assertTrue(all(x["result"] == "fail" for x in waits))
+        self.assertIn("no list of who may approve", waits[0]["note"])
+        reads = [x for x in lines if x["way"] == "approval_read" and x["result"] != "not covered"]
+        self.assertTrue(reads)
+        for x in reads:
+            if "HTTP 403" not in str(x["got"].get("reason")):
+                self.assertEqual(x["result"], "fail", x)
+
+    def test_a_failed_preview_at_the_start_fails_its_level(self) -> None:
+        self.install.preview_fails = {"admin"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        level = [x for x in lines if x["cell"].startswith("default_policy:caution:")]
+        self.assertTrue(level)
+        self.assertTrue(all(x["result"] == "fail" for x in level))
+        self.assertIn("answered HTTP 500", level[0]["note"])
+
+    def test_a_failed_preview_before_a_call_fails_that_line(self) -> None:
+        self.install.preview_fails = {"agent"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        line = next(
+            x
+            for x in lines
+            if x["cell"] == "default_policy:safe:service_agent" and x["way"] == "rest"
+        )
+        self.assertEqual(line["result"], "fail")
+        self.assertIn("preview answered HTTP 500", line["note"])
+
+    def test_a_call_with_no_answer_is_looked_up_and_its_request_rejected(self) -> None:
+        self.install.no_reply = ("dangerous", "service_agent")
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        line = next(
+            x
+            for x in lines
+            if x["cell"] == "default_policy:dangerous:service_agent" and x["way"] == "rest"
+        )
+        self.assertEqual(line["result"], "fail")
+        self.assertTrue(self.install.requests)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn("may still wait: 0", text)
+
+    def test_a_reject_that_answers_409_is_not_counted_as_clean(self) -> None:
+        self.install.approved_first = True
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn("requests of this run rejected at the end: 0", text)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertEqual(len(left), len(self.install.requests))
+        self.assertIn("HTTP 409 approval_request_already_approved", left[0])
+
+    def test_the_tenant_goes_with_every_call(self) -> None:
+        def tenant(data: dict[str, Any]) -> None:
+            data["tenant"] = "lab-test"
+
+        self.install.several_tenants = {"reader"}
+        code, text, _, _ = self.run_runner(edit=tenant)
+        self.assertEqual(code, 0, text)
+        sent = [x for x in self.install.log if x["path"] != "/fake/console"]
+        self.assertTrue(any(x["path"] == "/api/v1/policy/explain" for x in sent))
+        self.assertEqual({x["tenant"] for x in sent}, {"lab-test"})
+
+    def test_a_login_in_several_tenants_needs_the_tenant(self) -> None:
+        self.install.several_tenants = {"reader"}
+        code, _, err, lines = self.run_runner()
+        self.assertEqual(code, 2)
+        self.assertIn("the login reader is in several tenants", err)
+        self.assertEqual(lines, [])
+
+    def test_a_wrong_rule_in_the_audit_row_fails(self) -> None:
+        self.install.wrong_rule = ("caution", "service_agent")
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        failed = {(x["cell"], x["way"]) for x in lines if x["result"] == "fail"}
+        self.assertEqual(
+            failed,
+            {("default_policy:caution:service_agent", w) for w in ("rest", "mcp_call")},
+        )
+
+    def test_one_login_for_a_caller_with_and_without_the_agent_rule_is_not_covered(self) -> None:
+        def shared(data: dict[str, Any]) -> None:
+            data["callers"]["personal_agent_with_agent_rule"] = "operator"
+
+        code, text, _, lines = self.run_runner(edit=shared)
+        self.assertEqual(code, 0, text)
+        ruled = [
+            x for x in lines if x["cell"] == "hard_limit:destructive:personal_agent:agent_rule"
+        ]
+        self.assertTrue(ruled)
+        self.assertTrue(all(x["result"] == "not covered" for x in ruled))
+        self.assertIn("they need different logins", ruled[0]["note"])
+        self.assertTrue(any(x["result"] == "pass" for x in lines))
+
+    def test_a_person_without_a_console_block_leaves_only_the_console_lines(self) -> None:
+        def no_console(data: dict[str, Any]) -> None:
+            data["callers"]["person"] = "reader"
+
+        code, text, _, lines = self.run_runner(edit=no_console)
+        self.assertEqual(code, 0, text)
+        console = [x for x in lines if x["way"] == "console"]
+        self.assertTrue(console)
+        self.assertTrue(all(x["result"] == "not covered" for x in console))
+        self.assertIn("has no console block", console[0]["note"])
+
+    def test_a_crash_still_writes_the_lines_that_ran_hidden(self) -> None:
+        def crash(_: Any, case: dict[str, Any]) -> list[Any]:
+            raise RuntimeError(f"broke at {case['id']} with {PASSWORD}")
+
+        with mock.patch.object(runner_module.Runner, "_case_rule_table", crash):
+            code, _, err, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn("the run stopped: RuntimeError", err)
+        self.assertNotIn(PASSWORD, err)
+        self.assertTrue(lines)
+        self.assertTrue(all(x["result"] != "fail" for x in lines))
+        self.assertTrue(
+            all(request["status"] == "rejected" for request in self.install.requests.values())
+        )
+
+    def test_a_run_with_no_covered_cell_ends_with_an_error_code(self) -> None:
+        def nothing(data: dict[str, Any]) -> None:
+            data["levels"], data["rules"] = {}, {}
+            del data["cli"]
+
+        code, text, _, lines = self.run_runner(console=False, edit=nothing)
+        self.assertEqual(code, 1)
+        self.assertTrue(all(x["result"] == "not covered" for x in lines))
+        self.assertIn("[FAIL] no cell was covered", text)
 
     def test_a_missing_token_variable_stops_before_any_call(self) -> None:
         def no_token(data: dict[str, Any]) -> None:

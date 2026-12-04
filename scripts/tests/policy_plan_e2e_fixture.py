@@ -9,6 +9,9 @@ approval requests, reject) as a build that equals the plan does: it reads
 the answers from the plan's data file. A test breaks one thing with its
 knobs. A stand-in ``meho`` program and a stand-in console driver send their
 questions to the same server. Nothing here contacts a real install.
+
+The audit rule of each answer comes from :data:`FAKE_RULES`, not from the
+generator, so a wrong rule in the generator shows as a failed line.
 """
 
 from __future__ import annotations
@@ -22,12 +25,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-ROOT = Path(__file__).resolve().parents[2]
-ACCEPTANCE = ROOT / "scripts/acceptance"
-if str(ACCEPTANCE) not in sys.path:
-    sys.path.insert(0, str(ACCEPTANCE))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/acceptance"))
 
-import policy_plan_cases as cases_module  # noqa: E402
+import policy_plan_cases as cases_module
 
 PLAN = cases_module.load_plan(cases_module.PLAN)
 
@@ -40,8 +40,10 @@ TOKENS = {
     "agent": "tok-agent-1a4f7c9e02",
     "ruled": "tok-ruled-9d2b6e0c48",
     "granted": "tok-granted-3f8a1d7b26",
+    "ruledperson": "tok-ruledperson-4b9e2a6c17",
 }
-PASSWORD = "made-up-console-word-for-tests"
+#: Made up; a quote, a backslash and a letter that JSON writes escaped.
+PASSWORD = 'made-up "console" w\u00f6rd\\ for tests'
 
 LOGINS = {
     "admin": {"kind": "person", "role": "Admin"},
@@ -51,6 +53,23 @@ LOGINS = {
     "agent": {"kind": "agent", "role": "Operator"},
     "ruled": {"kind": "agent", "role": "Operator"},
     "granted": {"kind": "service", "role": "Operator"},
+    "ruledperson": {"kind": "person", "role": "Operator"},
+}
+
+#: The audit rule of the fake's answers, by (level, column of the caller).
+FAKE_RULES = {
+    **{("safe", c): "model:safe_runs" for c in ("person", "personal_agent", "service_agent")},
+    ("caution", "person"): "model:person_runs_caution",
+    ("caution", "personal_agent"): "model:waits_for_person",
+    ("caution", "service_agent"): "model:waits_for_person",
+    **{
+        ("dangerous", c): "model:waits_for_person"
+        for c in ("person", "personal_agent", "service_agent")
+    },
+    **{
+        ("destructive", c): "model:destructive_waits"
+        for c in ("person", "personal_agent", "service_agent")
+    },
 }
 
 #: The operation of each level, and of each rule of the rule table.
@@ -76,7 +95,7 @@ def stand_in_text(url: str, cli: str | None, console: bool = True) -> str:
         "callers": {
             "personal_agent": "operator",
             "service_agent": "agent",
-            "personal_agent_with_agent_rule": "operator",
+            "personal_agent_with_agent_rule": "ruledperson",
             "service_agent_with_agent_rule": "ruled",
             "service_agent_with_standing_grant": "granted",
         },
@@ -87,7 +106,7 @@ def stand_in_text(url: str, cli: str | None, console: bool = True) -> str:
                 "op_id": op,
                 "target": "demo-a",
                 "params": {"name": "x"},
-                "may_run": level != "destructive",
+                "may_run": True,
             }
             for level, op in LEVEL_OPS.items()
         },
@@ -120,12 +139,28 @@ def _relation_kind(column: str) -> str:
 
 
 class FakeInstall:
-    """The made-up install. Knobs: ``health``, ``wrong_rest_answer``."""
+    """The made-up install. Each knob below breaks one thing."""
 
     def __init__(self) -> None:
         self.health: dict[str, Any] = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "on"}
         #: (level, column) whose REST call answers the other way.
         self.wrong_rest_answer: tuple[str, str] | None = None
+        #: A text that the wrong answer echoes in its error.
+        self.echo: str = ""
+        #: (level, column) whose audit row names a wrong rule.
+        self.wrong_rule: tuple[str, str] | None = None
+        #: (level, column) whose REST call stores its request and then gives no answer.
+        self.no_reply: tuple[str, str] | None = None
+        #: (code, address): every route answers with this redirect.
+        self.redirect: tuple[int, str] | None = None
+        #: Logins whose previews answer HTTP 500.
+        self.preview_fails: set[str] = set()
+        #: Logins in several tenants: without Meho-Tenant, health says so.
+        self.several_tenants: set[str] = set()
+        self.no_approvers = False
+        self.no_may_approve = False
+        #: Someone approved every request before the end: a reject answers 409.
+        self.approved_first = False
         self.log: list[dict[str, Any]] = []
         self.requests: dict[str, dict[str, Any]] = {}
         self.rows: dict[str, dict[str, Any]] = {}
@@ -169,13 +204,16 @@ class FakeInstall:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
         answer = _answer(level, self.column_of(login)) if level in LEVEL_OPS else "run"
         verdict = {"run": "auto-execute", "wait": "needs-approval"}[answer]
-        return {
+        reply = {
             "status": "ok",
             "safety_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
             "approvers": self.approvers(level, self.column_of(login)) if answer == "wait" else [],
         }
+        if self.no_approvers:
+            del reply["approvers"]
+        return reply
 
     def call(
         self, body: dict[str, Any], login: str, ref: str, column: str, way: str
@@ -185,19 +223,22 @@ class FakeInstall:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
         if level == "destructive" and way != "console" and not body.get("preview_hash"):
             return {"status": "error", "extras": {"error_code": "preview_required"}}
-        answer = _answer(level, column)
-        if way == "rest" and self.wrong_rest_answer == (level, column):
-            answer = "run" if answer == "wait" else "wait"
+        answer, rule = _answer(level, column), FAKE_RULES[(level, column)]
+        wrong = way == "rest" and self.wrong_rest_answer == (level, column)
+        if wrong:
+            answer, rule = ("run", "model:agent_cell_runs") if answer == "wait" else ("wait", "")
         row_id = str(uuid.uuid4())
         self.rows[row_id] = {
             "id": row_id,
             "op_id": body["op_id"],
             "work_ref": ref,
             "policy_decision": answer,
-            "policy_rule": cases_module._rule_of(level, column, answer),
+            "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
             "caller_kind": column,
         }
         reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        if wrong and self.echo:
+            reply["error"] = self.echo
         reply["audit_id"] = row_id if way != "console" else None
         if answer == "wait":
             request = str(uuid.uuid4())
@@ -245,11 +286,10 @@ class FakeInstall:
             relation = "other_person" if found["via"] == "console" else "any_agent"
         row = next(r for r in PLAN["approve"] if r["role"] == role and r["level"] == found["level"])
         may = found["status"] == "pending" and row[relation] == "yes"
-        return 200, {
-            **found,
-            "may_approve": may,
-            "may_approve_reason": "ok" if may else "role_too_low",
-        }
+        reply = {**found, "may_approve": may, "may_approve_reason": "ok" if may else "role_too_low"}
+        if self.no_may_approve:
+            del reply["may_approve"]
+        return 200, reply
 
     # --- the HTTP side --------------------------------------------------------
 
@@ -292,7 +332,14 @@ class FakeInstall:
         path, query = parts.path, parse_qs(parts.query)
         login = self.login_of(h.headers)
         ref = h.headers.get("Meho-Work-Ref", "")
-        self.log.append({"method": method, "path": path, "login": login})
+        tenant = h.headers.get("Meho-Tenant")
+        self.log.append({"method": method, "path": path, "login": login, "tenant": tenant})
+        if self.redirect:
+            h.send_response(self.redirect[0])
+            h.send_header("Location", self.redirect[1])
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return
         if path == "/fake/console":
             h._send(200, self.call(body["body"], body["login"], body["ref"], "person", "console"))
             return
@@ -302,6 +349,19 @@ class FakeInstall:
         if login is None:
             h._send(401, {"detail": "not signed in"})
             return
+        if path == "/api/v1/health" and login in self.several_tenants and not tenant:
+            h._send(200, {"vault": {"detail": "tenant_not_chosen"}, "yolo_mode": "on"})
+            return
+        if path == "/api/v1/operations/preview" and login in self.preview_fails:
+            h._send(500, {"detail": "internal error"})
+            return
+        if path == "/api/v1/operations/call" and self.no_reply:
+            level = self.level_of(body.get("op_id", ""))
+            if (level, self.column_of(login)) == self.no_reply:
+                # The request is stored, but the caller gets no answer.
+                self.call(body, login, ref, self.column_of(login), "rest")
+                h.close_connection = True
+                return
         h._send(*self._answer(method, path, query, body, login, ref, h))
 
     def _answer(
@@ -325,15 +385,19 @@ class FakeInstall:
             return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
         if path == "/api/v1/approvals":
             wanted = query.get("work_ref", [None])[0]
+            status = query.get("status", ["pending"])[0]
             return 200, [
                 r
                 for r in self.requests.values()
-                if r["status"] == "pending" and r["work_ref"] == wanted
+                if status in ("all", r["status"]) and r["work_ref"] == wanted
             ]
         if path.endswith("/reject"):
             request = self.requests.get(path.split("/")[-2])
             if request is None:
                 return 404, {}
+            if self.approved_first:
+                request["status"] = "approved"
+                return 409, {"detail": "approval_request_already_approved"}
             request["status"] = "rejected"
             request["reason"] = body["reason"]
             return 200, {"decision": "rejected"}
@@ -382,7 +446,7 @@ class FakeConsole:
 
 #: The stand-in meho program. It asks the made-up install's explain route.
 CLI_SCRIPT = """#!{python}
-import json, sys, urllib.request
+import json, os, sys, urllib.request
 args = sys.argv[1:]
 def flag(name):
     return args[args.index(name) + 1] if name in args else None
@@ -392,7 +456,8 @@ if flag("--via"):
     body["via"] = flag("--via")
 request = urllib.request.Request(flag("--backplane") + "/api/v1/policy/explain",
     data=json.dumps(body).encode(), method="POST",
-    headers={{"X-Fake-Cli": "1", "Content-Type": "application/json"}})
+    headers={{"X-Fake-Cli": "1", "Content-Type": "application/json",
+             "Meho-Tenant": os.environ.get("MEHO_TENANT", "")}})
 print(urllib.request.urlopen(request, timeout=10).read().decode())
 """
 

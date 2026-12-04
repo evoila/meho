@@ -9,7 +9,16 @@
 # How to write it and how to run the test: docs/acceptance/policy-plan-e2e.md.
 
 # The test install. The runner refuses an install that is not a test install.
+# It must be https://; plain http:// only for localhost or the loopback address.
 install: https://meho.example.test
+
+# The tenant to test in. Every REST and MCP call and the web console use it.
+# A login that is in several tenants needs it: without it, the runner stops.
+tenant: lab-test
+
+# The host of the web console's sign-in page, when it is not the install's
+# host. The browser types a password only on one of these two hosts.
+sign_in_host: login.example.test
 
 # The meho command line, signed in (meho login) to this install as an Admin.
 # Leave it out, and the "explain" lines are "not covered".
@@ -17,7 +26,7 @@ cli: meho
 
 # The logins. kind: person, agent or service. role: Reader, Operator, Admin
 # or Platform Admin. A person with a console block can sign in to the web
-# console; only such a person makes the calls of the person column.
+# console; only such a person makes the console calls of the person column.
 logins:
   admin:
     kind: person
@@ -42,6 +51,10 @@ logins:
     kind: agent
     role: Operator
     token_env: PPE_AGENT_TOKEN
+  ruled-person:
+    kind: person
+    role: Operator
+    token_env: PPE_RULED_PERSON_TOKEN
   ruled-agent:
     kind: agent
     role: Operator
@@ -63,8 +76,10 @@ callers:
   service_agent: demo-agent
   # Logins whose calls an agent rule lets run up to `dangerous`, and a
   # service login with a standing grant for the destructive operation.
-  # The hard limit must still hold for them.
-  personal_agent_with_agent_rule: operator
+  # The hard limit must still hold for them. A login with the agent rule
+  # must differ from the login of personal_agent and of service_agent:
+  # with the same login, the runner leaves those cases not covered.
+  personal_agent_with_agent_rule: ruled-person
   service_agent_with_agent_rule: ruled-agent
   service_agent_with_standing_grant: granted-service
 
@@ -75,9 +90,11 @@ roles:
   Admin: admin
   Platform Admin: platform-admin
 
-# One operation of each risk level. may_run: true means the call may really
-# run on this install. Without it, the runner sends a call only when MEHO's
-# preview of the same call says that it waits or is refused.
+# One operation of each risk level. The runner sends a real call only for an
+# operation marked may_run: true, on every way in. Pick for each level an
+# operation that does no harm on this install, for example one that acts
+# on a throw-away test item, and mark it may_run: true. A level whose
+# operation has no may_run: true gets no real call: its cells are not covered.
 levels:
   safe:
     connector: demo-rest-1.0
@@ -96,11 +113,13 @@ levels:
     op_id: demo.item.restart
     target: demo-lab-a
     params: {item: test-item-1}
+    may_run: true
   destructive:
     connector: demo-rest-1.0
     op_id: demo.item.wipe
     target: demo-lab-a
     params: {item: test-item-1}
+    may_run: true
 
 # One operation for each rule of the rule table. The runner only asks for
 # its risk level (a preview); it never calls it.

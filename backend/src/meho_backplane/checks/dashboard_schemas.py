@@ -35,6 +35,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from meho_backplane.checks.acknowledgement import SensorAcknowledgementRead
 from meho_backplane.checks.assertions import CheckState
+from meho_backplane.checks.rollup import NoAnswerState
 from meho_backplane.db.models import SensorSeverity, SensorStatus
 from meho_backplane.input_refusal import FixedMessageError
 
@@ -44,6 +45,7 @@ __all__ = [
     "DashboardListResponse",
     "DashboardMemberView",
     "DashboardRead",
+    "NoAnswerState",
     "NotifyMinState",
 ]
 
@@ -139,6 +141,9 @@ class DashboardCreate(BaseModel):
     #: Floor an edge must reach before mail is sent, under
     #: ``ok < degraded < critical`` applied to ``max(previous, current)``.
     notify_min_state: NotifyMinState = "critical"
+    #: What a member check without an answer counts as: ``degraded`` (the
+    #: default) or ``critical`` (see :mod:`meho_backplane.checks.rollup`).
+    no_answer_state: NoAnswerState = "degraded"
     #: Operator context appended after the server-built briefing snapshot;
     #: ``None`` leaves the briefing exactly as it was pre-#2721.
     investigator_prompt: str | None = Field(
@@ -267,6 +272,8 @@ class DashboardRead(BaseModel):
     #: a 500 on an unrelated list call.
     notify_email: str | None
     notify_min_state: NotifyMinState
+    #: What a member check without an answer counts as on this Dashboard.
+    no_answer_state: NoAnswerState = "degraded"
     #: The #2721 operator context as persisted. Unbounded on the read side for
     #: the same reason ``notify_email`` is a plain ``str`` here: the value was
     #: bounded on the way in, and re-validating a stored one on every read

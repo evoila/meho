@@ -1144,6 +1144,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#finish-the-first-sign-in-in-the-web-console" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Finish the first sign-in in the web console
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#log-in-with-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Log in with the CLI
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#if-you-are-the-only-admin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3575,6 +3597,28 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#finish-the-first-sign-in-in-the-web-console" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Finish the first sign-in in the web console
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#log-in-with-the-cli" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Log in with the CLI
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#if-you-are-the-only-admin" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3963,6 +4007,53 @@ sha256sum<span class="w"> </span>-c<span class="w"> </span>SHA256SUMS<span class
 tar<span class="w"> </span>xzf<span class="w"> </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span>
 sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span>meho<span class="w"> </span>/usr/local/bin/meho
 </code></pre></div>
+<h3 id="finish-the-first-sign-in-in-the-web-console">Finish the first sign-in in the web console<a class="headerlink" href="#finish-the-first-sign-in-in-the-web-console" title="Permanent link">&para;</a></h3>
+<p>Do this before you run <code>meho login</code>. At the first sign-in, the login
+system (Keycloak) asks the first admin for three more steps. They can
+take longer than the code of <code>meho login</code> is valid (10 minutes). The
+web console uses no such code, so do them there.</p>
+<p>Have this ready:</p>
+<ul>
+<li><strong>A one-time code app</strong> on your phone, for example FreeOTP, Google
+  Authenticator or Microsoft Authenticator.</li>
+<li>
+<p><strong>The admin's login.</strong> The install made one Admin login with a
+  temporary password (<code>admin</code>, in <code>MEHO-Admins</code> and
+  <code>MEHO-Platform-Admins</code>). It is in the Secret <code>meho-core-first-login</code>.
+  Read it with:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_username}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_password}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+</code></pre></div>
+<p>The output goes to your screen and not to a file, and no password
+goes into your shell history.</p>
+</li>
+<li>
+<p><strong>An email address, a first name and a last name</strong> for the admin.</p>
+</li>
+<li><strong>A safe place</strong> for a new password and for twelve recovery codes,
+  for example your own key store.</li>
+</ul>
+<p>Then:</p>
+<ol>
+<li>Open <code>https://meho.example.com/ui/</code> in a browser. Do this only when
+   the browser trusts the certificate of the install. That is your own
+   certificate from Step 2, or the self-signed one. For the self-signed
+   certificate, add its authority, the file <code>meho-ca.crt</code> from Step 5,
+   to the trust store of your system, as the documentation of your
+   system says. If the browser shows a certificate warning, stop. Do
+   not type the password.</li>
+<li>Sign in with the user name and the temporary password.</li>
+<li><strong>Set up the one-time code app.</strong> Scan the QR code with the app and
+   type the code that the app shows. Keycloak then shows twelve
+   recovery codes once. Save them in your safe place.</li>
+<li><strong>Set a new password.</strong> Keep it in your own key store.</li>
+<li><strong>Fill in the profile:</strong> email, first name and last name.</li>
+</ol>
+<p>The web console opens. The first sign-in is done, and the temporary
+password no longer works.</p>
+<h3 id="log-in-with-the-cli">Log in with the CLI<a class="headerlink" href="#log-in-with-the-cli" title="Permanent link">&para;</a></h3>
 <p>With the self-signed certificate, name its authority when you log in:
 the file <code>meho-ca.crt</code> from Step 5. Later commands against this
 backplane keep trusting it:</p>
@@ -3980,17 +4071,14 @@ login to see which backplane you talk to.</p>
 </div>
 <p>The CLI prints an address and a short code. Open the address on any
 device with a browser and enter the code. No browser opens on the
-machine where the CLI runs, and nothing comes back to it.</p>
-<p>The install made one Admin login with a temporary password
-(<code>admin</code>, in <code>MEHO-Admins</code> and <code>MEHO-Platform-Admins</code>). It is in the
-Secret <code>meho-core-first-login</code>. Read the admin's login with:</p>
-<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_username}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
-kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_password}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+machine where the CLI runs, and nothing comes back to it. Sign in with
+the admin's user name, the new password and a code from the app. The
+code of the CLI is valid for 10 minutes. If it runs out, run the whole
+command again, with the address:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com<span class="w"> </span>--ca-file<span class="w"> </span>meho-ca.crt
 </code></pre></div>
-<p>Keep these passwords in your own key store. The output goes to your
-screen and not to a file, and no password goes into your shell history.</p>
+<p>With a certificate your workstation already trusts, leave <code>--ca-file</code>
+out here too.</p>
 <p>Prove the whole chain:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>status
 </code></pre></div>

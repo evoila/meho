@@ -323,8 +323,7 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
             "``-IncludeManagementTools`` to also remove the tools). Never "
             "auto-restarts — returns ``restart_needed``. safety_level=dangerous, "
             "requires_approval=True (#3288): uninstalling a role is disruptive, "
-            "so a dispatch parks for a human decision first. It cannot be undone "
-            "by MEHO."
+            "so a dispatch parks for a human decision first. MEHO cannot always undo this change."
         ),
         parameter_schema={
             "type": "object",
@@ -354,8 +353,8 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         interrupts_service=True,
         llm_instructions={
             "when_to_use": (
-                "Remove a Windows role/feature. Disruptive. It cannot be undone by "
-                "MEHO. safety_level=dangerous, requires_approval=True "
+                "Remove a Windows role/feature. Disruptive. MEHO cannot always undo this change. "
+                "safety_level=dangerous, requires_approval=True "
                 "(#3288) — a dispatch parks for a human decision before the "
                 "uninstall runs. Does NOT restart — check ``restart_needed`` "
                 "and use ``winsrv.power.reboot`` (approval-gated) if set. " + SSH_TRANSPORT_NOTE

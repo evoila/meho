@@ -322,7 +322,7 @@ def _member_write_op(
 ) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""
     # Only ``remove-member`` cannot be undone; ``add-member`` keeps its released texts.
-    undo_text = "It cannot be undone by MEHO." if cannot_be_undone else "Recoverable;"
+    undo_text = "MEHO cannot always undo this change." if cannot_be_undone else "Recoverable;"
     description_undo_text = (
         "" if cannot_be_undone else "Recoverable (the inverse op restores the prior membership). "
     )

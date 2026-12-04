@@ -119,7 +119,7 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "(read-only, ``safe``); password-expiry (read-only, ``safe`` — when "
         "one account's password was last set and when it expires, with the "
         "whole days left for a sensor); create / set-attributes / enable / disable "
-        "(``caution``; ``disable`` cannot be undone by MEHO); delete (``dangerous`` + "
+        "(``caution``; MEHO cannot always undo ``disable``); delete (``dangerous`` + "
         "``requires_approval`` — parks for a human). ``create`` makes a "
         "**disabled, passwordless** account; give it a password and enable it "
         "with ``set-password`` (``caution``, waits for a person to approve it), "
@@ -130,8 +130,8 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to inventory and manage AD groups and their membership: list / "
         "get / members (read-only, ``safe``); create a group (``caution``, "
         "waits for a person to approve it); add-member / remove-member "
-        "(``caution``, waits for a person to approve it; ``remove-member`` "
-        "cannot be undone by MEHO); delete "
+        "(``caution``, waits for a person to approve it; MEHO cannot always "
+        "undo ``remove-member``); delete "
         "the group (``dangerous`` + ``requires_approval``). The right group to "
         "grant a service account into a role group (e.g. add ``svc-sql`` to a SQL admins group)."
     ),
@@ -140,7 +140,7 @@ MSAD_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "(read-only, ``safe``); prestage a computer account so a machine can "
         "join the domain (``join-prestage``) and disable a computer account so "
         "it can no longer authenticate while the object is retained "
-        "(``unjoin``) — both ``caution``; ``unjoin`` cannot be undone by MEHO; "
+        "(``unjoin``) — both ``caution``; MEHO cannot always undo ``unjoin``; "
         "delete the account "
         "(``dangerous`` + ``requires_approval`` — irreversible)."
     ),

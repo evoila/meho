@@ -416,8 +416,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Disable a computer account so the machine leaves the domain's "
-                "trust while the object is retained. It cannot be undone by "
-                "MEHO. For "
+                "trust while the object is retained. MEHO cannot always undo this change. For "
                 "irreversible removal use ``msad.computer.delete``. "
                 "safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),

@@ -9,7 +9,7 @@ group (what ``list_operation_groups`` returns). This test registers every
 built-in typed operation, as MEHO does at start-up, and reads all these
 texts. So no connector can be left out.
 
-It checks three kinds of promise, each against declared facts only:
+It checks four kinds of promise, each against declared facts only:
 
 * "runs at once" (and the same promise in other words): only an operation
   with level ``safe``, no ``requires_approval`` and no secret runs at once
@@ -17,6 +17,8 @@ It checks three kinds of promise, each against declared facts only:
   mean that.
 * "can be undone" (and the same promise in other words): only when the
   operation does not declare ``cannot_be_undone``.
+* "never deletes" (and the same promise in other words): only when the
+  operation does not declare ``deletes``.
 * a level, in a fixed form only: ``safety_level=<level>``, or an operation
   name in double backticks with ``(``<level>`` right after it.
 
@@ -25,6 +27,10 @@ operations too. A group text holds for every operation of its group,
 unless the sentence names the operations it is about.
 
 Tags are not read: a search answer does not show them.
+
+The released texts of ``winsrv.service.start``, ``winsrv.service.restart``
+and ``msad.group.add-member`` are true for their facts, so a test keeps
+them as they are.
 """
 
 from __future__ import annotations
@@ -37,6 +43,10 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
+from meho_backplane.connectors.msad.ops import SSH_TRANSPORT_NOTE as MSAD_TRANSPORT_NOTE
+from meho_backplane.connectors.msad.ops_groups import GROUP_OPS
+from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE as WINSRV_TRANSPORT_NOTE
+from meho_backplane.connectors.winsrv.ops_services import SERVICE_OPS
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.service_grants import descriptor_credential_waits
@@ -46,15 +56,15 @@ from meho_backplane.operations.typed_register import (
 )
 from meho_backplane.settings import get_settings
 
-# All patterns are here, in one place. They match phrases, not single words,
-# so "safe to run twice" or "not destructive" give no hit. A true vendor fact
-# may stay in a form that says who keeps the data and that MEHO has no
-# operation to undo the change (for example "Vault keeps the data; MEHO has
-# no operation to undelete it."). Such a sentence matches no pattern, so it
-# needs no exception here.
+# All patterns and allowed vendor facts are here, in one place. The patterns
+# match phrases, not single words, so "safe to run twice" or "not destructive"
+# give no hit. A text promises nothing that MEHO cannot do. A true sentence
+# about the vendor may stay when it names the vendor as the way to undo.
 
-#: A promise that a call runs without waiting for a person.
+#: A promise that a call runs without waiting for a person. "It does not run
+#: immediately" is no promise.
 RUNS_AT_ONCE = re.compile(
+    r"(?<!\bnot )(?<!\bnever )(?<!n't )"
     r"\b(?:runs? at once|runs? immediately|executes? immediately"
     r"|(?:does not|doesn't|never) (?:wait|park)s?\b|no[- ]approval(?! is requested)"
     r"|without (?:an? )?(?:approval|parking))",
@@ -68,12 +78,29 @@ CAN_BE_UNDONE = re.compile(
     re.IGNORECASE,
 )
 
+#: A promise that a call removes no data: "never deletes" with no object, or
+#: with a general one ("one", "a field", "anything", "data"). "Never deletes
+#: more than one" or "does not remove the NS record" limit the promise, so
+#: they are no hit.
+NEVER_DELETES = re.compile(
+    r"\b(?:(?:never|does not|doesn't) (?:deletes?|removes?)"
+    r"(?: (?:one|a field|any field|anything|data))?(?=$|[.,;:)])|only adds or overwrites)",
+    re.IGNORECASE,
+)
+
 #: A level in the fixed form ``safety_level=<level>``.
 LEVEL_FIELD = re.compile(r"safety_level\s*=\s*['\"]?(safe|caution|dangerous|destructive)\b")
 
 #: A level right after an operation name: ``op.id`` (``level``.
 LEVEL_NEXT_TO_NAME = re.compile(
     r"``(?P<op>[a-z0-9_]+(?:\.[a-z0-9_-]+)+)``\s*\(``(?P<level>safe|caution|dangerous|destructive)``"
+)
+
+#: True vendor facts that name the vendor as the way to undo. Each is cut out
+#: of a text before the patterns run.
+ALLOWED_VENDOR_FACTS: tuple[str, ...] = (
+    # Vault keeps a soft-deleted version; Vault's own undelete brings it back.
+    "Soft-delete is reversible via Vault's undelete path",
 )
 
 _SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
@@ -92,6 +119,8 @@ def _strings(value: object) -> Iterator[str]:
 
 
 def _sentences(text: str) -> list[str]:
+    for fact in ALLOWED_VENDOR_FACTS:
+        text = text.replace(fact, " ")
     return [part for part in _SENTENCE_END.split(text) if part.strip()]
 
 
@@ -115,6 +144,8 @@ def promise_problems(sentence: str, ops: list[EndpointDescriptor]) -> list[str]:
             for op in ops
             if op.cannot_be_undone
         ]
+    if hit := NEVER_DELETES.search(sentence):
+        problems += [f"{hit[0]!r} but {op.op_id} declares deletes" for op in ops if op.deletes]
     for level in LEVEL_FIELD.findall(sentence):
         problems += [
             f"safety_level={level} but {op.op_id} is {op.safety_level}"
@@ -206,13 +237,30 @@ def text_problems(
 def test_the_patterns_match_phrases_not_words() -> None:
     for text in ("It runs at once.", "No approval is needed.", "It does not park."):
         assert RUNS_AT_ONCE.search(text), text
-    for text in ("Safe to run twice.", "a route works at once", "no approval is requested"):
+    for text in (
+        "Safe to run twice.",
+        "a route works at once",
+        "no approval is requested",
+        "It does not run immediately.",
+        "The write does not execute immediately.",
+    ):
         assert not RUNS_AT_ONCE.search(text), text
+    for text in (
+        "This op never deletes one.",
+        "vault.kv.patch never deletes a field",
+        "It only adds or overwrites fields.",
+    ):
+        assert NEVER_DELETES.search(text), text
+    for text in ("It never deletes more than one record.", "MEHO does not delete SOA records."):
+        assert not NEVER_DELETES.search(text), text
     for text in ("Recoverable.", "It can be undone.", "enable turns it on again"):
         assert CAN_BE_UNDONE.search(text), text
     for text in ("It cannot be undone.", "irreversible", "unrecoverable", "not reversible"):
         assert not CAN_BE_UNDONE.search(text), text
     assert LEVEL_FIELD.findall("not destructive; safety_level=caution") == ["caution"]
+    vendor = "Soft-delete is reversible via Vault's undelete path; the data is retained."
+    assert not any(CAN_BE_UNDONE.search(part) for part in _sentences(vendor))
+    assert any(CAN_BE_UNDONE.search(part) for part in _sentences("Soft-delete is reversible."))
 
 
 def test_named_operations_and_group_texts_are_checked_with_the_right_facts() -> None:
@@ -237,6 +285,55 @@ def test_named_operations_and_group_texts_are_checked_with_the_right_facts() -> 
     assert text_problems([gone], [group]) == {
         "group x items": ["'recoverable' but x.item.remove declares cannot_be_undone"]
     }
+    gone.deletes = True
+    gone.description = "It never deletes a field."
+    group.when_to_use = "``x.item.remove`` never deletes a field."
+    assert text_problems([gone], [group]) == {
+        "x.item.remove": ["'never deletes a field' but x.item.remove declares deletes"],
+        "group x items": ["'never deletes a field' but x.item.remove declares deletes"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("op_id", "verb", "cmdlet"),
+    [
+        ("winsrv.service.start", "Start", "Start-Service"),
+        ("winsrv.service.restart", "Restart", "Restart-Service"),
+    ],
+)
+def test_start_and_restart_keep_their_released_texts(op_id: str, verb: str, cmdlet: str) -> None:
+    """The v0.49.0 description and guidance: both can be undone."""
+    (op,) = [op for op in SERVICE_OPS if op.op_id == op_id]
+    assert op.cannot_be_undone is False
+    assert op.description == (
+        f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
+        "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
+        "service status. safety_level=caution (a recoverable service-state "
+        "change; the production-path gate is policy territory keyed on this "
+        "value)."
+    )
+    assert op.llm_instructions["when_to_use"] == (
+        f"{verb} a named Windows service (e.g. restart "
+        "``MSSQLSERVER`` after a config change). Recoverable; "
+        "safety_level=caution. " + WINSRV_TRANSPORT_NOTE
+    )
+
+
+def test_add_member_keeps_its_released_texts() -> None:
+    """The v0.49.0 description and guidance: the inverse op restores the membership."""
+    (op,) = [op for op in GROUP_OPS if op.op_id == "msad.group.add-member"]
+    assert op.cannot_be_undone is False
+    assert op.description == (
+        "Runs ``Add-ADGroupMember -Identity <group> -Members @(...) -Confirm:$false`` "
+        "on the domain controller. Recoverable (the inverse op restores the "
+        "prior membership). safety_level=caution, requires_approval=True: "
+        "a person must approve each call first, also in the web interface."
+    )
+    assert op.llm_instructions["when_to_use"] == (
+        "Add member of an AD group (e.g. "
+        "grant a service account into a role group). Recoverable; "
+        "safety_level=caution. " + MSAD_TRANSPORT_NOTE
+    )
 
 
 @pytest.mark.asyncio

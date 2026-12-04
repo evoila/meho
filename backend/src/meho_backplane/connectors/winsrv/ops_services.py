@@ -216,7 +216,7 @@ def _action_op(
     """Build one caution-tier service lifecycle op (start / stop / restart)."""
     # Only ``stop`` cannot be undone; ``start`` and ``restart`` keep their released texts.
     change = "a service-state change" if cannot_be_undone else "a recoverable service-state change"
-    undo_text = "It cannot be undone by MEHO." if cannot_be_undone else "Recoverable;"
+    undo_text = "MEHO cannot always undo this change." if cannot_be_undone else "Recoverable;"
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,

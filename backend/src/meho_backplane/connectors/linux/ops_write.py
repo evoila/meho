@@ -1460,7 +1460,7 @@ _SERVICE_CONTROL_OP = LinuxOp(
         "enable / disable) for a named unit, optionally preceded by a "
         "daemon-reload. The action is enum-validated and the unit name is "
         "charset-validated + quoted before any SSH. safety_level=caution, "
-        "requires_approval=false. It cannot be undone by MEHO. Returns "
+        "requires_approval=false. MEHO cannot always undo this change. Returns "
         "{unit, action, daemon_reload, ok}."
     ),
     parameter_schema={
@@ -1503,8 +1503,8 @@ _SERVICE_CONTROL_OP = LinuxOp(
     llm_instructions={
         "when_to_use": (
             "Call to control a systemd unit -- restart a dead service, enable a "
-            "unit the first-boot run left disabled. It cannot be undone by "
-            "MEHO. " + SSH_TRANSPORT_NOTE
+            "unit the first-boot run left disabled. MEHO cannot always undo this change. "
+            + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
             "action": "One of start/stop/restart/reload/enable/disable.",

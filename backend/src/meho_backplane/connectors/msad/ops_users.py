@@ -352,7 +352,7 @@ def _account_action_op(
     note = (
         "Irreversible; approval-gated — parks for a human decision first."
         if requires_approval
-        else ("It cannot be undone by MEHO." if cannot_be_undone else "Recoverable.")
+        else ("MEHO cannot always undo this change." if cannot_be_undone else "Recoverable.")
     )
     confirm = " -Confirm:$false" if requires_approval else ""
     return MsadOp(

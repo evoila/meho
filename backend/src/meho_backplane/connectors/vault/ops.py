@@ -955,8 +955,9 @@ VAULT_KV_DELETE_PARAMETER_SCHEMA: dict[str, Any] = {
             "items": {"type": "integer", "minimum": 1},
             "minItems": 1,
             "description": (
-                "Version numbers to soft-delete. Vault keeps the data "
-                "until it is destroyed; MEHO has no operation to undelete it."
+                "Version numbers to soft-delete. Soft-delete is "
+                "reversible via Vault's undelete path; the underlying "
+                "data is retained until destroyed."
             ),
         },
     },

@@ -3634,6 +3634,8 @@ commands need the release tag. Check that your laptop can reach
 <code>api.github.com</code>, then run the block above again. GitHub also answers
 only a limited number of lookups per hour. If the network works, wait
 some minutes and run the block again.</p>
+<p>If the tenant id after <code>tenant</code> is empty, the command <code>uuidgen</code> is
+missing. Install it, then run the block above again.</p>
 <p>The release tag starts with <code>v</code> (for example <code>v0.49.0</code>). The chart
 version and the CLI file name leave the <code>v</code> out, so those commands use
 <code>${TAG#v}</code>. The image tag and the download address keep the <code>v</code>, so
@@ -3666,7 +3668,11 @@ in the repository, without its comments:</p>
 <p>The two <code>&lt;REPLACE: ...&gt;</code> values come from the command line. Install, and
 wait until every part is ready. This takes up to 20 minutes, so the
 command waits that long:</p>
-<div class="highlight"><pre><span></span><code><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>-n<span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<div class="highlight"><pre><span></span><code><span class="k">if</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>-z<span class="w"> </span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">  </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The release lookup failed, so run the lookup block of step 4 again."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="k">elif</span><span class="w"> </span><span class="o">[</span><span class="w"> </span>-z<span class="w"> </span><span class="s2">"</span><span class="nv">$TENANT</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">  </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The tenant id is empty, so install uuidgen and run the lookup block of step 4 again."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="k">else</span>
 <span class="w">  </span>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--version<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">TAG</span><span class="p">#v</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
@@ -3674,8 +3680,6 @@ command waits that long:</p>
 <span class="w">  </span>--set<span class="w"> </span>image.tag<span class="o">=</span><span class="s2">"</span><span class="nv">$TAG</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--set<span class="w"> </span>coreKeycloak.firstTenantId<span class="o">=</span><span class="s2">"</span><span class="nv">$TENANT</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
-<span class="k">else</span>
-<span class="w">  </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The release lookup failed, so run the lookup block of step 4 again."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
 <span class="k">fi</span>
 </code></pre></div>
 <p>What happens:</p>
@@ -3729,22 +3733,27 @@ Certificates, or accept the warning when Firefox shows it.</p>
 <span class="w">  </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The release lookup failed, so run the lookup block of step 4 again."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
 <span class="k">else</span>
 <span class="w">  </span><span class="nv">TARBALL</span><span class="o">=</span><span class="s2">"meho_</span><span class="si">${</span><span class="nv">TAG</span><span class="p">#v</span><span class="si">}</span><span class="s2">_</span><span class="si">${</span><span class="nv">OS</span><span class="si">}</span><span class="s2">_</span><span class="si">${</span><span class="nv">ARCH</span><span class="si">}</span><span class="s2">.tar.gz"</span>
-<span class="w">  </span>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://github.com/evoila/meho/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">/</span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">"</span>
-<span class="w">  </span>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://github.com/evoila/meho/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">/SHA256SUMS"</span>
-<span class="w">  </span>grep<span class="w"> </span><span class="s2">" </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">\$"</span><span class="w"> </span>SHA256SUMS<span class="w"> </span>&gt;<span class="w"> </span>meho.sha256
-<span class="w">  </span><span class="k">if</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span><span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">    </span>tar<span class="w"> </span>xzf<span class="w"> </span><span class="s2">"</span><span class="nv">$TARBALL</span><span class="s2">"</span><span class="w"> </span>meho
-<span class="w">    </span>sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span>meho<span class="w"> </span>/usr/local/bin/meho
-<span class="w">    </span>meho<span class="w"> </span>--version
+<span class="w">  </span><span class="k">if</span><span class="w"> </span>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://github.com/evoila/meho/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">/</span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="o">&amp;&amp;</span><span class="w"> </span>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://github.com/evoila/meho/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">/SHA256SUMS"</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">    </span>grep<span class="w"> </span><span class="s2">" </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">\$"</span><span class="w"> </span>SHA256SUMS<span class="w"> </span>&gt;<span class="w"> </span>meho.sha256
+<span class="w">    </span><span class="k">if</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span><span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">      </span>tar<span class="w"> </span>xzf<span class="w"> </span><span class="s2">"</span><span class="nv">$TARBALL</span><span class="s2">"</span><span class="w"> </span>meho
+<span class="w">      </span>sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span>meho<span class="w"> </span>/usr/local/bin/meho
+<span class="w">      </span>meho<span class="w"> </span>--version
+<span class="w">    </span><span class="k">else</span>
+<span class="w">      </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The checksum does not match. Do not install this file."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="w">    </span><span class="k">fi</span>
 <span class="w">  </span><span class="k">else</span>
-<span class="w">    </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The checksum does not match. Do not install this file."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="w">    </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The download failed. Check the network and run this block again."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
 <span class="w">  </span><span class="k">fi</span>
 <span class="k">fi</span>
 </code></pre></div>
 <p>The CLI has builds for x86-64 and ARM64 only. On another processor
 type, the block prints that there is no build, and installs nothing.</p>
-<p>The CLI is installed only when the checksum matches. If it does not
-match, download the file again.</p>
+<p>The CLI is installed only when the download works and the checksum
+matches. If the download fails, the block says so: check that your
+laptop can reach <code>github.com</code>, then run the block again. If the
+checksum does not match, download the file again.</p>
 <h2 id="step-8-log-in">Step 8: Log in<a class="headerlink" href="#step-8-log-in" title="Permanent link">&para;</a></h2>
 <p>The install made a first login, <code>admin</code>, with a temporary password.
 Show the password:</p>
@@ -3828,8 +3837,10 @@ and remove the old one.</p>
   that Docker has too little memory or CPU. A pod in <code>ImagePullBackOff</code>
   means the laptop cannot download an image. Fix it and run the same
   install command again.</li>
-<li><strong><code>curl</code> says "Could not resolve host".</strong> The hosts line of Step 3 is
-  missing.</li>
+<li><strong><code>curl</code> says "Could not resolve host".</strong> The message names the host.
+  For <code>meho.localhost</code>, the hosts line of Step 3 is missing. For
+  <code>api.github.com</code> (Step 4) or <code>github.com</code> (Step 7), your laptop cannot
+  reach GitHub. Check the network and run the step again.</li>
 <li><strong><code>meho login</code> stops with a certificate error.</strong> The file <code>meho-ca.crt</code>
   is not in the trust store of your system (Step 6), or it is the file of
   an older install.</li>

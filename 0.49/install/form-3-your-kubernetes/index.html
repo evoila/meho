@@ -3896,6 +3896,7 @@ from
 to <code>values.yaml</code>.</p>
 <h2 id="step-4-install-the-chart">Step 4: Install the chart<a class="headerlink" href="#step-4-install-the-chart" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
@@ -3903,7 +3904,8 @@ to <code>values.yaml</code>.</p>
 <p>The first start takes up to 15 minutes (see below). Helm waits only 5
 minutes by default, so the command gives it 20. Keep <code>--wait</code>: without it,
 Helm says <code>deployed</code> while a pod still fails.</p>
-<p>Pin <code>--version &lt;chart-version&gt;</code> in production. Find the versions with
+<p>Put the chart version in place of <code>&lt;chart-version&gt;</code>, for example <code>1.2.3</code>
+(the release tag without the <code>v</code>). Find the newest with
 <code>helm show chart oci://ghcr.io/evoila/meho-chart</code>. To deploy by digest
 and verify the signature, see
 <a href="../#step-3-install-the-chart">Step 3 of the install trail</a>.</p>
@@ -4023,7 +4025,7 @@ Do not turn on the emergency switch for this.</p>
 <ol>
 <li>
 <p>Route the Keycloak admin console. This is one upgrade, with the same
-   chart version you installed. If you did not pin a version, run
+   chart version you installed. If you do not know it, run
    <code>helm list -n meho</code> and read it from the <code>CHART</code> column (for example
    <code>meho-chart-1.2.3</code> is version <code>1.2.3</code>):</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
@@ -4103,6 +4105,7 @@ remove them, an empty <code>config:</code> is left, Helm reads it as no value, a
 the install fails. Then pass both files in Step 4, the example file
 first:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>values-k3s.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
@@ -4158,6 +4161,7 @@ steps above stay the same, with these differences:</p>
   the line <code>className: nginx</code>. Then pass both files in Step 4, the
   example file first:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>values-vks.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m

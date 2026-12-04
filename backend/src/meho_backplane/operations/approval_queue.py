@@ -3526,6 +3526,7 @@ async def resume_dispatch_after_approval(
     with the outcome ``run``, or with the error code of a refusal that took
     the claim (:func:`_refuse_resume`).
     """
+    _require_operator_tenant(operator, request)
     # #5024: a stopping pod starts no new run. The claim stays free, so
     # nothing is used up and nothing was sent.
     if is_draining():
@@ -4456,6 +4457,7 @@ async def _dispatch_resume_with_bound_context(
     from meho_backplane.operations.dispatcher import dispatch
     from meho_backplane.operations.secondary_target_policy import bind_approved_requester
 
+    _require_operator_tenant(operator, request)
     resume_parent = (
         resume_parent_override if resume_parent_override is not None else request.resume_parent
     )
@@ -5270,6 +5272,18 @@ def _check_destructive_preview_binding(request: ApprovalRequest) -> None:
     effect = request.proposed_effect or {}
     if effect.get("safety_level") == "destructive" and not request.preview_hash:
         raise PreviewBindingMissingError(request.id)
+
+
+def _require_operator_tenant(operator: Operator, request: ApprovalRequest) -> None:
+    """Refuse a run of *request* for an operator of another tenant.
+
+    Every caller loads the row for the operator's tenant first
+    (:func:`_load_for_tenant`). This check makes the run functions refuse a
+    row of another tenant on their own, with the same
+    :class:`ApprovalNotFoundError` the loader raises, before anything runs.
+    """
+    if request.tenant_id != operator.tenant_id:
+        raise ApprovalNotFoundError(request.id)
 
 
 async def _load_for_tenant(

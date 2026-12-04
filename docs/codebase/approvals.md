@@ -2682,6 +2682,12 @@ Two changes close that gap, scoped to the **direct**-op path:
    console only — there is no MCP approve verb; see the MCP section
    below.)
 
+   Every caller loads the request for its own tenant first. The run
+   functions (`resume_dispatch_after_approval` and
+   `_dispatch_resume_with_bound_context`, which the re-run after a failed
+   run uses) also check it themselves: a request of another tenant gets
+   the same "not found" error (`ApprovalNotFoundError`), and nothing runs.
+
 **No `run_id` gate any more (#2293).** At first, `/decide` ran the op
 only when `run_id IS NULL` (a direct operator op). It skipped an
 **agent-run** request (`run_id` set), because the waiting agent runs that

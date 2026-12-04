@@ -12,7 +12,7 @@ staying outside it.
 
 It lives at `backend/src/meho_backplane/connectors/rabbitmq/`:
 
-- `connector.py` — `RabbitMqConnector(HttpConnector)`: auth, method gate,
+- `connector.py` — `RabbitMqConnector(HttpConnector)`: auth, method and path gate,
   fingerprint/probe, the op handlers, registration, and the dispatch shim.
 - `ops.py` — the `RABBITMQ_OPS` table (op metadata) + the
   `RABBITMQ_WHEN_TO_USE_BY_GROUP` group blurbs + `RABBITMQ_REDACTED_OP_IDS`.
@@ -78,6 +78,17 @@ the request is issued. All curated ops are GETs; the gate exists to keep
 the `rabbitmq.request` passthrough (and any future caller) from ever
 mutating the broker — the read-only guarantee is enforced in code, not
 just by op registration.
+
+One GET path of the Management API changes the broker: the aliveness test
+(`/api/aliveness-test/{vhost}`) declares a queue and sends a message
+through it. `_assert_read_path` refuses it **before** the request is
+issued. It looks for the segments `api` then `aliveness-test` anywhere in
+the path, so a path prefix in front of `/api` (a Management API behind a
+reverse proxy, for example `/mgmt/api/aliveness-test/%2F`) is refused too.
+Before the check it drops the query, decodes each segment, lowers its
+case and resolves `.` and `..`. A read of a queue that is only named
+`aliveness-test` (`/api/queues/%2F/aliveness-test`) still runs. With both
+checks, `rabbitmq.request` declares itself as a read (`effect="read"`).
 
 ### Ops
 

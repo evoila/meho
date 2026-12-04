@@ -18,8 +18,10 @@ Key contracts:
 
 * **Read-only by construction** — beyond registering only
   ``safety_level="safe"`` GET ops, :func:`_assert_read_method` refuses any
-  verb other than ``GET`` / ``HEAD`` **before** the request is issued, so
-  the ``rabbitmq.request`` passthrough can never mutate the broker.
+  verb other than ``GET`` / ``HEAD`` and :func:`_assert_read_path` refuses
+  the aliveness test (a GET that declares a queue and sends a message),
+  both **before** the request is issued, so the ``rabbitmq.request``
+  passthrough cannot change the broker.
 * **Auth** — the Management plugin uses HTTP Basic. The connector reads a
   ``username`` / ``password`` pair from the target's ``secret_ref`` (a
   KV-v2 path) via the injectable :class:`RabbitMqCredentialsLoader`,
@@ -45,9 +47,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import itertools
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 import structlog
@@ -83,7 +86,11 @@ from meho_backplane.connectors.schemas import (
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
-__all__ = ["RabbitMqConnector", "RabbitMqMethodNotAllowedError"]
+__all__ = [
+    "RabbitMqConnector",
+    "RabbitMqMethodNotAllowedError",
+    "RabbitMqPathNotAllowedError",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -118,6 +125,58 @@ def _assert_read_method(method: str) -> str:
             f"permitted; got {method!r}"
         )
     return normalized
+
+
+class RabbitMqPathNotAllowedError(ValueError):
+    """The passthrough path is a GET of the management API that changes the broker.
+
+    Raised by :func:`_assert_read_path` before any wire call.
+    """
+
+
+#: The one GET path of the management API that changes the broker: the
+#: aliveness test declares a queue and sends a message through it.
+_REFUSED_SEGMENT_PAIRS: frozenset[tuple[str, str]] = frozenset({("api", "aliveness-test")})
+
+
+def _path_segments(path: str) -> list[str]:
+    """Split *path* the way the broker routes it, before any request is sent.
+
+    Drops the query and fragment, decodes each segment until it no longer
+    changes, lowers its case, and resolves ``.`` and ``..`` segments.
+    Empty segments are dropped. Each step only makes the check refuse more.
+    """
+    bare = path.split("?", 1)[0].split("#", 1)[0]
+    segments: list[str] = []
+    for raw in bare.split("/"):
+        segment = raw
+        while (decoded := unquote(segment)) != segment:
+            segment = decoded
+        segment = segment.strip().lower()
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return segments
+
+
+def _assert_read_path(path: str) -> str:
+    """Return *path*, or raise if it names the aliveness test of the management API.
+
+    The pair ``api`` / ``aliveness-test`` is refused anywhere in the path,
+    so a path prefix in front of ``/api`` (a management API behind a
+    reverse proxy) does not get around the check.
+    """
+    segments = _path_segments(path)
+    if any(pair in _REFUSED_SEGMENT_PAIRS for pair in itertools.pairwise(segments)):
+        raise RabbitMqPathNotAllowedError(
+            "RabbitMqConnector is read-only: the aliveness test of the management "
+            f"API declares a queue and sends a message, so it is refused; got {path!r}"
+        )
+    return path
 
 
 def _basic_auth_header(username: str, password: str) -> str:
@@ -526,11 +585,12 @@ class RabbitMqConnector(HttpConnector):
     ) -> Any:
         """``rabbitmq.request`` — GET/HEAD an arbitrary path (method-gated, redacted).
 
-        The verb is checked by :func:`_assert_read_method` before any wire
-        call, so a non-GET/HEAD request is refused inside the process.
+        The verb is checked by :func:`_assert_read_method` and the path by
+        :func:`_assert_read_path` before any wire call, so a request that
+        could change the broker is refused inside the process.
         """
         method = _assert_read_method(str(params.get("method", "GET")))
-        path = str(params["path"])
+        path = _assert_read_path(str(params["path"]))
         query = params.get("query")
         if method == "HEAD":
             payload: Any = await self._head(target, path, operator=operator, params=query)

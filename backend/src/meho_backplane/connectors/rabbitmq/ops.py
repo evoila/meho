@@ -653,18 +653,19 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
             "Reads an arbitrary Management API path the curated ops do not "
             "cover — e.g. a per-object detail endpoint "
             "'/api/queues/%2F/my-queue'. Only GET and HEAD are permitted; the "
-            "connector refuses any other method before the request leaves the "
-            "process. The response is passed through the same credential "
-            "redaction as the shovel/definitions ops. safety_level=safe, "
-            "read-only."
+            "connector refuses any other method, and the aliveness test path "
+            "'/api/aliveness-test' (it declares a queue and sends a message), "
+            "before the request leaves the process. The response is passed "
+            "through the same credential redaction as the shovel/definitions "
+            "ops. safety_level=safe, read-only."
         ),
         group_key="rabbitmq-raw",
         user_tag="monitoring",
         safety_level="safe",
         requires_approval=False,
-        # Only the method is checked, not the path, and one GET path of the
-        # management API declares a queue.
-        effect="change",
+        # The connector refuses every method but GET/HEAD and the aliveness
+        # test path (a GET that declares a queue) before any request.
+        effect="read",
         deletes=False,
         cannot_be_undone=False,
         runs_caller_code=False,
@@ -672,7 +673,8 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         interrupts_service=False,
         when_to_use=(
             "Call only when no curated op covers the needed path; supply the full "
-            "'/api/...' path. Non-GET/HEAD methods are refused."
+            "'/api/...' path. Non-GET/HEAD methods and the aliveness test path are "
+            "refused."
         ),
         output_shape="The endpoint's JSON (object or array) for GET; a status summary for HEAD.",
         parameter_schema=_PASSTHROUGH_PARAMS,

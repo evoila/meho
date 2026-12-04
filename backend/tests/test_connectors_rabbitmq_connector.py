@@ -27,6 +27,7 @@ from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadErro
 from meho_backplane.connectors.rabbitmq.connector import (
     RabbitMqConnector,
     RabbitMqMethodNotAllowedError,
+    RabbitMqPathNotAllowedError,
 )
 
 _RABBIT_HOST = "rabbitmq.test.invalid"
@@ -116,6 +117,56 @@ async def test_passthrough_refuses_non_read_method_with_no_upstream_call() -> No
             )
     # The gate fires before the wire: no request reached the (mocked) broker.
     assert route.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/aliveness-test/%2F",
+        "/api/aliveness-test",
+        "/mgmt/api/aliveness-test/%2F",
+        "/rabbit/mgmt/api/aliveness-test/%2F",
+        "/API/Aliveness-Test/%2F",
+        "/api/aliveness%2Dtest/%2F",
+        "/api/aliveness%252Dtest/%2F",
+        "//api//aliveness-test/%2F",
+        "/api/./aliveness-test/%2F",
+        "/api/queues/../aliveness-test/%2F",
+        "/api/aliveness-test/%2F?columns=status",
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+async def test_passthrough_refuses_aliveness_path_with_no_upstream_call(
+    path: str, method: str
+) -> None:
+    """The aliveness test declares a queue, so it is refused before any request."""
+    connector = _connector()
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"status": "ok"})
+        with pytest.raises(RabbitMqPathNotAllowedError):
+            await connector.request_passthrough(
+                _make_operator(), _Target(), {"path": path, "method": method}
+            )
+    assert route.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/queues/%2F/aliveness-test",
+        "/mgmt/api/queues/%2F/aliveness-test",
+        "/api/overview",
+    ],
+)
+async def test_passthrough_reads_paths_that_only_name_an_aliveness_queue(path: str) -> None:
+    """A read of a queue named like the test queue is not the aliveness test."""
+    connector = _connector()
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"name": "aliveness-test"})
+        await connector.request_passthrough(_make_operator(), _Target(), {"path": path})
+    assert route.call_count == 1
 
 
 @pytest.mark.asyncio

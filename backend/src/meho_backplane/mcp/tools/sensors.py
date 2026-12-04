@@ -281,9 +281,6 @@ register_mcp_tool(
             "interval_seconds (5..86400) or cron_expr (+ optional timezone). "
             "Optional: target (dispatch target object), params (op params "
             "object), severity ('degraded'|'critical', default 'critical'), "
-            "failed_call_state ('unknown'|'degraded'|'critical', default "
-            "'unknown': the state stored when the call fails -- refused "
-            "sign-in, connector error, timeout, raised error), "
             "for_seconds (hold-time hysteresis, default 0), retry_times "
             "(consecutive confirming re-checks required before a state "
             "change commits + notifies, 0..5, default 0 = off) with "
@@ -352,15 +349,6 @@ register_mcp_tool(
                     "type": "string",
                     "enum": ["degraded", "critical"],
                     "description": "Worst state a failing assertion drives (default critical).",
-                },
-                "failed_call_state": {
-                    "type": "string",
-                    "enum": ["unknown", "degraded", "critical"],
-                    "description": (
-                        "State stored when the call fails: refused sign-in, "
-                        "connector error, timeout or raised error (default "
-                        "unknown). The severity still limits it."
-                    ),
                 },
                 "for_seconds": {
                     "type": "integer",

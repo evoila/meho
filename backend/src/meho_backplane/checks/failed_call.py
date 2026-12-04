@@ -8,7 +8,9 @@ an error, the call ran out of time, or the call raised an error. MEHO
 stores such a result as ``unknown``, unless the check's
 ``failed_call_state`` setting names ``degraded`` or ``critical``. Then the
 chosen state is stored instead. The result details keep the reason as
-before.
+before. A refusal by MEHO itself before the target is called (MEHO's rate
+limit, a policy denial, a wait for approval) is not a failed call and stays
+``unknown``.
 
 Only the state changes. The severity of the check still limits what the
 state adds to a Dashboard (:mod:`meho_backplane.checks.rollup`), and the

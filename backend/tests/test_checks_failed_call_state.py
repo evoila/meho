@@ -12,7 +12,11 @@ What these tests check:
 * Without the setting a failed call stores ``unknown``, as before: the
   Dashboard is ``degraded`` and no mail goes out at ``critical``.
 * The Sensor's severity still limits the Dashboard state.
-* A result that is ``unknown`` for another reason stays ``unknown``.
+* A result that is ``unknown`` for another reason stays ``unknown``. So
+  does MEHO's own refusal before it calls the target (its rate limit, a
+  policy denial).
+* A call that waits for a person did not reach the target: it does not
+  clear the count of refused sign-ins.
 * Refused sign-ins are still counted and still pause the Sensor, also when
   they are stored as ``critical``.
 * A satellite runner's failed call gets the same state; a refused run does
@@ -35,7 +39,7 @@ from pydantic import ValidationError
 
 from meho_backplane.checks import investigate as inv
 from meho_backplane.checks import notify
-from meho_backplane.checks.assertions import AssertionOutcome
+from meho_backplane.checks.assertions import AssertionOutcome, CheckState
 from meho_backplane.checks.auth_park import AUTH_PARK_REASON
 from meho_backplane.checks.failed_call import apply_failed_call_state
 from meho_backplane.checks.runner import _dispatch_was_ok, run_one_sensor_tick
@@ -47,6 +51,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import CheckDashboard, CheckDashboardSensor, Sensor
 from meho_backplane.gateway.runner_checks import _outcome_for
 from meho_backplane.main import app
+from meho_backplane.operations._errors import result_rate_limited
 from meho_backplane.runner.wire import RunnerResult
 from meho_backplane.settings import get_settings
 
@@ -109,6 +114,18 @@ def _auth_failed() -> OperationResult:
 
 def _connector_error() -> OperationResult:
     return OperationResult(status="error", op_id="vmware.vm.list", error="boom", duration_ms=1.0)
+
+
+def _meho_rate_limit() -> OperationResult:
+    return result_rate_limited(
+        "vmware.vm.list", kind="rate", limit=60, retry_after_seconds=30, duration_ms=1.0
+    )
+
+
+def _meho_policy_denial() -> OperationResult:
+    return OperationResult(
+        status="denied", op_id="vmware.vm.list", error="denied: policy", duration_ms=1.0
+    )
 
 
 def _timeout() -> OperationResult:
@@ -268,6 +285,55 @@ async def test_unknown_for_another_reason_stays_unknown(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "state"),
+    [
+        (_meho_rate_limit, "unknown"),
+        (_meho_policy_denial, "unknown"),
+        (_connector_error, "critical"),
+    ],
+)
+async def test_meho_own_refusal_stays_unknown_a_connector_error_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+    sent: list[str],
+    step: Callable[[], OperationResult],
+    state: str,
+) -> None:
+    """MEHO refused before it called the target: not a failed call."""
+    _use_dispatch(monkeypatch, step)
+    sensor_id = await _sensor("critical")
+    dashboard_id = await _dashboard(sensor_id)
+
+    row = await _tick(sensor_id)
+
+    assert row.last_state == state
+    assert row.last_evidence is not None
+    assert row.last_evidence["reason"] == "dispatch_not_ok"
+    assert row.last_evidence["dispatch_status"] == step().status
+    expected_board = "critical" if state == "critical" else "degraded"
+    assert await _board_state(dashboard_id) == expected_board
+    assert len(sent) == (1 if state == "critical" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_waits_for_a_person_does_not_clear_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runner skips such a call, so it never reached the target."""
+    _use_dispatch(monkeypatch, _auth_failed)
+    sensor_id = await _sensor("critical")
+    assert (await _tick(sensor_id)).auth_failure_count == 1
+
+    monkeypatch.setattr("meho_backplane.checks.runner.call_always_waits", lambda *_a: True)
+    row = await _tick(sensor_id)
+
+    assert row.last_evidence is not None
+    assert row.last_evidence["reason"] == "op_waits_for_person"
+    assert row.last_state == "unknown"
+    assert row.auth_failure_count == 1
+
+
+@pytest.mark.asyncio
 async def test_refused_sign_ins_stored_as_critical_still_pause_the_sensor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -292,8 +358,8 @@ async def test_a_failed_call_stored_as_critical_does_not_reset_the_count(
     assert counts == [1, 1, 1, 1, 2]
 
 
-def _outcome(state: str, evidence: dict[str, Any]) -> AssertionOutcome:
-    return AssertionOutcome(state=state, value=None, evidence=evidence)  # type: ignore[arg-type]
+def _outcome(state: CheckState, evidence: dict[str, Any]) -> AssertionOutcome:
+    return AssertionOutcome(state=state, value=None, evidence=evidence)
 
 
 @pytest.mark.parametrize(
@@ -303,6 +369,7 @@ def _outcome(state: str, evidence: dict[str, Any]) -> AssertionOutcome:
         (_outcome("degraded", {"reason": "evaluation_timeout"}), False),
         (_outcome("critical", {"reason": "dispatch_error"}), False),
         (_outcome("unknown", {"reason": "no_target", "dispatch_error": "x"}), False),
+        (_outcome("unknown", {"reason": "op_waits_for_person"}), False),
         (_outcome("critical", {"observed": 42}), True),
         (_outcome("unknown", {"reason": "missing key"}), True),
     ],

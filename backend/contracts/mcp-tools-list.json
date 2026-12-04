@@ -2872,14 +2872,6 @@
               "null"
             ]
           },
-          "failed_call_state": {
-            "enum": [
-              "unknown",
-              "degraded",
-              "critical"
-            ],
-            "type": "string"
-          },
           "for_seconds": {
             "minimum": 0,
             "type": "integer"

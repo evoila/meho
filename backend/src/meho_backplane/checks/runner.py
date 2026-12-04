@@ -367,8 +367,17 @@ _NO_DISPATCH_OK_REASONS = frozenset(
         "evaluation_timeout",
         "dispatch_error",
         "dispatch_not_ok",
+        # The call waits for a person, so the runner never calls the target.
+        "op_waits_for_person",
     }
 )
+
+#: Dispatch statuses where the call reached the connector and failed there:
+#: an error answer (a refused sign-in too) or a missing resource. Any other
+#: status that is not ``ok`` is MEHO's own refusal before the target is
+#: called (its rate limit, a policy denial, a wait for approval). Such a
+#: result stays ``unknown``, whatever ``failed_call_state`` says.
+_FAILED_CALL_STATUSES = frozenset({"error", "not_found"})
 
 
 def _dispatch_was_ok(outcome: AssertionOutcome) -> bool:
@@ -387,10 +396,29 @@ def _failed_call_outcome(snap: _SensorSnapshot, reason: str, **extra: object) ->
     """The outcome of a failed call, in the state the Sensor chose for it.
 
     A failed call: the target or the connector answered with an error (a
-    refused sign-in too, ``dispatch_not_ok``), the call ran out of time
+    refused sign-in too, ``dispatch_not_ok`` with a status of
+    :data:`_FAILED_CALL_STATUSES`), the call ran out of time
     (``evaluation_timeout``), or it raised an error (``dispatch_error``).
     """
     return apply_failed_call_state(_unknown_outcome(reason, **extra), snap.failed_call_state)
+
+
+def _not_ok_outcome(snap: _SensorSnapshot, result: OperationResult) -> AssertionOutcome:
+    """The outcome of a dispatch whose status is not ``ok``.
+
+    A status of :data:`_FAILED_CALL_STATUSES` is a failed call and takes the
+    Sensor's ``failed_call_state``. Any other status is MEHO's own refusal
+    before the target is called, and stays ``unknown``.
+    """
+    extra: dict[str, object] = {
+        "dispatch_status": result.status,
+        "dispatch_error": result.error,
+    }
+    if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:
+        extra["error_code"] = AUTH_FAILED_ERROR_CODE
+    if result.status not in _FAILED_CALL_STATUSES:
+        return _unknown_outcome("dispatch_not_ok", **extra)
+    return _failed_call_outcome(snap, "dispatch_not_ok", **extra)
 
 
 def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
@@ -487,9 +515,11 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     off the raw stored dict, so skipping this step mislabelled every
     target-bound sensor ``no_connector`` (#2595). A resolution failure maps to
     ``unknown`` in the #136/#2110 target vocabulary; ``status == "ok"`` routes
-    the payload into #2504's evaluator; a spec/evaluator failure maps to
-    ``unknown`` with the cause in the evidence. A failed call (any non-``ok``
-    dispatch status, an evaluation timeout, or a raised error) maps to the
+    the payload into #2504's evaluator; a spec/evaluator failure, or MEHO's
+    own refusal before the target is called (its rate limit, a policy denial),
+    maps to ``unknown`` with the cause in the evidence. A failed call (an
+    ``error`` or ``not_found`` dispatch status, an evaluation timeout, or a
+    raised error) maps to the
     Sensor's ``failed_call_state`` (``unknown`` by default), with the cause in
     the evidence too.
     """
@@ -550,16 +580,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         return _failed_call_outcome(snap, "dispatch_error", error=str(exc))
 
     if result.status != "ok":
-        extra: dict[str, object] = {}
-        if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:
-            extra["error_code"] = AUTH_FAILED_ERROR_CODE
-        return _failed_call_outcome(
-            snap,
-            "dispatch_not_ok",
-            dispatch_status=result.status,
-            dispatch_error=result.error,
-            **extra,
-        )
+        return _not_ok_outcome(snap, result)
 
     try:
         spec = AssertionSpec.model_validate(snap.assertion)

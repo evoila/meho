@@ -62,8 +62,10 @@ from tests.mcp_test_fixtures import (
     required_settings_env,
 )
 
-#: Autouse fixtures of the MCP tests: imported, so pytest finds them here.
-_AUTOUSE_FIXTURES = (isolated_registry, required_settings_env)
+__all__ = ["isolated_registry", "required_settings_env"]
+
+#: The MCP test fixtures every test here uses.
+pytestmark = pytest.mark.usefixtures("isolated_registry", "required_settings_env")
 
 #: A person on the default working surface.
 _PERSON = build_operator(TenantRole.OPERATOR, scopes=frozenset())
@@ -374,8 +376,10 @@ async def test_an_agent_gets_the_mcp_answer_of_release_0_49_0(
 
     answer = _mcp_call(client, op_id, params)
 
-    assert isinstance(answer.pop("audit_id"), str)
-    assert isinstance(answer.pop("duration_ms"), float)
+    audit_id = answer.pop("audit_id")
+    assert isinstance(audit_id, str)
+    duration_ms = answer.pop("duration_ms")
+    assert isinstance(duration_ms, float)
     assert answer == {**_RELEASED_AGENT_ANSWER, "op_id": op_id}
 
 

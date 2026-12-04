@@ -69,11 +69,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
-from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
+from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
 from meho_backplane.connectors._shared.fingerprint import (
-    SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
     fingerprint_or_unreachable,
+    secret_read_answer,
 )
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
@@ -145,25 +145,21 @@ async def _probe(
 
     A failed read of the target's secret leaves as the fixed-message error,
     with no link to the store's error, also after a retry in the connector.
-    An HTTP error of the store keeps its status.
+    An HTTP error of the store keeps its status; no other error gives one.
     """
     failed: Exception | None = None
-    with watch_secret_reads() as secret_read_failures:
-        try:
-            return await fingerprint_or_unreachable(
-                connector, target, operator, target_errors=target_errors
-            )
-        except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+    failed_reads: list[SecretReadFailure] = []
+    try:
+        return await fingerprint_or_unreachable(
+            connector, target, operator, target_errors=target_errors, failed_reads=failed_reads
+        )
+    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+        raise
+    except Exception as exc:
+        if not failed_reads:
             raise
-        except Exception as exc:
-            if not secret_read_failures:
-                raise
-            status = getattr(exc, "status_code", None)
-            failed = (
-                HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE)
-                if status
-                else CaughtSecretReadError(exc)
-            )
+        # Any other error after a failed read: the fixed message, HTTP 500.
+        failed = secret_read_answer(exc, failed_reads) or CaughtSecretReadError(failed_reads[-1])
     raise failed  # outside the handler, so it has no link to the store's error
 
 

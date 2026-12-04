@@ -10,8 +10,10 @@ Two typed ops change the ``disabled`` flag of ONE local user
   user's login (web UI, VPN, and other local-database logins).
 * ``pfsense.user.enable`` -- clear the flag again.
 
-"Disable" is the safe step that can be undone. The account, its password,
-its groups and its certificates stay as they are.
+"Disable" keeps the account, its password, its groups and its certificates
+as they are. It still declares "cannot be undone": only the built-in admin is
+protected, so a call can disable the user MEHO signs in with, and then MEHO
+cannot enable it again.
 
 What the ops do on the firewall
 -------------------------------

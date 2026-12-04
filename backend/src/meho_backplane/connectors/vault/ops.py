@@ -680,9 +680,10 @@ async def vault_kv_put(operator: Operator, target: Any, params: dict[str, Any]) 
 #: subschema (:data:`_NON_NULL_JSON_VALUE_REF` → ``#/$defs/nonNullJsonValue``):
 #: a value may be a ``string``/``number``/``boolean``, or an ``object``
 #: whose every value recurses the same constraint, or an ``array`` whose
-#: every item recurses it — but never ``null`` at *any* depth. The op is
-#: documented as add/overwrite-only (keys absent from ``data`` are
-#: preserved, keys present are added/overwritten). A top-level ``null``
+#: every item recurses it — but never ``null`` at *any* depth. Top-level
+#: keys absent from ``data`` are kept, keys present are added/overwritten,
+#: and an object value replaces the whole stored object (so the op declares
+#: ``deletes``). A top-level ``null``
 #: would be stored as a field with no value, and a ``null`` nested in a
 #: merged object is what Vault's native merge patch (RFC 7396, which the
 #: agent-facing contract mirrors) treats as "delete this key". Rejecting
@@ -702,8 +703,8 @@ VAULT_KV_PATCH_PARAMETER_SCHEMA: dict[str, Any] = {
     "$defs": {
         # A JSON value that contains no ``null`` at any depth: a scalar,
         # an object whose values recurse this same constraint, or an
-        # array whose items recurse it. Keeps the add/overwrite-only
-        # contract: a ``null`` never reaches Vault, at any depth.
+        # array whose items recurse it, so a ``null`` never reaches Vault,
+        # at any depth.
         "nonNullJsonValue": {
             "oneOf": [
                 {"type": ["string", "number", "boolean"]},
@@ -724,11 +725,12 @@ VAULT_KV_PATCH_PARAMETER_SCHEMA: dict[str, Any] = {
             "additionalProperties": _NON_NULL_JSON_VALUE_REF,
             "description": (
                 "Fields to merge onto the current version. Unlike "
-                "kv.put this is a partial — keys present here are added "
-                "or overwritten; keys absent here are preserved from the "
-                "current version. Values may not be null at any depth: "
-                "this op only adds or overwrites fields and never deletes "
-                "one (use kv.put or kv.delete to remove data). The "
+                "kv.put this is a partial — top-level keys present here are "
+                "added or overwritten; top-level keys absent here are kept "
+                "from the current version. A value that is an object "
+                "replaces the whole object, so keys inside it that are not "
+                "sent are removed. Values may not be null at any depth "
+                "(use kv.put or kv.delete to remove data on purpose). The "
                 "secret must already exist."
             ),
         },
@@ -765,9 +767,9 @@ _VAULT_KV_PATCH_LLM_INSTRUCTIONS: dict[str, Any] = {
             "Required. The fields to merge. Only these keys are "
             "added/overwritten; every other key on the current version "
             "is carried forward unchanged. A nested object is replaced as "
-            "a whole, not merged key by key. Values must not be null at any "
-            "depth — this op only adds or overwrites fields and never "
-            "deletes one. To remove a field, use kv.put (full replace) or "
+            "a whole, not merged key by key, so keys inside it that are not "
+            "sent are removed. Values must not be null at any depth. To "
+            "remove a field on purpose, use kv.put (full replace) or "
             "kv.delete (version soft-delete)."
         ),
     },
@@ -801,7 +803,7 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
 
     This is why :data:`VAULT_KV_WRITE_CAPABILITIES` asks for ``read`` +
     ``update`` for this op. Unlike :func:`vault_kv_put` this is a partial
-    write — keys absent from ``data`` are preserved. The secret must
+    write — top-level keys absent from ``data`` are kept. The secret must
     already exist; patching a missing path raises (surfaced as a
     structured ``connector_error``). The structural unwrap raises on a
     malformed hvac payload.
@@ -809,10 +811,13 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
     :data:`VAULT_KV_PATCH_PARAMETER_SCHEMA` constrains each ``data`` value
     to a recursive non-null JSON subschema, so a ``null`` anywhere in the
     payload is rejected as ``invalid_params`` before reaching Vault. This
-    keeps the op add/overwrite-only at every depth: a ``null`` is what a
-    native merge patch (RFC 7396) reads as "delete this key", and this op
-    never deletes. Field removal goes through :func:`vault_kv_put`
-    (wholesale replace) or :func:`vault_kv_delete` (version soft-delete).
+    keeps a ``null`` from removing a key: a ``null`` is what a native merge
+    patch (RFC 7396) reads as "delete this key". Only top-level keys are
+    merged, so a value that is an object replaces the whole stored object, and
+    keys inside it that are not sent are removed (the op declares
+    ``deletes``). Removing a field on purpose goes through
+    :func:`vault_kv_put` (wholesale replace) or :func:`vault_kv_delete`
+    (version soft-delete).
     """
     # Shared mount/path extraction + path-shape pre-flight (#1755).
     mount, path = _extract_mount_and_path("vault.kv.patch", params)
@@ -1574,8 +1579,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "Merges the supplied fields onto the current version of the "
             "secret at the KV v2 path via the operator's OIDC-forwarded "
             "JWT, writing the result as a new version. Mutating partial "
-            "write — keys absent from the request are preserved (unlike "
-            "kv.put, which replaces wholesale). The secret must already "
+            "write — top-level keys absent from the request are kept (unlike "
+            "kv.put, which replaces wholesale), but a value that is an object "
+            "replaces the whole stored object. The secret must already "
             "exist. safety_level=caution; requires_approval=True routes "
             "humans to the approval queue (G11.7-T1 #1401). Failures "
             "land as a connector_error OperationResult with "

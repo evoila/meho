@@ -97,7 +97,7 @@ central-dial / on-site only).
 | `msad.computer.list` | safe | no | `Get-ADComputer -Filter *` (capped) |
 | `msad.computer.get` | safe | no | `Get-ADComputer -Identity` |
 | `msad.computer.join-prestage` | caution | no | `New-ADComputer` |
-| `msad.computer.unjoin` | caution | no | `Disable-ADAccount` (recoverable) |
+| `msad.computer.unjoin` | caution | no | `Disable-ADAccount` |
 | `msad.computer.delete` | **dangerous** | **yes** | `Remove-ADComputer -Confirm:$false` |
 | `msad.ou.list` | safe | no | `Get-ADOrganizationalUnit -Filter *` (capped) |
 | `msad.ou.create` | caution | no | `New-ADOrganizationalUnit` |
@@ -151,11 +151,15 @@ governance gate is MEHO's `requires_approval`, not AD's `-Confirm`.
 
 ### "unjoin" is a disable, not a delete
 
-`computer.unjoin` runs `Disable-ADAccount` — the recoverable inverse of a live
-domain join from the directory side: the machine can no longer authenticate to
-the domain, but its account object is retained (re-enable restores trust). A full
-object removal is the separate `dangerous` `computer.delete`. This keeps the
-`caution` (recoverable) / `dangerous` (destructive) split honest.
+`computer.unjoin` runs `Disable-ADAccount` — the inverse of a live domain join
+from the directory side: the machine can no longer authenticate to the domain,
+but its account object is retained (re-enable restores trust). A full object
+removal is the separate `dangerous` `computer.delete`.
+
+`computer.unjoin`, `user.disable` and `group.remove-member` still declare
+`cannot_be_undone`. Any identity is accepted, so a call can disable MEHO's own
+account, or remove it from the group that lets it sign in. Then MEHO cannot
+undo the change.
 
 ## Building a new domain (`domain-config` group, group create, OU access rules)
 

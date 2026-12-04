@@ -3,11 +3,13 @@
 
 """msad user ops — ``list`` / ``get`` / ``search`` (safe) + guarded writes.
 
-``create`` / ``set`` / ``enable`` / ``disable`` are ``caution`` (recoverable);
-``delete`` is ``dangerous`` + ``requires_approval`` (the rke2 approval-parked
-mold). Driven by the ``ActiveDirectory`` module cmdlets (``Get-ADUser`` /
-``New-ADUser`` / ``Set-ADUser`` / ``*-ADAccount`` / ``Remove-ADUser``) over the
-shared PowerShell-over-SSH transport.
+``create`` / ``set`` / ``enable`` / ``disable`` are ``caution``. ``disable``
+declares ``cannot_be_undone``: a call can disable the account MEHO signs in
+with, and then MEHO cannot enable it again. ``delete`` is ``dangerous`` +
+``requires_approval`` (the rke2 approval-parked mold). Driven by the
+``ActiveDirectory`` module cmdlets (``Get-ADUser`` / ``New-ADUser`` /
+``Set-ADUser`` / ``*-ADAccount`` / ``Remove-ADUser``) over the shared
+PowerShell-over-SSH transport.
 
 **No plaintext password on the wire (deliberate).** The shared transport's
 safety contract forbids credential material in the ``-EncodedCommand`` script
@@ -350,7 +352,11 @@ def _account_action_op(
     note = (
         "Irreversible; approval-gated — parks for a human decision first."
         if requires_approval
-        else "Recoverable."
+        else (
+            "A disable of the account MEHO signs in with cannot be undone by MEHO."
+            if cannot_be_undone
+            else "Recoverable."
+        )
     )
     confirm = " -Confirm:$false" if requires_approval else ""
     return MsadOp(

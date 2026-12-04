@@ -7,8 +7,8 @@ The connector manages **Microsoft SQL Server 2022** over a direct TDS
 connection (port 1433) via the pure-Python ``python-tds`` driver — the
 postgres / mongodb direct-protocol mold (#2236 / #2237), not the
 PowerShell-over-SSH estate seam. 14 ops across four groups; the safety tier per
-op follows the Initiative #3259 satellite table — reads ``safe``, a recoverable
-write ``caution``, destructive / data-overwriting writes ``dangerous`` +
+op follows the Initiative #3259 satellite table — reads ``safe``, a write
+``caution``, destructive / data-overwriting writes ``dangerous`` +
 ``requires_approval``:
 
 * ``mssql.instance.about``         [safe]       SERVERPROPERTY identity (version/edition/HA).
@@ -100,7 +100,8 @@ MSSQL_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to read backup history and (governed) back up / restore a "
         "database: recent backup history newest-first "
         "(``mssql.backup.history``, read-only), ``mssql.backup.database`` "
-        "(``caution`` -- creates a backup file, recoverable), and "
+        "(``caution`` -- creates a backup file and overwrites an older "
+        "backup at the same path), and "
         "``mssql.backup.restore`` (``dangerous`` + ``requires_approval`` -- "
         "OVERWRITES the target database, so a dispatch parks for approval). "
         "Backup/restore is the migration data-movement primitive."

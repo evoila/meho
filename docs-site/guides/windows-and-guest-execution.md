@@ -57,7 +57,7 @@ replication metadata, plus guarded day-2 writes over users, groups,
 computers, and organizational units. The SSH target *is* the domain
 controller — the AD cmdlets contact the local directory. Object deletes
 (`user.delete`, `group.delete`, `computer.delete`) park; a computer
-"unjoin" is a recoverable disable, not a delete. For building a new domain
+"unjoin" is a disable, not a delete. For building a new domain
 there are a read of the password rules and the join limit, and changes that
 wait for a person to approve them: create a group, set the password rules,
 set the join limit, and let a group create computers in an OU (and undo it).

@@ -352,9 +352,10 @@ pair (see the WCP section); that way is not declared. See
   per-operator RBAC + per-operator audit. Tests still inject a custom
   loader for unit-scope determinism; the `(target, operator)` signature
   is shared by the default and every injected loader. Fail-closed
-  guards (in the seam): empty `operator.raw_jwt` (the system-call
-  carve-out) and unset `target.secret_ref` both raise
-  `VaultCredentialsReadError` before any store is touched. This is the
+  guards (in the seam): unset `target.secret_ref` raises
+  `VaultCredentialsReadError`, and an empty `operator.raw_jwt` (the
+  system-call carve-out) raises its subclass `OperatorTokenRequiredError`
+  on the Vault backend, both before any store is touched. This is the
   rubric **State 2** wiring (`shared_service_account` only). Decision:
   [`docs/architecture/connector-auth.md`](../architecture/connector-auth.md).
 

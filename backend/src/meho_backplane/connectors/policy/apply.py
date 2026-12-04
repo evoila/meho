@@ -19,6 +19,9 @@ An import is a change of rights:
 * every request carries the rights-change mark, so only an admin approves
   it, and only with a click in the web console; the admin may be the
   person who asked;
+* only a platform admin approves an import for the whole install
+  (:func:`install_import_approver_refusal`). Any other click is refused
+  before the approval is stored, and the request keeps waiting;
 * a person needs the ``tenant_admin`` role to ask;
 * only a person asks (no agent, service login or hosted agent run), and
   only a platform admin asks for ``scope: install``
@@ -44,6 +47,7 @@ on, like ``policy.classify``.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.delegation import resolve_actor_sub
@@ -65,6 +69,7 @@ from meho_backplane.policy.service import (
     apply_policy,
     build_plan,
     install_limits_sha256,
+    stored_policy_sha256,
 )
 from meho_backplane.policy.store import classification_enabled
 from meho_backplane.policy.switches import (
@@ -74,7 +79,7 @@ from meho_backplane.policy.switches import (
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
+    import uuid
 
     from meho_backplane.auth.operator import Operator
     from meho_backplane.operations._preview import PreviewContext
@@ -86,6 +91,9 @@ __all__ = [
     "POLICY_APPLY_OP_ID",
     "SWITCH_OFF_IMPORT",
     "build_policy_apply_preview",
+    "import_named_refusal",
+    "import_refusal",
+    "install_import_approver_refusal",
     "policy_apply",
     "policy_apply_requester_refusal",
     "record_policy_apply_requester",
@@ -106,6 +114,37 @@ SWITCH_OFF_IMPORT: Final[str] = (
 #: Why an install-wide import did not run.
 INSTALL_NEEDS_PLATFORM_ADMIN: Final[str] = (
     "The install's policy changes only when a platform admin approves it."
+)
+
+#: Why a click on Approve was refused: an install-wide import, and the
+#: person who clicked is not a platform admin.
+INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN: Final[str] = (
+    "This import changes the policy of the whole install. Only a platform admin may "
+    "approve it. MEHO stored no approval, and the request still waits: ask a platform "
+    "admin to approve it."
+)
+
+#: Why nobody approves an import and it does not wait: its card holds no plan.
+NO_PLAN_NOBODY_APPROVES: Final[str] = (
+    "This import has no plan, so it cannot run, and nobody can approve it. Send the import again."
+)
+
+#: Why nobody approves an import and it does not wait: the file does not match the call's hash.
+FILE_HASH_DIFFERS: Final[str] = (
+    "The file does not match its SHA-256 (file_sha256), so the import cannot run, and "
+    "nobody can approve it. Send the import again."
+)
+
+#: Why nobody approves an import and the run refuses it: the plan of now is not the card's.
+PLAN_NOT_THE_SAME: Final[str] = (
+    "The import would do something else now than the card shows, so nobody can approve "
+    "it. Make a new request."
+)
+
+#: Why nobody approves an import and it does not wait: its plan has mistakes.
+PLAN_HAS_MISTAKES: Final[str] = (
+    "The policy file has mistakes, so the import cannot run, and nobody can approve "
+    "it. Fix the file and send the import again. The mistakes:"
 )
 
 #: Why an import was refused: an agent, a service login or a hosted agent run asked.
@@ -230,6 +269,91 @@ def policy_apply_requester_refusal(operator: Operator, params: dict[str, Any]) -
     return None
 
 
+def install_import_approver_refusal(card: dict[str, Any]) -> str | None:
+    """Why only a platform admin approves the request of *card*, or ``None``.
+
+    The run of an install-wide import needs a platform admin as the person
+    who clicked, so a click by anyone else is refused before the approval is
+    stored (``register_platform_admin_approves``). The card holds the scope
+    the import was planned for. The run checks the person who clicked again
+    (:func:`policy_apply`).
+    """
+    if card.get("scope") == "install":
+        return INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN
+    return None
+
+
+def plan_as_text(plan: dict[str, Any]) -> str:
+    """What a plan does (its diff, mistakes and no-change part) as text, with every list sorted."""
+
+    def _sorted(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: _sorted(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return sorted((_sorted(i) for i in value), key=lambda i: json.dumps(i, sort_keys=True))
+        return value
+
+    parts = {k: plan.get(k) for k in ("diff", "mistakes", "no_change")}
+    parts = json.loads(json.dumps(parts, default=str))
+    return json.dumps(_sorted(parts), sort_keys=True)
+
+
+async def import_refusal(
+    card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID, stored: bool
+) -> str | None:
+    """Why the import of *params* with this approval card cannot run now, or ``None``.
+
+    The one answer to "can this import run?", with what the run checks before
+    its first change. Four callers: the run (first), the dispatcher before
+    the import waits, every approve click, and ``preview_operation``
+    (``register_nobody_approves``). The switch, the ``CUSTOM_POLICY`` value
+    and a stored policy that changed after the plan depend on the moment:
+    they can still turn up at the run. First the named checks
+    (:func:`import_named_refusal`), then, for a *stored* card (the click), the
+    plan made now must equal the card's plan. The run calls the named checks
+    itself and compares the one plan it saves, under the policy lock
+    (``apply_policy``'s *check_plan*).
+    """
+    refusal = await import_named_refusal(card, params, tenant_id)
+    if refusal is not None or not stored:
+        return refusal
+    async with get_sessionmaker()() as session:
+        plan = await build_plan(
+            session,
+            scope=card["scope"],
+            tenant_id=tenant_id,
+            content=str(params.get("file", "")).encode("utf-8"),
+            custom_policy=custom_policy_on(get_settings()),
+        )
+    return _not_the_card(vars(plan), card)
+
+
+async def import_named_refusal(
+    card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID
+) -> str | None:
+    """The named checks of :func:`import_refusal`, without the compare of the plan."""
+    if not classification_enabled():
+        return SWITCH_OFF_IMPORT
+    if "scope" not in card:
+        return NO_PLAN_NOBODY_APPROVES
+    if card.get("mistakes"):
+        return f"{PLAN_HAS_MISTAKES} {' '.join(map(str, card['mistakes']))}"
+    if card.get("file_sha256") != params.get("file_sha256"):
+        return FILE_HASH_DIFFERS
+    custom_policy = custom_policy_on(get_settings())
+    if (card.get("planned_with_custom_policy") is True) is not custom_policy:
+        return POLICY_CHANGED
+    scope = card["scope"]
+    async with get_sessionmaker()() as session:
+        now = await stored_policy_sha256(session, scope, tenant_id if scope == "tenant" else None)
+        if params.get("based_on") != now:
+            return POLICY_CHANGED
+        install = card.get(PLANNED_WITH_INSTALL_KEY)
+        if custom_policy and install and install != await install_limits_sha256(session):
+            return INSTALL_POLICY_CHANGED
+    return None
+
+
 async def record_policy_apply_requester(ctx: PreviewContext) -> dict[str, Any]:
     """Who asked, stored on the approval card, so the run can check them again."""
     operator = ctx.operator
@@ -278,6 +402,10 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
     from the request: a person, and for ``scope: install`` a platform admin.
     The admin who approves may be the person who asked.
     """
+    card = approved_preview(POLICY_APPLY_OP_ID)
+    refusal = None if card is None else await import_named_refusal(card, params, operator.tenant_id)
+    if refusal is not None:
+        raise ValueError(refusal)
     if not classification_enabled():
         raise ValueError(SWITCH_OFF_IMPORT)
     scope = params["scope"]
@@ -292,11 +420,7 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
     if scope == "install" and not operator.platform_admin:
         raise ValueError(INSTALL_NEEDS_PLATFORM_ADMIN)
     custom_policy = custom_policy_on(get_settings())
-    if _card_switch_differs(custom_policy):
-        raise ValueError(POLICY_CHANGED)
     async with get_sessionmaker()() as session, session.begin():
-        if custom_policy and await _install_changed_since_card(session):
-            raise ValueError(INSTALL_POLICY_CHANGED)
         return await apply_policy(
             session,
             scope=scope,
@@ -307,36 +431,12 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
             imported_by=importer,
             approved_by=operator.sub,
             custom_policy=custom_policy,
+            check_plan=None if card is None else lambda now: _not_the_card(now, card),
         )
 
 
-def _card_switch_differs(custom_policy: bool) -> bool:
-    """True when the approval card was planned with the other ``CUSTOM_POLICY`` value.
-
-    The switch decides whether the ``risk_levels`` part is read and what the
-    plan of the agent rules shows, so a run with the other value would store
-    a plan the approver did not see. A card without the record was planned
-    with the switch off (also a card made before MEHO wrote the record). A
-    run without an approval (an admin in the web console) has no card and
-    plans with the switch now.
-    """
-    card = approved_preview(POLICY_APPLY_OP_ID)
-    if card is None:
-        return False
-    return (card.get("planned_with_custom_policy") is True) is not custom_policy
-
-
-async def _install_changed_since_card(session: AsyncSession) -> bool:
-    """True when the install's limits or classifications differ from the approved card's record.
-
-    Only a tenant import planned with ``CUSTOM_POLICY`` on has the record. A
-    run without an approval has no card and plans with the install's policy
-    now.
-    """
-    card = approved_preview(POLICY_APPLY_OP_ID)
-    if card is None or PLANNED_WITH_INSTALL_KEY not in card:
-        return False
-    return bool(card[PLANNED_WITH_INSTALL_KEY] != await install_limits_sha256(session))
+def _not_the_card(plan: dict[str, Any], card: dict[str, Any]) -> str | None:
+    return None if plan_as_text(plan) == plan_as_text(card) else PLAN_NOT_THE_SAME
 
 
 async def build_policy_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:

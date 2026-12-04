@@ -196,7 +196,7 @@ def test_composites_with_owner_or_repo_all_use_the_shared_check() -> None:
     assert {spec.op_id for spec in with_names} >= {_PR_STATUS_SUMMARY, _REPO_VIEW}
     for spec in with_names:
         assert spec.op_id in NAME_CHECKED_OP_IDS, spec.op_id
-        assert _PARAMS_CHECKS.get(spec.op_id) is owner_repo_params_problem, spec.op_id
+        assert _PARAMS_CHECKS.get(spec.op_id) is (spec.params_check or owner_repo_params_problem)
         for key in {"owner", "repo"} & set(spec.parameter_schema["properties"]):
             assert params_errors(spec.op_id, {key: ".."}, []), (spec.op_id, key)
 

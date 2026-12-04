@@ -407,6 +407,7 @@ from meho_backplane.operations._errors import (
     result_invalid_params,
     result_license_read_off,
     result_no_connector,
+    result_park_check_refused,
     result_preview_binding_required,
     result_preview_hash_mismatch,
     result_probe_pool_busy,
@@ -537,6 +538,7 @@ from meho_backplane.operations.dispatch_limits import (
     resolve_dispatch_concurrency_cap,
     resolve_dispatch_rate_limit,
 )
+from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import (
     descriptor_op_class,
@@ -4280,6 +4282,13 @@ async def _handle_needs_approval(
     refusal = _preflight_denied_refusal(
         op_id=op_id, proposed_effect=proposed_effect, duration_ms=duration_ms
     )
+    # A card that nobody may approve (``register_nobody_approves``), for
+    # example a policy import with no plan: the call does not wait.
+    cannot_run = await nobody_approves_reason(
+        op_id, proposed_effect, params, operator.tenant_id, stored=False
+    )
+    if refusal is None and cannot_run is not None:
+        refusal = result_park_check_refused(op_id, cannot_run, duration_ms)
     if refusal is not None:
         return await _audit_denied_and_return(
             refusal,

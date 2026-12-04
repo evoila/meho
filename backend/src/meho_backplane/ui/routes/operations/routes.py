@@ -183,7 +183,9 @@ from __future__ import annotations
 
 import json
 import uuid
+from functools import partial
 from typing import Any, Final
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
@@ -233,10 +235,19 @@ from meho_backplane.ui.routes.operations.run_view import (
     POLL_SECONDS,
     run_view,
 )
+from meho_backplane.ui.routes.secret_values.audit import (
+    SIGN_IN_TOO_OLD,
+    shown_field_names,
+    write_secret_value_row,
+)
+from meho_backplane.ui.routes.secret_values.sign_in import (
+    has_fresh_secret_sign_in,
+    secret_sign_in_link,
+)
 from meho_backplane.ui.routes.work_ref_form import form_work_ref
 from meho_backplane.ui.templating import get_templates
 
-__all__ = ["build_operations_router"]
+__all__ = ["build_operations_router", "operations_page_path"]
 
 log = structlog.get_logger(__name__)
 
@@ -489,6 +500,7 @@ def build_operations_router() -> APIRouter:
         request: Request,
         descriptor_id: uuid.UUID,
         session: UISessionContext = _require_operator,
+        target: str = Query(default="", max_length=_MAX_TARGET_LENGTH),
     ) -> HTMLResponse:
         """Render the run-confirm modal fragment for *descriptor_id* (T3).
 
@@ -499,7 +511,7 @@ def build_operations_router() -> APIRouter:
         cookie so the double-submit pair lines up after the HTMX swap rotated
         it. Run is in the OPERATOR capability set -- no tenant_admin step.
         """
-        return await _render_run_modal(request, session, descriptor_id)
+        return await _render_run_modal(request, session, descriptor_id, target.strip())
 
     @router.get("/ui/operations/runs/{run_id}", response_class=HTMLResponse)
     async def operations_run_state(
@@ -574,16 +586,23 @@ def build_operations_router() -> APIRouter:
         session: UISessionContext = _require_operator,
         connector_id: str = Query(default="", max_length=_MAX_CONNECTOR_ID_LENGTH),
         q: str = Query(default="", max_length=_MAX_QUERY_LENGTH),
+        op: str = Query(default="", max_length=_MAX_OP_ID_LENGTH),
+        target: str = Query(default="", max_length=_MAX_TARGET_LENGTH),
     ) -> HTMLResponse:
         """Render the operations launcher, content-negotiated by ``HX-Request``.
 
         A picker change re-fetches this route with ``HX-Request: true`` and
         gets only the ``_results.html`` fragment; a normal navigation
         (sidebar link, bookmark, shared search URL) gets the full page.
+
+        With ``op`` (and optionally ``target``), the full page opens the run
+        window of that operation of ``connector_id``, with the target filled
+        in (:func:`operations_page_path`). The address never holds a
+        parameter value.
         """
         if _is_htmx(request):
             return await _render_results(request, session, connector_id, q)
-        return await _render_index(request, session, connector_id, q)
+        return await _render_index(request, session, connector_id, q, op=op, target=target)
 
     return router
 
@@ -671,16 +690,57 @@ async def _render_results(
     return get_templates().TemplateResponse(request, "operations/_results.html", context)
 
 
+def operations_page_path(connector_id: str, op_id: str, target: str | None = None) -> str:
+    """The Operations page address that opens the run window of *op_id*.
+
+    It names the connector, the operation and the target. It never holds a
+    parameter value: the person types the params in the run window.
+    """
+    query = {"connector_id": connector_id, "op": op_id}
+    if target:
+        query["target"] = target
+    return f"/ui/operations?{urlencode(query)}"
+
+
+async def _open_run(
+    operator: Operator, connector_id: str, op_id: str, target: str
+) -> dict[str, str] | None:
+    """The run window the page opens for *op_id* of *connector_id*, or ``None``.
+
+    ``None`` when the address names no operation, or one that is not an
+    enabled operation of the connector for this tenant.
+    """
+    connector_id, op_id = connector_id.strip(), op_id.strip()
+    if not connector_id or not op_id:
+        return None
+    product, version, impl_id = parse_connector_id(connector_id)
+    found = await _descriptor_ids_for_op_ids(
+        tenant_id=operator.tenant_id,
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        op_ids=[op_id],
+    )
+    descriptor_id = found.get(op_id)
+    if descriptor_id is None:
+        return None
+    return {"descriptor_id": str(descriptor_id), "target": target.strip()}
+
+
 async def _render_index(
     request: Request,
     session: UISessionContext,
     connector_id: str,
     q: str,
+    *,
+    op: str = "",
+    target: str = "",
 ) -> HTMLResponse:
     """Render the full-page launcher: picker + group list + search region."""
     operator = await _resolve_operator(session)
     context = await _build_results_context(operator, connector_id, q)
     context["connectors"] = await _list_connectors(operator)
+    context["open_run"] = await _open_run(operator, connector_id, op, target)
     context["active_surface"] = "operations"
     context["page_title"] = "Operations"
     return get_templates().TemplateResponse(request, "operations/index.html", context)
@@ -901,6 +961,7 @@ async def _render_run_modal(
     request: Request,
     session: UISessionContext,
     descriptor_id: uuid.UUID,
+    target: str = "",
 ) -> HTMLResponse:
     """Render the run-confirm modal fragment for *descriptor_id* (T3).
 
@@ -940,6 +1001,8 @@ async def _render_run_modal(
         "connector_id": f"{descriptor.impl_id}-{descriptor.version}",
         "requires_confirmation": requires_confirmation,
         "csrf_token": csrf_token,
+        # The target the page address named, filled into the target field.
+        "target": target,
     }
     response = get_templates().TemplateResponse(request, "operations/_run_modal.html", context)
     set_csrf_cookie(response, csrf_token)
@@ -971,8 +1034,13 @@ async def _render_call_result(
     target-less op runs; an op that needs a target answers
     ``target_required``, shown as that inline ``400``.
 
-    A ``reveal_secret: true`` in ``params`` that shows the values at once
-    makes the page say ``Cache-Control: no-store`` and ``Pragma: no-cache``
+    A ``reveal_secret: true`` in ``params`` runs only when the person's
+    second sign-in is at most 5 minutes old
+    (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`); without it
+    nothing runs and the result shows the link to sign in again. Either way
+    one ``secret_value.web_console`` audit row is written when the page
+    refuses or shows a value. A page that shows the values says
+    ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
     Other pages keep the usual headers.
     """
@@ -1004,6 +1072,18 @@ async def _render_call_result(
     if not asks_reveal(parsed_params):
         return await _start_background_run(request, operator, arguments)
 
+    # A call that shows secret values runs only with a fresh second sign-in.
+    form_target = _form_target(target)
+    if not await has_fresh_secret_sign_in(operator, session.session_id):
+        await write_secret_value_row(
+            operator,
+            reason=SIGN_IN_TOO_OLD,
+            session_id=session.session_id,
+            op_id=op_id,
+            connector_id=connector_id,
+            target=form_target,
+        )
+        return _render_sign_in_needed(request, connector_id, op_id, form_target)
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
@@ -1024,9 +1104,55 @@ async def _render_call_result(
         # requests under its change ticket (#3596); the notice then links to
         # the ticket's oldest-first view.
         "chain": await parked_request_chain(operator.tenant_id, envelope),
+        # A result with a value: htmx keeps no page-history copy of it.
+        "holds_secret": mark.holds_secret,
     }
     response = get_templates().TemplateResponse(request, "operations/_result.html", context)
-    return set_no_store(response) if mark.holds_secret else response
+    if not mark.holds_secret:
+        return response
+    # The shown row and the last sign-in check are one act; the value goes
+    # out only when the written row says ``shown``.
+    late = partial(
+        _render_sign_in_needed, request, connector_id, op_id, form_target, during_read=True
+    )
+    written = await write_secret_value_row(
+        operator,
+        reason=None,
+        session_id=session.session_id,
+        op_id=op_id,
+        connector_id=connector_id,
+        target=form_target,
+        fields=shown_field_names(op_id, envelope.get("result")),
+        late_answer=late,
+    )
+    if written is not None:
+        return late()
+    return set_no_store(response)
+
+
+def _render_sign_in_needed(
+    request: Request,
+    connector_id: str,
+    op_id: str,
+    target: str | None,
+    *,
+    during_read: bool = False,
+) -> HTMLResponse:
+    """The result region when the call did not run: the link to sign in again.
+
+    The sign-in comes back to the Operations page with the same connector,
+    operation and target; the person sends the params again.
+    """
+    context: dict[str, Any] = {
+        "envelope": None,
+        "error_message": None,
+        "connector_id": connector_id,
+        "op_id": op_id,
+        "chain": None,
+        "sign_in_url": secret_sign_in_link(operations_page_path(connector_id, op_id, target)),
+        "during_read": during_read,
+    }
+    return get_templates().TemplateResponse(request, "operations/_result.html", context)
 
 
 async def _start_background_run(

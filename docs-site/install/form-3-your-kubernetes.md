@@ -240,6 +240,7 @@ to `values.yaml`.
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+  --version <chart-version> \
   --namespace meho --create-namespace \
   -f values.yaml \
   --wait --wait-for-jobs --timeout 20m
@@ -249,7 +250,8 @@ The first start takes up to 15 minutes (see below). Helm waits only 5
 minutes by default, so the command gives it 20. Keep `--wait`: without it,
 Helm says `deployed` while a pod still fails.
 
-Pin `--version <chart-version>` in production. Find the versions with
+Put the chart version in place of `<chart-version>`, for example `1.2.3`
+(the release tag without the `v`). Find the newest with
 `helm show chart oci://ghcr.io/evoila/meho-chart`. To deploy by digest
 and verify the signature, see
 [Step 3 of the install trail](index.md#step-3-install-the-chart).
@@ -393,13 +395,14 @@ Do not turn on the emergency switch for this.
 To add a second admin:
 
 1. Route the Keycloak admin console. This is one upgrade, with the same
-   chart version you installed. If you did not pin a version, run
+   chart version you installed. If you do not know it, run
    `helm list -n meho` and read it from the `CHART` column (for example
    `meho-chart-1.2.3` is version `1.2.3`):
 
     ```bash
     helm upgrade meho oci://ghcr.io/evoila/meho-chart \
-      --namespace meho --version <chart-version> \
+      --version <chart-version> \
+      --namespace meho \
       --reuse-values --set coreKeycloak.ingress.exposeAdmin=true
     ```
 
@@ -416,7 +419,8 @@ To add a second admin:
 
     ```bash
     helm upgrade meho oci://ghcr.io/evoila/meho-chart \
-      --namespace meho --version <chart-version> \
+      --version <chart-version> \
+      --namespace meho \
       --reuse-values --set coreKeycloak.ingress.exposeAdmin=false
     ```
 
@@ -432,7 +436,8 @@ options, so the chart stays at the version you run:
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
-  --namespace meho --version <chart-version> \
+  --version <chart-version> \
+  --namespace meho \
   -f values.yaml
 ```
 
@@ -483,6 +488,7 @@ first:
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+  --version <chart-version> \
   --namespace meho --create-namespace \
   -f values-k3s.yaml -f values.yaml \
   --wait --wait-for-jobs --timeout 20m
@@ -543,6 +549,7 @@ steps above stay the same, with these differences:
 
     ```bash
     helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+      --version <chart-version> \
       --namespace meho \
       -f values-vks.yaml -f values.yaml \
       --wait --wait-for-jobs --timeout 20m

@@ -153,6 +153,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_yolo_mode.py",
     # The import lines of every module in tests/ and scripts/ (the light test list).
     "tests/cross/test_light_tests.py",
+    # The requests that every declared read of an HTTP connector sends.
+    "tests/cross/test_declared_reads_send_no_change.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

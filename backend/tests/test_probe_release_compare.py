@@ -1010,7 +1010,7 @@ _HEALTHY_PFSENSE_LINES = (
 
 def _bind9_fingerprint(banner: str) -> dict[str, Any]:
     """The version and build the BIND probe stores for *banner* (``named -v``)."""
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
 
     from meho_backplane.connectors.bind9.connector import Bind9Connector
 
@@ -1036,12 +1036,10 @@ def _bind9_fingerprint(banner: str) -> dict[str, Any]:
         auth_model="shared_service_account",
         extras={},
     )
-    original = Bind9Connector._run_command
-    Bind9Connector._run_command = _run  # type: ignore[method-assign]
-    try:
+    # patch.object removes the attribute again: the class inherits _run_command
+    # from SshConnector, and a copy left on Bind9Connector hides later patches.
+    with patch.object(Bind9Connector, "_run_command", _run):
         fp = asyncio.run(connector.fingerprint(target))
-    finally:
-        Bind9Connector._run_command = original  # type: ignore[method-assign]
     return {"version": fp.version, "build": fp.build}
 
 
@@ -1065,6 +1063,16 @@ def test_a_healthy_version_line_gives_the_release_version() -> None:
         return
     for key, value in observed.items():
         assert _plain(value) == _RELEASE[key], key
+
+
+def test_the_bind9_probe_helper_leaves_no_method_on_the_connector_class() -> None:
+    """The helper's patch is gone after it runs, so a patch on SshConnector reaches Bind9."""
+    from meho_backplane.connectors.bind9.connector import Bind9Connector
+
+    assert "_run_command" not in Bind9Connector.__dict__
+    _bind9_fingerprint(_HEALTHY_BIND_BANNERS[0])
+    assert "_run_command" not in Bind9Connector.__dict__
+    assert Bind9Connector._run_command is SshConnector._run_command
 
 
 def test_the_release_answers_pass_the_new_response_schema() -> None:

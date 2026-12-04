@@ -77,7 +77,6 @@ from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.settings import get_settings
-from meho_backplane.targets import keycloak_same_login
 
 from ._oidc_jwt_helpers import AUDIENCE, ISSUER
 from .test_probe_reason_by_kind import _self_signed
@@ -391,18 +390,21 @@ def test_an_unusable_answer_is_stored_with_a_reason(
 
     async def _probe() -> None:
         nonlocal target
-        if product == "keycloak":
-            async with get_sessionmaker()() as session, session.begin():
-                session.add(target)
-        await keycloak_same_login.probe_login_keys(target)
-        if product == "keycloak":
-            # Each probe path then goes on with the live row, as checked.
-            async with get_sessionmaker()() as session, session.begin():
-                target = await keycloak_same_login.live_probe_row(session, target)
-        # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
-        await targets_api.probe_and_store_fingerprint(
-            _Session(), target, operator=operator, store_target_errors=True
-        )
+        if product != "keycloak":
+            # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
+            await targets_api.probe_and_store_fingerprint(
+                _Session(), target, operator=operator, store_target_errors=True
+            )
+            return
+        # A Keycloak target: the shared probe function runs the key check and
+        # then holds the live row, so the row is stored and the session is real.
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(target)
+        async with get_sessionmaker()() as session, session.begin():
+            target = await session.merge(target)
+            await targets_api.probe_and_store_fingerprint(
+                session, target, operator=operator, store_target_errors=True
+            )
 
     with capture_logs() as logs:
         try:

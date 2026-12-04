@@ -232,7 +232,9 @@ async def _operation(setup: _Setup, *, role: TenantRole = TenantRole.TENANT_ADMI
     return str(result["status"])
 
 
-async def _console(setup: _Setup, *, role: TenantRole = TenantRole.TENANT_ADMIN) -> httpx.Response:
+async def _console(
+    setup: _Setup, *, role: TenantRole = TenantRole.TENANT_ADMIN, action: str = "test-connection"
+) -> httpx.Response:
     async with get_sessionmaker()() as session, session.begin():
         web_session = await create_session(
             session,
@@ -244,19 +246,25 @@ async def _console(setup: _Setup, *, role: TenantRole = TenantRole.TENANT_ADMIN)
         )
     csrf = mint_csrf_token(str(web_session.id))
     async with httpx.AsyncClient(
-        transport=ASGITransport(app=app),
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
         base_url="https://testserver",
         headers={"X-CSRF-Token": csrf, "HX-Request": "true"},
     ) as client:
         client.cookies.set(SESSION_COOKIE_NAME, str(web_session.id))
         client.cookies.set(CSRF_COOKIE_NAME, csrf)
-        return await client.post(f"/ui/connectors/{setup.name}/test-connection", data={})
+        return await client.post(f"/ui/connectors/{setup.name}/{action}", data={})
+
+
+async def _reprobe(setup: _Setup) -> httpx.Response:
+    """The console's Re-probe button."""
+    return await _console(setup, action="probe")
 
 
 _PATHS: dict[str, Callable[[_Setup], Awaitable[Any]]] = {
     "rest": _rest,
     "operation": _operation,
     "console": _console,
+    "reprobe": _reprobe,
 }
 
 
@@ -271,7 +279,6 @@ def _state(row: TargetORM) -> tuple[Any, ...]:
         row.high_risk_source,
         row.login_keys_other_address,
         row.login_keys_checked_at,
-        row.login_keys_check_number,
     )
 
 
@@ -305,32 +312,6 @@ async def test_meho_keys_stay_marked_when_the_probe_then_fails(
     _FakeKeycloak.error = None
     await _probe(path, _setup)
     assert is_high_risk(await _row(_setup.name)) is True
-
-
-async def test_only_the_newest_of_two_overlapping_probes_stores_a_proof(_setup: _Setup) -> None:
-    older_waits, go_on = asyncio.Event(), asyncio.Event()
-    phase = "older"
-
-    async def _root(request: httpx.Request) -> httpx.Response:
-        if phase == "newer":
-            raise httpx.ConnectError("the newer probe cannot reach the target")
-        older_waits.set()
-        await go_on.wait()
-        return httpx.Response(200, json=public_jwks(_OTHER_KEY))
-
-    _setup.serve(_root, _plain_404)
-    await _register_probe_op()
-    older = asyncio.create_task(_operation(_setup))
-    await asyncio.wait_for(older_waits.wait(), _WAIT_SECONDS)
-    phase = "newer"
-    assert await asyncio.wait_for(_operation(_setup), _WAIT_SECONDS) == "ok"
-    go_on.set()
-    # The older probe's check is no longer the newest: it ends with the 409.
-    assert await asyncio.wait_for(older, _WAIT_SECONDS) != "ok"
-
-    row = await _row(_setup.name)
-    assert (row.login_keys_other_address, row.login_keys_checked_at) == (None, None)
-    assert is_high_risk(row) is True
 
 
 async def _denied_rest(setup: _Setup) -> None:
@@ -446,26 +427,6 @@ def _refused_as_changed(path: str, answer: Any) -> None:
 
 def _contacted(setup: _Setup) -> list[Any]:
     return [call for call in setup.router.calls if call.request.url.host == _HOST]
-
-
-@pytest.mark.parametrize("path", list(_PATHS))
-async def test_a_product_edit_while_the_probe_starts_clears_and_contacts_nothing(
-    _setup: _Setup, path: str
-) -> None:
-    _setup.serve(_setup.meho_keys, _plain_404)
-    await _register_probe_op()
-    before = await _row(_setup.name)
-
-    answer = await _edit_while_the_probe_starts(
-        before.id, {"product": "linux"}, lambda: _PATHS[path](_setup)
-    )
-
-    _refused_as_changed(path, answer)
-    after = await _row(_setup.name)
-    assert after.product == "linux"
-    assert _state(after) == _state(before)
-    assert _contacted(_setup) == []
-    assert await _audit_login_keys(before.id) == ["not_checked"]
 
 
 class _OtherKeycloak(_FakeKeycloak):
@@ -591,46 +552,6 @@ _MOVED = "kc-moved.test"
 
 
 @pytest.mark.parametrize("path", ["rest", "operation"])
-async def test_a_host_edit_after_the_key_check_ends_the_probe_with_the_409(
-    _setup: _Setup, path: str
-) -> None:
-    keys_read, go_on = asyncio.Event(), asyncio.Event()
-
-    async def _keys_then_wait(request: httpx.Request) -> httpx.Response:
-        keys_read.set()
-        await go_on.wait()
-        return _setup.meho_keys(request)
-
-    _setup.serve(_keys_then_wait, _plain_404)
-    await _register_probe_op()
-    before = await _row(_setup.name)
-    probe = asyncio.create_task(_PATHS[path](_setup))
-    await asyncio.wait_for(keys_read.wait(), _WAIT_SECONDS)
-    # A person changes the host (the change the PATCH route runs) while the
-    # probe reads the keys of the old host.
-    person = Operator(
-        sub=_SUB,
-        name=None,
-        email=None,
-        raw_jwt=_token(_setup.key),
-        tenant_id=_TENANT_A,
-        tenant_role=TenantRole.TENANT_ADMIN,
-        principal_kind=PrincipalKind.USER,
-    )
-    async with get_sessionmaker()() as session, session.begin():
-        await update_target(_setup.name, TargetUpdate(host=_MOVED), person, session)
-    go_on.set()
-    answer = await asyncio.wait_for(probe, _WAIT_SECONDS)
-
-    _refused_as_changed(path, answer)
-    after = await _row(_setup.name)
-    assert after.host == _MOVED
-    assert after.fingerprint == before.fingerprint
-    assert _FakeKeycloak.probed == []
-    assert await _audit_login_keys(before.id) == ["not_checked"]
-
-
-@pytest.mark.parametrize("path", ["rest", "operation"])
 async def test_a_host_edit_before_the_key_check_probes_only_the_new_host(
     _setup: _Setup, path: str
 ) -> None:
@@ -650,3 +571,146 @@ async def test_a_host_edit_before_the_key_check_probes_only_the_new_host(
     assert {call.request.url.host for call in _setup.router.calls} - {"keycloak.test"} == {_MOVED}
     after = await _row(_setup.name)
     assert (after.host, after.login_keys_other_address) == (_MOVED, f"https://{_MOVED}")
+
+
+def _person(setup: _Setup) -> Operator:
+    return Operator(
+        sub=_SUB,
+        name=None,
+        email=None,
+        raw_jwt=_token(setup.key),
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+    )
+
+
+async def _edit_by_api(setup: _Setup, row_id: uuid.UUID) -> None:
+    """A person changes the host: the change the PATCH route runs."""
+    async with get_sessionmaker()() as session, session.begin():
+        await update_target(setup.name, TargetUpdate(host=_MOVED), _person(setup), session)
+
+
+async def _edit_by_direct_update(setup: _Setup, row_id: uuid.UUID) -> None:
+    """A second connection changes the host with a direct database update."""
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(update(TargetORM).where(TargetORM.id == row_id).values(host=_MOVED))
+
+
+@pytest.mark.parametrize(
+    ("edit", "proof_after"),
+    # A change through the API runs its own key check for the new host,
+    # which clears the old result; a direct update leaves the stored proof.
+    [(_edit_by_api, None), (_edit_by_direct_update, _PROOF)],
+    ids=["api", "direct"],
+)
+async def test_an_edit_during_the_key_read_waits_and_lands_after_the_probe(
+    _setup: _Setup, edit: Callable[[_Setup, uuid.UUID], Awaitable[None]], proof_after: str | None
+) -> None:
+    keys_read, go_on = asyncio.Event(), asyncio.Event()
+
+    async def _keys_then_wait(request: httpx.Request) -> httpx.Response:
+        keys_read.set()
+        await go_on.wait()
+        return _other_keys(request)
+
+    _setup.serve(_keys_then_wait, _plain_404)
+    await _register_probe_op()
+    before = await _row(_setup.name)
+
+    probe = asyncio.create_task(_operation(_setup))
+    await asyncio.wait_for(keys_read.wait(), _WAIT_SECONDS)
+    editing = asyncio.create_task(edit(_setup, before.id))
+    for _ in range(200):
+        if await _lock_waits():
+            break
+        await asyncio.sleep(0.05)
+    assert await _lock_waits()  # the edit waits for the lock of the probe's key check
+    assert not editing.done()
+    go_on.set()
+    await asyncio.wait_for(asyncio.gather(probe, editing), _WAIT_SECONDS)
+
+    after = await _row(_setup.name)
+    # The probe stored its proof for the address it read; at the new host it
+    # counts for nothing, so the target is high risk.
+    assert (after.host, after.login_keys_other_address) == (_MOVED, proof_after)
+    assert is_high_risk(after) is True
+
+
+async def test_a_target_that_never_answers_ends_not_checked_and_frees_the_row(
+    _setup: _Setup,
+) -> None:
+    never = asyncio.Event()
+
+    async def _no_answer(request: httpx.Request) -> httpx.Response:
+        await never.wait()
+        return _other_keys(request)
+
+    _setup.serve(_no_answer, _no_answer)
+    await _register_probe_op()
+    async with get_sessionmaker()() as session, session.begin():
+        marked = update(TargetORM).where(TargetORM.name == _setup.name)
+        await session.execute(marked.values(high_risk=True, high_risk_source="meho"))
+    before = await _row(_setup.name)
+
+    started = asyncio.get_running_loop().time()
+    await asyncio.wait_for(_operation(_setup), _WAIT_SECONDS)
+    took = asyncio.get_running_loop().time() - started
+
+    assert 4.5 <= took < 15, took
+    assert await _audit_login_keys(before.id) == ["not_checked"]
+    after = await _row(_setup.name)
+    assert _state(after) == _state(before)  # the stored result and the mark stay as they were
+    # The row is free: an edit lands at once.
+    await asyncio.wait_for(_edit_by_direct_update(_setup, before.id), 2)
+
+
+def _unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("the target does not answer")
+
+
+async def _make_keycloak(setup: _Setup) -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        await update_target(setup.name, TargetUpdate(product="keycloak"), _person(setup), session)
+
+
+class _PausedLinux(_FakeKeycloak):
+    """A product probe of another product that waits until the test lets it go on."""
+
+    product = "linux"
+    impl_id = "linux-fake"
+    started: ClassVar[asyncio.Event | None] = None
+    go_on: ClassVar[asyncio.Event | None] = None
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        assert _PausedLinux.started is not None and _PausedLinux.go_on is not None
+        _PausedLinux.started.set()
+        await _PausedLinux.go_on.wait()
+        return await super().fingerprint(target, operator)
+
+
+async def test_a_row_that_becomes_keycloak_during_another_products_probe_ends_high_risk(
+    _setup: _Setup,
+) -> None:
+    register_connector_v2(product="linux", version="1.x", impl_id="linux-fake", cls=_PausedLinux)
+    _PausedLinux.started, _PausedLinux.go_on = asyncio.Event(), asyncio.Event()
+    _setup.serve(_unreachable, _unreachable)
+    await _register_probe_op()
+    async with get_sessionmaker()() as session, session.begin():
+        linux = update(TargetORM).where(TargetORM.name == _setup.name)
+        no_proof = {"login_keys_other_address": None, "login_keys_checked_at": None}
+        await session.execute(linux.values(product="linux", **no_proof))
+    row = await _row(_setup.name)
+
+    probe = asyncio.create_task(_operation(_setup))
+    await asyncio.wait_for(_PausedLinux.started.wait(), _WAIT_SECONDS)
+    # A person makes it a Keycloak target while the Linux product probe runs.
+    editing = asyncio.create_task(_make_keycloak(_setup))
+    await asyncio.wait({editing}, timeout=5)  # it lands now, unless the row is held
+    _PausedLinux.go_on.set()
+    await asyncio.wait_for(asyncio.gather(probe, editing), _WAIT_SECONDS)
+
+    after = await _row(_setup.name)
+    assert (after.id, after.product) == (row.id, "keycloak")
+    assert (after.login_keys_other_address, after.login_keys_checked_at) == (None, None)
+    assert is_high_risk(after) is True

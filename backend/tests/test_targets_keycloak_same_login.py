@@ -15,11 +15,13 @@ The register and change routes run as the web console runs them (at once).
 
 from __future__ import annotations
 
+import ast
 import base64
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -29,7 +31,7 @@ import pytest_asyncio
 import respx
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from meho_backplane.api.v1 import targets as targets_api
 from meho_backplane.auth import jwt
@@ -38,7 +40,6 @@ from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import (
-    AuthModel,
     FingerprintResult,
     OperationResult,
     ProbeResult,
@@ -49,7 +50,7 @@ from meho_backplane.connectors.targets.probe import (
     register_targets_probe_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import TARGET_PROBE_RESULT_COLUMNS, AuditLog
+from meho_backplane.db.models import AuditLog
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.targets import keycloak_same_login
@@ -176,7 +177,6 @@ def _row(**more: Any) -> TargetORM:
         "high_risk_source": None,
         "login_keys_other_address": None,
         "login_keys_checked_at": None,
-        "login_keys_check_number": 0,
     }
     return TargetORM(**{**values, **more})
 
@@ -549,13 +549,6 @@ async def _probe_op(_empty_connector_registry: None) -> AsyncIterator[None]:  # 
     yield
 
 
-def _answer(same: bool | None) -> Callable[[Any], Any]:
-    async def _same_login_keys(target: Any) -> bool | None:
-        return same
-
-    return _same_login_keys
-
-
 async def _probe_audit_payloads() -> list[dict[str, Any]]:
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(AuditLog))).scalars().all()
@@ -580,18 +573,23 @@ async def _probe(name: str = "kc") -> dict[str, Any]:
     return await call_operation(_agent(), {**params, "params": {"name": name}})
 
 
+#: What the target answers, and the result the probe's audit row names.
+_PROBE_ANSWERS = {True: (_SAME, "same_login_keys"), False: (_OTHER, "other_login_keys")}
+
+
 @pytest.mark.usefixtures("_probe_op")
 @pytest.mark.parametrize(
     ("same", "named"),
     [(True, "same_login_keys"), (False, "other_login_keys"), (None, "not_checked")],
 )
 async def test_the_probe_runs_the_check_and_its_audit_row_names_the_result(
-    monkeypatch: pytest.MonkeyPatch, same: bool | None, named: str
+    same: bool | None, named: str
 ) -> None:
-    monkeypatch.setattr(keycloak_same_login, "same_login_keys", _answer(same))
     await _insert_target(name="kc", product="keycloak", host=_ALIAS)
 
-    result = await _probe()
+    with respx.mock as mock_router:
+        _mock(mock_router, {_ALIAS: _PROBE_ANSWERS[same][0] if same is not None else _DOWN})
+        result = await _probe()
 
     assert result["status"] == "ok", result
     assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [named]
@@ -609,52 +607,17 @@ async def test_the_probe_checks_the_keys_also_when_the_credential_check_answers_
     async def _missing_field(t: Any, operator: Any) -> None:
         raise HTTPException(status_code=422, detail="the credential has no such field")
 
-    monkeypatch.setattr(keycloak_same_login, "same_login_keys", _answer(True))
     monkeypatch.setattr(targets_api, "check_secret_field_map_sources", _missing_field)
     await _insert_target(name="kc", product="keycloak", host=_ALIAS)
 
-    result = await _probe()
+    with respx.mock as mock_router:
+        _mock(mock_router, {_ALIAS: _SAME})
+        result = await _probe()
 
     assert result["status"] != "ok", result
     assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
         "same_login_keys"
     ]
-
-
-@pytest.mark.usefixtures("_probe_op")
-async def test_a_probe_result_never_lands_on_an_address_changed_while_it_ran(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _host_changes_meanwhile(target: Any) -> bool:
-        async with get_sessionmaker()() as session, session.begin():
-            moved = update(TargetORM).where(TargetORM.name == "kc").values(host=_SECOND)
-            await session.execute(moved)
-        return False
-
-    monkeypatch.setattr(keycloak_same_login, "same_login_keys", _host_changes_meanwhile)
-    await _insert_target(name="kc", product="keycloak", host=_ALIAS)
-
-    assert (await _probe())["status"] == "ok"
-
-    row = await _stored("kc")
-    assert row is not None
-    assert (row.host, row.login_keys_other_address) == (_SECOND, "https://kc-alias.test")
-    assert is_high_risk(row) is True
-
-
-@pytest.mark.usefixtures("_probe_op")
-async def test_a_probe_path_that_does_not_run_the_key_check_first_is_refused() -> None:
-    row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
-
-    with pytest.raises(HTTPException) as refused:
-        await targets_api.probe_and_store_fingerprint(
-            AsyncMock(), row, operator=_agent(), store_target_errors=True
-        )
-
-    assert (refused.value.status_code, refused.value.detail) == (
-        409,
-        "The target changed while the probe started. Run the probe again.",
-    )
 
 
 async def test_a_probe_ends_when_the_key_check_cannot_start(
@@ -669,107 +632,10 @@ async def test_a_probe_ends_when_the_key_check_cannot_start(
         await keycloak_same_login.probe_login_keys(_row())
 
     assert refused.value.status_code == 503
-    assert "could not start the login key check" in str(refused.value.detail)
+    assert "could not run the login key check" in str(refused.value.detail)
 
 
-# --- 5. Any change of the row during the key read --------------------------------
-
-
-#: Columns whose stored values a database rule limits: another allowed value.
-_ALLOWED_CHANGE: dict[str, Any] = {
-    "auth_model": AuthModel.PER_USER.value,
-    "high_risk_source": "admin",
-}
-
-
-def _changed_value(old: Any, python_type: type) -> Any:
-    """Another value of the column's type; a type this table does not know fails the test."""
-    changed: dict[type, Callable[[Any], Any]] = {
-        str: lambda value: f"{value or ''}-changed",
-        bool: lambda value: not value,
-        int: lambda value: (value or 0) + 1,
-        datetime: lambda value: datetime.now(UTC),
-        dict: lambda value: {"changed": True},
-        list: lambda value: ["changed"],
-        uuid.UUID: lambda value: uuid.uuid4(),
-    }
-    assert python_type in changed, f"no changed value for the column type {python_type}"
-    return changed[python_type](old)
-
-
-#: Every target column that is not a probe result; ``id`` cannot change.
-_CHANGED_COLUMNS = sorted(
-    column.key
-    for column in TargetORM.__mapper__.column_attrs
-    if column.key not in TARGET_PROBE_RESULT_COLUMNS | {"id"}
-)
-#: A change that takes the row away from the caller ends with a 404, not the 409.
-_ROW_GONE = {"tenant_id", "deleted_at"}
-
-
-@pytest.mark.usefixtures("_probe_op")
-@pytest.mark.parametrize("column", _CHANGED_COLUMNS)
-async def test_any_change_of_the_row_during_the_key_read_ends_the_probe(column: str) -> None:
-    row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
-    committed: list[str] = []
-
-    async def _change_then_answer(request: httpx.Request) -> httpx.Response:
-        async with get_sessionmaker()() as session, session.begin():
-            live = await session.get(TargetORM, row.id)
-            assert live is not None
-            python_type = TargetORM.__mapper__.columns[column].type.python_type
-            value = _ALLOWED_CHANGE.get(column) or _changed_value(
-                getattr(live, column), python_type
-            )
-            setattr(live, column, value)
-        committed.append(column)
-        return httpx.Response(200, json=public_jwks(_OTHER_KEY))
-
-    with respx.mock as mock_router:
-        mock_discovery_and_jwks(mock_router, public_jwks(_LOGIN_KEY))
-        mock_router.get(_certs_url(_ALIAS)).mock(side_effect=_change_then_answer)
-        mock_router.get(_certs_url(_ALIAS, "/auth")).mock(side_effect=lambda _r: _NO_REALM())
-        result = await _probe()
-
-    assert committed == [column]  # the change itself was stored
-    assert result["status"] != "ok", result
-    expected = "not found" if column in _ROW_GONE else "The target changed while the probe started"
-    assert expected in str(result), result
-    async with get_sessionmaker()() as session:
-        after = await session.get(TargetORM, row.id)
-    assert after is not None
-    assert (after.fingerprint, after.login_keys_other_address) == (None, None)
-    if column not in _ROW_GONE:
-        assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
-            "not_checked"
-        ]
-
-
-@pytest.mark.usefixtures("_probe_op")
-async def test_an_admin_mark_set_during_the_key_read_ends_the_probe() -> None:
-    row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
-
-    async def _mark_then_answer(request: httpx.Request) -> httpx.Response:
-        async with get_sessionmaker()() as session, session.begin():
-            live = await session.get(TargetORM, row.id)
-            assert live is not None
-            live.high_risk, live.high_risk_source = True, "admin"
-        return httpx.Response(200, json=public_jwks(_OTHER_KEY))
-
-    with respx.mock as mock_router:
-        mock_discovery_and_jwks(mock_router, public_jwks(_LOGIN_KEY))
-        mock_router.get(_certs_url(_ALIAS)).mock(side_effect=_mark_then_answer)
-        mock_router.get(_certs_url(_ALIAS, "/auth")).mock(side_effect=lambda _r: _NO_REALM())
-        result = await _probe()
-
-    assert "The target changed while the probe started" in str(result), result
-    assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
-        "not_checked"
-    ]
-    async with get_sessionmaker()() as session:
-        after = await session.get(TargetORM, row.id)
-    assert after is not None
-    assert (after.high_risk, after.high_risk_source, after.fingerprint) == (True, "admin", None)
+# --- 5. The admin mark and the one shared probe function --------------------------
 
 
 @pytest.mark.usefixtures("_probe_op")
@@ -852,3 +718,49 @@ async def test_meho_never_weakens_an_admin_mark(writer: str, state: str) -> None
     before, after = _MARK_STATES[state]
 
     assert await _WRITERS[writer](before) == after
+
+
+def _calls_in_functions(tree: ast.AST, name: str) -> list[tuple[str, int]]:
+    """Each call of *name*: the function it sits in, and its line."""
+    found: list[tuple[str, int]] = []
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for node in ast.walk(function):
+            called = getattr(node, "func", None) if isinstance(node, ast.Call) else None
+            if getattr(called, "id", getattr(called, "attr", None)) == name:
+                found.append((function.name, node.lineno))
+    return found
+
+
+def test_every_probe_path_reaches_the_product_probe_only_through_the_shared_function() -> None:
+    """The product probe runs only inside the shared function, after its key check.
+
+    So the REST probe, ``targets.probe`` and the console's Re-probe and
+    "Test connection" cannot reach the credential step without the key check.
+    """
+    source = Path(targets_api.__file__).parents[2]
+    callers = {
+        (path.relative_to(source).as_posix(), function)
+        for path in sorted(source.rglob("*.py"))
+        for function, _ in _calls_in_functions(
+            ast.parse(path.read_text()), "fingerprint_or_unreachable"
+        )
+    }
+    assert callers == {("api/v1/targets.py", "probe_and_store_fingerprint")}
+    shared = ast.parse(Path(targets_api.__file__).read_text())
+    lines = {
+        name: [
+            line
+            for function, line in _calls_in_functions(shared, name)
+            if function == "probe_and_store_fingerprint"
+        ]
+        for name in (
+            "probe_login_keys",
+            "check_secret_field_map_sources",
+            "fingerprint_or_unreachable",
+        )
+    }
+    assert lines["probe_login_keys"] and lines["check_secret_field_map_sources"]
+    assert max(lines["probe_login_keys"]) < min(lines["check_secret_field_map_sources"])
+    assert max(lines["check_secret_field_map_sources"]) < min(lines["fingerprint_or_unreachable"])

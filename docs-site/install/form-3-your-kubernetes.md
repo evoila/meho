@@ -495,6 +495,50 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 
 ### k3s
 
+No cluster yet? On a Linux machine, one command starts a k3s cluster
+with one node ([k3s quick start](https://docs.k3s.io/quick-start)):
+
+```bash
+curl -sfL https://get.k3s.io | sh -
+```
+
+Then wait until the node is ready and Traefik has an address:
+
+```bash
+sudo k3s kubectl wait --for=condition=Ready node --all --timeout=5m
+sudo k3s kubectl -n kube-system get svc traefik
+```
+
+Traefik is ready when the second command shows an address under
+`EXTERNAL-IP`. That takes about a minute. If the command says the
+Service is not found, wait a little and run it again.
+
+Helm and `kubectl` need the login file of the cluster,
+`/etc/rancher/k3s/k3s.yaml`. Only root can read it. Point the variable
+`KUBECONFIG` at it. These steps do not touch an existing
+`~/.kube/config`. As root:
+
+```bash
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+```
+
+Or, as your own user, copy the file to a separate private file and point
+`KUBECONFIG` at that file:
+
+```bash
+mkdir -p ~/.kube
+sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/k3s.yaml
+sudo chown "$(id -u):$(id -g)" ~/.kube/k3s.yaml
+chmod 600 ~/.kube/k3s.yaml
+export KUBECONFIG=~/.kube/k3s.yaml
+```
+
+The variable holds only in this shell. Set it again in a new shell.
+
+The file points to `https://127.0.0.1:6443`. To work from another
+machine, copy the file there and change that address to the address of
+the k3s machine.
+
 k3s brings Traefik, in the namespace `kube-system`, and enforces
 network rules. Use the example file
 [`values-k3s.yaml`](https://github.com/evoila/meho/blob/main/deploy/values-examples/values-k3s.yaml).
@@ -544,9 +588,8 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 MEHO's call to its own address works when the name `ingress.host`
 resolves to an address that `kubectl -n kube-system get svc traefik`
 shows under `EXTERNAL-IP`. k3s then sends the call straight to Traefik.
-We read this from the k3s and Kubernetes sources. It is not yet tested on
-a live k3s cluster. [Issue 6922](https://github.com/evoila/meho/issues/6922)
-checks it.
+The install test of MEHO release 0.49.0 on a fresh k3s cluster showed
+that this works.
 If the name resolves to another address (for example a public address
 that a router translates, or a proxy in front), the file's rule does not
 match. Add a rule for that address in `networkPolicy.extraEgress`.
@@ -620,3 +663,44 @@ steps above stay the same, with these differences:
 One message is normal: right after the install, the Pods of PostgreSQL
 and OpenBao show the warning "unbound immediate PersistentVolumeClaims"
 for about 20 seconds. It goes away when vSphere has made the disks.
+
+## Remove the install fully
+
+This part says only what the install test ran: a k3s cluster that was
+made only for MEHO, with the default storage of k3s.
+
+`helm uninstall` leaves three kinds of objects behind: the two disks,
+the Secrets with the passwords and keys, and the objects of the setup
+Jobs. Delete them together, or none of them. New passwords do not match
+old data, and old passwords do not match a new database.
+
+The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release.
+
+```bash
+helm uninstall meho -n meho --wait
+kubectl -n meho delete pvc -l app.kubernetes.io/instance=meho
+kubectl -n meho delete secret -l meho.evoila.com/managed-by=core-bootstrap
+kubectl -n meho delete configmap,serviceaccount,role,rolebinding -l app.kubernetes.io/instance=meho
+```
+
+You should see `release "meho" uninstalled`, then the two disks, the
+Secrets and four other objects deleted. Each command lists what it
+deletes. In the install test, both disks had the reclaim policy
+`Delete`, the policy of the default storage of k3s.
+
+To remove k3s too, run its uninstall script:
+
+```bash
+sudo /usr/local/bin/k3s-uninstall.sh
+```
+
+The script removes all k3s data, also the data of `local-path`.
+
+This part does not cover these cases: a cluster that you keep and share
+with other workloads, a storage class that keeps disks (reclaim policy
+`Retain`), a reinstall over old disks, and a setup Job that failed. In
+those cases, ask your cluster admin before you delete anything.
+
+On VKS, follow
+[Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

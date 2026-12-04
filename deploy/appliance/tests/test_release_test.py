@@ -32,12 +32,12 @@ import textwrap
 import threading
 import types
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest import mock
 
 APPLIANCE = Path(__file__).resolve().parents[1]
 RELEASE = APPLIANCE / "tests" / "release"
@@ -269,7 +269,7 @@ class KeycloakFirstLoginTests(unittest.TestCase):
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
         site = f"http://127.0.0.1:{start.server_port}"
-        with mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
+        with unittest.mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
             opener = kc.opener_for(f"{site}/", None, None)
             with opener.open(f"{site}/same", timeout=10) as reply:
                 self.assertEqual(f"{site}/done", reply.geturl())

@@ -394,7 +394,9 @@ class RunnerTest(unittest.TestCase):
         level = [
             x
             for x in lines
-            if x["cell"].startswith("default_policy:caution:") and x["way"] != "console"
+            if x["cell"].startswith("default_policy:caution:")
+            and x["way"] != "console"
+            and x["note"] != runner_module.EXPLAIN_PARAMS
         ]
         self.assertTrue(level)
         self.assertTrue(all(x["result"] == "fail" for x in level))
@@ -507,7 +509,9 @@ class RunnerTest(unittest.TestCase):
         caution = [
             x
             for x in lines
-            if x["cell"].startswith("default_policy:caution:") and x["way"] != "console"
+            if x["cell"].startswith("default_policy:caution:")
+            and x["way"] != "console"
+            and x["note"] != runner_module.EXPLAIN_PARAMS
         ]
         self.assertTrue(caution)
         self.assertTrue(all(x["result"] == "fail" for x in caution))
@@ -681,7 +685,8 @@ class RunnerTest(unittest.TestCase):
 
         code, _, err, _ = self.run_runner(edit=no_token)
         self.assertEqual(code, 2)
-        self.assertIn("PPE_NOT_SET is not set", err)
+        self.assertIn("logins (entry 1).token_env: the variable it names is not set", err)
+        self.assertNotIn("PPE_NOT_SET", err)
         self.assertEqual(self.install.log, [])
 
     # --- round one of the review ---------------------------------------------
@@ -766,7 +771,7 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaises(StandInError) as caught:
             load_stand_in(path, {}, Hider(), list(PLAN["levels"]), [])
         self.assertNotIn(marker, str(caught.exception))
-        self.assertIn("not a valid YAML file", str(caught.exception))
+        self.assertIn("the stand-in file cannot be used", str(caught.exception))
 
     def test_an_error_code_that_meho_does_not_define_is_not_written(self) -> None:
         odd = "made_up_" + "".join(chr(ord("a") + int(c, 16) % 26) for c in uuid.uuid4().hex)
@@ -903,6 +908,164 @@ class RunnerTest(unittest.TestCase):
         found = cases_module.generate(plan)["preview_may_be_unavailable"]
         self.assertIs(found["destructive"], False)
         self.assertIs(found["safe"], PLAN["default_policy"][0].get("preview") is not True)
+
+    # --- round two of the review ---------------------------------------------
+
+    def test_a_marker_in_any_place_of_the_stand_in_file_reaches_no_output(self) -> None:
+        marker = "mk" + uuid.uuid4().hex
+        base = "install: https://meho.example.test\nadmin: a\n"
+        login = "  a: {kind: person, role: Admin, token_env: PPE_T}\n"
+        files = {
+            # A parse error, with the marker as a value and as a key.
+            "parse error, value": ("ParserError", f"install: [{marker}\n"),
+            "parse error, key": ("ParserError", f"{marker}: [\n"),
+            # A tag the parser does not know.
+            "tag": ("ConstructorError", f"install: !{marker} x\n"),
+            # A value-conversion error.
+            "conversion": (
+                "ValueError",
+                f"{base}logins:\n{login}levels:\n  safe:\n    params: {{n: !!int {marker}}}\n",
+            ),
+            # Schema errors: a login name, a key, a variable name, values.
+            "login name": (
+                "StandInError",
+                f"{base}logins:\n  {marker}: {{kind: bogus, role: Admin, token_env: PPE_T}}\n",
+            ),
+            "key": ("StandInError", f"{base}logins:\n{login}callers:\n  {marker}: a\n"),
+            "level key": (
+                "StandInError",
+                f"{base}logins:\n{login}levels:\n  {marker}: {{connector: c, op_id: o}}\n",
+            ),
+            "variable name": (
+                "StandInError",
+                f"{base}logins:\n  a: {{kind: person, role: Admin, token_env: {marker}}}\n",
+            ),
+            "value of a login": (
+                "StandInError",
+                f"{base}logins:\n{login}callers:\n  person: {marker}\n",
+            ),
+            "value of a kind": (
+                "StandInError",
+                f"{base}logins:\n  a: {{kind: {marker}, role: Admin, token_env: PPE_T}}\n",
+            ),
+            "value of the address": (
+                "StandInError",
+                f"install: {marker}\nadmin: a\nlogins:\n{login}",
+            ),
+        }
+        env = {"PPE_T": "-".join(("made", "up", uuid.uuid4().hex))}
+        for place, (kind, text) in files.items():
+            with self.subTest(place=place):
+                stand_in = self.folder / "stand-in.yaml"
+                stand_in.write_text(text, encoding="utf-8")
+                out = self.folder / "results.jsonl"
+                out.unlink(missing_ok=True)
+                argv = ["--cases", str(self.cases), "--stand-in", str(stand_in), "--out", str(out)]
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    code = runner_module.main(argv, env=env)
+                self.assertEqual(code, 2)
+                written = out.read_text() if out.exists() else ""
+                self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue() + written)
+                self.assertIn("the stand-in file cannot be used", stderr.getvalue())
+                self.assertIn(f"({kind}", stderr.getvalue())
+        self.assertEqual(self.install.log, [])
+
+    def test_a_stand_in_fault_names_its_place_by_position(self) -> None:
+        path = self.folder / "stand-in.yaml"
+        path.write_text(
+            "install: https://meho.example.test\nadmin: a\nlogins:\n"
+            "  a: {kind: person, role: Admin, token_env: PPE_T}\n"
+            "  b: {kind: person, role: Admin, token_env: PPE_T}\n"
+            "  c: {kind: bogus, role: Admin, token_env: PPE_T}\n",
+            encoding="utf-8",
+        )
+        with self.assertRaises(StandInError) as caught:
+            load_stand_in(path, {"PPE_T": "x"}, Hider(), list(PLAN["levels"]), [])
+        self.assertIn("logins (entry 3).kind: one of", str(caught.exception))
+        path.write_text("install: [x\n\n  y: [\n", encoding="utf-8")
+        with self.assertRaises(StandInError) as caught:
+            load_stand_in(path, {}, Hider(), list(PLAN["levels"]), [])
+        self.assertRegex(str(caught.exception), r"\(\w+Error, line \d+\)$")
+
+    def test_a_failed_call_that_names_its_saved_request_is_rejected_at_the_end(self) -> None:
+        self.install.audit_commit_failed = ("dangerous", "agent")
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        failed = [
+            x
+            for x in lines
+            if x["cell"] == "default_policy:dangerous:service_agent" and x["way"] == "rest"
+        ]
+        self.assertEqual([x["result"] for x in failed], ["fail"])
+        self.assertIn("status error", failed[0]["note"])
+        saved = [
+            r
+            for r in self.install.requests.values()
+            if r["login"] == "agent" and r["level"] == "dangerous"
+        ]
+        self.assertTrue(saved)
+        for request in saved:
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn("may still wait: 0", text)
+        self.assertNotIn("[left]", text)
+
+    def test_a_line_that_can_never_be_tested_is_not_covered_whatever_follows(self) -> None:
+        # Every setup preview fails; caution has params; dangerous has no may_run.
+        self.install.preview_fails = {"admin"}
+
+        def no_run(data: dict[str, Any]) -> None:
+            del data["levels"]["dangerous"]["may_run"]
+
+        code, _, _, lines = self.run_runner(edit=no_run)
+        self.assertEqual(code, 1)
+        explain = [
+            x
+            for x in lines
+            if x["cell"].startswith("default_policy:caution:") and x["way"] == "explain"
+        ]
+        self.assertTrue(explain)
+        for line in explain:
+            self.assertEqual(
+                (line["result"], line["note"]), ("not covered", runner_module.EXPLAIN_PARAMS)
+            )
+        calls = [
+            x
+            for x in lines
+            if x["cell"].startswith("default_policy:dangerous:")
+            and x["way"] in ("rest", "mcp_call")
+        ]
+        self.assertTrue(calls)
+        approve = [x for x in lines if x["cell"].startswith("approve:Admin:dangerous:")]
+        approve = [x for x in approve if x["note"] != runner_module.CONSOLE_WAY]
+        self.assertTrue(approve)
+        for line in calls + approve:
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn("does not let demo.dangerous run", line["note"])
+        # A line that can be tested keeps its failure.
+        caution = [
+            x
+            for x in lines
+            if x["cell"] == "default_policy:caution:service_agent" and x["way"] == "rest"
+        ]
+        self.assertEqual([x["result"] for x in caution], ["fail"])
+
+    def test_explain_without_a_command_line_is_not_covered_whatever_follows(self) -> None:
+        self.install.preview_fails = {"admin"}
+
+        def no_cli(data: dict[str, Any]) -> None:
+            del data["cli"]
+
+        _, _, _, lines = self.run_runner(edit=no_cli)
+        explain = [
+            x
+            for x in lines
+            if x["way"] == "explain" and x["cell"].startswith("default_policy:safe:")
+        ]
+        self.assertTrue(explain)
+        for line in explain:
+            self.assertEqual(line["result"], "not covered", line)
+            self.assertIn("names no meho command line", line["note"])
 
 
 if __name__ == "__main__":

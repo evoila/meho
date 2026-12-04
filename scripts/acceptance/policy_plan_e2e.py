@@ -452,32 +452,35 @@ class Runner:
         else:
             answer = self.install.rest("POST", "/api/v1/operations/call", login.token, body, ref)
         reply = answer.body if isinstance(answer.body, dict) else {}
+        # Every answer, good or failed, may name the request that the call saved.
+        request = self._collect(reply, ref, login)
         if _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused"):
-            del self.open_refs[ref]
-        return {"sent": True, "ref": ref, "reply": reply, "code": answer.code}
+            self.open_refs.pop(ref, None)
+        return {"sent": True, "ref": ref, "reply": reply, "code": answer.code, "request": request}
 
-    def _request_of(self, sent: dict[str, Any], login: Login) -> str | None:
-        """The request that this call made, when the call gave its ID back.
+    def _collect(self, reply: dict[str, Any], ref: str, login: Login) -> str | None:
+        """The one place that collects the request IDs of the run's own calls.
 
-        The request is this run's only when a read shows the call's own work
-        reference; only then may the run reject it. A waiting call without
-        such a request keeps its work reference open: a ``[left]`` line.
+        It reads every answer of a call, good or failed. A request is this
+        run's only when a read shows the call's own work reference; only then
+        may the cleanup reject it. A call without such a request keeps its work
+        reference open: a ``[left]`` line.
         """
-        extras = sent["reply"].get("extras")
+        extras = reply.get("extras")
         request = extras.get("approval_request_id") if isinstance(extras, dict) else None
         if not isinstance(request, str) or not _UUID.fullmatch(request):
             return None
         read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.token)
-        if not read.ok or read.body.get("work_ref") != sent["ref"]:
+        if not read.ok or read.body.get("work_ref") != ref:
             self.left.append(
                 f"request {request} of the login {login.name}: the call gave its ID back, "
-                f"but a read does not show the call's work reference {sent['ref']} "
+                f"but a read does not show the call's work reference {ref} "
                 f"(HTTP {read.code}); not rejected"
             )
             return None
         self.requests[request] = login.name
         self.people_known[request] = read.body.get("people_behind_known")
-        self.open_refs.pop(sent["ref"], None)
+        self.open_refs.pop(ref, None)
         return request
 
     def audit_row(
@@ -528,11 +531,28 @@ class Runner:
                 lines.append(
                     line.not_covered(f"the stand-in file names no operation for {case['level']}")
                 )
+            elif (never := self._never_tested(way, op)) is not None:
+                # Decided from the stand-in file alone, before any setup result.
+                lines.append(line.not_covered(never))
             elif case["level"] in self._level_problem:
                 lines.append(_mark(line, self._level_problem[case["level"]]))
             else:
                 lines.append(self._column_way(line, case, way, login, op))
         return []
+
+    def _never_tested(self, way: str, op: Operation) -> str | None:
+        """Why the runner can never test this way in for *op*; None when it can.
+
+        Only the stand-in file decides it, so it comes before any call or setup
+        result: such a line is "not covered" whatever happens afterwards.
+        """
+        if way == "explain" and not self.install.cli:
+            return "the stand-in file names no meho command line (cli)"
+        if way == "explain" and op.params:
+            return EXPLAIN_PARAMS
+        if way in ("rest", "mcp_call") and not op.may_run:
+            return f"not sent: the stand-in file does not let {op.op_id} run"
+        return None
 
     _case_hard_limit = _case_default_policy
 
@@ -572,7 +592,7 @@ class Runner:
             status = shape(reply.get("status"), _STATUSES)
             line.fail(f"the call answered HTTP {sent['code']} with status {status}")
             return line
-        request = self._request_of(sent, login)
+        request = sent["request"]
         self._made[(login.name, "token", level)] = (request, answer_word(reply.get("status")))
         _check_answer(line, Reply(200, reply), "status")
         if row is None:
@@ -589,10 +609,7 @@ class Runner:
         return line
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
-        if not self.install.cli:
-            return line.not_covered("the stand-in file names no meho command line (cli)")
-        if op.params:
-            return line.not_covered(EXPLAIN_PARAMS)
+        # No command line, or params: decided before, in _never_tested.
         principal = "person" if caller in ("person", "personal_agent") else login.kind
         args = [
             op.connector,
@@ -666,10 +683,14 @@ class Runner:
         if case["relation"] == "other_person" and requester.name == reader.name:
             return "the approver is the person who made the request"
         op = self.s.levels.get(case["level"])
-        if op is None or case["level"] in self._level_problem:
-            return self._level_problem.get(
-                case["level"], f"the stand-in file names no operation for {case['level']}"
-            )
+        if op is None:
+            return f"the stand-in file names no operation for {case['level']}"
+        # Decided from the stand-in file alone, before any setup result.
+        never = self._never_tested("rest", op)
+        if never is not None:
+            return never
+        if case["level"] in self._level_problem:
+            return self._level_problem[case["level"]]
         request, why = self._made_request(requester, how, case["level"], op)
         return (reader, request) if request else why
 
@@ -686,10 +707,7 @@ class Runner:
             elif not _good(Reply(sent["code"], sent["reply"]), _GOOD_CALL):
                 self._made[key] = (None, _Failed(f"the call answered HTTP {sent['code']}"))
             else:
-                self._made[key] = (
-                    self._request_of(sent, login),
-                    answer_word(sent["reply"].get("status")),
-                )
+                self._made[key] = (sent["request"], answer_word(sent["reply"].get("status")))
         request, answer = self._made[key]
         if request is None:
             if isinstance(answer, _Failed) or answer.startswith("not sent"):

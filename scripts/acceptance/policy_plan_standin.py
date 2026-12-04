@@ -38,7 +38,16 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 
 
 class StandInError(ValueError):
-    """The stand-in file is wrong, or a variable it names is not set."""
+    """The stand-in file is wrong, or a variable it names is not set.
+
+    Its text names a place only with the words of this module (section and
+    key names such as ``logins`` or ``callers``) and with positions, never
+    with a name, key, value or tag from the file.
+    """
+
+
+#: The fixed sentence of every fault met while reading the stand-in file.
+CANNOT_USE = "the stand-in file cannot be used"
 
 
 @dataclass(frozen=True)
@@ -93,13 +102,13 @@ def _secret(env: Mapping[str, str], name: Any, where: str, hider: Hider) -> str:
     variable = _text(name, where)
     value = env.get(variable, "")
     if not value:
-        raise StandInError(f"{where}: the variable {variable} is not set")
+        raise StandInError(f"{where}: the variable it names is not set")
     hider.add(value)
     return value
 
 
-def _login(name: str, data: Any, env: Mapping[str, str], hider: Hider) -> Login:
-    where = f"logins.{name}"
+def _login(name: str, position: int, data: Any, env: Mapping[str, str], hider: Hider) -> Login:
+    where = f"logins (entry {position})"
     if not isinstance(data, dict):
         raise StandInError(f"{where}: must be a mapping")
     kind = data.get("kind")
@@ -139,11 +148,13 @@ def _pick(
     if not isinstance(data, dict):
         raise StandInError(f"{where}: must be a mapping")
     picked = {}
-    for key, name in data.items():
+    for position, (key, name) in enumerate(data.items(), start=1):
         if key not in keys:
-            raise StandInError(f"{where}.{key}: not known; known: {', '.join(keys)}")
+            raise StandInError(
+                f"{where} (entry {position}): not a known key; known: {', '.join(keys)}"
+            )
         if name not in logins:
-            raise StandInError(f"{where}.{key}: no login named {name!r}")
+            raise StandInError(f"{where}.{key}: names no login of the file")
         picked[key] = logins[name]
     return picked
 
@@ -180,17 +191,9 @@ def _install(value: Any) -> str:
 
 
 def _read(path: Path) -> dict[str, Any]:
-    # No text of the fault: a YAML error repeats the line it cannot read.
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        raise StandInError(f"{path}: cannot read the file") from None
-    try:
-        data = yaml.safe_load(text)
-    except yaml.YAMLError:
-        raise StandInError(f"{path}: not a valid YAML file") from None
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise StandInError(f"{path}: must be a mapping")
+        raise StandInError("the file: must be a mapping")
     return data
 
 
@@ -215,21 +218,47 @@ def _operations(data: Any, part: str, known: list[str]) -> dict[str, Operation]:
     block = data or {}
     if not isinstance(block, dict):
         raise StandInError(f"{part}: must be a mapping")
-    for key in block:
+    for position, key in enumerate(block, start=1):
         if key not in known:
-            raise StandInError(f"{part}.{key}: not known; known: {', '.join(known)}")
+            raise StandInError(
+                f"{part} (entry {position}): not a known key; known: {', '.join(known)}"
+            )
     return {k: _operation(f"{part}.{k}", v) for k, v in block.items()}
 
 
 def load_stand_in(
     path: Path, env: Mapping[str, str], hider: Hider, levels: list[str], rules: list[str]
 ) -> StandIn:
-    """Read *path*. Every token and password it names is added to *hider*."""
+    """Read *path*. Every token and password it names is added to *hider*.
+
+    One catch holds the whole read and check of the file. Its error says a
+    fixed sentence, the kind of the fault (its class name), and the line when
+    the YAML parser gives one. Only this module's own fault adds where, in
+    its own words and positions. No text from the file, and no text of
+    another fault, reaches an output.
+    """
+    try:
+        return _load(path, env, hider, levels, rules)
+    except StandInError as exc:
+        raise StandInError(f"{CANNOT_USE} (StandInError): {exc.args[0]}") from None
+    except Exception as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = getattr(mark, "line", None)
+        where = f", line {line + 1}" if isinstance(line, int) else ""
+        raise StandInError(f"{CANNOT_USE} ({type(exc).__name__}{where})") from None
+
+
+def _load(
+    path: Path, env: Mapping[str, str], hider: Hider, levels: list[str], rules: list[str]
+) -> StandIn:
     data = _read(path)
     raw_logins = data.get("logins")
     if not isinstance(raw_logins, dict) or not raw_logins:
         raise StandInError("logins: must name at least one login")
-    logins = {str(n): _login(str(n), d, env, hider) for n, d in raw_logins.items()}
+    logins = {
+        str(n): _login(str(n), i, d, env, hider)
+        for i, (n, d) in enumerate(raw_logins.items(), start=1)
+    }
     callers = _pick(logins, data.get("callers"), "callers", CALLER_KEYS)
     _check_callers(callers)
     cli, tenant = data.get("cli"), data.get("tenant")

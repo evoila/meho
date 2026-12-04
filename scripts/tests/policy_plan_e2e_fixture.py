@@ -170,6 +170,8 @@ class FakeInstall:
         self.lookup_empty = False
         #: A reject that answers well but changes nothing.
         self.reject_does_nothing = False
+        #: (level, login) whose waiting call saves its request and then fails.
+        self.audit_commit_failed: tuple[str, str] | None = None
         #: The HTTP code of every audit row read by its ID (default: the row).
         self.audit_show_code: int | None = None
         self.log: list[dict[str, Any]] = []
@@ -274,6 +276,18 @@ class FakeInstall:
                 "work_ref": ref,
             }
             reply["extras"] = {"approval_request_id": request}
+            if self.audit_commit_failed == (level, login):
+                # The request is saved, but the call fails after it (MEHO's
+                # ``audit_commit_failed`` answer): the answer still names it.
+                reply = {
+                    "status": "error",
+                    "audit_id": None,
+                    "extras": {
+                        "error_code": "audit_commit_failed",
+                        "execution_outcome": "uncertain",
+                        "approval_request_id": request,
+                    },
+                }
         return {**reply, **self.override.get("call", {})}
 
     def explain(self, body: dict[str, Any]) -> dict[str, Any]:

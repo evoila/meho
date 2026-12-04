@@ -115,6 +115,10 @@ the test process. This test runs them on a whole running install.
   when the request's ID came back from its own call in this run, and a
   read shows that the request carries that call's work reference. The
   reason names the run.
+- One place collects these request IDs, from every answer of the run's
+  own calls, good or failed. A failed call that still names its saved
+  request stays a failed line, and its request is rejected at the end.
+  The cleanup works from that list only.
 - A reject counts only when its answer says `rejected` for that request
   ID, and a read afterwards shows the request rejected.
 - Everything else is a `[left]` line, and the exit code is 1:
@@ -139,8 +143,12 @@ the test process. This test runs them on a whole running install.
   Anything else from an answer is written as its kind and its length,
   never as its text.
 - No text of an error goes into a result. A failed `meho policy explain`
-  writes only its exit code and one fixed sentence. A stand-in file that
-  is not valid YAML gives one fixed sentence, without the line.
+  writes only its exit code and one fixed sentence.
+- No text of an error from reading the stand-in file reaches an output.
+  One check holds the whole read of the file. It says a fixed sentence,
+  the kind of the error (its class name), and the line number when the
+  YAML parser gives one. A fault in the file's content adds where it is,
+  in the runner's own words (see "Write the stand-in file").
 - It never prints or writes a token. Everything it prints or writes
   goes through one writer, which also hides every token it read and
   checks the text for each one, as it is, as JSON writes it and as
@@ -160,13 +168,19 @@ the test process. This test runs them on a whole running install.
   answer. It is good only for a level whose row of the default policy in
   the plan allows it: a row without `preview: true`. The cases file says
   this for each level (`preview_may_be_unavailable`). Today no row says
-  `preview: true`, so it is good at every level. Only a level that differs on this
-  install, or a known role limit (HTTP 403 `insufficient_role`, for
-  example a Reader who may not make the request of an approval case),
-  makes a case "not covered".
+  `preview: true`, so it is good at every level.
+- Only a level that differs on this install, or a known role limit
+  (HTTP 403 `insufficient_role`, for example a Reader who may not make
+  the request of an approval case), makes a case "not covered".
 - A console line is always "not covered" with the note "not covered:
   the console way is Task #7715". This is decided first, before any
   login, operation or setup result.
+- In the same way, a line that the runner can never test is "not
+  covered", decided first from the stand-in file alone: an agent-rule
+  or standing-grant line, an `explain` line without `cli` or of an
+  operation with `params`, and a call line of an operation without
+  `may_run: true`. A later fault, for example a setup preview that
+  fails, does not change it.
 - Each line is saved as soon as its way in finishes. If the run stops
   early, it still writes the lines that ran, with only the kind of fault.
 
@@ -193,7 +207,13 @@ holds its token. An example with made-up names:
 
 The runner checks the level of each operation of `levels` first. An
 operation with another level on this install makes its cases "not
-covered". A preview that fails makes its cases fail.
+covered". A preview that fails makes its cases fail, except the lines
+that the runner can never test.
+
+An error in the stand-in file names the place only with the runner's
+own words (`logins`, `callers`, `levels`, ...), never with a text from
+the file. A position such as "logins (entry 3)" counts the entries of
+that section from 1, in file order.
 
 ## Run it
 

@@ -8,9 +8,11 @@ an error, the call ran out of time, or the call raised an error. MEHO
 stores such a result as ``unknown``, unless the check's
 ``failed_call_state`` setting names ``degraded`` or ``critical``. Then the
 chosen state is stored instead. The result details keep the reason as
-before. A refusal by MEHO itself before the target is called (MEHO's rate
-limit, a policy denial, a wait for approval) is not a failed call and stays
-``unknown``.
+before. The setting applies only when the call reached the connector
+(:mod:`meho_backplane.operations.connector_ran`). Every end before the
+connector runs is MEHO's own decision (its rate limit, a policy denial, a
+wait for approval, parameters that do not fit the operation, an unknown
+operation or target) and stays ``unknown``.
 
 Only the state changes. The severity of the check still limits what the
 state adds to a Dashboard (:mod:`meho_backplane.checks.rollup`), and the

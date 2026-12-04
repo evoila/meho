@@ -173,6 +173,7 @@ from meho_backplane.metrics import note_loop_tick
 from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
+from meho_backplane.operations.connector_ran import ConnectorRunWatch, watching_connector_run
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.operations.reducer import FullResultCapture, full_result_capture_var
@@ -372,11 +373,9 @@ _NO_DISPATCH_OK_REASONS = frozenset(
     }
 )
 
-#: Dispatch statuses where the call reached the connector and failed there:
-#: an error answer (a refused sign-in too) or a missing resource. Any other
-#: status that is not ``ok`` is MEHO's own refusal before the target is
-#: called (its rate limit, a policy denial, a wait for approval). Such a
-#: result stays ``unknown``, whatever ``failed_call_state`` says.
+#: Dispatch statuses of an error answer of the connector (a refused sign-in
+#: too, or a missing resource). They count as a failed call only when the
+#: connector ran (:mod:`meho_backplane.operations.connector_ran`).
 _FAILED_CALL_STATUSES = frozenset({"error", "not_found"})
 
 
@@ -392,23 +391,30 @@ def _dispatch_was_ok(outcome: AssertionOutcome) -> bool:
     )
 
 
-def _failed_call_outcome(snap: _SensorSnapshot, reason: str, **extra: object) -> AssertionOutcome:
-    """The outcome of a failed call, in the state the Sensor chose for it.
+def _failed_call_outcome(
+    snap: _SensorSnapshot, watch: ConnectorRunWatch, reason: str, **extra: object
+) -> AssertionOutcome:
+    """The outcome of a call that did not work.
 
-    A failed call: the target or the connector answered with an error (a
-    refused sign-in too, ``dispatch_not_ok`` with a status of
-    :data:`_FAILED_CALL_STATUSES`), the call ran out of time
-    (``evaluation_timeout``), or it raised an error (``dispatch_error``).
+    The Sensor's ``failed_call_state`` applies only when the call reached
+    the connector (*watch* is marked): the connector answered with an
+    error, the call ran out of time (``evaluation_timeout``), or it raised
+    an error (``dispatch_error``). Every end before the connector runs is
+    MEHO's own decision and stays ``unknown``.
     """
-    return apply_failed_call_state(_unknown_outcome(reason, **extra), snap.failed_call_state)
+    outcome = _unknown_outcome(reason, **extra)
+    if not watch.ran:
+        return outcome
+    return apply_failed_call_state(outcome, snap.failed_call_state)
 
 
-def _not_ok_outcome(snap: _SensorSnapshot, result: OperationResult) -> AssertionOutcome:
+def _not_ok_outcome(
+    snap: _SensorSnapshot, watch: ConnectorRunWatch, result: OperationResult
+) -> AssertionOutcome:
     """The outcome of a dispatch whose status is not ``ok``.
 
-    A status of :data:`_FAILED_CALL_STATUSES` is a failed call and takes the
-    Sensor's ``failed_call_state``. Any other status is MEHO's own refusal
-    before the target is called, and stays ``unknown``.
+    Only an error answer (a status of :data:`_FAILED_CALL_STATUSES`) of a
+    connector that ran is a failed call. Any other status stays ``unknown``.
     """
     extra: dict[str, object] = {
         "dispatch_status": result.status,
@@ -418,7 +424,7 @@ def _not_ok_outcome(snap: _SensorSnapshot, result: OperationResult) -> Assertion
         extra["error_code"] = AUTH_FAILED_ERROR_CODE
     if result.status not in _FAILED_CALL_STATUSES:
         return _unknown_outcome("dispatch_not_ok", **extra)
-    return _failed_call_outcome(snap, "dispatch_not_ok", **extra)
+    return _failed_call_outcome(snap, watch, "dispatch_not_ok", **extra)
 
 
 def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
@@ -515,15 +521,16 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     off the raw stored dict, so skipping this step mislabelled every
     target-bound sensor ``no_connector`` (#2595). A resolution failure maps to
     ``unknown`` in the #136/#2110 target vocabulary; ``status == "ok"`` routes
-    the payload into #2504's evaluator; a spec/evaluator failure, or MEHO's
-    own refusal before the target is called (its rate limit, a policy denial),
-    maps to ``unknown`` with the cause in the evidence. A failed call (an
-    ``error`` or ``not_found`` dispatch status, an evaluation timeout, or a
-    raised error) maps to the
+    the payload into #2504's evaluator; a spec/evaluator failure, or any end
+    before the connector runs (MEHO's own decision: its rate limit, a policy
+    denial, parameters that do not fit), maps to ``unknown`` with the cause in
+    the evidence. A call that reached the connector and failed there (an
+    error answer, an evaluation timeout, or a raised error) maps to the
     Sensor's ``failed_call_state`` (``unknown`` by default), with the cause in
     the evidence too.
     """
     now = datetime.now(UTC)
+    watch = ConnectorRunWatch()
     try:
         async with asyncio.timeout(_EVAL_TIMEOUT_SECONDS):
             # Dispatch-time safe-tier floor (#303): refuse to dispatch a
@@ -557,18 +564,20 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             # ``reveal_secret``; a stored row that has it runs without it.
             params, _ = split_reveal_secret(dict(snap.params))
             try:
-                result = await dispatch(
-                    operator=operator,
-                    connector_id=snap.connector_id,
-                    op_id=snap.op_id,
-                    target=resolved_target,
-                    params=params,
-                )
+                with watching_connector_run() as watch:
+                    result = await dispatch(
+                        operator=operator,
+                        connector_id=snap.connector_id,
+                        op_id=snap.op_id,
+                        target=resolved_target,
+                        params=params,
+                    )
             finally:
                 full_result_capture_var.reset(token)
     except TimeoutError:
         return _failed_call_outcome(
             snap,
+            watch,
             "evaluation_timeout",
             timeout_seconds=_EVAL_TIMEOUT_SECONDS,
         )
@@ -577,10 +586,10 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         # connector/transport bug must not strand the sensor's projection --
         # map it to ``unknown``, not a crashed task. (asyncio.CancelledError is
         # a BaseException, so cooperative cancellation still propagates.)
-        return _failed_call_outcome(snap, "dispatch_error", error=str(exc))
+        return _failed_call_outcome(snap, watch, "dispatch_error", error=str(exc))
 
     if result.status != "ok":
-        return _not_ok_outcome(snap, result)
+        return _not_ok_outcome(snap, watch, result)
 
     try:
         spec = AssertionSpec.model_validate(snap.assertion)

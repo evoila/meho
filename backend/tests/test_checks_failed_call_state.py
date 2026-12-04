@@ -13,8 +13,12 @@ What these tests check:
   Dashboard is ``degraded`` and no mail goes out at ``critical``.
 * The Sensor's severity still limits the Dashboard state.
 * A result that is ``unknown`` for another reason stays ``unknown``. So
-  does MEHO's own refusal before it calls the target (its rate limit, a
-  policy denial).
+  does every end before the connector runs: the real dispatcher's rate
+  limit, policy denial, wait for approval, shut-down refusal and
+  ``invalid_params``, and an unknown operation or target. None of them
+  sends a mail at ``critical``.
+* The setting is decided by the sign that the connector ran, so an error
+  result, a time-out or a raised error without that sign stays ``unknown``.
 * A call that waits for a person did not reach the target: it does not
   clear the count of refused sign-ins.
 * Refused sign-ins are still counted and still pause the Sensor, also when
@@ -26,17 +30,21 @@ What these tests check:
 
 from __future__ import annotations
 
+import ast
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import respx
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from meho_backplane.auth.operator import Operator
 from meho_backplane.checks import investigate as inv
 from meho_backplane.checks import notify
 from meho_backplane.checks.assertions import AssertionOutcome, CheckState
@@ -46,12 +54,24 @@ from meho_backplane.checks.runner import _dispatch_was_ok, run_one_sensor_tick
 from meho_backplane.checks.schemas import SensorCreate
 from meho_backplane.checks.sensor_edit import SensorUpdate
 from meho_backplane.connectors.mail.transport import MailSendResult
+from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import CheckDashboard, CheckDashboardSensor, Sensor
+from meho_backplane.db.models import (
+    CheckDashboard,
+    CheckDashboardSensor,
+    PermissionVerdict,
+    Sensor,
+)
 from meho_backplane.gateway.runner_checks import _outcome_for
 from meho_backplane.main import app
+from meho_backplane.operations import dispatcher as dispatcher_module
+from meho_backplane.operations import (
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations._errors import result_rate_limited
+from meho_backplane.operations.connector_ran import mark_connector_ran
 from meho_backplane.runner.wire import RunnerResult
 from meho_backplane.settings import get_settings
 
@@ -61,11 +81,16 @@ from .test_checks_edit import _headers, _seed_sensor, _setup
 from .test_checks_edit import _settings_env as _edit_settings_env
 from .test_checks_notify import _FakeSuppressionStore
 from .test_sensor_runner import (
+    _K8S_MOULD_OP,
+    _K8S_MOULD_PRODUCT,
     _create_interval_sensor,
+    _create_target_bound_sensor,
     _drain_in_flight,
     _force_due,
     _get_sensor,
+    _K8sMouldConnector,
     _ok_result,
+    _seed_target,
 )
 from .test_sensor_runner import _settings_env as _runner_settings_env
 
@@ -103,6 +128,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def _auth_failed() -> OperationResult:
+    mark_connector_ran()
     return OperationResult(
         status="error",
         op_id="vmware.vm.list",
@@ -113,6 +139,7 @@ def _auth_failed() -> OperationResult:
 
 
 def _connector_error() -> OperationResult:
+    mark_connector_ran()
     return OperationResult(status="error", op_id="vmware.vm.list", error="boom", duration_ms=1.0)
 
 
@@ -129,11 +156,25 @@ def _meho_policy_denial() -> OperationResult:
 
 
 def _timeout() -> OperationResult:
+    mark_connector_ran()
     raise TimeoutError
 
 
 def _raises() -> OperationResult:
+    mark_connector_ran()
     raise RuntimeError("transport broke")
+
+
+def _error_before_the_connector() -> OperationResult:
+    return OperationResult(status="error", op_id="vmware.vm.list", error="early", duration_ms=1.0)
+
+
+def _timeout_before_the_connector() -> OperationResult:
+    raise TimeoutError
+
+
+def _raise_before_the_connector() -> OperationResult:
+    raise RuntimeError("broke before the connector")
 
 
 #: Each kind of failed call: how the dispatch fails, and the stored reason.
@@ -331,6 +372,202 @@ async def test_a_call_that_waits_for_a_person_does_not_clear_the_count(
     assert row.last_evidence["reason"] == "op_waits_for_person"
     assert row.last_state == "unknown"
     assert row.auth_failure_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "reason"),
+    [
+        (_error_before_the_connector, "dispatch_not_ok"),
+        (_timeout_before_the_connector, "evaluation_timeout"),
+        (_raise_before_the_connector, "dispatch_error"),
+    ],
+)
+async def test_without_the_sign_that_the_connector_ran_it_stays_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    sent: list[str],
+    step: Callable[[], OperationResult],
+    reason: str,
+) -> None:
+    """The setting follows the sign that the connector ran, not the result."""
+    _use_dispatch(monkeypatch, step)
+    sensor_id = await _sensor("critical")
+    dashboard_id = await _dashboard(sensor_id)
+
+    row = await _tick(sensor_id)
+
+    assert row.last_state == "unknown"
+    assert row.last_evidence is not None
+    assert row.last_evidence["reason"] == reason
+    assert await _board_state(dashboard_id) == "degraded"
+    assert sent == []
+
+
+# ---------------------------------------------------------------------------
+# The real dispatcher: every end before the connector runs stays unknown
+# ---------------------------------------------------------------------------
+
+_STRICT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"namespace": {"type": "string"}},
+    "additionalProperties": False,
+}
+
+
+async def _failing_count_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """The connector runs and fails, as a cluster that answers with an error."""
+    raise RuntimeError("the cluster answered with an error")
+
+
+@pytest.fixture
+def _real_dispatch() -> Iterator[None]:
+    reset_dispatcher_caches()
+    clear_registry()
+    yield
+    reset_dispatcher_caches()
+    clear_registry()
+
+
+async def _real_sensor(
+    *, params: dict[str, Any], target: str = "k8s-prod", op_id: str = _K8S_MOULD_OP
+) -> uuid.UUID:
+    """A ``critical`` Sensor on a registered op whose handler always fails."""
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    register_connector_v2(
+        product=_K8S_MOULD_PRODUCT, version="", impl_id="", cls=_K8sMouldConnector
+    )
+    await register_typed_operation(
+        product=_K8S_MOULD_PRODUCT,
+        version="1.x",
+        impl_id=_K8S_MOULD_PRODUCT,
+        op_id=_K8S_MOULD_OP,
+        handler=_failing_count_handler,
+        summary="Count pods on the cluster.",
+        description="Return the pod count for the resolved cluster target.",
+        parameter_schema=_STRICT_SCHEMA,
+        when_to_use=None,
+        embedding_service=service,
+    )
+    await _seed_target(name="k8s-prod")
+    sensor_id = await _create_target_bound_sensor(target={"name": target}, op_id=op_id)
+    async with get_sessionmaker()() as session:
+        row = await session.get(Sensor, sensor_id)
+        assert row is not None
+        row.params = params
+        row.failed_call_state = "critical"
+        await session.commit()
+    return sensor_id
+
+
+async def _rate_limited(*_args: Any) -> int:
+    return 30
+
+
+def _policy(verdict: PermissionVerdict) -> Callable[..., Any]:
+    async def _gate(**_kwargs: Any) -> tuple[PermissionVerdict, str]:
+        return verdict, "decided by the test policy"
+
+    return _gate
+
+
+#: Each end before the connector runs: the Sensor's params, its target and
+#: op, and what the test changes in the dispatcher.
+_EARLY_ENDS: dict[str, tuple[dict[str, Any], str, str, dict[str, Any]]] = {
+    "invalid_params": ({"namespace": 5}, "k8s-prod", _K8S_MOULD_OP, {}),
+    "rate_limit": ({}, "k8s-prod", _K8S_MOULD_OP, {"check_dispatch_rate_limit": _rate_limited}),
+    "policy_denial": (
+        {},
+        "k8s-prod",
+        _K8S_MOULD_OP,
+        {"policy_gate": _policy(PermissionVerdict.DENY)},
+    ),
+    "waits_for_approval": (
+        {},
+        "k8s-prod",
+        _K8S_MOULD_OP,
+        {"policy_gate": _policy(PermissionVerdict.NEEDS_APPROVAL)},
+    ),
+    "shutting_down": ({}, "k8s-prod", _K8S_MOULD_OP, {"is_draining": lambda: True}),
+    "unknown_target": ({}, "no-such-target", _K8S_MOULD_OP, {}),
+    "unknown_operation": ({}, "k8s-prod", f"{_K8S_MOULD_PRODUCT}.no.such.op", {}),
+}
+
+
+#: What the stored evidence of each end holds, so each case proves its own end.
+_EARLY_END_SIGNS: dict[str, str] = {
+    "invalid_params": "invalid_params:",
+    "rate_limit": "rate_limited:",
+    "policy_denial": "denied: decided by the test policy",
+    "waits_for_approval": "awaiting_approval:",
+    "shutting_down": "meho_shutting_down:",
+    "unknown_target": "no_target",
+    "unknown_operation": "op_descriptor_missing",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_real_dispatch")
+@pytest.mark.parametrize("end", sorted(_EARLY_ENDS))
+async def test_no_end_before_the_connector_runs_takes_the_setting(
+    monkeypatch: pytest.MonkeyPatch, sent: list[str], end: str
+) -> None:
+    params, target, op_id, patches = _EARLY_ENDS[end]
+    for name, value in patches.items():
+        monkeypatch.setattr(dispatcher_module, name, value)
+    sensor_id = await _real_sensor(params=params, target=target, op_id=op_id)
+    dashboard_id = await _dashboard(sensor_id)
+
+    row = await _tick(sensor_id)
+
+    assert row.last_state == "unknown", row.last_evidence
+    assert _EARLY_END_SIGNS[end] in str(row.last_evidence)
+    assert await _board_state(dashboard_id) == "degraded"
+    assert sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_real_dispatch")
+async def test_real_connector_error_takes_the_setting(sent: list[str]) -> None:
+    """The control: the same Sensor whose connector runs and fails."""
+    sensor_id = await _real_sensor(params={})
+    dashboard_id = await _dashboard(sensor_id)
+
+    row = await _tick(sensor_id)
+
+    assert row.last_state == "critical", row.last_evidence
+    assert row.last_evidence is not None
+    assert row.last_evidence["dispatch_status"] == "error"
+    assert await _board_state(dashboard_id) == "critical"
+    assert len(sent) == 1
+
+
+def test_only_the_handler_start_marks_that_the_connector_ran() -> None:
+    """One place marks the sign, so a new early end cannot take the setting."""
+    src = Path(dispatcher_module.__file__).resolve().parents[1]
+    callers = {
+        str(path.relative_to(src))
+        for path in src.rglob("*.py")
+        if "mark_connector_ran()" in path.read_text(encoding="utf-8")
+    }
+    assert callers == {"operations/connector_ran.py", "operations/dispatcher.py"}
+    tree = ast.parse(Path(dispatcher_module.__file__).read_text(encoding="utf-8"))
+    marking = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef)
+        and any(
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "mark_connector_ran"
+            for call in ast.walk(node)
+        )
+    }
+    assert marking == {"_run_source_kind_handler"}
 
 
 @pytest.mark.asyncio

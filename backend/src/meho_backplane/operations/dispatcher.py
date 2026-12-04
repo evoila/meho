@@ -524,6 +524,7 @@ from meho_backplane.operations.composite_steps import (
     mark_child_cleared_by_person,
     note_child_op_class,
 )
+from meho_backplane.operations.connector_ran import mark_connector_ran
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.deny_reasons import (
     AGENT_REVEAL_REFUSED,
@@ -966,6 +967,7 @@ async def _run_source_kind_handler(
         mark_request_sent()
     if descriptor.source_kind == "ingested":
         assert connector_instance is not None  # resolver miss handled by caller
+        mark_connector_ran()
         return await dispatch_ingested(
             connector=connector_instance,
             descriptor=descriptor,
@@ -976,6 +978,7 @@ async def _run_source_kind_handler(
     if descriptor.source_kind == "typed":
         handler = import_handler(descriptor.handler_ref or "")
         handler = _maybe_bind_method(handler, connector_instance)
+        mark_connector_ran()
         return await dispatch_typed(
             handler=handler,
             operator=operator,
@@ -1004,6 +1007,7 @@ async def _run_source_kind_handler(
             ),
             audit_id,
         )
+        mark_connector_ran()
         return await dispatch_composite(
             handler=handler,
             operator=operator,

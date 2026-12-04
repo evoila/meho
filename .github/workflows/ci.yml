@@ -1619,6 +1619,10 @@ jobs:
         shell: bash
         env:
           MEHO_CI_PROGRESS_DIR: ${{ runner.temp }}/pytest-progress
+          # Each test worker starts with a copy of the model cache that the
+          # drift guard step filled, so no test downloads the model from
+          # HuggingFace (#7718, tests/conftest.py).
+          MEHO_TEST_MODEL_CACHE_SEED: ${{ github.workspace }}/.fastembed-cache
           # Time limits in tests (marker slow_runner_tolerant) do not fail
           # this required job; the tests still run and their other checks
           # still count. The non-required python-timing-tests job checks
@@ -3538,6 +3542,8 @@ jobs:
         shell: bash
         env:
           MEHO_CI_PROGRESS_DIR: ${{ runner.temp }}/pytest-progress
+          # The same model cache copy as in the unit shards (#7718).
+          MEHO_TEST_MODEL_CACHE_SEED: ${{ github.workspace }}/.fastembed-cache
           MEHO_REDACTION_SPACY_MODEL: en_core_web_sm
           # Each xdist worker is a subprocess; coverage's a1_coverage.pth hook
           # calls coverage.process_startup() when COVERAGE_PROCESS_START points

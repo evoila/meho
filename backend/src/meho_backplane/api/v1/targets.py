@@ -217,6 +217,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
 from meho_backplane.targets.high_risk import high_risk_view, mark_after_write, mark_meho_own
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
+from meho_backplane.targets.keycloak_same_login import check_login_keys, login_keys_moved
 from meho_backplane.targets.required_extras import check_keycloak_managed_realm
 from meho_backplane.targets.resolver import (
     TargetNotFoundError,
@@ -1669,6 +1670,11 @@ async def probe_and_store_fingerprint(
     as it stored nothing for such an error before this change. The raised
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
+
+    For a Keycloak target the probe also checks whether the target serves
+    the login keys of MEHO's own login realm
+    (:func:`~meho_backplane.targets.keycloak_same_login.check_login_keys`).
+    The audit row names the result as ``login_keys``.
     """
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
@@ -1713,6 +1719,9 @@ async def probe_and_store_fingerprint(
     # would leak Python-native types into the JSON column, breaking
     # round-tripping through PG's JSONB binary representation.
     t.fingerprint = fp.model_dump(mode="json")
+    login_keys = await check_login_keys(t)
+    if login_keys is not None:
+        structlog.contextvars.bind_contextvars(audit_login_keys=login_keys)
     # Refresh ``updated_at`` on every successful probe persist so the
     # row's write-tracking matches the sibling ``update_target`` path
     # (L274) — both routes are the only writers to the row and both
@@ -1849,6 +1858,7 @@ async def create_target(
             detail=f"target {body.name!r} already exists in tenant",
         ) from exc
     await mark_after_write(session, t)
+    await check_login_keys(t)
     # Bind target_id so AuditMiddleware writes audit_log.target_id (G0.3-T4).
     # For create, resolve_target is not called, so we bind directly here.
     structlog.contextvars.bind_contextvars(target_id=str(t.id))
@@ -2117,6 +2127,7 @@ async def apply_target_update(
         _bind_extras_changes_audit(extras_changes)
     # A row from before the mark keeps MEHO's mark when its address changes.
     mark_meho_own(t)
+    keys_moved = login_keys_moved(t, updates)
     for k, v in updates.items():
         setattr(t, k, v)
     if "extras" in updates:
@@ -2167,6 +2178,8 @@ async def apply_target_update(
             t, tenant_id=operator.tenant_id, before=fr_capture_before
         )
     await mark_after_write(session, t)
+    if keys_moved:
+        await check_login_keys(t, again=True)
     await _drop_kept_logins_on_connection_change(session, t, updates)
     return _to_full(t)
 

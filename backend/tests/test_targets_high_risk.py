@@ -27,7 +27,7 @@ from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.targets import high_risk
+from meho_backplane.targets import high_risk, keycloak_same_login
 from meho_backplane.targets.high_risk import (
     is_high_risk,
     meho_own_reason,
@@ -78,6 +78,10 @@ def _keycloak(name: str, host: str) -> dict[str, Any]:
     return {"name": name, "product": "keycloak", "host": host, "extras": {"managed_realm": "apps"}}
 
 
+async def _other_login_keys(target: Any) -> bool:
+    return False
+
+
 def _settings(**overrides: Any) -> SimpleNamespace:
     values = {
         "keycloak_issuer_url": "https://keycloak.test/realms/meho",
@@ -120,7 +124,11 @@ async def test_a_keycloak_target_found_by_its_tls_server_name_is_marked(
     assert (await _stored("login")).high_risk is True
 
 
-async def test_a_keycloak_target_at_another_host_is_not_marked(client: TestClient) -> None:
+async def test_a_keycloak_target_at_another_host_is_not_marked(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The login key check finds other keys there (``test_targets_keycloak_same_login``).
+    monkeypatch.setattr(keycloak_same_login, "same_login_keys", _other_login_keys)
     created = _create(client, **_keycloak("other", "other-keycloak.test"))
 
     assert (created["high_risk"], created["high_risk_source"]) == (False, None)

@@ -29,7 +29,10 @@ is MEHO's own component by the settings MEHO reads now. A mark is never
 cleared here: the register and change paths only add it.
 
 :func:`is_high_risk` is the one reader a decision uses. No decision reads it
-yet.
+yet. A Keycloak target also counts as high risk until MEHO has checked its
+login keys (``login_keys_checked_at``,
+:mod:`meho_backplane.targets.keycloak_same_login`): a second name or address
+of MEHO's own login system does not match MEHO's login address.
 """
 
 from __future__ import annotations
@@ -59,6 +62,7 @@ __all__ = [
     "agent_sees_mark",
     "high_risk_view",
     "is_high_risk",
+    "is_keycloak",
     "mark_after_write",
     "mark_meho_own",
     "meho_own_reason",
@@ -186,6 +190,16 @@ def _product(target: Any) -> str:
     return product.strip().lower() if isinstance(product, str) else ""
 
 
+def is_keycloak(target: Any) -> bool:
+    """Whether *target* (a row or a target model) is a Keycloak target."""
+    return _product(target) == _KEYCLOAK_PRODUCT
+
+
+def _login_keys_unchecked(target: Any) -> bool:
+    """Whether *target* is a Keycloak target whose login keys MEHO has not checked yet."""
+    return is_keycloak(target) and getattr(target, "login_keys_checked_at", None) is None
+
+
 def meho_own_reason(target: Any, settings: Settings | None) -> MehoOwnReason | None:
     """Why *target* is one of MEHO's own components; ``None`` when it is not.
 
@@ -221,8 +235,12 @@ def agent_sees_mark() -> bool:
 
 
 def is_high_risk(target: Any) -> bool:
-    """Whether *target* is high risk: the stored mark, or MEHO's own component now."""
-    if getattr(target, "high_risk", False):
+    """Whether *target* is high risk.
+
+    Yes for the stored mark, for MEHO's own component now, and for a Keycloak
+    target whose login keys MEHO has not checked yet (fail closed).
+    """
+    if getattr(target, "high_risk", False) or _login_keys_unchecked(target):
         return True
     return meho_own_reason(target, read_settings()) is not None
 
@@ -230,13 +248,14 @@ def is_high_risk(target: Any) -> bool:
 def high_risk_view(target: Any) -> tuple[bool, HighRiskSource | None]:
     """The mark a read shows: :func:`is_high_risk`, and who set it.
 
-    A target that is MEHO's own component but carries no stored mark yet
-    shows the source ``meho``.
+    A target that is MEHO's own component but carries no stored mark yet,
+    and a Keycloak target whose login keys MEHO has not checked yet, show the
+    source ``meho``.
     """
     source = getattr(target, "high_risk_source", None)
     if getattr(target, "high_risk", False):
         return True, source
-    if meho_own_reason(target, read_settings()) is not None:
+    if _login_keys_unchecked(target) or meho_own_reason(target, read_settings()) is not None:
         return True, SOURCE_MEHO
     return False, None
 

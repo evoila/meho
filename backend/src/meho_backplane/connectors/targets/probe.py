@@ -10,7 +10,10 @@ target in the caller's tenant (name, alias or id), pick its connector, ask
 the system for its product and version, and store the answer in
 ``targets.fingerprint``. Connectors pick their implementation from that
 stored answer, so a target an agent registered with ``targets.register``
-is ready to use after one ``targets.probe``.
+is ready to use after one ``targets.probe``. For a Keycloak target the probe
+also checks whether the target serves the login keys of MEHO's own login
+realm, and the audit row names the result as ``login_keys``
+(``same_login_keys``, ``other_login_keys`` or ``not_checked``).
 
 Risk level ``safe``: the op reads the system and writes only the detected
 fields of MEHO's own target row. Role: like the REST route, it needs the

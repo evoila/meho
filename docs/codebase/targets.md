@@ -346,9 +346,11 @@ so a body that sends them gets 422. The two names are refused as keys
 of `extras` and `extras_changes` too (`refuse_mark_keys`).
 
 **Reading the mark.** `is_high_risk(target)` says yes when the stored
-mark is yes, or when `meho_own_reason` says yes now. The read surfaces
-show `high_risk_view(target)`: the same answer, and its source (`meho`
-for a component of MEHO that has no stored mark yet). They are
+mark is yes, when `meho_own_reason` says yes now, or for a Keycloak
+target whose login keys MEHO has not checked yet (see below). The read
+surfaces show `high_risk_view(target)`: the same answer, and its source
+(`meho` for a component of MEHO that has no stored mark yet, and for an
+unchecked Keycloak target). They are
 `GET /api/v1/targets`, `GET /api/v1/targets/{name}`, MCP
 `list_targets`, `meho targets list` (column `HIGH RISK`),
 `meho targets describe` (line `high_risk:`) and the console target
@@ -365,6 +367,47 @@ off, these answers are as before.
 `vault` row, a `postgres` row at the host of the database it runs on,
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.
+
+### MEHO's own Keycloak under another name or address
+
+A second name or address of MEHO's own Keycloak (an IP, another DNS
+name) does not match MEHO's login address. So MEHO checks every
+Keycloak target by its login keys (`targets/keycloak_same_login.py`):
+
+1. MEHO reads the public key list of its own login realm (the realm of
+   `KEYCLOAK_ISSUER_URL`) from its own login address. It is the list
+   MEHO uses to check a login token (`auth/jwt.py`).
+2. MEHO reads `/realms/<realm>/protocol/openid-connect/certs` from the
+   target, for the same realm name. It uses the Keycloak connector's
+   client, so the address check and the target's TLS settings
+   (`verify_tls`, `tls_ca_pin`, `tls_server_name`) hold. It sends no
+   credential.
+3. `same_login_keys(target)` compares the keys: the key id, the key
+   type and the public key itself. It answers:
+   - `True`: a key is in both lists. `check_login_keys` stores
+     `high_risk=true`, `high_risk_source=meho` and
+     `login_keys_checked_at`. This mark never goes away.
+   - `False`: the target answers 404 (no such realm), or no key is the
+     same. Only `login_keys_checked_at` is stored.
+   - `None`: MEHO could not check (no login realm, its own keys cannot
+     be read, the target cannot be reached, or another answer). Nothing
+     is stored, so the target still counts as high risk.
+
+`login_keys_checked_at` (migration `0201`) is `NULL` until a check has
+answered. While it is `NULL`, a Keycloak target counts as high risk
+(fail closed). The check runs:
+
+- at register (`create_target`),
+- at a change of `product`, `host`, `port`, `fqdn` or
+  `tls_server_name` (`apply_target_update`): the old answer is cleared
+  first, then the check runs again,
+- at every probe (`probe_and_store_fingerprint`: REST probe,
+  `targets.probe`, the console's "Test connection"). The audit row of
+  the probe names the result in `login_keys`: `same_login_keys`,
+  `other_login_keys` or `not_checked`.
+
+It never runs inside a call decision. Existing Keycloak rows start at
+`NULL`; their next probe runs the check.
 
 ## Control flow — listing targets
 

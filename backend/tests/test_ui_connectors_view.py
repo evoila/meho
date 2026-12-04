@@ -54,7 +54,9 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import hvac.exceptions
 import pytest
+import requests.exceptions
 import respx
 import structlog.testing
 from cryptography.fernet import Fernet
@@ -127,6 +129,7 @@ from tests._oidc_jwt_helpers import (
     public_jwks as _public_jwks,
 )
 from tests._ui_role_helpers import allow_ui_operator_role
+from tests._vault_fakes import install_fake_client
 
 
 @pytest.fixture(autouse=True)
@@ -2053,6 +2056,91 @@ def test_reprobe_caught_secret_read_logs_no_store_text(monkeypatch: pytest.Monke
     assert response.status_code == 500, response.text
     assert _STORE_PASSWORD not in response.text
     assert _stored_fingerprint("caught-read") == stored
+    assert not hits, [hit[:40] for hit in hits]
+
+
+class _RetryStore:
+    """A made-up store: each first read fails with a store 500, each retry times out."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        self.reads += 1
+        if self.reads % 2 == 1:
+            raise hvac.exceptions.InternalServerError(f"store answer: {_STORE_PASSWORD}")
+        raise requests.exceptions.Timeout("timed out")
+
+
+class _RetriesTheSecretRead(_FakeConnector):
+    """Reads the secret, retries in its handler, and lets the retry's error out."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        try:
+            await load_vault_secret_data(target, operator)
+        except Exception:
+            await load_vault_secret_data(target, operator)
+        return await super().fingerprint(target, operator)
+
+
+@pytest.mark.parametrize("case", ["failed_retry", "refused_login", "refused_read"])
+def test_reprobe_failed_secret_read_logs_no_store_text(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A failed secret read in the re-probe: answer and stored result stay, no store text."""
+    if case == "failed_retry":
+        monkeypatch.setitem(
+            credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _RetryStore()
+        )
+        cls: type[_FakeConnector] = _RetriesTheSecretRead
+        secret_ref = "made-up:tenants/x/failed-read"
+    else:
+        monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+        monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+        get_settings.cache_clear()
+        refused = hvac.exceptions.Forbidden(f"permission denied {_STORE_PASSWORD}")
+        if case == "refused_login":
+            install_fake_client(monkeypatch, login_exc=refused)
+        else:
+            install_fake_client(monkeypatch, read_exc=refused)
+        cls = _CatchesTheSecretRead
+        secret_ref = f"tenants/{_TENANT_A}/failed-read"
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=cls)
+    stored = {
+        "vendor": "FakeVendor",
+        "product": "fakeprod",
+        "version": "1.0",
+        "build": "fake-build-42",
+        "reachable": True,
+        "probed_at": "2026-05-25T10:00:00+00:00",
+        "probe_method": "test",
+    }
+    _seed_target(tenant_id=_TENANT_A, name="failed-read", product="fakeprod", fingerprint=stored)
+
+    async def _set_secret_ref() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == "failed-read"))
+            ).scalar_one()
+            target.secret_ref = secret_ref
+
+    asyncio.run(_set_secret_ref())
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    served = TestClient(_app_as_served(), follow_redirects=False, raise_server_exceptions=False)
+    served.cookies = client.cookies
+    try:
+        with marker_check(_STORE_PASSWORD) as hits:
+            response = served.post("/ui/connectors/failed-read/probe", headers=_csrf_headers(csrf))
+    finally:
+        mock.stop()
+    assert response.status_code == (422 if case == "refused_read" else 500), response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _stored_fingerprint("failed-read") == stored
     assert not hits, [hit[:40] for hit in hits]
 
 

@@ -174,7 +174,11 @@ from meho_backplane.api.v1._wait_for_approval import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.auth.store_errors import store_text_for_log
+from meho_backplane.auth.store_errors import (
+    log_store_error,
+    log_without_store_text,
+    store_text_for_log,
+)
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.fingerprint import (
     SECRET_READ_CAUGHT_MESSAGE,
@@ -1525,7 +1529,8 @@ def _raise_fingerprint_failed(
     store error is logged once more as ``vault_request_failed``, with the
     cleaned detail.
     """
-    detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
+    with log_without_store_text():  # the probe logs no store text
+        detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     if isinstance(exc, CaughtSecretReadError):
         detail["exception_class"] = exc.kind
     _log.error(
@@ -1706,10 +1711,13 @@ async def probe_and_store_fingerprint(
         # An error of the target ends as a ``reachable=False`` result.
         # Only MEHO's own failure raises here (see the helper).
         caught: list[Exception] = []
-        fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
+        with log_without_store_text():  # the probe logs no store text
+            fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
     except HTTPException:
         raise
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
+        with log_without_store_text():  # logged here once, so the line has no store text
+            log_store_error(exc, op_id="targets.probe")
         raise
     except CaughtSecretReadError as exc:
         if exc.status_code is not None:

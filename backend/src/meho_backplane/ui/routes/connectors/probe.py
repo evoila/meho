@@ -60,6 +60,7 @@ fails on the 403 from
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -67,12 +68,19 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.fingerprint import fingerprint_or_unreachable
+from meho_backplane.auth.store_errors import log_store_error, log_without_store_text
+from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
+from meho_backplane.connectors._shared.fingerprint import (
+    CaughtSecretReadError,
+    fingerprint_or_unreachable,
+)
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
 )
+from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
+from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.db.engine import get_session
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.targets.resolver import resolve_target
@@ -129,6 +137,30 @@ _get_session_dep = Depends(get_session)
 _require_admin_operator_dep = Depends(resolve_operator_or_403)
 
 
+async def _probe(
+    connector: Connector, target: Any, operator: Operator, target_errors: list[Exception]
+) -> FingerprintResult:
+    """The probe of the re-probe: no log line and no error that leaves it holds store text.
+
+    A failed read of the target's secret leaves as the fixed-message error,
+    with no link to the store's error, also after a retry in the connector.
+    """
+    failed: Exception | None = None
+    with log_without_store_text(), watch_secret_reads() as secret_read_failures:
+        try:
+            return await fingerprint_or_unreachable(
+                connector, target, operator, target_errors=target_errors
+            )
+        except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
+            log_store_error(exc, op_id="targets.probe")  # here, so the line has no store text
+            raise
+        except Exception as exc:
+            if not secret_read_failures:
+                raise
+            failed = CaughtSecretReadError(exc)
+    raise failed  # outside the handler, so it has no link to the store's error
+
+
 async def _do_probe(
     request: Request,
     *,
@@ -177,7 +209,7 @@ async def _do_probe(
         # reason; the error raised here holds only those two, with no cause,
         # so the request log gets none of the system's text.
         target_errors: list[Exception] = []
-        fp = await fingerprint_or_unreachable(cls(), target, operator, target_errors=target_errors)
+        fp = await _probe(cls(), target, operator, target_errors)
         if target_errors:
             raise TargetProbeFailedError(type(target_errors[0]).__name__, fp.reason) from None
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:

@@ -177,17 +177,17 @@ class KeycloakFirstLoginTests(unittest.TestCase):
         other = page("01-login.html").replace("https://meho.example.test:18099/auth/", "https://evil.example.test/auth/")
         with self.assertRaises(kc.LoginError) as caught:
             self.run_login([(keycloak_url(), other)])
-        self.assertEqual("the login form goes to another site: https://evil.example.test.", str(caught.exception))
+        self.assertEqual("the login form leaves the appliance site.", str(caught.exception))
 
     def test_nothing_goes_over_plain_http(self) -> None:
         http_site = SITE.replace("https://", "http://")
         login = page("01-login.html").replace(f"{SITE}/auth/", f"{http_site}/auth/")
-        self.assert_refused([(keycloak_url(), login)], f"the login form goes to another site: {http_site}.")
+        self.assert_refused([(keycloak_url(), login)], "the login form leaves the appliance site.")
         code_app = page("02-code-app.html").replace(f'href="{SITE}/auth/', f'href="{http_site}/auth/')
         self.assertNotEqual(code_app, page("02-code-app.html"))
-        self.assert_refused(GOOD_RUN[:1] + [(keycloak_url(), code_app)], f"the code app's manual-mode link goes to another site: {http_site}.")
+        self.assert_refused(GOOD_RUN[:1] + [(keycloak_url(), code_app)], "the code app's manual-mode link leaves the appliance site.")
         # A redirect to plain HTTP.
-        self.assert_refused([(keycloak_url().replace(SITE, http_site), page("01-login.html"))], f"the login goes to another site: {http_site}.")
+        self.assert_refused([(keycloak_url().replace(SITE, http_site), page("01-login.html"))], "the login leaves the appliance site.")
         self.assert_refused([], "the start URL must use https.", start=START.replace(SITE, http_site))
 
     def test_the_login_must_go_through_every_step(self) -> None:
@@ -275,7 +275,8 @@ class KeycloakFirstLoginTests(unittest.TestCase):
                 self.assertEqual(f"{site}/done", reply.geturl())
             with self.assertRaises(kc.LoginError) as caught:
                 opener.open(f"{site}/other", timeout=10)
-        self.assertEqual(f"a redirect goes to another site: http://127.0.0.1:{other.server_port}.", str(caught.exception))
+        # The error names no destination: the job log is public.
+        self.assertEqual("a redirect leaves the appliance site.", str(caught.exception))
         # The other site got no request: the code in the redirect never left.
         self.assertEqual([f"{start.server_port}/same", f"{start.server_port}/done", f"{start.server_port}/other"], hits)
 

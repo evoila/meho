@@ -224,7 +224,8 @@ class SameSiteRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         parts = urllib.parse.urlsplit(newurl)
         if (parts.scheme, parts.netloc) != self.site:
-            raise LoginError(f"a redirect goes to another site: {parts.scheme}://{parts.netloc}.")
+            # The message names no destination: it may hold a private host name or a password.
+            raise LoginError("a redirect leaves the appliance site.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -269,7 +270,8 @@ def first_login(
         # Same scheme, host and port: a password never goes over plain HTTP.
         parts = urllib.parse.urlsplit(url)
         if (parts.scheme, parts.netloc) != ("https", site):
-            raise LoginError(f"{what} goes to another site: {parts.scheme}://{parts.netloc}.")
+            # No destination in the message: the job log is public.
+            raise LoginError(f"{what} leaves the appliance site.")
 
     key: bytes | None = None
     steps: set[str] = set()

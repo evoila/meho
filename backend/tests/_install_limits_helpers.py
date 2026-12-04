@@ -141,15 +141,23 @@ def export(client: TestClient, bearer: str) -> Any:
 
 
 async def console_approve(
-    client: TestClient, key: Any, request_id: uuid.UUID, *, sub: str, platform_admin: bool = True
+    client: TestClient,
+    key: Any,
+    request_id: uuid.UUID,
+    *,
+    sub: str,
+    platform_admin: bool = True,
+    action: str = "approve",
+    reason: str = "checked",
+    signed_in_ago: int = 0,
 ) -> Any:
-    """Click Approve in the web console as *sub*, after a fresh console sign-in."""
+    """Click Approve (or *action*) in the web console as *sub*, after a fresh console sign-in."""
     signed_in = token(
         key,
         sub=sub,
         platform_admin=platform_admin,
         extra_claims={
-            "auth_time": int(time.time()),
+            "auth_time": int(time.time()) - signed_in_ago,
             "acr": "1",
             "sid": str(uuid.uuid4()),
             "azp": "meho-web",
@@ -169,8 +177,8 @@ async def console_approve(
     client.cookies.set(CSRF_COOKIE_NAME, csrf)
     try:
         return client.post(
-            f"/ui/approvals/{request_id}/approve",
-            data={"reason": "checked"},
+            f"/ui/approvals/{request_id}/{action}",
+            data={"reason": reason},
             headers={CSRF_HEADER_NAME: csrf},
             follow_redirects=False,
         )
@@ -231,6 +239,14 @@ async def audit_rows(method: str, path: str) -> list[AuditLog]:
                 )
             ).scalars()
         )
+
+
+async def assert_refused_click(path: str, sub: str, kind: str, status_code: int = 200) -> None:
+    """The one audit row of the click of *sub* says that MEHO refused it, and the kind of reason."""
+    (row,) = [row for row in await audit_rows("POST", path) if row.operator_sub == sub]
+    assert row.status_code == status_code
+    assert row.payload["outcome"] == "refused"
+    assert row.payload["error"] in ({"exception_class": kind}, {"error_code": kind})
 
 
 async def approve(request_id: uuid.UUID, approver: Operator) -> Any:

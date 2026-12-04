@@ -139,6 +139,7 @@ __all__ = [
     "platform_admin_reason",
     "register_grant_op",
     "register_harmless_keys_rule",
+    "register_nobody_approves",
     "register_platform_admin_approves",
     "register_rights_change_check",
     "register_rights_change_op",
@@ -308,8 +309,23 @@ def register_platform_admin_approves(
     _PLATFORM_ADMIN_APPROVES[op_id] = check
 
 
-def _platform_admin_approves(request: ApprovalRequest) -> str | None:
-    check = _PLATFORM_ADMIN_APPROVES.get(request.op_id)
+#: Operations whose waiting request may be one that nobody approves:
+#: op_id -> a check that reads the approval card and returns why, or ``None``.
+_NOBODY_APPROVES: dict[str, Callable[[dict[str, Any]], str | None]] = {}
+
+
+def register_nobody_approves(op_id: str, check: Callable[[dict[str, Any]], str | None]) -> None:
+    """Record *check*: why nobody approves a request of *op_id*, because it cannot run.
+
+    :func:`check_rights_change_approval` refuses every approver, also a platform admin.
+    """
+    _NOBODY_APPROVES[op_id] = check
+
+
+def _card_check(
+    checks: dict[str, Callable[[dict[str, Any]], str | None]], request: ApprovalRequest
+) -> str | None:
+    check = checks.get(request.op_id)
     if check is None:
         return None
     card = (request.proposed_effect or {}).get("preview")
@@ -427,7 +443,8 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
     (:attr:`~meho_backplane.auth.operator.Operator.web_session`). The admin
     may be the person who asked, or a person behind the agent, service or
     runner login that asked. Only a platform admin approves a request whose
-    card needs one (:func:`register_platform_admin_approves`). In MEHO's own
+    card needs one (:func:`register_platform_admin_approves`). Nobody approves a
+    request that cannot run (:func:`register_nobody_approves`). In MEHO's own
     login realm the person who asked approves it only when they asked in the
     web console (:func:`check_grant_approval`).
     """
@@ -435,8 +452,13 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
-    needs_platform_admin = None if operator.platform_admin else _platform_admin_approves(request)
-    if not operator.may_approve_rights_change():
+    cannot_run = _card_check(_NOBODY_APPROVES, request)
+    needs_platform_admin = (
+        None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
+    )
+    if cannot_run is not None:
+        reason = cannot_run
+    elif not operator.may_approve_rights_change():
         reason = RIGHTS_CHANGE_REFUSAL
     elif not operator.web_session:
         reason = RIGHTS_CHANGE_CONSOLE_ONLY

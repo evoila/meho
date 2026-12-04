@@ -1785,7 +1785,24 @@ A click on Approve for a policy change is refused when the person who
 clicks may not run that change, for example an Admin who is not a
 platform admin on an import for the whole install. MEHO stores no
 approval, the request keeps waiting as it was, and a platform admin can
-still approve it; the audit row of the click records the refusal.
+still approve it.
+
+**Nobody, when the change cannot run.** An operation can register a check
+of its approval card with `register_nobody_approves`. When the check gives
+a reason, `check_rights_change_approval` refuses every approver, also a
+platform admin. `policy.apply` uses it for a request without a plan: its
+run refuses it, so every click on Approve is refused ("This import has no
+plan, so it cannot run. ..."). A click on Reject clears the request. An
+import whose plan MEHO cannot build does not start to wait: the check
+before the wait answers with an error (`refused_before_approval`) and
+stores nothing.
+
+**The audit row of a refused click in the web console.** The console
+answers a refused click on Approve or Reject with a page, often with HTTP
+200. The one audit row of the click has `outcome: refused` in its payload
+and the kind of reason in `error`: `exception_class` (for example
+`RightsChangeApprovalError`), or `error_code` `fresh_sign_in_required`
+when the sign-in of the session cannot approve.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run

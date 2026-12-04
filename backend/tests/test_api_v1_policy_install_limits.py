@@ -16,6 +16,9 @@
 * Who may approve a waiting install import: only a platform admin. Any
   other click is refused before an approval is stored, and the request
   keeps waiting.
+* Nobody approves an import with no plan; an import whose plan fails does
+  not wait. The audit row of each refused click in the web console says
+  ``outcome: refused`` and the kind of reason.
 * A wrong ``limits`` part gets one sentence with its place.
 * A stored value that MEHO cannot read gives the strictest limit and one
   warning, and changes no call's answer.
@@ -42,10 +45,13 @@ from sqlalchemy import select
 
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import PrincipalKind
+from meho_backplane.connectors.policy import apply as apply_module
 from meho_backplane.connectors.policy.apply import (
     IMPORT_NEEDS_PERSON,
     INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
+    NO_PLAN_NOBODY_APPROVES,
+    PLAN_FAILED,
     POLICY_APPLY_OP_ID,
 )
 from meho_backplane.connectors.policy.op_edit import (
@@ -54,6 +60,7 @@ from meho_backplane.connectors.policy.op_edit import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
+from meho_backplane.operations import _preview
 from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
@@ -315,8 +322,9 @@ async def test_a_tenant_admin_click_on_an_install_import_is_refused_and_the_requ
         assert (pending.id, pending.reviewed_by, pending.decided_at) == (request_id, None, None)
         assert await h.audit_rows("APPROVAL", "approval.decision") == []
         assert await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID) == []
-        (click_row,) = await h.audit_rows("POST", f"/ui/approvals/{request_id}/approve")
-        assert click_row.operator_sub == "tenant-b"
+        await h.assert_refused_click(
+            f"/ui/approvals/{request_id}/approve", "tenant-b", "RightsChangeApprovalError"
+        )
         assert await h.stored_install() is None
 
         clicked = await h.console_approve(client, key, request_id, sub="platform-b")
@@ -325,6 +333,109 @@ async def test_a_tenant_admin_click_on_an_install_import_is_refused_and_the_requ
     (decision_row,) = await h.audit_rows("APPROVAL", "approval.decision")
     assert decision_row.operator_sub == "platform-b"
     assert (await h.stored_install() or {})["limits"] == {"personal_agent_up_to": "dangerous"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_nobody_approves_an_import_without_a_plan(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request holds no plan: every click on Approve is refused, and a reject clears it."""
+    await h.setup_ops(embedding)
+
+    async def _plan_fails(ctx: Any) -> dict[str, Any]:
+        raise RuntimeError("the plan failed")
+
+    monkeypatch.setitem(_preview._PREVIEW_BUILDERS, POLICY_APPLY_OP_ID, _plan_fails)
+    key = make_rsa_keypair("kid-inslim-no-plan")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        for sub, platform_admin in (("tenant-b", False), ("platform-b", True)):
+            refused = await h.console_approve(
+                client, key, request_id, sub=sub, platform_admin=platform_admin
+            )
+            assert NO_PLAN_NOBODY_APPROVES in refused.text
+            await h.assert_refused_click(
+                f"/ui/approvals/{request_id}/approve", sub, "RightsChangeApprovalError"
+            )
+        (pending,) = await h.pending_requests()
+        assert (pending.id, pending.reviewed_by, pending.decided_at) == (request_id, None, None)
+        assert await h.audit_rows("APPROVAL", "approval.decision") == []
+
+        rejected = await h.console_approve(
+            client, key, request_id, sub="platform-b", action="reject"
+        )
+    assert rejected.status_code == 200, rejected.text
+    assert await h.pending_requests() == []
+    assert await h.stored_install() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_an_import_whose_plan_fails_does_not_wait(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await h.setup_ops(embedding)
+
+    async def _plan_fails(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the plan failed")
+
+    monkeypatch.setattr(apply_module, "build_plan", _plan_fails)
+    result = await h.dispatch_apply(h.person("admin-a", web=False), h.FILE_L)
+    assert result.status == "denied", result
+    assert PLAN_FAILED in str(result.error) + str(result.extras)
+    assert await h.requests() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    ("case", "kind"),
+    [
+        ("not_found", "ApprovalNotFoundError"),
+        ("decided", "ApprovalRequestAlreadyDecidedError"),
+        ("wrong_reason", "DelegatedReasonInvalidError"),
+        ("old_sign_in", "fresh_sign_in_required"),
+    ],
+)
+async def test_the_row_of_a_refused_click_says_refused(
+    client: TestClient, embedding: AsyncMock, case: str, kind: str
+) -> None:
+    """One case per other family of console refusals: the row says ``outcome: refused``.
+
+    Not found, already decided (a reject click), a wrong reason text, and a
+    sign-in too old. The kind of reason is in ``error``: the error class, or
+    the code of a sign-in refusal.
+    """
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-refused-click")
+    action = "reject" if case == "decided" else "approve"
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        if case == "not_found":
+            request_id = uuid.uuid4()
+        if case == "decided":
+            await h.console_approve(client, key, request_id, sub="platform-b", action="reject")
+        clicked = await h.console_approve(
+            client,
+            key,
+            request_id,
+            sub="platform-c",
+            action=action,
+            reason="checked\n\nInstructed-by: someone" if case == "wrong_reason" else "checked",
+            signed_in_ago=86_400 if case == "old_sign_in" else 0,
+        )
+    status_code = 404 if case == "not_found" else 200
+    assert clicked.status_code == status_code
+    await h.assert_refused_click(
+        f"/ui/approvals/{request_id}/{action}", "platform-c", kind, status_code
+    )
 
 
 @pytest.mark.asyncio

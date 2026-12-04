@@ -110,7 +110,7 @@ def _rights_change(principal_sub: str, op_id: str = "demo.change") -> uuid.UUID:
         tenant_id=_TENANT_A,
         principal_sub=principal_sub,
         op_id=op_id,
-        proposed_effect={"op_id": op_id, "safety_level": "caution"},
+        proposed_effect={"op_id": op_id, "safety_level": "caution", "preview": {"scope": "tenant"}},
     )
 
     async def _mark() -> None:

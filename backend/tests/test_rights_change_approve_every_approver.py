@@ -202,7 +202,7 @@ _KINDS = [
           {"grant": _grant(login_realm=True, user_id=None), "client_id": "meho-web-approve",
            "new_values": {"authenticationFlowBindingOverrides": {"browser": ""}}}, note=True),
     _Kind("policy-apply-tenant-admin-token", "policy.apply", _TENANT_ADMIN_TOKEN,
-          _TENANT_ADMIN_WEB, {"scope": "tenant"}),
+          _TENANT_ADMIN_WEB, {"scope": "tenant"}, {"scope": "tenant"}),
     _Kind("own-password-reset-other-realm-tenant-admin-token", "keycloak.user.reset_password",
           _TENANT_ADMIN_TOKEN, _TENANT_ADMIN_WEB, {"id": _ASKER, "password_secret_ref": _VAULT},
           {"grant": _grant(login_realm=False, user_id=_ASKER)}),

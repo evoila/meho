@@ -109,6 +109,15 @@
       (the same stable-container pattern the approvals modal uses). The
       shared ``app/modal-dialogs.js`` controller opens the swapped-in
       ``<dialog>`` via ``showModal()`` and dismisses it on close/ESC. -#}
-  <div id="operations-drawer-container"></div>
+  {#- An address with ``op`` (and ``target``) opens that operation's run
+      window on load, with the target filled in. It never holds params. -#}
+  <div
+    id="operations-drawer-container"
+    {% if open_run %}
+      hx-get="/ui/operations/run/{{ open_run.descriptor_id }}?target={{ open_run.target | urlencode }}"
+      hx-trigger="load"
+      data-operations-open-run="{{ open_run.descriptor_id }}"
+    {% endif %}
+  ></div>
 </section>
 {% endblock %}

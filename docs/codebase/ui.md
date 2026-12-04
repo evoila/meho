@@ -63,6 +63,7 @@ own page:
 | `/ui/checks`, `/ui/conventions`, `/ui/operations`, `/ui/connectors/registry` (menu entry "Connectors") | the `meho_backplane.ui.routes` row of "Key types" below |
 | `/ui/event-sources` | no section yet (`ui/routes/event_source/`) |
 | `/ui/settings` | [`settings.md`](settings.md#the-settings-file-page-of-the-web-console) |
+| `/ui/secret-values/{id}` | "Secret values: one page and a fresh sign-in" below, and [`approvals.md`](approvals.md) |
 
 ## List-surface detail-navigation convention (#2463)
 
@@ -1263,6 +1264,105 @@ button answers at once".
   `operations/_result.html`. A call with `reveal_secret: true` still runs
   inline.
 - Tests: `backend/tests/test_ui_operations_background_run.py`.
+
+## Secret values: one page and a fresh sign-in
+
+The web console is the one place where MEHO shows a secret value.
+
+- **The value page.** `/ui/secret-values/{request_id}`
+  (`ui/routes/secret_values/routes.py`, templates in
+  `ui/templates/secret_values/`) shows the value of an approved request
+  with `reveal_secret`, for every operation. Only the person who asked
+  opens it; another person, another tenant, or a request without
+  `reveal_secret` gets a `404`. `GET` shows the request and the next step,
+  never a value. The "Show value" button sends `POST` to the same address
+  (CSRF-checked), which runs the request once through
+  `fetch_approved_reveal` and swaps the value into `#secret-value-region`.
+  A Vault read shows the Vault view; any other operation shows its answer
+  as JSON. The Vault view's "Show value" link and the approval page (for
+  the person who asked, once the request is approved) open this page.
+- **The fresh sign-in.** MEHO shows a value only when the person's second
+  sign-in is at most 300 seconds old
+  (`ui/routes/secret_values/sign_in.py`, `has_fresh_secret_sign_in`). The
+  second sign-in is the console's approval sign-in
+  (`/ui/auth/approval-sign-in`, `ui/auth/approval_sign_in_routes.py`); the
+  proof is the `auth_time` of its token on the session row. MEHO checks it
+  in the request that shows the value, not when the page opens, and it
+  checks it twice. The first check runs ahead of the read, so a sign-in
+  that is already too old uses up no value. The `shown` audit row and the
+  later checks go through one helper (`write_secret_value_row`, the same
+  on all three pages). MEHO loads the sign-in first; each later check is a
+  clock compare that opens no database session. MEHO writes the `shown`
+  row, checks the sign-in, and commits. When the sign-in is too old by
+  then, the `shown` row rolls back and the one row says `refused` /
+  `sign_in_too_old_during_read`. After the commit MEHO reads the row back:
+  no value goes out without a stored `shown` row. Then the helper sets
+  the deadline of the answer (`answer_deadline.py`), with the page's
+  "sign in again" answer as its stand-in. The last check runs in one
+  place: the audit middleware's send function, as its very last step,
+  after the request's own audit row. When the sign-in is too old by then,
+  the value is not sent: the stand-in goes out, and it first appends a
+  second row for the same try (the same `try_id`): `refused` /
+  `sign_in_too_old_after_write`. The check runs again right before the
+  body is handed to the server, the last point in MEHO's own code: when
+  the sign-in got too old after the headers went out, the body stays in
+  MEHO, the same row is written, and the connection ends without the
+  value. Each request starts with its own empty deadline, and the
+  middleware clears it when the request ends. The production app sends
+  all three pages through this middleware. The audit
+  table is append-only, so this second row is the correction of the
+  first. When the sign-in got too old during the read or the audit
+  write, nothing is shown and the page shows the link to sign in again. On the value page
+  it also says that the approval of the request was used, so the person
+  sends a new request. One fresh sign-in
+  covers every value opened inside the 300 seconds. When it is older, the
+  page shows the notice `secret_values/_sign_in_needed.html`: no value,
+  and a link to sign in again that comes back to the same page.
+- **The console's own direct runs.** The Vault read (`GET /ui/vault/read`)
+  and a call with `reveal_secret` on the Operations page
+  (`POST /ui/operations/call`) use the same check before they run. Without
+  it nothing runs and the result shows the same notice. On the Operations
+  page the sign-in comes back to
+  `/ui/operations?connector_id=<id>&op=<op_id>&target=<name>`
+  (`operations_page_path`): that address opens the run window of the
+  operation with the target filled in. It never holds a parameter value.
+- **Not kept.** Every answer with a value says `Cache-Control: no-store`
+  and `Pragma: no-cache` (`no_store.py`). MEHO stores no copy. The page
+  part that shows a value has `hx-history="false"`: `vault/_secret.html`,
+  `secret_values/_value.html`, and `operations/_result.html` when the
+  result holds a value. htmx (2.0.9) then saves no page-history copy of
+  the page in the browser's storage. There is no browser test for this;
+  the tests check the mark in each answer that shows a value.
+- **Audit.** A `secret_value.web_console` row has
+  `shown_in: "web_console"`, the operation, the target, the request id and
+  the names of the fields shown, never a value
+  ([`approvals.md`](approvals.md)). On the value page each try writes
+  exactly one row, in one place, after the outcome is known; only
+  `sign_in_too_old_after_write` adds a second row to the same try. A row
+  lists `fields` only when it says `shown`. A field that the connector
+  marks as caller-only (for example the one-time `handoff_token` of
+  `secret.handoff.export`) counts as a hidden field: the page shows it
+  only with a stored `shown` row, and the row lists its name. The value page shows no field
+  of a result unless its stored row says `shown`. On the Vault
+  and Operations pages a try refused for the sign-in and a shown value
+  write one row each. `outcome` is `shown`, `refused` or `failed`;
+  `reason` says why no value was shown (`REASONS` in
+  `ui/routes/secret_values/audit.py`):
+
+  | `reason` | `outcome` | When |
+  |---|---|---|
+  | `sign_in_too_old` | `refused` | The second sign-in is too old when the try starts. |
+  | `sign_in_too_old_during_read` | `refused` | The sign-in got too old during the read or the audit write; on the value page the approval is used. |
+  | `sign_in_too_old_after_write` | `refused` | The second row of a try: the sign-in got too old after the `shown` row was stored, and the value was not sent. |
+  | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
+  | `not_request_owner` | `refused` | Another person asked for the value. |
+  | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
+  | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
+  | `run_error` | `failed` | The run ended with an error. |
+  | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
+  | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
+- Tests: `backend/tests/test_ui_secret_values.py`,
+  `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
 
 ## Approval notifications
 

@@ -776,8 +776,9 @@ The rule lives in one place, `operations/credential_read.py`
   (`POST /api/v1/approvals/{id}/reveal`, `operations/approved_reveal.py`),
   and MEHO stores the result without the value. The Vault console's
   secret view sends the flag, so it shows "waiting for approval" with a
-  link to the request and a "Show value" button
-  (`POST /ui/vault/read/reveal`). `meho secret read` prints the request
+  link to the request and a "Show value" link to the console's value page
+  (`/ui/secret-values/{id}`). The view sends the read only after a fresh
+  second sign-in ([approvals.md](approvals.md)). `meho secret read` prints the request
   id and the command that gets the value after the approval:
   `meho secret read --approval <id> --field <name>`.
 

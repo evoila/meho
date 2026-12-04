@@ -2870,13 +2870,58 @@ for the person who asked, not a run. The code is in
   something.
 - **The person who asked fetches the value.** `POST
   /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
-  console's "Show value" button (`POST /ui/vault/read/reveal`), `meho
-  secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
+  console's value page (`POST /ui/secret-values/{id}`, see the next
+  point), `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
   `call_operation` with `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
   and gives the value only in that one answer.
+- **The value page of the web console.** `/ui/secret-values/{id}`
+  (`ui/routes/secret_values/`) shows the value of an approved request
+  with `reveal_secret`, for every operation. It is the console's one
+  place for this: the Vault view's "Show value" link and the approval
+  page (for the person who asked, once the request is approved) both
+  open it. `GET` shows the request and, for an approved one, a "Show
+  value" button or a link to sign in again. It never shows a value.
+  `POST` uses up the one-time permission (CSRF-checked) and goes through
+  `fetch_approved_reveal`, so its rules hold: only the person who asked,
+  same tenant, once, within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS`. A
+  request of another person, another tenant, or without `reveal_secret`
+  is a `404`.
+- **A fresh sign-in before the console shows a value.** The console
+  shows a value only when the person's second sign-in is at most 300
+  seconds old (`ui/routes/secret_values/sign_in.py`,
+  `has_fresh_secret_sign_in`). The second sign-in is the console's own
+  approval sign-in (`ui/auth/approval_sign_in_routes.py`,
+  `prompt=login`, `max_age=0`); the proof is the `auth_time` of its token
+  on the session row, checked with `has_fresh_sign_in(...,
+  max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
+  the `POST` that shows the value, not when the page opens: once ahead of
+  the read, once more in the same act as the `shown` audit row, and last
+  in the audit middleware, as the very last step before the answer is
+  sent.
+  The answer holds the value only when the stored row says `shown`. A
+  sign-in that got too old after the row was stored adds a second row for
+  the same try, `sign_in_too_old_after_write`, and shows nothing.
+  One fresh
+  sign-in covers every value opened inside the 300 seconds. When it is
+  older, the console shows no value and a link to
+  `/ui/auth/approval-sign-in?return_to=<the page>`. The same check runs
+  before the console's own direct runs with `reveal_secret`: the Vault
+  read and the Operations page. Without it, nothing runs.
+- **One audit row for each value the console shows.** Each try writes
+  one `secret_value.web_console` row (`ui/routes/secret_values/audit.py`,
+  class `security_event`). Its payload says `shown_in: "web_console"`,
+  with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,
+  `connector_id`, the target, `approval_request_id` (`null` for a direct
+  run) and `fields`: the names of the fields shown, never a value.
+  `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
+  value was shown; the list of reasons is in [`ui.md`](ui.md). On the
+  value page each try writes exactly one row, after the outcome is known
+  (plus that one correction row).
+  The fetch and the run keep their own rows. Tests:
+  `tests/test_ui_secret_values.py`.
 - **No cache keeps the answer with the value.** An answer that holds the
   value says `Cache-Control: no-store` and `Pragma: no-cache`
   (`no_store.py`). The dispatcher marks the answer when it puts the
@@ -2888,14 +2933,15 @@ for the person who asked, not a run. The code is in
   `no_store.answer_scope` around the run and sets the headers only when
   the answer was marked: `POST /api/v1/approvals/{id}/reveal`, `POST
   /api/v1/operations/call`, MCP, and the console's operation page, Vault
-  read page and "Show value" button. So these keep their usual headers: a
+  read page and value page. So these keep their usual headers: a
   refused fetch, a run that was refused (for example the target changed)
   or ended with an error, the stored run result
   (`GET /api/v1/approvals/{id}/result`), the request view, and the same
   call without `reveal_secret`. A person's `reveal_secret: true` on a
   plain read runs at once, with no approval, and says no-store too.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
-  `tests/test_ui_operations.py`, `tests/test_mcp_reveal_fetch.py`.
+  `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
+  `tests/test_mcp_reveal_fetch.py`.
 - **A reveal call cannot run in the background.** `reveal_secret: true`
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad

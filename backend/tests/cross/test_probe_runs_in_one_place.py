@@ -31,9 +31,16 @@ _ALLOWED_FUNCTION = "probe_and_store_fingerprint"
 def find_probe_calls(source: str) -> list[tuple[int, str | None]]:
     """Return ``(line, enclosing function)`` for each call of the product probe in *source*.
 
-    A call by name (``fingerprint_or_unreachable(...)``) and a call on a
-    module (``fingerprint.fingerprint_or_unreachable(...)``) both count.
+    A call by name (``fingerprint_or_unreachable(...)``), a call by the name
+    an import binds (``from ... import fingerprint_or_unreachable as probe``,
+    then ``probe(...)``) and a call on a module
+    (``fingerprint.fingerprint_or_unreachable(...)``) all count.
     """
+    tree = ast.parse(source)
+    names = {_PROBE}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            names.update(a.asname or a.name for a in node.names if a.name == _PROBE)
     found: list[tuple[int, str | None]] = []
 
     def visit(node: ast.AST, function: str | None) -> None:
@@ -41,13 +48,14 @@ def find_probe_calls(source: str) -> list[tuple[int, str | None]]:
             function = getattr(node, "name", function)
         if isinstance(node, ast.Call):
             func = node.func
-            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-            if name == _PROBE:
+            by_name = isinstance(func, ast.Name) and func.id in names
+            on_module = isinstance(func, ast.Attribute) and func.attr == _PROBE
+            if by_name or on_module:
                 found.append((node.lineno, function))
         for child in ast.iter_child_nodes(node):
             visit(child, function)
 
-    visit(ast.parse(source), None)
+    visit(tree, None)
     return found
 
 
@@ -76,8 +84,16 @@ def test_only_the_shared_function_calls_the_product_probe() -> None:
             "    return await fingerprint.fingerprint_or_unreachable(c, t, o)\n",
             3,
         ),
+        (
+            "from meho_backplane.connectors._shared.fingerprint import (\n"
+            "    fingerprint_or_unreachable as probe,\n"
+            ")\n"
+            "async def reprobe(c, t, o):\n"
+            "    return await probe(c, t, o)\n",
+            5,
+        ),
     ],
-    ids=["by-name", "on-module"],
+    ids=["by-name", "on-module", "by-alias"],
 )
 def test_guard_finds_a_second_call_place(snippet: str, line: int) -> None:
     assert find_probe_calls(snippet) == [(line, "reprobe")]

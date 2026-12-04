@@ -402,7 +402,8 @@ Keycloak target by its login keys (`targets/keycloak_same_login.py`):
      cannot be read, a key that cannot be loaded, a wrong type).
 5. `same_login_keys(target)` combines them and fails closed:
    - `True` when a path is `same`, also when the other path failed. MEHO
-     stores `high_risk=true` and `high_risk_source=meho`. This mark never
+     stores `high_risk=true` with the source `meho`, unless an admin's
+     "high risk" mark is there already (`meho_mark`). This mark never
      goes away.
    - `False` when a path is `other` and every path is `other` or
      `absent`. MEHO stores the address it read in
@@ -453,8 +454,8 @@ works in its own committed steps:
    `login_keys_checked_at`, and raises the check number. If this step
    fails, the probe ends with a 503: MEHO could not start the login key
    check, and the probe proves nothing.
-2. MEHO's keys: it stores the `meho` mark at once. A later error of the
-   probe does not take it back.
+2. MEHO's keys: it stores the mark at once (`meho_mark`: the stricter
+   mark wins). A later error of the probe does not take it back.
 3. Other keys: it stores the address and the time only while the check
    number is still its own. So of two probes that overlap, only the
    newest can store a proof.
@@ -465,10 +466,28 @@ counts as high risk. The audit row of the probe names the result in
 A check counts only for the row state it checked: the start step notes
 the check number it wrote. After the key check, every probe path goes on
 with the live row, loaded and locked again (`live_probe_row`), and uses
-nothing of the copy it read before. It goes on only when that row's check
-number is the number this probe wrote. Else (no check, or the row became
-a Keycloak target or changed after the check) the probe ends with the
-same 409, before the credential step. Every way out of the key check names the
+nothing of the copy it read before. A probe that wrote a check number goes
+on only when the live row carries that number, whatever product the row
+has now; a Keycloak row needs a written number. Else (no check, or the
+row became a Keycloak target or changed after the check) the probe ends
+with the same 409, before the credential step.
+
+Every change of a target row raises the check number. One place does it
+for every write: the update hook `_raise_login_keys_check_number` in
+`db/models.py`. Only the columns in `TARGET_PROBE_RESULT_COLUMNS`, which
+only the probe itself writes (`fingerprint`, `login_keys_other_address`,
+`login_keys_checked_at`, `login_keys_check_number`, and the write time
+`updated_at`), do not count. The high-risk mark counts, because an admin
+mark can be written: an admin mark set during the key read ends the probe
+with the 409. A column added later counts as a change by default.
+
+MEHO never takes away or weakens a mark that an admin set; the stricter
+mark wins. One function decides it for every writer of the mark
+(`meho_mark` in `targets/high_risk.py`): the probe, register, a change and
+the in-request key check. An admin's "high risk" mark stays, with its
+source, whatever MEHO finds. Else MEHO's own finding sets "high risk" with
+the source `meho`. An admin cannot store "not high risk": a target change
+refuses the mark keys, so a row with no "high risk" mark gets MEHO's. Every way out of the key check names the
 result in the audit row; for the 409 it is `not_checked`.
 
 It never runs inside a call decision. Existing Keycloak rows start

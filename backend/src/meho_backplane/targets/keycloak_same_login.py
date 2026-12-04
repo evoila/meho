@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import structlog
 
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
-from meho_backplane.targets.high_risk import SOURCE_MEHO, is_keycloak, read_settings
+from meho_backplane.targets.high_risk import is_keycloak, meho_mark, read_settings
 from meho_backplane.targets.keycloak_realm_warnings import realm_from_url
 
 if TYPE_CHECKING:
@@ -231,18 +231,16 @@ async def check_login_keys(row: TargetORM) -> LoginKeysResult | None:
     """Run :func:`same_login_keys` on *row* and store the answer in the caller's request.
 
     For register and a change: the result rides with the row or address it
-    is for. The check number goes up, so a running probe cannot store.
+    is for. The change raises the check number, so a running probe cannot store.
     """
     row.login_keys_other_address = None
     row.login_keys_checked_at = None
-    row.login_keys_check_number = (row.login_keys_check_number or 0) + 1
     if not is_keycloak(row):
         return None
     address = login_address(row)
     same = await same_login_keys(row)
     if same is True:
-        row.high_risk = True
-        row.high_risk_source = SOURCE_MEHO
+        row.high_risk, row.high_risk_source = meho_mark(row.high_risk, row.high_risk_source)
     elif same is False:
         row.login_keys_other_address = address
         row.login_keys_checked_at = datetime.now(UTC)
@@ -289,14 +287,21 @@ async def probe_login_keys(
     address = login_address(now)
     same = await same_login_keys(now)
     found = update(Target).where(Target.id == row.id)
-    if same is True:
-        found = found.values(high_risk=True, high_risk_source=SOURCE_MEHO)
-    elif same is False:
+    if same is False:
         found = found.where(Target.login_keys_check_number == mine)
         stored = {"login_keys_other_address": address, "login_keys_checked_at": datetime.now(UTC)}
         found = found.values(**stored)
     if same is not None:
         async with get_sessionmaker()() as session, session.begin():
+            if same is True:
+                # A direct UPDATE: the mark is the probe's own write here.
+                held = await session.get(Target, row.id, with_for_update=True)
+                mark = (
+                    meho_mark(held.high_risk, held.high_risk_source)
+                    if held
+                    else meho_mark(False, None)
+                )
+                found = found.values(high_risk=mark[0], high_risk_source=mark[1])
             await session.execute(found)
     result = _result(same)
     structlog.contextvars.bind_contextvars(audit_login_keys=result)
@@ -321,14 +326,17 @@ async def live_probe_row(session: Any, row: Any) -> TargetORM:
 
 
 def require_probe_check(row: Any) -> None:
-    """Refuse a Keycloak *row* unless :func:`probe_login_keys` checked this row state.
+    """Refuse *row* unless it is the row state :func:`probe_login_keys` checked.
 
-    The row must carry the check number the start step wrote; else (no
-    check, or the row changed after it) the probe stops with the 409.
+    A probe that wrote a check number goes on only when the row carries that
+    number, whatever its product is now. A Keycloak row needs a written
+    number. Else the probe stops with the 409.
     """
     from fastapi import HTTPException
 
-    checked = (row.id, getattr(row, "login_keys_check_number", None))
-    if is_keycloak(row) and _checked_for.get() != checked:
+    checked = _checked_for.get()
+    wrote = checked[1] if checked is not None and checked[0] == row.id else None
+    number = getattr(row, "login_keys_check_number", None)
+    if (is_keycloak(row) and wrote is None) or (wrote is not None and number != wrote):
         structlog.contextvars.bind_contextvars(audit_login_keys=_result(None))
         raise HTTPException(status_code=409, detail=_TARGET_CHANGED)

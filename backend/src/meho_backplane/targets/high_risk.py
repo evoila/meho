@@ -65,6 +65,7 @@ __all__ = [
     "is_keycloak",
     "mark_after_write",
     "mark_meho_own",
+    "meho_mark",
     "meho_own_reason",
     "normalise_address",
     "read_settings",
@@ -312,22 +313,33 @@ async def _marked_peer_at_same_address(session: AsyncSession, row: TargetORM) ->
     )
 
 
+def meho_mark(high_risk: bool, source: str | None) -> tuple[bool, str | None]:
+    """The mark after MEHO finds its own component: the one rule for every writer.
+
+    The stricter mark wins: an admin's "high risk" mark stays, with its
+    source. Else MEHO sets "high risk" with the source ``meho``.
+    """
+    if high_risk and source == SOURCE_ADMIN:
+        return high_risk, source
+    return True, SOURCE_MEHO
+
+
 def mark_meho_own(row: TargetORM) -> None:
-    """Store the ``meho`` mark on *row* when it is MEHO's own component now.
+    """Store the ``meho`` mark on *row* when it is MEHO's own component now (:func:`meho_mark`).
 
     The change path runs it before and after the change, so a row from
     before the mark existed keeps its mark when its address changes.
     """
     if row.high_risk_source != SOURCE_MEHO and _stored_reason(row, read_settings()) is not None:
-        row.high_risk = True
-        row.high_risk_source = SOURCE_MEHO
+        row.high_risk, row.high_risk_source = meho_mark(row.high_risk, row.high_risk_source)
 
 
 async def mark_after_write(session: AsyncSession, row: TargetORM) -> None:
     """Add the mark to *row* after it was registered or changed. Never clear it.
 
-    MEHO's own component gets the source ``meho``, also over an ``admin``
-    mark (:func:`mark_meho_own`). Otherwise a target at the same ``host`` or
+    MEHO's own component gets the source ``meho``, unless an admin's mark
+    already says high risk (:func:`mark_meho_own`, :func:`meho_mark`).
+    Otherwise a target at the same ``host`` or
     ``fqdn`` as a high-risk target of the same tenant gets the source
     ``admin`` (:func:`_marked_peer_at_same_address`).
     """

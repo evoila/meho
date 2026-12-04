@@ -248,7 +248,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Final, cast, get_args
+from typing import Any, Final, cast, get_args
 
 import sqlalchemy as sa
 from pgvector.sqlalchemy import Vector
@@ -1659,6 +1659,37 @@ class Target(Base):
             name="ck_targets_high_risk_source",
         ),
     )
+
+
+#: The target columns only the probe itself writes. A change of any other
+#: column (also the high-risk mark, and a column added later) raises
+#: ``login_keys_check_number``.
+TARGET_PROBE_RESULT_COLUMNS: frozenset[str] = frozenset(
+    {
+        "fingerprint",
+        "login_keys_other_address",
+        "login_keys_checked_at",
+        "login_keys_check_number",
+        "updated_at",
+    }
+)
+
+
+@sa.event.listens_for(Target, "before_update")
+def _raise_login_keys_check_number(mapper: Any, _connection: object, row: Target) -> None:
+    """The one place that raises the check number: every change of a target row.
+
+    A probe goes on only while the live row carries the number its key check
+    wrote (:mod:`meho_backplane.targets.keycloak_same_login`).
+    """
+    state = sa.inspect(row)
+    changed = (
+        state.attrs[column.key].history.has_changes()
+        for column in mapper.column_attrs
+        if column.key not in TARGET_PROBE_RESULT_COLUMNS
+    )
+    if any(changed):
+        row.login_keys_check_number = (row.login_keys_check_number or 0) + 1
 
 
 class OperationGroup(Base):

@@ -37,18 +37,28 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
-from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
+from meho_backplane.connectors.schemas import (
+    AuthModel,
+    FingerprintResult,
+    OperationResult,
+    ProbeResult,
+)
 from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID, targets_register
 from meho_backplane.connectors.targets.probe import (
     TARGETS_PROBE_OP_ID,
     register_targets_probe_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog
+from meho_backplane.db.models import TARGET_PROBE_RESULT_COLUMNS, AuditLog
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.targets import keycloak_same_login
-from meho_backplane.targets.high_risk import high_risk_view, is_high_risk
+from meho_backplane.targets.high_risk import (
+    high_risk_view,
+    is_high_risk,
+    mark_after_write,
+    mark_meho_own,
+)
 
 from ._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
@@ -660,3 +670,185 @@ async def test_a_probe_ends_when_the_key_check_cannot_start(
 
     assert refused.value.status_code == 503
     assert "could not start the login key check" in str(refused.value.detail)
+
+
+# --- 5. Any change of the row during the key read --------------------------------
+
+
+#: Columns whose stored values a database rule limits: another allowed value.
+_ALLOWED_CHANGE: dict[str, Any] = {
+    "auth_model": AuthModel.PER_USER.value,
+    "high_risk_source": "admin",
+}
+
+
+def _changed_value(old: Any, python_type: type) -> Any:
+    """Another value of the column's type; a type this table does not know fails the test."""
+    changed: dict[type, Callable[[Any], Any]] = {
+        str: lambda value: f"{value or ''}-changed",
+        bool: lambda value: not value,
+        int: lambda value: (value or 0) + 1,
+        datetime: lambda value: datetime.now(UTC),
+        dict: lambda value: {"changed": True},
+        list: lambda value: ["changed"],
+        uuid.UUID: lambda value: uuid.uuid4(),
+    }
+    assert python_type in changed, f"no changed value for the column type {python_type}"
+    return changed[python_type](old)
+
+
+#: Every target column that is not a probe result; ``id`` cannot change.
+_CHANGED_COLUMNS = sorted(
+    column.key
+    for column in TargetORM.__mapper__.column_attrs
+    if column.key not in TARGET_PROBE_RESULT_COLUMNS | {"id"}
+)
+#: A change that takes the row away from the caller ends with a 404, not the 409.
+_ROW_GONE = {"tenant_id", "deleted_at"}
+
+
+@pytest.mark.usefixtures("_probe_op")
+@pytest.mark.parametrize("column", _CHANGED_COLUMNS)
+async def test_any_change_of_the_row_during_the_key_read_ends_the_probe(column: str) -> None:
+    row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
+    committed: list[str] = []
+
+    async def _change_then_answer(request: httpx.Request) -> httpx.Response:
+        async with get_sessionmaker()() as session, session.begin():
+            live = await session.get(TargetORM, row.id)
+            assert live is not None
+            python_type = TargetORM.__mapper__.columns[column].type.python_type
+            value = _ALLOWED_CHANGE.get(column) or _changed_value(
+                getattr(live, column), python_type
+            )
+            setattr(live, column, value)
+        committed.append(column)
+        return httpx.Response(200, json=public_jwks(_OTHER_KEY))
+
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(_LOGIN_KEY))
+        mock_router.get(_certs_url(_ALIAS)).mock(side_effect=_change_then_answer)
+        mock_router.get(_certs_url(_ALIAS, "/auth")).mock(side_effect=lambda _r: _NO_REALM())
+        result = await _probe()
+
+    assert committed == [column]  # the change itself was stored
+    assert result["status"] != "ok", result
+    expected = "not found" if column in _ROW_GONE else "The target changed while the probe started"
+    assert expected in str(result), result
+    async with get_sessionmaker()() as session:
+        after = await session.get(TargetORM, row.id)
+    assert after is not None
+    assert (after.fingerprint, after.login_keys_other_address) == (None, None)
+    if column not in _ROW_GONE:
+        assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
+            "not_checked"
+        ]
+
+
+@pytest.mark.usefixtures("_probe_op")
+async def test_an_admin_mark_set_during_the_key_read_ends_the_probe() -> None:
+    row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
+
+    async def _mark_then_answer(request: httpx.Request) -> httpx.Response:
+        async with get_sessionmaker()() as session, session.begin():
+            live = await session.get(TargetORM, row.id)
+            assert live is not None
+            live.high_risk, live.high_risk_source = True, "admin"
+        return httpx.Response(200, json=public_jwks(_OTHER_KEY))
+
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(_LOGIN_KEY))
+        mock_router.get(_certs_url(_ALIAS)).mock(side_effect=_mark_then_answer)
+        mock_router.get(_certs_url(_ALIAS, "/auth")).mock(side_effect=lambda _r: _NO_REALM())
+        result = await _probe()
+
+    assert "The target changed while the probe started" in str(result), result
+    assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
+        "not_checked"
+    ]
+    async with get_sessionmaker()() as session:
+        after = await session.get(TargetORM, row.id)
+    assert after is not None
+    assert (after.high_risk, after.high_risk_source, after.fingerprint) == (True, "admin", None)
+
+
+@pytest.mark.usefixtures("_probe_op")
+async def test_a_probe_leaves_an_admin_mark_as_it_is() -> None:
+    row = await _insert_target(
+        name="kc", product="keycloak", host=_ALIAS, high_risk=True, high_risk_source="admin"
+    )
+
+    with respx.mock as mock_router:
+        _mock(mock_router, {_ALIAS: _SAME})
+        result = await _probe()
+
+    assert result["status"] == "ok", result
+    assert [payload.get("login_keys") for payload in await _probe_audit_payloads()] == [
+        "same_login_keys"
+    ]
+    async with get_sessionmaker()() as session:
+        after = await session.get(TargetORM, row.id)
+    assert after is not None
+    assert (after.high_risk, after.high_risk_source) == (True, "admin")
+
+
+# --- 6. The stricter mark wins, for every writer ----------------------------------
+
+#: The stored mark before the writer runs, and the mark after it.
+_MARK_STATES = {
+    "no-mark": ((False, None), (True, "meho")),
+    "meho-mark": ((True, "meho"), (True, "meho")),
+    "admin-high-risk": ((True, "admin"), (True, "admin")),
+    "admin-source-without-high-risk": ((False, "admin"), (True, "meho")),
+}
+
+
+async def _probe_writer(mark: tuple[bool, str | None]) -> tuple[bool, str | None]:
+    row = await _insert_target(
+        name="kc", product="keycloak", host=_ALIAS, high_risk=mark[0], high_risk_source=mark[1]
+    )
+    with respx.mock as mock_router:
+        _mock(mock_router, {_ALIAS: _SAME})
+        assert (await _probe())["status"] == "ok"
+    async with get_sessionmaker()() as session:
+        after = await session.get(TargetORM, row.id)
+    assert after is not None
+    return after.high_risk, after.high_risk_source
+
+
+async def _register_writer(mark: tuple[bool, str | None]) -> tuple[bool, str | None]:
+    # A target at MEHO's own login address, as register marks it after the write.
+    row = _row(host="keycloak.test", high_risk=mark[0], high_risk_source=mark[1])
+    async with get_sessionmaker()() as session:
+        await mark_after_write(session, row)
+    return row.high_risk, row.high_risk_source
+
+
+async def _change_writer(mark: tuple[bool, str | None]) -> tuple[bool, str | None]:
+    # The change path keeps the mark of MEHO's own component before it changes the row.
+    row = _row(host="keycloak.test", high_risk=mark[0], high_risk_source=mark[1])
+    mark_meho_own(row)
+    return row.high_risk, row.high_risk_source
+
+
+async def _key_check_writer(mark: tuple[bool, str | None]) -> tuple[bool, str | None]:
+    row = _row(high_risk=mark[0], high_risk_source=mark[1])
+    assert await _check(row, {_ALIAS: _SAME}) == "same_login_keys"
+    return row.high_risk, row.high_risk_source
+
+
+_WRITERS = {
+    "probe": _probe_writer,
+    "register": _register_writer,
+    "change": _change_writer,
+    "in-request-key-check": _key_check_writer,
+}
+
+
+@pytest.mark.usefixtures("_probe_op")
+@pytest.mark.parametrize("state", list(_MARK_STATES))
+@pytest.mark.parametrize("writer", list(_WRITERS))
+async def test_meho_never_weakens_an_admin_mark(writer: str, state: str) -> None:
+    before, after = _MARK_STATES[state]
+
+    assert await _WRITERS[writer](before) == after

@@ -19,8 +19,9 @@ declare_credential_capable(("proxmox.api.write",))
 #: The guest agent reads of a QEMU VM whose answer holds no file content, no
 #: command output and no secret: ``nodes/<node>/qemu/<vmid>/agent/<read>``.
 #: Every other read under ``agent`` waits for a person, for example
-#: ``file-read`` (a file inside the guest) and ``exec-status`` (the output
-#: of a command that ran in the guest).
+#: ``file-read`` (a file inside the guest). ``proxmox.api.get`` refuses
+#: ``exec-status``, ``file-restore/list`` and ``file-restore/download``
+#: (``STATE_CHANGING_READS`` in ``ops.py``).
 PLAIN_AGENT_READS: Final[frozenset[str]] = frozenset(
     {
         "get-fsinfo",

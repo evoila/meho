@@ -310,7 +310,9 @@ _WHEN_TO_USE_API_READ = (
     "(nodes/{node}/qemu/{vmid}/status/current), storage, tasks, and so on. "
     "The path is validated against a strict allowlist and mounted under the "
     "fixed /api2/json base. Read-only — no state changes here (use "
-    "proxmox.api.write for those). Pair with proxmox.task.status to follow a "
+    "proxmox.api.write for those). It refuses the three paths whose GET "
+    "changes something: agent/exec-status, file-restore/list and "
+    "file-restore/download. Pair with proxmox.task.status to follow a "
     "UPID returned by a write."
 )
 
@@ -385,7 +387,10 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
             "safe characters only. Read-only: this op registers "
             "safety_level=safe and can never reach the write handler. Use for "
             "nodes, cluster/status, cluster/resources, version, per-VM status, "
-            "storage, task lists, and any other GET resource."
+            "storage, task lists, and the other GET resources. It refuses the "
+            "three paths whose GET changes something: "
+            "nodes/<node>/qemu/<vmid>/agent/exec-status and "
+            "nodes/<node>/storage/<storage>/file-restore/list and /download."
         ),
         parameter_schema={
             "type": "object",

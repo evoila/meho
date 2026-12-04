@@ -57,6 +57,7 @@ from meho_backplane.connectors.bind9._atomic import (
 )
 from meho_backplane.connectors.bind9.ops_record import (
     RemoteCommandError,
+    ZoneEditRefusedError,
     ZoneResolutionError,
     _add_record_to_zonefile,
     _bump_soa_serial,
@@ -71,6 +72,7 @@ from meho_backplane.connectors.bind9.ops_record import (
     resolve_zone_for_fqdn,
     resolve_zone_target,
 )
+from meho_backplane.operations._errors import result_connector_error
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
 
@@ -2428,7 +2430,7 @@ class TestRecordAddKeepsExistingRecords:
     @pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
     @pytest.mark.parametrize(("soa", "expected_soa"), _SOA_FORMS.values(), ids=_SOA_FORMS.keys())
     @pytest.mark.parametrize("exact_edit_fails", [False, True], ids=["as-is", "forced-fail"])
-    def test_the_zone_after_is_the_zone_before_plus_the_record(
+    def test_the_exact_edit_or_a_refusal(
         self,
         soa: str,
         expected_soa: str | None,
@@ -2442,18 +2444,17 @@ class TestRecordAddKeepsExistingRecords:
         head = "$TTL 86400\n"
         tail = '@   IN NS ns1.example.test.\n;  web  ;;  kept\nwww 300 IN TXT "x" ;x\n'
         before = (head + soa + tail).replace("\n", eol)
-        after = _add_record_to_zonefile(
-            before,
-            zone_name="example.test",
-            fqdn="www.example.test",
-            ip="2001:db8::9",
-            record_type="AAAA",
-        )
-        if expected_soa is not None and not exact_edit_fails:
-            # Bytes: every line outside the SOA serial stays; one line is added at the end.
-            kept = (head + expected_soa + tail).replace("\n", eol)
-            sep = "" if eol.endswith("\n") else "\n"
-            assert after == kept + sep + "www.example.test. 3600 IN AAAA 2001:db8::9\n"
+        kwargs = {"zone_name": "example.test", "fqdn": "www.example.test", "ip": "2001:db8::9"}
+        if exact_edit_fails or expected_soa is None:
+            match = "could not prove" if exact_edit_fails else "SOA record written in the usual"
+            with pytest.raises(ZoneEditRefusedError, match=match):
+                _add_record_to_zonefile(before, record_type="AAAA", **kwargs)
+            return
+        after = _add_record_to_zonefile(before, record_type="AAAA", **kwargs)
+        # Bytes: every line outside the SOA serial stays; one line is added at the end.
+        kept = (head + expected_soa + tail).replace("\n", eol)
+        sep = "" if eol.endswith("\n") else "\n"
+        assert after == kept + sep + "www.example.test. 3600 IN AAAA 2001:db8::9\n"
         # Meaning: the zone before, plus the new record, with the serial raised once.
         expected = dns.zone.from_text(before, origin="example.test.", relativize=False)
         _bump_soa_serial(expected)
@@ -2461,6 +2462,32 @@ class TestRecordAddKeepsExistingRecords:
         rds.add(dns.rdata.from_text("IN", "AAAA", "2001:db8::9"), ttl=3600)
         got = dns.zone.from_text(after, origin="example.test.", relativize=False)
         assert got.to_text() == expected.to_text()
+
+    @pytest.mark.parametrize("eol", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+    async def test_a_type6_soa_is_refused_and_nothing_is_staged(self, eol: str) -> None:
+        zone_text = _ZONE_WITH_TTL_AND_COMMENT.replace("@ IN SOA", "@ IN TYPE6").replace("\n", eol)
+        connector = Bind9Connector()
+        run_mock = AsyncMock(return_value=_completed_process(stdout=_CHECKCONF_OUTPUT))
+        sudo_mock = AsyncMock(side_effect=[_completed_process(stdout=zone_text)])
+        apply_mock = AsyncMock()
+        with (
+            patch.object(connector, "_run_command", run_mock),
+            patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
+            patch.object(ops_record_module, "atomic_apply", apply_mock),
+            pytest.raises(ZoneEditRefusedError) as refused,
+        ):
+            await bind9_record_add(
+                connector,
+                _TARGET,
+                {"fqdn": "www.example.test", "ip": "2001:db8::9", "type": "AAAA"},
+            )
+        # Only the zone file read ran; nothing was staged, so the file stays byte for byte.
+        assert sudo_mock.await_count == 1
+        apply_mock.assert_not_awaited()
+        # What the caller gets: the sentence, in the error and in the extras.
+        result = result_connector_error("bind9.record.add", refused.value, 0.0)
+        assert "Write the SOA record of this zone in that form" in (result.error or "")
+        assert result.extras["exception_message"] == str(refused.value)
 
     async def test_the_handler_stages_the_kept_records(self) -> None:
         connector = Bind9Connector()
@@ -2514,7 +2541,7 @@ class TestRecordAddKeepsExistingRecords:
         assert "    43 ; serial" in new
 
     def test_a_name_outside_the_zone_is_refused(self) -> None:
-        with pytest.raises(KeyError, match="subdomain of the zone origin"):
+        with pytest.raises(ZoneEditRefusedError, match="not inside the zone"):
             _add_record_to_zonefile(
                 _ZONE_WITH_TTL_AND_COMMENT,
                 zone_name="example.test",
@@ -2535,7 +2562,7 @@ class TestRecordAddKeepsExistingRecords:
         with (
             patch.object(connector, "_run_command", run_mock),
             patch.object(connector, "_remote_bash_with_sudo", sudo_mock),
-            pytest.raises(KeyError, match="subdomain of the zone origin"),
+            pytest.raises(ZoneEditRefusedError, match="not inside the zone"),
         ):
             await bind9_record_add(
                 connector,

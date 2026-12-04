@@ -96,6 +96,7 @@ import dns.zone
 import structlog.contextvars
 
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
+from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.bind9._atomic import (
     AtomicApplyError,
     AtomicApplyResult,
@@ -122,6 +123,7 @@ __all__ = [
     "BIND9_RECORD_REMOVE_PARAMETER_SCHEMA",
     "RECORD_OPS",
     "RemoteCommandError",
+    "ZoneEditRefusedError",
     "ZoneResolutionError",
     "bind9_record_add",
     "bind9_record_delete",
@@ -684,14 +686,29 @@ def _is_ttl_or_class(value: str) -> bool:
     return True
 
 
+class ZoneEditRefusedError(ValueError, ConnectorOwnMessage):
+    """``bind9.record.add`` refuses the zone file before anything is staged."""
+
+    message_in_summary = True
+
+
+#: The refusal when the zone file has no SOA record in the usual form.
+_SOA_NOT_USUAL = (
+    "MEHO changes a zone file only when it has one SOA record written in the "
+    "usual form (the word SOA, then the names and numbers). Write the SOA "
+    "record of this zone in that form and try again. Nothing was changed."
+)
+
+
 def _soa_serial_span(zonefile_text: str) -> tuple[int, int] | None:
     """Return the start and end of the SOA serial in *zonefile_text*, or None.
 
     Reads the text record by record with the dnspython tokenizer, so a
     comment, a quoted text or another record never counts. Only an SOA
-    record in the usual form (the type written as ``SOA``) counts; its
-    serial is the third field after the type. None when the text has not
-    exactly one such record.
+    record in the usual form counts: the type written as ``SOA`` and its
+    data as names and numbers, not as ``\\#`` and hex. Its serial is the
+    third field after the type. None when the text has not exactly one
+    such record.
     """
     stream = io.StringIO(zonefile_text)
     tok = dns.tokenizer.Tokenizer(stream)
@@ -702,11 +719,12 @@ def _soa_serial_span(zonefile_text: str) -> tuple[int, int] | None:
             while token.is_identifier() and _is_ttl_or_class(token.value):
                 token = tok.get()
             if token.is_identifier() and token.value.upper() == "SOA":
-                tok.get()
-                tok.get()
                 token = tok.get()
-                end = stream.tell() - len(tok.ungotten_char or "")
-                spans.append((end - len(token.value), end))
+                if token.value != r"\#":
+                    tok.get()
+                    token = tok.get()
+                    end = stream.tell() - len(tok.ungotten_char or "")
+                    spans.append((end - len(token.value), end))
         while not token.is_eol_or_eof():
             token = tok.get()
     return spans[0] if len(spans) == 1 else None
@@ -723,14 +741,16 @@ def _add_record_to_zonefile(
 ) -> str:
     """Return new zonefile text with the requested record added.
 
-    Pure transformation, used by :func:`bind9_record_add`. For an SOA
-    record in the usual form, only the SOA serial changes and one record
-    line is added at the end, so the records that exist keep their TTL and
-    comments. That edit is used only when its parsed zone is the zone before
-    plus the new record with the serial raised once. In every other case
-    the zone is written again as a whole. The new record takes the TTL of
+    Pure transformation, used by :func:`bind9_record_add`. Only the SOA
+    serial changes and one record line is added at the end, so the records
+    that exist keep their TTL and comments. The new record takes the TTL of
     the records of the same name and type, else *default_ttl*. If the exact
     record exists, only the serial goes up.
+
+    Raises :class:`ZoneEditRefusedError` when the name is outside the zone,
+    when the text has not exactly one SOA record in the usual form, or when
+    the parsed edit is not the zone before plus the record with the serial
+    raised once.
     """
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     zone = dns.zone.from_text(
@@ -743,22 +763,21 @@ def _add_record_to_zonefile(
     assert zone_origin is not None, "zone parsed from text must carry an origin"
     name = dns.name.from_text(fqdn if fqdn.endswith(".") else fqdn + ".")
     if not name.is_subdomain(zone_origin):
-        raise KeyError("name parameter must be a subdomain of the zone origin")
+        raise ZoneEditRefusedError(
+            "The name is not inside the zone. Give a name that ends with the zone "
+            "name. Nothing was changed."
+        )
     rdtype = dns.rdatatype.from_text(record_type)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
     existing = zone.get_rdataset(name, rdtype)
     ttl = existing.ttl if existing is not None else default_ttl
     adds_a_line = existing is None or rdata not in existing
 
-    try:
-        span = _soa_serial_span(zonefile_text)
-    except dns.exception.DNSException:
-        span = None
+    span = _soa_serial_span(zonefile_text)
+    if span is None:
+        raise ZoneEditRefusedError(_SOA_NOT_USUAL)
     _bump_soa_serial(zone)
     zone.find_rdataset(name, rdtype, create=True).add(rdata, ttl=ttl)
-    whole_text = _zonefile_text(zone)
-    if span is None:
-        return whole_text
     serial = zone.find_rdataset(zone_origin, dns.rdatatype.SOA)[0].serial
     new_text = f"{zonefile_text[: span[0]]}{serial}{zonefile_text[span[1] :]}"
     if adds_a_line:
@@ -768,12 +787,17 @@ def _add_record_to_zonefile(
             f"{name.to_text()} {ttl} {_ZONE_CLASS} "
             f"{dns.rdatatype.to_text(rdtype)} {rdata.to_text()}\n"
         )
-    # Use the exact edit only when its zone is the zone written as a whole.
+    # Keep the edit only when its zone is the zone before plus the record.
     try:
         after = dns.zone.from_text(new_text, origin=origin, relativize=False, check_origin=False)
     except dns.exception.DNSException:
-        return whole_text
-    return new_text if _zonefile_text(after) == whole_text else whole_text
+        after = None
+    if after is None or _zonefile_text(after) != _zonefile_text(zone):
+        raise ZoneEditRefusedError(
+            "MEHO could not prove that its edit of the zone file adds only the "
+            "record and raises the serial, so it changed nothing."
+        )
+    return new_text
 
 
 def _remove_record_from_zonefile(
@@ -1364,9 +1388,9 @@ async def bind9_record_add(
     2. Validate the IP matches the requested record type.
     3. Read the current zonefile (``cat <path>``).
     4. Transform via :func:`_add_record_to_zonefile`: raise the SOA
-       serial and add one record line. For an SOA record in the usual
-       form every other line stays as it was; else the zone file is
-       written again as a whole.
+       serial and add one record line; every other line stays as it was.
+       A zone file this edit cannot change safely is refused with
+       :class:`ZoneEditRefusedError`, and nothing is staged.
     5. :func:`atomic_apply` stages the new zonefile, runs
        ``named-checkzone <zone> <path>``, ``rndc reload``, and the
        view-aware verify predicate; rolls back on any failure.

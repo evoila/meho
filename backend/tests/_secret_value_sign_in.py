@@ -118,8 +118,8 @@ def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str
     monkeypatch.setattr(audit, "get_sessionmaker", _slow_maker)
 
 
-async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Write one ``shown`` row as the console does; return the stored rows.
+async def write_one_released_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Write one ``released`` row as the console does; return the stored rows.
 
     Loading the sign-in reads the database, as the real load does; the
     check itself passes.
@@ -144,7 +144,6 @@ async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
         reason=None,
         session_id=uuid.uuid4(),
         op_id="vault.kv.read",
-        fields=["x"],
         late_answer=Response,
     )
     assert reason is None

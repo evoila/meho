@@ -6,13 +6,16 @@
 Each value that the console shows writes one row. A refused try writes one
 row too, with no value. The row has the path ``secret_value.web_console``
 and says ``shown_in: "web_console"`` in its payload, with or without the
-``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target, the
-approval request (``None`` for a direct run) and the names of the fields
-shown. It never holds a value.
+``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target and
+the approval request (``None`` for a direct run). It says what MEHO did,
+never what was in the answer: no value and no field name.
 
-``outcome`` says what happened: ``shown`` (the value went into the
-answer), ``refused`` or ``failed``. ``reason`` says why no value was
-shown; :data:`REASONS` is the list of reasons, each with its outcome.
+``outcome`` is ``released``, ``refused`` or ``failed``. ``released`` means
+that MEHO built the answer with the secret values put back (the mark of
+:mod:`meho_backplane.no_store`) and let it go to the browser. The row is
+committed before the answer leaves, so it cannot say that the browser got
+it. ``reason`` says why no value was released; :data:`REASONS` is the list
+of reasons, each with its outcome.
 
 The run of the operation and the fetch of an approved value write their
 own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
@@ -21,9 +24,10 @@ own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import partial
 from typing import Any, Final
 
 from starlette.responses import Response
@@ -46,8 +50,8 @@ from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_
 
 __all__ = [
     "REASONS",
+    "RELEASED",
     "SECRET_VALUE_AUDIT_PATH",
-    "SHOWN",
     "SHOWN_IN_WEB_CONSOLE",
     "SIGN_IN_TOO_OLD",
     "SIGN_IN_TOO_OLD_AFTER_WRITE",
@@ -64,7 +68,7 @@ SECRET_VALUE_AUDIT_PATH: Final[str] = "secret_value.web_console"
 SHOWN_IN_WEB_CONSOLE: Final[str] = "web_console"
 
 #: The outcomes of a try.
-SHOWN: Final[str] = "shown"
+RELEASED: Final[str] = "released"
 REFUSED: Final[str] = "refused"
 FAILED: Final[str] = "failed"
 
@@ -79,7 +83,7 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     SIGN_IN_TOO_OLD: (REFUSED, 401),
     # The sign-in got too old while MEHO read the value; the value is used up.
     SIGN_IN_TOO_OLD_DURING_READ: (REFUSED, 401),
-    # The second row of a try: the sign-in got too old after its ``shown``
+    # The second row of a try: the sign-in got too old after its ``released``
     # row was stored, so the value was not sent.
     SIGN_IN_TOO_OLD_AFTER_WRITE: (REFUSED, 401),
     # No such request in the tenant of the person, or one of another tenant.
@@ -146,19 +150,18 @@ async def write_secret_value_row(
     target: str | None = None,
     target_id: uuid.UUID | None = None,
     approval_request_id: uuid.UUID | None = None,
-    fields: list[str] | None = None,
     try_id: uuid.UUID | None = None,
     late_answer: Callable[[], Response] | None = None,
 ) -> str | None:
     """Write and commit the ``secret_value.web_console`` row of a try.
 
-    *reason* ``None`` asks for a ``shown`` row. MEHO loads the second
+    *reason* ``None`` asks for a ``released`` row. MEHO loads the second
     sign-in of the console session *session_id* first; each check after
-    that is a clock compare with no database. MEHO writes the ``shown``
+    that is a clock compare with no database. MEHO writes the ``released``
     row, checks the sign-in, and commits. When the sign-in is too old by
-    then, the ``shown`` row rolls back and the one row says
+    then, the ``released`` row rolls back and the one row says
     ``sign_in_too_old_during_read``. After the commit MEHO reads the row
-    back: no value goes out without a stored ``shown`` row. Then MEHO sets
+    back: no value goes out without a stored ``released`` row. Then MEHO sets
     the deadline of the answer (:mod:`meho_backplane.answer_deadline`):
     the audit middleware checks the sign-in once more as its very last
     step before it sends the answer. When the sign-in is too old by then,
@@ -166,13 +169,25 @@ async def write_secret_value_row(
     appends a second row for the same try (same ``try_id``):
     ``sign_in_too_old_after_write``, the value was not sent.
 
-    Returns the reason of the last row, ``None`` for ``shown``: the caller
-    puts the value into its answer only then. A row lists ``fields`` only
-    when it says ``shown``. A reason missing from :data:`REASONS` is a
-    refusal with status code ``409``.
+    Returns the reason of the last row, ``None`` for ``released``: the
+    caller puts the value into its answer only then. A reason missing from
+    :data:`REASONS` is a refusal with status code ``409``.
     """
     try_id = try_id or uuid.uuid4()
-    outcome, status_code = (SHOWN, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
+    again = partial(
+        write_secret_value_row,
+        operator,
+        session_id=session_id,
+        op_id=op_id,
+        connector_id=connector_id,
+        target=target,
+        target_id=target_id,
+        approval_request_id=approval_request_id,
+        try_id=try_id,
+    )
+    outcome, status_code = (
+        (RELEASED, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
+    )
     payload: dict[str, Any] = {
         "shown_in": SHOWN_IN_WEB_CONSOLE,
         "outcome": outcome,
@@ -184,7 +199,6 @@ async def write_secret_value_row(
         "approval_request_id": (
             str(approval_request_id) if approval_request_id is not None else None
         ),
-        "fields": list(fields or []) if reason is None else [],
         "try_id": str(try_id),
     }
     apply_client_block(payload, operator)
@@ -192,8 +206,7 @@ async def write_secret_value_row(
     proof = None
     if reason is None:
         if late_answer is None:
-            raise ValueError("a shown row needs the stand-in answer of its page")
-        stand_in_answer: Callable[[], Response] = late_answer
+            raise ValueError("a released row needs the stand-in answer of its page")
         proof = await approval_operator(session_id)
     async with get_sessionmaker()() as session:
         session.add(
@@ -215,50 +228,46 @@ async def write_secret_value_row(
             await session.flush()
             if not is_fresh_secret_sign_in(operator, proof):
                 await session.rollback()
-                return await write_secret_value_row(
-                    operator,
-                    reason=SIGN_IN_TOO_OLD_DURING_READ,
-                    session_id=session_id,
-                    op_id=op_id,
-                    connector_id=connector_id,
-                    target=target,
-                    target_id=target_id,
-                    approval_request_id=approval_request_id,
-                    try_id=try_id,
-                )
+                return await again(reason=SIGN_IN_TOO_OLD_DURING_READ)
         await session.commit()
-    if reason is None:
-        async with get_sessionmaker()() as session:
-            stored = await session.get(AuditLog, audit_id)
-        if stored is None or stored.payload.get("outcome") != SHOWN:
-            raise RuntimeError("the shown row of a secret value is not stored")
-
-        async def _instead() -> list[Message]:
-            # The middleware holds the value back: the correction row, then the stand-in.
-            await write_secret_value_row(
-                operator,
-                reason=SIGN_IN_TOO_OLD_AFTER_WRITE,
-                session_id=session_id,
-                op_id=op_id,
-                connector_id=connector_id,
-                target=target,
-                target_id=target_id,
-                approval_request_id=approval_request_id,
-                try_id=try_id,
-            )
-            stand_in = stand_in_answer()
-            return [
-                {
-                    "type": "http.response.start",
-                    "status": stand_in.status_code,
-                    "headers": stand_in.raw_headers,
-                },
-                {"type": "http.response.body", "body": stand_in.body},
-            ]
-
-        set_answer_deadline(
-            AnswerDeadline(
-                passed=lambda: not is_fresh_secret_sign_in(operator, proof), instead=_instead
-            )
+    if late_answer is not None and reason is None:
+        await _hold_until_sent(
+            audit_id,
+            again,
+            late_answer,
+            passed=lambda: not is_fresh_secret_sign_in(operator, proof),
         )
     return reason
+
+
+async def _hold_until_sent(
+    audit_id: uuid.UUID,
+    again: Callable[..., Awaitable[str | None]],
+    late_answer: Callable[[], Response],
+    *,
+    passed: Callable[[], bool],
+) -> None:
+    """Read the ``released`` row back, then set the deadline of the answer.
+
+    When the sign-in is too old at send time (*passed*), the middleware
+    sends *late_answer* instead, after the correction row of the same try.
+    """
+    async with get_sessionmaker()() as session:
+        stored = await session.get(AuditLog, audit_id)
+    if stored is None or stored.payload.get("outcome") != RELEASED:
+        raise RuntimeError("the released row of a secret value is not stored")
+
+    async def _instead() -> list[Message]:
+        # The middleware holds the value back: the correction row, then the stand-in.
+        await again(reason=SIGN_IN_TOO_OLD_AFTER_WRITE)
+        stand_in = late_answer()
+        return [
+            {
+                "type": "http.response.start",
+                "status": stand_in.status_code,
+                "headers": stand_in.raw_headers,
+            },
+            {"type": "http.response.body", "body": stand_in.body},
+        ]
+
+    set_answer_deadline(AnswerDeadline(passed=passed, instead=_instead))

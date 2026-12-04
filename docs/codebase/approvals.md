@@ -439,7 +439,15 @@ Two kinds of rows carry a keyed hash of a call's params:
       `password_1`), or it is a bare `community` in an SNMP place or the
       name of a name/value pair. `true`, `false` and `null` never count.
       The card of the waiting call uses the same rule, so a number that
-      keeps the params in the store is hidden on the card too.
+      keeps the params in the store is hidden on the card too;
+    - a call whose params, or whose parent's params, hold an address with
+      a secret part, at any depth: a user and password before the host
+      (`https://user:pw@host`), or a query value under a secret name
+      (`?token=...`, `?sig=...`). The check is `holds_url_secret` in
+      `redaction/url_secret.py`, the same finder the log redaction uses.
+      A secret in a path segment of an address has no name, so only the
+      param a connector declares with `declare_hidden_stored_param` hides
+      it.
 
     The row keeps no params (`params` is NULL), and the parent of a step
     keeps only `op_id` and `request_sent`, also when the request is

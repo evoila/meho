@@ -238,6 +238,7 @@ from meho_backplane.policy.routing import (
     today_kinds,
 )
 from meho_backplane.policy.routing_floor import load_install_floor
+from meho_backplane.redaction.url_secret import holds_url_secret
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
 from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
@@ -2401,9 +2402,11 @@ async def create_pending_request(
     # A credential write or use, a step of a multi-step operation that is a
     # credential write or use, a call whose param a connector hides (the
     # manifest of a k8s.apply of a Secret), and a call whose params or
-    # parent's params hold a value under a secret name, keep their params and
-    # the parent's params only in the encrypted one-time handoff: the row
-    # never holds them, also not when the request is approved and never runs.
+    # parent's params hold a value under a secret name or a URL with a secret
+    # part (``user:password@`` or a query value like ``token=``), keep their
+    # params and the parent's params only in the encrypted one-time handoff:
+    # the row never holds them, also not when the request is approved and
+    # never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
         request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
@@ -2413,6 +2416,8 @@ async def create_pending_request(
         or (params is not None and hidden_stored_param(op_id, params) is not None)
         or holds_secret_named_value(params)
         or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
+        or holds_url_secret(params)
+        or (resume_parent is not None and holds_url_secret(resume_parent.get("params")))
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None

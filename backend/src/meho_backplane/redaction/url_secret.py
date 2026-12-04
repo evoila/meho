@@ -24,10 +24,11 @@ URL match is read once, by its start and end in the text.
 from __future__ import annotations
 
 import re
-from typing import Final
+from collections.abc import Mapping
+from typing import Any, Final
 from urllib.parse import unquote_plus
 
-__all__ = ["URL_SECRET", "UrlSecretFinder", "is_secret_query_name"]
+__all__ = ["URL_SECRET", "UrlSecretFinder", "holds_url_secret", "is_secret_query_name"]
 
 #: A URL: a short scheme, ``://``, and every byte up to white space, a
 #: double quote or an angle bracket. An apostrophe is a valid URL byte
@@ -186,3 +187,19 @@ def _url_spans(url: str, offset: int) -> list[tuple[int, int]]:
 
 
 URL_SECRET: Final[UrlSecretFinder] = UrlSecretFinder()
+
+
+def holds_url_secret(node: Any) -> bool:
+    """True when a text in *node*, at any depth, holds a URL with a secret part.
+
+    The secret parts are the ones :class:`UrlSecretFinder` reports: the
+    user part before ``@`` and the value of a query parameter with a secret
+    name. Only values are read, not the keys of a mapping.
+    """
+    if isinstance(node, str):
+        return bool(URL_SECRET.secret_spans(node))
+    if isinstance(node, Mapping):
+        return any(holds_url_secret(value) for value in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(holds_url_secret(item) for item in node)
+    return False

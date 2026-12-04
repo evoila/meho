@@ -155,6 +155,7 @@ All types are Pydantic v2 frozen models, defined in
 | `SecretFinder` | `patterns.py` | A named pattern written as code: `secret_spans(text)` returns the spans to replace. `patterns.secret_spans(pattern, text)` gives the spans of any named pattern, regex or finder |
 | `BindKeySecretFinder` | `bind_secret.py` | The `bind_key_secret` finder: reads BIND comments and quoted strings the way BIND does |
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
+| `holds_url_secret` | `url_secret.py` | True when a text value anywhere in a params tree holds a URL with a secret part; a waiting call with such a param keeps its params only in the encrypted one-time store ([approvals.md](approvals.md)) |
 | `COMMAND_SECRET` | `command_secret.py` | The `command_line_secret` finder: reports a password that stands as one plain word on a command line (see "A password on a command line" below) |
 | `SHELL_TOKEN` / `takes_password_after_p` | `shell_words.py` | The one shell word reader, and the list of programs that take a password after `-p`. `command_line.py` and `command_secret.py` both use it |
 | `read_programs` | `command_program.py` | The one answer to "which word is the program of this command?", for a shell command string and for a container command list. The command preview and the Kubernetes command line use it for the SNMP community after `-c` |

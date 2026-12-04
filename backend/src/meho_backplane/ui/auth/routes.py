@@ -91,7 +91,7 @@ import hashlib
 import uuid
 from datetime import timedelta
 from typing import Annotated, Final
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import httpx
 import httpx2
@@ -312,6 +312,10 @@ def _safe_return_to(raw: str | None) -> str:
     * Anything outside the ``/ui/`` subtree → ``/ui/`` default.
       Keeps the post-login redirect inside the operator-console
       surface; deep links into ``/api/*`` are not the BFF's job.
+      The check runs on the path as a browser would resolve it
+      (:func:`_resolved_path`): dot parts, percent-encoded dots and
+      slashes, and backslashes count, so ``/ui/../x`` and
+      ``/ui/%2e%2e/x`` give the default and ``/ui/a/../b`` is kept.
 
     The trailing slash on the default matters: ``/ui`` would 308 to
     ``/ui/``, doubling the round-trip.
@@ -325,9 +329,43 @@ def _safe_return_to(raw: str | None) -> str:
         return _DEFAULT_RETURN_TO
     if candidate.startswith("//") or "://" in candidate:
         return _DEFAULT_RETURN_TO
-    if not candidate.startswith("/ui/") and candidate != "/ui":
+    if not _is_console_path(candidate):
+        return _DEFAULT_RETURN_TO
+    resolved = _resolved_path(candidate)
+    if resolved is None or not _is_console_path(resolved):
         return _DEFAULT_RETURN_TO
     return candidate
+
+
+def _is_console_path(path: str) -> bool:
+    return path == "/ui" or path.startswith("/ui/")
+
+
+def _resolved_path(candidate: str) -> str | None:
+    """Return the path part of *candidate* with its dot parts resolved.
+
+    The path is percent-decoded once, a backslash counts as a slash
+    (browsers read it so), and ``.`` / ``..`` parts are removed as in
+    RFC 3986 section 5.2.4. This reads more as a separator or a dot part
+    than a browser does, so a path that stays under ``/ui/`` here also
+    stays there in the browser. ``None`` means the value is refused: it
+    is percent-encoded twice, or it holds a control character.
+    """
+    path = unquote(candidate.split("?", 1)[0].split("#", 1)[0])
+    if unquote(path) != path or not path.isprintable():
+        return None
+    segments = path.replace("\\", "/").split("/")
+    resolved: list[str] = []
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        if segment in (".", ".."):
+            if segment == ".." and len(resolved) > 1:
+                resolved.pop()
+            if last:
+                resolved.append("")
+        else:
+            resolved.append(segment)
+    return "/".join(resolved)
 
 
 def login_location(

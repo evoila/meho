@@ -93,7 +93,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Mapping
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 import hvac.exceptions
 import requests.exceptions
@@ -104,6 +104,7 @@ from meho_backplane.auth.secret_read_as import record_caller_kv_read
 from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.vault import VaultClientError, vault_client_for_operator
 from meho_backplane.connectors._shared.credential_backend import (
+    CREDENTIAL_BACKEND_REGISTRY,
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
     note_secret_read_failure,
@@ -140,6 +141,7 @@ __all__ = [
     "load_vault_secret_data",
     "missing_secret_field_map_sources",
     "secret_field_map_of",
+    "secret_ref_fault",
     "secret_ref_prefix",
     "strip_credential_value",
 ]
@@ -419,6 +421,26 @@ def _is_api_path_shaped(secret_ref: str) -> bool:
     return len(segments) >= 2 and segments[1] == "data"
 
 
+def secret_ref_fault(secret_ref: str | None) -> Literal["missing", "wrong_form"] | None:
+    """Why a read of *secret_ref* fails before MEHO calls the secret store, or ``None``.
+
+    ``missing``: there is no ref. ``wrong_form``: no store is registered for
+    its kind, or it is a Vault ref in the API form (``secret/data/...``).
+    The same checks run in the read itself, before the store is called.
+    """
+    ref = (secret_ref or "").strip()
+    if not ref:
+        return "missing"
+    scheme = parse_credential_scheme(ref)
+    default_backend = scheme if scheme is not None else get_settings().credential_backend
+    kind, store_ref = split_credential_ref(ref, default_backend=default_backend)
+    if kind not in CREDENTIAL_BACKEND_REGISTRY:
+        return "wrong_form"
+    if kind == "vault" and _is_api_path_shaped(store_ref):
+        return "wrong_form"
+    return None
+
+
 def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     """Return *target*'s stripped ``secret_ref`` or raise if unconfigured.
 
@@ -681,14 +703,16 @@ async def _resolve_and_load(
     Returns ``(store_ref, secret_data)`` — the scheme-stripped store ref
     is handed back so the caller can name it in a missing-field error.
     """
+    # The secret this read is of: a good read clears only its own errors.
+    secret = (mount, (target.secret_ref or "").strip())
     try:
         read = await _read_target_secret(target, operator, mount=mount)
     except BaseException as exc:
         # The place decides: every error that leaves this read is MEHO's own,
         # whatever its class (a probe does not store it as the target's).
-        note_secret_read_failure(exc)
+        note_secret_read_failure(exc, secret=secret)
         raise
-    note_secret_read_success()
+    note_secret_read_success(secret=secret)
     return read
 
 

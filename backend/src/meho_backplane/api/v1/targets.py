@@ -1526,8 +1526,9 @@ def _raise_fingerprint_failed(
     dispatcher's ``connector_error`` envelope). The log line has the class
     of the exception and a fixed reason, never the exception's text or its
     stacktrace: a connector's error text can hold a credential. A secret
-    store error is logged once more as ``vault_request_failed``, with the
-    cleaned detail.
+    store error is logged once more as ``vault_request_failed``. During a
+    probe that line holds no text of the store's error: its ``store_text``
+    field is empty.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     if isinstance(exc, CaughtSecretReadError):

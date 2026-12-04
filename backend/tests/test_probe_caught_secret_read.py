@@ -15,6 +15,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -429,20 +430,84 @@ async def test_a_store_error_raised_as_an_http_error_keeps_its_status(
     assert await _stored("op-t") == _GOOD
 
 
+class _FailsForOneSecret:
+    """A made-up store: the read of the target's own secret fails, others work."""
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        if secret_ref == "tenants/x/t":
+            raise httpx.ConnectError("made-up store failure")
+        return {"token": "made-up-token"}
+
+
+class _ReadsTwoSecrets(_CatchesEverything):
+    """Reads the target's secret, then a second secret; any error is "not reachable"."""
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        assert operator is not None
+        errors: list[Exception] = []
+        for ref in (target.secret_ref, "made-up:tenants/x/second"):
+            secret = SimpleNamespace(name=target.name, host=target.host, secret_ref=ref)
+            try:
+                await load_vault_secret_data(secret, operator)
+            except Exception as exc:
+                errors.append(exc)
+        assert errors, "the store fails the read of the target's own secret"
+        return unreachable_fingerprint(
+            errors[0], vendor="example", product="caughtprod", probe_method="made-up read"
+        )
+
+
+async def test_a_good_read_of_a_second_secret_does_not_hide_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The target's secret cannot be read, a second secret can: MEHO's failed
+    # read still counts, so "not reachable" is not stored.
+    monkeypatch.setattr(
+        targets_api,
+        "resolve_connector_or_label",
+        lambda t, for_probe=False: (_ReadsTwoSecrets, None, None),
+    )
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FailsForOneSecret()
+    )
+    await _target("rest-t")
+
+    status, detail = await _rest("rest-t")
+
+    assert status == 500
+    assert detail["error"] == "fingerprint_failed"
+    assert detail["exception_class"] == "ConnectError"
+    assert await _stored("rest-t") == _GOOD
+
+
 def test_a_watch_inside_another_one_hides_no_error() -> None:
     error = OSError("made-up store failure")
     with watch_secret_reads() as outer:
         with watch_secret_reads() as inner:
-            note_secret_read_failure(error)
+            note_secret_read_failure(error, secret="a")
         assert inner == [error]
     assert outer == [error]
-    # A read that works later empties both lists.
+    # A read of the same secret that works later empties both lists.
     with watch_secret_reads() as outer:
         with watch_secret_reads() as inner:
-            note_secret_read_failure(error)
-            note_secret_read_success()
+            note_secret_read_failure(error, secret="a")
+            note_secret_read_success(secret="a")
         assert inner == []
     assert outer == []
     # Outside a watch a note goes nowhere and raises nothing.
-    note_secret_read_failure(error)
-    note_secret_read_success()
+    note_secret_read_failure(error, secret="a")
+    note_secret_read_success(secret="a")
+
+
+def test_a_good_read_clears_only_the_errors_of_the_same_secret() -> None:
+    first = OSError("made-up failure of secret a")
+    second = OSError("made-up failure of secret b")
+    with watch_secret_reads() as failures:
+        note_secret_read_failure(first, secret="a")
+        note_secret_read_failure(second, secret="b")
+        note_secret_read_success(secret="c")
+        assert failures == [first, second]
+        note_secret_read_success(secret="b")
+        assert failures == [first]
+        note_secret_read_success(secret="a")
+        assert failures == []

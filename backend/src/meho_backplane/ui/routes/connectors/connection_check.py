@@ -17,7 +17,9 @@ step that fails:
    A failed probe stores a ``reason`` (one fixed list for every connector
    kind); the step shows a fixed text for it. For a refused address it shows
    the address rule's own text, kept from the failed try. When MEHO's own
-   read of the target's secret failed, it says so, whatever the error.
+   read of the target's secret failed, it says so, whatever the error. When
+   the target has no secret path, or one in a wrong form, it says that MEHO
+   did not call the secret store.
 3. **A first read.** The connector's ``test_operation``, run on the target
    through :func:`~meho_backplane.operations.meta_tools.call_operation`, like
    the Operations page runs an operation. It runs only when it is on for the
@@ -58,6 +60,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     secret_field_map_of,
+    secret_ref_fault,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -322,6 +325,25 @@ _SECRET_READ_FAILED: Final[Step] = Step(
     "Check that the secret store works and that MEHO may read the target's secret path, "
     "then test again.",
 )
+#: The read failed before MEHO called the secret store (:func:`secret_ref_fault`).
+_SECRET_REF_FAULTS: Final[dict[str, Step]] = {
+    "missing": Step(
+        _TITLE_PRODUCT,
+        "failed",
+        "The probe needs a secret, but this target has no secret path. MEHO did not call "
+        "the secret store.",
+        "Set a secret path on the target's edit page, or store a credential in the "
+        "Credential card, then test again.",
+    ),
+    "wrong_form": Step(
+        _TITLE_PRODUCT,
+        "failed",
+        "The secret path of this target is not in a form MEHO can read. MEHO did not call "
+        "the secret store.",
+        "Check the secret path on the target's edit page. Give the path inside the store, "
+        "for example targets/<name>, without secret/data/ at the start. Then test again.",
+    ),
+}
 
 
 def _refused_step(refusal: str | None) -> Step:
@@ -358,7 +380,9 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
         if secret_read_failures:
             # MEHO's own read of the secret failed (also an error the store
             # raised as an HTTP error), and no later read worked.
-            return _SECRET_READ_FAILED
+            return _SECRET_REF_FAULTS.get(
+                secret_ref_fault(target.secret_ref) or "", _SECRET_READ_FAILED
+            )
         if isinstance(exc, FingerprintFailed) and exc.probe_result is not None:
             # An error of the target, not stored: the reason the probe found.
             return _reason_step(exc.probe_result.reason, exc.probe_result.refusal)

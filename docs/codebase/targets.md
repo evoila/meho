@@ -830,15 +830,23 @@ A probe that cannot detect the system stores `reachable: false` and a
     message. No answer, card, stored result or log line holds any text of
     the store's error, which can hold a secret. A missing secret and one
     the store refuses keep MEHO's own answer for them. A `reachable: true` result is
-    stored as usual, because the system answered. A read that works later
-    in the same probe (a retry) empties the noted errors
-    (`note_secret_read_success`): the earlier failed read is then not the
-    cause, and the probe's result is the target's. A cancel passes too.
+    stored as usual, because the system answered. A read of the same
+    secret that works later in the same probe (a retry) removes the noted
+    errors of that secret (`note_secret_read_success`): the earlier failed
+    read is then not the cause, and the probe's result is the target's. A
+    good read of another secret removes nothing. A cancel passes too.
   - **The "Test connection" card** says "MEHO could not read the secret
     of the target from the secret store" for every error of that read,
     also one the store raised as an HTTP error (the card watches the
     secret reads of its probe itself), not a text about the system. A
     secret that is missing or that the store refuses keeps its own text.
+    When MEHO did not call the store at all, the card says so: the target
+    has no secret path, or its path is in a wrong form (a kind of store
+    that MEHO does not have, or a Vault path that starts with
+    `secret/data/`). `vault_creds.secret_ref_fault` makes this choice.
+  - **The console re-probe** answers a failed secret read with the fixed
+    message. It keeps the HTTP status only of an HTTP error of the store;
+    an error with a status that the connector raised gives HTTP 500.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the

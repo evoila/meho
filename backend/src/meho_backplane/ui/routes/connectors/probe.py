@@ -138,6 +138,19 @@ _get_session_dep = Depends(get_session)
 _require_admin_operator_dep = Depends(resolve_operator_or_403)
 
 
+def _store_status(exc: Exception, store_errors: list[BaseException]) -> int | None:
+    """The HTTP status of *exc* when it is an HTTP error of the secret store, else ``None``.
+
+    A status of any other error (for example one the connector raised after
+    the failed read) does not count.
+    """
+    if isinstance(exc, CaughtSecretReadError):
+        return exc.status_code
+    if isinstance(exc, HTTPException) and any(exc is error for error in store_errors):
+        return exc.status_code
+    return None
+
+
 async def _probe(
     connector: Connector, target: Any, operator: Operator, target_errors: list[Exception]
 ) -> FingerprintResult:
@@ -145,7 +158,7 @@ async def _probe(
 
     A failed read of the target's secret leaves as the fixed-message error,
     with no link to the store's error, also after a retry in the connector.
-    An HTTP error of the store keeps its status.
+    An HTTP error of the store keeps its status; no other error gives one.
     """
     failed: Exception | None = None
     with watch_secret_reads() as secret_read_failures:
@@ -158,7 +171,7 @@ async def _probe(
         except Exception as exc:
             if not secret_read_failures:
                 raise
-            status = getattr(exc, "status_code", None)
+            status = _store_status(exc, secret_read_failures)
             failed = (
                 HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE)
                 if status

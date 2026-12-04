@@ -500,6 +500,34 @@ def test_a_failed_secret_read_says_meho_could_not_read_the_secret(
     assert _PING not in _audit_op_ids()
 
 
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+@pytest.mark.parametrize(
+    ("secret_ref", "expected"),
+    [
+        (None, "this target has no secret path"),
+        ("no-such-kind:tenants/x/tc-1", "not in a form MEHO can read"),
+        ("secret/data/tenants/x/tc-1", "not in a form MEHO can read"),
+    ],
+    ids=["no_path", "unknown_kind", "vault_api_form"],
+)
+def test_a_secret_read_that_never_called_the_store_says_so(
+    secret_ref: str | None, expected: str, catches: bool
+) -> None:
+    """No secret path, or one in a wrong form: the card does not blame the secret store."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("_Reads", (_ReadsSecret,), {"catches": catches}))
+    _seed_op(_PING)
+    _seed_target(secret_ref=secret_ref)
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert expected in response.text
+    assert "MEHO did not call the secret store." in response.text
+    assert "from the secret store" not in response.text
+    assert "Check that the secret store works" not in response.text
+    assert _PING not in _audit_op_ids()
+
+
 @pytest.mark.parametrize("switch", [False, True], ids=["switch_off", "switch_on"])
 def test_an_error_of_the_target_logs_no_system_text(
     monkeypatch: pytest.MonkeyPatch, switch: bool

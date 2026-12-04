@@ -808,6 +808,8 @@ it.
   run after the approval, MEHO compares this recorded value with the
   install's stored policy and refuses the run when they differ: "The
   install's policy changed since this request was planned. Ask again."
+  The compare runs whenever the card holds the key: an empty or null
+  value differs from the install's hash, so the run refuses it too.
   Nothing is written, and the audit row of the run holds the sentence.
   Only the run reads the recorded value, from the stored card.
 - How each reader sees a stored import card:

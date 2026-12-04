@@ -419,6 +419,18 @@ _CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
         {},
         INSTALL_POLICY_CHANGED,
     ),
+    "install hash empty": (
+        None,
+        lambda c: {**c, PLANNED_WITH_INSTALL_KEY: ""},
+        {},
+        INSTALL_POLICY_CHANGED,
+    ),
+    "install hash null": (
+        None,
+        lambda c: {**c, PLANNED_WITH_INSTALL_KEY: None},
+        {},
+        INSTALL_POLICY_CHANGED,
+    ),
     "import off": (None, dict, {}, SWITCH_OFF_IMPORT),
     "new operation": (None, dict, {}, PLAN_NOT_THE_SAME),
 }

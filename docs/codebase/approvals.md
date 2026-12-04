@@ -1777,7 +1777,70 @@ platform admin, with that reason. `policy.op_edit` and
 `policy.op_remove_override` use it: a request that ends approval
 (`ends_approval` on the card) or changes the whole install needs a
 platform admin ("This edit turns approval off or changes the whole
-install. Only a platform admin may approve it.").
+install. Only a platform admin may approve it."). `policy.apply` uses it
+too: a card with `scope: install` needs a platform admin, because the
+run of an install import refuses anyone else.
+
+A click on Approve for a policy change is refused when the person who
+clicks may not run that change, for example an Admin who is not a
+platform admin on an import for the whole install. MEHO stores no
+approval, the request keeps waiting as it was, and a platform admin can
+still approve it.
+
+**Nobody, when the change cannot run.** An operation can register an
+async check with `register_nobody_approves`: it gets the approval card,
+the call's values and the tenant, and says why the change cannot run, or
+nothing. MEHO runs it in three places: in the dispatcher after the card is
+built and before the request is stored (the call answers
+`refused_before_approval` and nothing is stored), in `preview_operation`
+for a call that would wait (the same refusal), and at every approve click
+in `_load_pending_for_approval`, for every person, also a platform admin,
+before anything is recorded. A click on Reject still clears the request.
+An operation with no registered check takes the same path as without the
+hook.
+
+`policy.apply` registers `import_refusal`, the one answer to "can this
+import run?". Its run calls it first, so nothing the run refuses can pass
+the other three. It refuses, in this order: the import switch is off; the
+card has no plan; the plan has mistakes (it names them); the file does not
+match the call's `file_sha256`; the card was planned with the other
+`CUSTOM_POLICY` value; the stored policy changed after the plan (the call's
+`based_on`); the install's limits or classifications changed after the
+plan of a tenant import. The switch, the `CUSTOM_POLICY` value and a
+changed stored policy depend on the moment, so they can still turn up at
+the run. An admin's run at once in the web console has no card; there the
+import plans the file itself and its own checks refuse it.
+
+At the click the compare is the last check inside `import_refusal`, after
+the named checks (`import_named_refusal`); it runs only on a stored card
+(the hook's `stored` flag): at the approve click, and when same-call reuse
+looks for a waiting request of the same call. MEHO makes the plan again, now, from the stored file and the
+state of now, and compares what it does (the diff, the mistakes and the
+no-change part, in one fixed form: every object with its keys sorted, every
+list sorted by that form; not the warnings) with the card. When they
+differ, nobody can approve: "The import would do something else now than
+the card shows, so nobody can approve it. Make a new request." This catches
+any stored change that alters the import, also one no named check knows,
+for example a removed risk-level edit or a new operation in the catalog.
+
+At the run the compare is inside `apply_policy`, on the one plan it builds
+under the policy lock: the run calls the named checks
+(`import_named_refusal`), then `apply_policy` compares that plan with the
+card (`check_plan`) and saves that same plan; a different plan is refused
+with the same sentence before the first change.
+With `APPROVAL_SAME_CALL_REUSE` on, a waiting request whose card does not
+match the plan of now is not given out again: the same call gets a new request
+with a new card. The old request waits until its time limit ends it; every
+approve click on it is refused, and a reject clears it. The store and the
+preview are not compared: their card was just built, and the preview's card
+is the short form.
+
+**The audit row of a refused click in the web console.** The console
+answers a refused click on Approve or Reject with a page, often with HTTP
+200. The one audit row of the click has `outcome: refused` in its payload
+and the kind of reason in `error`: `exception_class` (for example
+`RightsChangeApprovalError`), or `error_code` `fresh_sign_in_required`
+when the sign-in of the session cannot approve.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run

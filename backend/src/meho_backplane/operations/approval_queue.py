@@ -212,6 +212,7 @@ from meho_backplane.operations.grant_approval import (
     grant_changed_since_request,
     grant_facts,
     is_rights_change,
+    nobody_approves_reason,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -1553,6 +1554,11 @@ async def _find_same_call_pending_request(
             and existing.work_ref == work_ref_var.get()
             and asker.asked(existing)
             and not _is_overdue_pending(existing)
+            # A request whose card cannot run now is not given out again.
+            and await nobody_approves_reason(
+                op_id, existing.proposed_effect, existing.params, tenant_id, stored=True
+            )
+            is None
         ):
             return existing
     return None
@@ -5219,6 +5225,7 @@ async def _load_pending_for_approval(
     Runs the full approve precondition ladder in order so callers learn
     the most specific reason first: role gate → tenant-scoped load (under a
     row lock) → pending guard → deadline guard (security F12 / #274) →
+    the op's check that the change can still run (every person) →
     self-approval and group rule (#1401, #3328) → the op's role floor
     (:func:`_check_approver_role_floor`) → the install's current approver
     routing (:func:`_check_install_floor`) → the stored approver group kinds
@@ -5242,6 +5249,17 @@ async def _load_pending_for_approval(
         raise ApprovalRequestAlreadyDecidedError(request_id, request.status)
     if _deadline_has_passed(request, _now(), _resolve_default_ttl()):
         raise ApprovalRequestExpiredError(request_id)
+    # A change that cannot run now is refused for every person (``register_nobody_approves``).
+    cannot_run = await nobody_approves_reason(
+        request.op_id, request.proposed_effect, request.params, request.tenant_id, stored=True
+    )
+    if cannot_run is not None:
+        raise RightsChangeApprovalError(
+            request_id,
+            operator_sub=operator.sub,
+            role=operator.tenant_role.value,
+            reason=cannot_run,
+        )
     try:
         rule = _check_approver_group(operator, request)
         _check_approver_role_floor(operator, request)

@@ -90,22 +90,15 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
 }
 
 
-async def run_reason(
-    operator: Operator, session_id: uuid.UUID, status: str, holds_secret: bool
-) -> str | None:
-    """Why a run that asked for a secret value shows none, or ``None`` to show it.
+def run_reason(status: str, fields: list[str]) -> str | None:
+    """Why a run that asked for a secret value shows none, or ``None`` when it shows one.
 
-    The value is shown only when the run ended ``ok``, its answer holds the
-    value, and the second sign-in is still fresh now, after the run. This
-    last check is the one that counts.
+    A value is shown only when the run ended ``ok`` and the answer has at
+    least one hidden field with a value (*fields*, from :func:`shown_field_names`).
     """
     if status != "ok":
         return f"run_{status}"
-    if not holds_secret:
-        return "no_value"
-    if not await has_fresh_secret_sign_in(operator, session_id):
-        return SIGN_IN_TOO_OLD_DURING_READ
-    return None
+    return None if fields else "no_value"
 
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:
@@ -126,17 +119,24 @@ async def write_secret_value_row(
     operator: Operator,
     *,
     reason: str | None,
+    session_id: uuid.UUID,
     op_id: str | None = None,
     connector_id: str | None = None,
     target: str | None = None,
     target_id: uuid.UUID | None = None,
     approval_request_id: uuid.UUID | None = None,
     fields: list[str] | None = None,
-) -> uuid.UUID:
-    """Write and commit one ``secret_value.web_console`` row; return its id.
+) -> str | None:
+    """Write and commit the one ``secret_value.web_console`` row of a try.
 
-    *reason* ``None`` means the value was shown. A reason missing from
-    :data:`REASONS` is a refusal with status code ``409``.
+    *reason* ``None`` asks for a ``shown`` row. That row and the last check
+    of the second sign-in of the console session *session_id* are one act:
+    MEHO writes the ``shown`` row, then checks the sign-in, and commits.
+    When the sign-in is too old by then, the ``shown`` row rolls back and
+    the one row says ``sign_in_too_old_during_read``. Returns the reason
+    the row says, ``None`` for ``shown``: the caller puts the value into
+    its answer only then. A reason missing from :data:`REASONS` is a
+    refusal with status code ``409``.
     """
     outcome, status_code = (SHOWN, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
     payload: dict[str, Any] = {
@@ -170,5 +170,19 @@ async def write_secret_value_row(
                 payload=payload,
             )
         )
+        if reason is None:
+            await session.flush()
+            if not await has_fresh_secret_sign_in(operator, session_id):
+                await session.rollback()
+                return await write_secret_value_row(
+                    operator,
+                    reason=SIGN_IN_TOO_OLD_DURING_READ,
+                    session_id=session_id,
+                    op_id=op_id,
+                    connector_id=connector_id,
+                    target=target,
+                    target_id=target_id,
+                    approval_request_id=approval_request_id,
+                )
         await session.commit()
-    return audit_id
+    return reason

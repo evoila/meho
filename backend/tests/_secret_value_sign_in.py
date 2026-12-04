@@ -22,6 +22,7 @@ import pytest
 from meho_backplane.auth import fresh_sign_in
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.ui.auth.approval_token_store import store_approval_token
+from meho_backplane.ui.routes.secret_values import audit
 from tests._oidc_jwt_helpers import mint_token
 
 #: The console's approval client (the default of ``UI_KEYCLOAK_APPROVE_CLIENT_ID``).
@@ -78,3 +79,20 @@ def time_passes_during(
 
     monkeypatch.setattr(owner, name, _slow)
     return passed
+
+
+def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Each ``secret_value.web_console`` audit write takes *seconds* for the sign-in check."""
+    maker = audit.get_sessionmaker
+
+    def _slow_maker() -> Any:
+        make = maker()
+
+        def _session() -> Any:
+            session = make()
+            time_passes_during(monkeypatch, session, "flush", seconds)
+            return session
+
+        return _session
+
+    monkeypatch.setattr(audit, "get_sessionmaker", _slow_maker)

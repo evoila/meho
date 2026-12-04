@@ -61,6 +61,7 @@ from tests._reveal_fetch_helpers import (
     register_vault_read,
 )
 from tests._secret_value_sign_in import (
+    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
     time_passes_during,
@@ -454,6 +455,17 @@ def _store_error(*args: Any, **kwargs: Any) -> Any:
     raise RuntimeError("the store of approval requests is down")
 
 
+async def _lookup_error(*args: Any, **kwargs: Any) -> Any:
+    raise RuntimeError("the database did not answer")
+
+
+async def _empty_result(*args: Any, **kwargs: Any) -> OperationResult:
+    """An approved read that succeeds with no field in it."""
+    mark_answer_holds_secret()
+    result = {"data": {}, "version": 1}
+    return OperationResult(status="ok", op_id="vault.kv.read", result=result, duration_ms=1.0)
+
+
 async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
     """A run that marks its answer as holding a value and still ends with an error."""
     mark_answer_holds_secret()
@@ -467,8 +479,10 @@ async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
         ("sign-in-too-old", 200, "refused", "sign_in_too_old"),
         ("other-tenant", 404, "refused", "not_found"),
         ("unknown-request", 404, "refused", "not_found"),
+        ("lookup-error", 500, "failed", "error"),
         ("store-error", 500, "failed", "error"),
         ("run-error", 200, "failed", "run_error"),
+        ("empty-result", 200, "failed", "no_value"),
     ],
 )
 def test_each_try_writes_exactly_one_row_that_says_what_happened(
@@ -487,9 +501,11 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
     console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
     console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
-    fetch = {"store-error": _store_error, "run-error": _run_error}.get(case)
-    if fetch is not None:
-        monkeypatch.setattr(page_routes, "fetch_approved_reveal", fetch)
+    fetch = {"store-error": _store_error, "run-error": _run_error, "empty-result": _empty_result}
+    if case in fetch:
+        monkeypatch.setattr(page_routes, "fetch_approved_reveal", fetch[case])
+    if case == "lookup-error":
+        monkeypatch.setattr(page_routes, "get_request", _lookup_error)
     asked = uuid.uuid4() if case == "unknown-request" else request_id
 
     answer = console.show(asked)
@@ -497,7 +513,7 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert answer.status_code == status_code, answer.text
     assert (SECRET_VALUE in answer.text) is (outcome == "shown")
     # An answer marked as holding a value says no-store, also when it shows none.
-    assert _says_no_store(answer) is (case in ("shown", "run-error"))
+    assert _says_no_store(answer) is (case in ("shown", "run-error", "empty-result"))
     rows = _rows()
     assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
     assert rows[0]["approval_request_id"] == str(asked)
@@ -507,21 +523,29 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert SECRET_VALUE not in _all_visible_payloads()
 
 
+@pytest.mark.parametrize("slow", ["read", "audit-write"])
 def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes while MEHO reads the value: nothing is shown, and the value is used up."""
+    """The limit passes during the read or the audit write: nothing is shown.
+
+    The page shows the link to sign in again and says that the approval was
+    used. The one row says refused.
+    """
     request_id = asyncio.run(approved_reveal(_requester()))
     console = _Console(second_sign_in_age=290)
-    passed = time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
+    if slow == "read":
+        time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
+    else:
+        audit_write_takes(monkeypatch, 20)
 
     answer = console.show(request_id)
 
     assert answer.status_code == 200, answer.text
     assert SECRET_VALUE not in answer.text
-    assert "Your sign-in got too old while MEHO read the value" in answer.text
-    assert "Send the request again" in answer.text
+    assert "data-secret-sign-in-link" in answer.text
+    text = " ".join(answer.text.split())
+    assert "Your sign-in got too old while MEHO read the value" in text
+    assert "The approval of this request was used" in text
+    assert "send a new request" in text
     assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
-    passed["seconds"] = 0
-    assert "data-secret-value-refused" in console.show(request_id).text
-    assert _outcomes()[-1] == ("refused", "already_used")

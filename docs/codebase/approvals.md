@@ -2898,8 +2898,10 @@ for the person who asked, not a run. The code is in
   on the session row, checked with `has_fresh_sign_in(...,
   max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
   the `POST` that shows the value, not when the page opens: once ahead of
-  the read, and once more after it, right where the value would go into
-  the answer. A sign-in that got too old during the read shows nothing.
+  the read, and once more in the same act as the `shown` audit row. The
+  answer holds the value only when the written row says `shown`; a
+  sign-in that got too old during the read or the audit write shows
+  nothing.
   One fresh
   sign-in covers every value opened inside the 300 seconds. When it is
   older, the console shows no value and a link to

@@ -91,6 +91,7 @@ from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._secret_value_sign_in import (
+    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
     time_passes_during,
@@ -800,10 +801,11 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert rows[0]["op_id"] == "vault.kv.read"
 
 
+@pytest.mark.parametrize("slow", ["read", "audit-write"])
 def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_read(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes while the read runs: the partial shows no value and says so."""
+    """The limit passes during the read or the audit write: no value, and the partial says so."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
 
@@ -816,7 +818,10 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
         }
 
     monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
-    time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
+    if slow == "read":
+        time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
+    else:
+        audit_write_takes(monkeypatch, 20)
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,

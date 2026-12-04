@@ -8,7 +8,8 @@
   starts the sign-in, which comes back to the page that needs it.
 
   Context: ``sign_in_url`` (str); ``during_read`` (bool, optional): the
-  sign-in got too old while MEHO read the value.
+  sign-in got too old while MEHO read the value; ``approval_used`` (bool,
+  optional): that read used the approval of the request.
 -#}
 {% from "_icons.html" import icon %}
 <div role="alert" class="alert alert-warning items-start" data-secret-sign-in-needed>
@@ -18,7 +19,13 @@
     <p class="text-xs [overflow-wrap:anywhere]">
       {% if during_read is defined and during_read %}
         Your sign-in got too old while MEHO read the value. Nothing was
-        shown. Sign in again, then send the request again.
+        shown.
+        {% if approval_used is defined and approval_used %}
+          The approval of this request was used. Sign in again, then send
+          a new request.
+        {% else %}
+          Sign in again, then send the request again.
+        {% endif %}
       {% else %}
         MEHO shows a secret value only when you signed in again in the last
         5 minutes. Nothing ran and no value was shown. After the sign-in you

@@ -236,7 +236,6 @@ from meho_backplane.ui.routes.operations.run_view import (
 )
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
-    SIGN_IN_TOO_OLD_DURING_READ,
     shown_field_names,
     write_secret_value_row,
 )
@@ -1078,6 +1077,7 @@ async def _render_call_result(
         await write_secret_value_row(
             operator,
             reason=SIGN_IN_TOO_OLD,
+            session_id=session.session_id,
             op_id=op_id,
             connector_id=connector_id,
             target=form_target,
@@ -1109,17 +1109,18 @@ async def _render_call_result(
     response = get_templates().TemplateResponse(request, "operations/_result.html", context)
     if not mark.holds_secret:
         return response
-    # The last sign-in check, after the run, is the one that counts.
-    too_old = not await has_fresh_secret_sign_in(operator, session.session_id)
-    await write_secret_value_row(
+    # The shown row and the last sign-in check are one act; the value goes
+    # out only when the written row says ``shown``.
+    written = await write_secret_value_row(
         operator,
-        reason=SIGN_IN_TOO_OLD_DURING_READ if too_old else None,
+        reason=None,
+        session_id=session.session_id,
         op_id=op_id,
         connector_id=connector_id,
         target=form_target,
-        fields=None if too_old else shown_field_names(op_id, envelope.get("result")),
+        fields=shown_field_names(op_id, envelope.get("result")),
     )
-    if too_old:
+    if written is not None:
         return _render_sign_in_needed(request, connector_id, op_id, form_target, during_read=True)
     return set_no_store(response)
 

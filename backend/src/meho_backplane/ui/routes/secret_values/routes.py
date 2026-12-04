@@ -34,7 +34,7 @@ this module never logs one.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import structlog
@@ -62,7 +62,6 @@ from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
-    SIGN_IN_TOO_OLD_DURING_READ,
     run_reason,
     shown_field_names,
     write_secret_value_row,
@@ -80,9 +79,6 @@ log = structlog.get_logger(__name__)
 _PAGE_PATH: Final[str] = "/ui/secret-values/{request_id}"
 _VAULT_READ: Final[str] = "vault.kv.read"
 _DEFAULT_MOUNT: Final[str] = "secret"
-_TOO_OLD_DURING_READ: Final[str] = (
-    "Your sign-in got too old while MEHO read the value. Nothing was shown. Send the request again."
-)
 
 _require_operator = Depends(require_ui_operator)
 
@@ -182,21 +178,31 @@ async def _context(
 async def _show(
     request: Request, session: UISessionContext, operator: Operator, request_id: uuid.UUID
 ) -> HTMLResponse:
-    """The POST: one try to show the value. Its one audit row is written here, last."""
+    """The POST: one try to show the value. Its one audit row is written here, last.
+
+    The answer holds the value only when the written row says ``shown``.
+    """
     attempt = _Try()
     try:
-        return await _try_show(request, session, operator, request_id, attempt)
+        response = await _try_show(request, session, operator, request_id, attempt)
     finally:
         row = attempt.row
-        await write_secret_value_row(
+        written = await write_secret_value_row(
             operator,
             reason=attempt.reason,
+            session_id=session.session_id,
             op_id=row.op_id if row else None,
             connector_id=row.connector_id if row else None,
             target_id=row.target_id if row else None,
             approval_request_id=request_id,
             fields=attempt.fields,
         )
+    if written == attempt.reason:
+        return response
+    # The sign-in got too old during the read: no value, and the approval is used.
+    context = {**attempt.context, "envelope": None, "during_read": True, "approval_used": True}
+    context["sign_in_url"] = secret_sign_in_link(secret_value_page_path(request_id))
+    return _page(request, session, "secret_values/_value.html", context)
 
 
 @dataclass
@@ -206,6 +212,7 @@ class _Try:
     reason: str | None = "error"
     row: ApprovalRequest | None = None
     fields: list[str] | None = None
+    context: dict[str, Any] = field(default_factory=dict)
 
 
 async def _try_show(
@@ -215,21 +222,25 @@ async def _try_show(
     request_id: uuid.UUID,
     attempt: _Try,
 ) -> HTMLResponse:
-    # An unknown request and one of another tenant: the same 404, the same reason.
-    attempt.reason = "not_found"
-    row = await _load(operator, request_id)
+    try:
+        row = await _load(operator, request_id)
+    except HTTPException:
+        # The lookup answered: no such request in this tenant. A request of
+        # another tenant gets the same 404 and the same reason.
+        attempt.reason = "not_found"
+        raise
     if not is_secret_reveal(row):
+        attempt.reason = "not_found"
         raise _not_found()
     attempt.row = row
     if row.principal_sub != operator.sub:
         attempt.reason = "not_request_owner"
         raise _not_found()
-    context = await _context(operator, session, row)
+    context = attempt.context = await _context(operator, session, row)
     # The first sign-in check: a sign-in that is too old uses up no value.
-    attempt.reason = SIGN_IN_TOO_OLD
     if context["sign_in_url"] is not None:
+        attempt.reason = SIGN_IN_TOO_OLD
         return _page(request, session, "secret_values/_value.html", context)
-    attempt.reason = "error"
     try:
         with answer_scope() as mark:
             result = await fetch_approved_reveal(operator, request_id)
@@ -241,15 +252,8 @@ async def _try_show(
         context["refusal"] = exc.message
         return _page(request, session, "secret_values/_value.html", context)
     envelope: dict[str, Any] = result.model_dump(mode="json")
-    # The last sign-in check, after the read, is the one that counts.
-    attempt.reason = await run_reason(
-        operator, session.session_id, result.status, mark.holds_secret
-    )
-    if attempt.reason == SIGN_IN_TOO_OLD_DURING_READ:
-        context["refusal"] = _TOO_OLD_DURING_READ
-        return _page(request, session, "secret_values/_value.html", context)
-    if attempt.reason is None:
-        attempt.fields = shown_field_names(row.op_id, envelope.get("result"))
+    attempt.fields = shown_field_names(row.op_id, envelope.get("result"))
+    attempt.reason = run_reason(result.status, attempt.fields)
     log.info(
         "ui_secret_value_shown" if attempt.reason is None else "ui_secret_value_not_shown",
         approval_request_id=str(row.id),

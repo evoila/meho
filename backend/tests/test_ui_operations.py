@@ -94,6 +94,7 @@ from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._secret_value_sign_in import (
+    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
     time_passes_during,
@@ -1187,10 +1188,11 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert value not in str(rows)
 
 
+@pytest.mark.parametrize("slow", ["run", "audit-write"])
 def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_during_the_run(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes while the call runs: the page shows no value and says so."""
+    """The limit passes during the run or the audit write: no value, and the page says so."""
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
@@ -1199,7 +1201,10 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
         return {"status": "ok", "op_id": "GET:/user", "result": {"password": value}}
 
     monkeypatch.setattr(operations_routes, "call_operation", _revealing_call)
-    time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
+    if slow == "run":
+        time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
+    else:
+        audit_write_takes(monkeypatch, 20)
     client, mock, csrf = _client_with_role_and_csrf(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,

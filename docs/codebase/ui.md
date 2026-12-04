@@ -1289,10 +1289,16 @@ The web console is the one place where MEHO shows a secret value.
   proof is the `auth_time` of its token on the session row. MEHO checks it
   in the request that shows the value, not when the page opens, and it
   checks it twice. The first check runs ahead of the read, so a sign-in
-  that is already too old uses up no value. The last check runs after the
-  read, right where the value would go into the answer; this one counts.
-  When the sign-in got too old during the read, nothing is shown, the page
-  says so, and the person sends the request again. One fresh sign-in
+  that is already too old uses up no value. The last check and the
+  `shown` audit row are one act (`write_secret_value_row`, the same on all
+  three pages): MEHO writes the `shown` row, checks the sign-in, and
+  commits. When the sign-in is too old by then, the `shown` row rolls back
+  and the one row says `refused` / `sign_in_too_old_during_read`. The
+  answer holds the value only when the written row says `shown`. When the
+  sign-in got too old during the read or the audit write, nothing is
+  shown and the page shows the link to sign in again. On the value page
+  it also says that the approval of the request was used, so the person
+  sends a new request. One fresh sign-in
   covers every value opened inside the 300 seconds. When it is older, the
   page shows the notice `secret_values/_sign_in_needed.html`: no value,
   and a link to sign in again that comes back to the same page.
@@ -1324,14 +1330,14 @@ The web console is the one place where MEHO shows a secret value.
   | `reason` | `outcome` | When |
   |---|---|---|
   | `sign_in_too_old` | `refused` | The second sign-in is too old when the try starts. |
-  | `sign_in_too_old_during_read` | `refused` | The sign-in got too old while MEHO read the value; the value is used up. |
+  | `sign_in_too_old_during_read` | `refused` | The sign-in got too old during the read or the audit write; on the value page the approval is used. |
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
   | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
   | `run_error` | `failed` | The run ended with an error. |
-  | `no_value` | `failed` | The run ended `ok` with no hidden field. |
-  | `error` | `failed` | The read stopped on an error, for example a store error. |
+  | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. |
+  | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
 

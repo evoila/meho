@@ -378,8 +378,10 @@ and remove the old one.
   `grep meho.localhost /etc/hosts`. No output: do Step 3. Then, in every
   case, run `docker ps -a --filter name=meho-control-plane`. Its
   `STATUS` says `Up ...` when the cluster runs, and `Exited ...` when
-  it is stopped. If it says `Exited`, or it lists no container, run
-  `kind delete cluster --name meho`, and start Step 1 again. For
+  it is stopped. No container in the list means that the cluster is
+  gone. For a cluster that is not running, this page has one tested way
+  back: [Remove everything](#remove-everything), then start Step 1
+  again. This erases your local install. For
   `api.github.com` (Step 4) or `github.com` (Step 7), your laptop cannot
   reach GitHub. Check the network and run the step again.
 - **`meho login` stops with a certificate error.** The file `meho-ca.crt`

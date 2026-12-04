@@ -62,6 +62,7 @@ from meho_backplane.connectors.wsfc.ops_resources import (
 )
 from meho_backplane.connectors.wsfc.ops_witness import (
     WitnessChangeRefusedError,
+    _change_script,
     _last_check_condition,
     _state_is_allowed,
     wsfc_witness_get,
@@ -798,6 +799,35 @@ async def test_witness_set_refuses_when_the_last_check_refuses() -> None:
     ):
         await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
     assert _caller_text(raised.value)[1] == _nothing_changed("last-check-refused")
+
+
+async def test_witness_set_refuses_when_a_lookup_of_the_last_check_fails() -> None:
+    connector = WsfcConnector()
+    run_mock = _run_read_then_set(_DISK_WITNESS, '{"refused":"last-check-failed"}')
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(WitnessChangeRefusedError) as raised,
+    ):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert run_mock.await_count == 2
+    error, message = _caller_text(raised.value)
+    assert message == _nothing_changed("last-check-failed")
+    assert error is not None and error.endswith(_nothing_changed("last-check-failed"))
+
+
+def test_the_last_check_catches_a_failed_lookup_before_the_change() -> None:
+    script = _change_script("-NoWitness")
+    try_block = script[script.index("try {") : script.index("catch {")]
+    assert "Get-ClusterQuorum" in try_block
+    assert "Get-ClusterResource" in try_block
+    assert "Set-ClusterQuorum" not in try_block
+    failed_branch = script[script.index("if (-not $lookup_ok) {") : script.index("elseif")]
+    assert "refused = 'last-check-failed'" in failed_branch
+    assert "Set-ClusterQuorum" not in failed_branch
+    # The change and its readback come after the catch, in the last branch.
+    change_branch = script[script.index("} else {") :]
+    assert "Set-ClusterQuorum -NoWitness" in change_branch
+    assert "catch" not in change_branch
 
 
 async def test_a_failure_after_the_change_was_sent_keeps_its_own_message() -> None:

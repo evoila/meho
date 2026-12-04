@@ -243,14 +243,20 @@ only together with the quorum mode `NodeMajority`.
 
 The change script checks the state again right before `Set-ClusterQuorum`. Its
 condition is made from the same list, and an empty quorum answer matches no
-entry. When the state is not in the list, the script sends no change.
+entry. When the state is not in the list, the script sends no change. When
+one of the two lookups of this check fails, the script catches the error and
+sends no change either. The change and its readback are outside that catch.
 
 Every stop before the write raises `WitnessChangeRefusedError` with one fixed
 sentence: "MEHO changed nothing: wsfc.witness.set stopped before it sent a
-change to the quorum witness (reason: `<code>`)." The codes are `read-failed`,
-`read-empty`, `quorum-mode-missing`, `witness-missing`, `witness-kind-missing`,
-`state-not-allowed` and `last-check-refused`. A failure after the change was
-sent keeps its own message.
+change to the quorum witness (reason: `<code>`)." The codes:
+
+- `read-failed`, `read-empty`, `quorum-mode-missing`, `witness-missing`,
+  `witness-kind-missing`, `state-not-allowed`: the first read.
+- `last-check-refused`, `last-check-failed`: the last check in the change
+  script.
+
+A failure after the change was sent keeps its own message.
 
 ## `fingerprint(target)` / `probe(target)`
 

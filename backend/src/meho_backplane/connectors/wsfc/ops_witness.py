@@ -39,11 +39,13 @@ counts only together with the quorum mode ``NodeMajority``.
 The change script checks the state again right before ``Set-ClusterQuorum``,
 with a condition made from the same list (:func:`_last_check_condition`). When
 the state is not in the list, it sends no ``Set-ClusterQuorum`` and answers
-``{"refused": ...}``.
+``{"refused": ...}``. When one of the two lookups of that check fails, the
+script catches the error and also sends no ``Set-ClusterQuorum``.
 
-Every stop before the write raises :exc:`WitnessChangeRefusedError`. Its
-message is one fixed sentence that says MEHO changed nothing, with a short
-reason code. A failure after the change was sent keeps its own message.
+Every stop before the write raises :exc:`WitnessChangeRefusedError`: a refused
+or failed read, and a refused or failed last check. Its message is one fixed
+sentence that says MEHO changed nothing, with a short reason code. A failure
+after the change was sent keeps its own message.
 
 No cloud witness (deliberate)
 -----------------------------
@@ -142,6 +144,7 @@ REASON_WITNESS_MISSING = "witness-missing"
 REASON_WITNESS_KIND_MISSING = "witness-kind-missing"
 REASON_STATE_NOT_ALLOWED = "state-not-allowed"
 REASON_LAST_CHECK = "last-check-refused"
+REASON_LAST_CHECK_FAILED = "last-check-failed"
 
 
 class WitnessChangeRefusedError(ValueError, ConnectorOwnMessage):
@@ -215,16 +218,23 @@ def _change_script(clause: str) -> str:
 
     The last check has no path around it: an empty quorum answer gives an
     empty ``$cqt``, which is in no entry of the list, so the script answers
-    ``{"refused": ...}`` and never runs ``Set-ClusterQuorum``.
+    ``{"refused": ...}`` and never runs ``Set-ClusterQuorum``. An error of
+    the two lookups is caught, and the script answers
+    ``{"refused": "last-check-failed"}``. The change and its readback are
+    outside that ``try``.
     """
     return (
         "$ErrorActionPreference = 'Stop'; "
-        "$cq = Get-ClusterQuorum; "
-        '$cqt = "$($cq.QuorumType)"; $crt = $null; '
+        "$cqt = $null; $crt = $null; $lookup_ok = $true; "
+        "try { $cq = Get-ClusterQuorum; "
+        '$cqt = "$($cq.QuorumType)"; '
         "if ($cq.QuorumResource) { "
         '$cr = Get-ClusterResource -Name "$($cq.QuorumResource)"; '
-        '$crt = "$($cr.ResourceType)" }; '
-        f"if (-not ({_last_check_condition()})) {{ "
+        '$crt = "$($cr.ResourceType)" } } catch { $lookup_ok = $false }; '
+        "if (-not $lookup_ok) { "
+        "ConvertTo-Json -Compress -InputObject @{ refused = "
+        f"{ps_single_quote(REASON_LAST_CHECK_FAILED)} }} }} "
+        f"elseif (-not ({_last_check_condition()})) {{ "
         "ConvertTo-Json -Compress -InputObject @{ refused = "
         f"{ps_single_quote(REASON_LAST_CHECK)} }} }} else {{ "
         f"Set-ClusterQuorum {clause} | Out-Null; "
@@ -302,7 +312,8 @@ async def wsfc_witness_set(
     _check_current_state(current)
     payload = await pwsh_run(connector, target, _change_script(clause), operator=operator)
     if isinstance(payload, dict) and "refused" in payload:
-        raise WitnessChangeRefusedError(REASON_LAST_CHECK)
+        failed = payload["refused"] == REASON_LAST_CHECK_FAILED
+        raise WitnessChangeRefusedError(REASON_LAST_CHECK_FAILED if failed else REASON_LAST_CHECK)
     data = payload if isinstance(payload, dict) else {}
     return {
         "action": "set",

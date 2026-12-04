@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2268,34 +2240,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3631,9 +3575,6 @@ curl<span class="w"> </span>-sf<span class="w"> </span>https://keycloak.example.
 <h2 id="log-in">Log in<a class="headerlink" href="#log-in" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com
 </code></pre></div>
-<p>If the certificate comes from a private CA that is not in your OS trust
-store, add <code>--ca-file &lt;pem&gt;</code>. Later commands against this backplane keep
-trusting that CA; commands against another backplane do not.</p>
 <p>This runs the device-code flow: the CLI discovers the realm and the
 public <code>meho-cli</code> client id from the backplane's
 <code>/api/v1/auth-config</code> endpoint, and prints an address and a short code.
@@ -3648,11 +3589,7 @@ the same machine, for the approval only.</p>
 not need the URL re-typed. That file holds <strong>only</strong> the backplane URL —
 no secret; the token lives in the keyring, or in a <code>0600</code>-mode
 <code>credentials.json</code> sibling on headless hosts where no keyring is
-available.
-If <code>meho login</code> cannot read that file (for example it is not valid
-JSON), it prints a warning and leaves the file as it is. The login
-itself still works.
-To repair such a file, fix or delete it, then run <code>meho login</code> again.</p>
+available.</p>
 <h3 id="several-logins-at-once-profiles">Several logins at once (profiles)<a class="headerlink" href="#several-logins-at-once-profiles" title="Permanent link">&para;</a></h3>
 <p>One person sometimes needs two identities, for example one that starts
 a write and one that approves it. Give each identity a profile name:</p>
@@ -3871,7 +3808,7 @@ jq<span class="w"> </span>-r<span class="w"> </span>--arg<span class="w"> </span
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

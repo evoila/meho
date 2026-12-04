@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2099,34 +2071,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3547,16 +3491,11 @@ store.</p>
 <p>The categories and classifications of operations are in a separate file:
 see <a href="../policy-file/">The policy file</a>.</p>
 <div class="admonition note">
-<p class="admonition-title">Command line, web console and REST</p>
-<p>You can use the file in three ways. They give the same results:</p>
-<ul>
-<li>the command line: <code>meho settings export</code>, <code>meho settings import</code>
-  and <code>meho settings history</code> (see the
-  <a href="../../reference/cli/">CLI reference</a>),</li>
-<li>the <strong>Settings file</strong> page of the web console (see
-  <a href="#apply-a-file-in-the-web-console">Apply a file in the web console</a>),</li>
-<li>the REST API, as shown on this page.</li>
-</ul>
+<p class="admonition-title">REST and the web console</p>
+<p>The command line does not have it yet. You export the file and read
+the history through the REST API, as shown on this page. You import a
+file through the REST API or on the <strong>Settings file</strong> page of the web
+console (see <a href="#apply-a-file-in-the-web-console">Apply a file in the web console</a>).</p>
 </div>
 <h2 id="who-may-use-it">Who may use it<a class="headerlink" href="#who-may-use-it" title="Permanent link">&para;</a></h2>
 <p>Every call needs a login. Without a token MEHO answers <code>401</code>.</p>
@@ -3708,11 +3647,6 @@ nothing from the file, also not its other parts. This includes
 need the database backup, the backup of your secret store and the
 Kubernetes Secrets the install made.</p>
 <h2 id="export">Export<a class="headerlink" href="#export" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>settings<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--out<span class="w"> </span>meho-settings.yaml
-</code></pre></div>
-<p>The file at <code>--out</code> can be read only by you. Without <code>--out</code>, the
-command prints the file. In the web console, click <strong>Export</strong> on the
-<strong>Settings file</strong> page. With the REST API:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-o<span class="w"> </span>meho-settings.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>https://meho.example.com/api/v1/settings/export
@@ -3733,13 +3667,6 @@ into your secret store, then export again.</p>
 <h2 id="import-with-a-preview">Import with a preview<a class="headerlink" href="#import-with-a-preview" title="Permanent link">&para;</a></h2>
 <p>Always run the preview first. It checks the file and shows every
 change. It saves nothing.</p>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>settings<span class="w"> </span>import<span class="w"> </span>meho-settings.yaml<span class="w"> </span>--preview
-</code></pre></div>
-<p>Without <code>--preview</code>, the command shows the preview, asks for a yes, and
-then applies the file. <code>--yes</code> skips the question. <code>--json</code> prints the
-answer of the API as it is. The CLI calls with a token, so the rules of
-<a href="#targets-are-changed-in-the-web-console">Targets are changed in the web console</a>
-hold for it. With the REST API:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/yaml"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--data-binary<span class="w"> </span>@meho-settings.yaml<span class="w"> </span><span class="se">\</span>
@@ -3901,10 +3828,6 @@ also on the preview and the import. The job can fail when <code>in_sync</code> i
 <span class="w">  </span>https://meho.example.com/api/v1/settings/conventions-drift<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.in_sync'</span>
 </code></pre></div>
 <h2 id="history">History<a class="headerlink" href="#history" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>settings<span class="w"> </span><span class="nb">history</span>
-</code></pre></div>
-<p>The <strong>Settings file</strong> page of the web console lists the newest 50
-imports too. With the REST API:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s2">"https://meho.example.com/api/v1/settings/history?limit=50"</span>
 </code></pre></div>
@@ -4022,7 +3945,7 @@ between 1 and 500; the default is 50. Each entry has:</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

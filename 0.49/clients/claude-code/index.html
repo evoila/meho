@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2290,34 +2262,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3573,24 +3517,15 @@ login fails until you add it.</p>
 <li>
 <p><strong>Windows</strong> (PowerShell; type <code>curl.exe</code>, because plain <code>curl</code> is a
   PowerShell alias for a different command):</p>
-<div class="highlight"><pre><span></span><code><span class="n">curl</span><span class="p">.</span><span class="n">exe</span> <span class="n">-sS</span> <span class="p">-</span><span class="n">-ssl-revoke-best-effort</span> <span class="n">-o</span> <span class="n">NUL</span> <span class="n">https</span><span class="p">://</span><span class="n">meho</span><span class="p">.</span><span class="n">example</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">healthz</span><span class="p">;</span> <span class="k">if</span> <span class="p">(</span><span class="nv">$LASTEXITCODE</span> <span class="o">-eq</span> <span class="n">0</span><span class="p">)</span> <span class="p">{</span> <span class="s2">"trusted"</span> <span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="n">curl</span><span class="p">.</span><span class="n">exe</span> <span class="n">-sS</span> <span class="n">-o</span> <span class="n">NUL</span> <span class="n">https</span><span class="p">://</span><span class="n">meho</span><span class="p">.</span><span class="n">example</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">healthz</span><span class="p">;</span> <span class="k">if</span> <span class="p">(</span><span class="nv">$LASTEXITCODE</span> <span class="o">-eq</span> <span class="n">0</span><span class="p">)</span> <span class="p">{</span> <span class="s2">"trusted"</span> <span class="p">}</span>
 </code></pre></div>
-<p>Keep <code>--ssl-revoke-best-effort</code>. Windows checks if a certificate was
-revoked, and a site's own CA often has no list for that. Without the
-option, the check fails with <code>CRYPT_E_NO_REVOCATION_CHECK</code>, also
-after you trust the CA.</p>
 </li>
 <li>
-<p>It prints <code>trusted</code>: your machine already trusts the deployment. If
-  the deployment uses a public CA, skip to the
-  <a href="#the-one-command-path-the-meho-plugin">next section</a>. If it uses its
-  own CA (ask your deployer), the plugin still needs the file, because
-  it does not read your machine's trust store. Do step 2, skip the OS
-  trust store in step 3, and give the file to the plugin there.</p>
+<p>It prints <code>trusted</code>: your machine already trusts the deployment. Skip
+  to the <a href="#the-one-command-path-the-meho-plugin">next section</a>.</p>
 </li>
 <li>It fails with <code>SSL certificate problem</code> (for example <code>unable to get
-  local issuer certificate</code>), or on Windows with <code>SEC_E_UNTRUSTED_ROOT</code>:
-  the deployment uses an internal CA. Go on.</li>
+  local issuer certificate</code>): the deployment uses an internal CA. Go on.</li>
 </ul>
 <h3 id="2-get-the-root-ca-file">2. Get the root CA file<a class="headerlink" href="#2-get-the-root-ca-file" title="Permanent link">&para;</a></h3>
 <p>The MEHO servers send only their own certificate, not the root CA. So
@@ -3610,12 +3545,8 @@ take it from the same plain-HTTP page as the file: someone who can swap
 the file can also swap a fingerprint shown next to it. If you have no
 trusted source for the fingerprint, stop and ask your deployer.</p>
 <p>Print the file's SHA-256 fingerprint and compare it with the expected
-one:</p>
+one (on Windows, run this in Git Bash, which includes <code>openssl</code>):</p>
 <div class="highlight"><pre><span></span><code>openssl<span class="w"> </span>x509<span class="w"> </span>-in<span class="w"> </span>internal-ca.pem<span class="w"> </span>-noout<span class="w"> </span>-subject<span class="w"> </span>-fingerprint<span class="w"> </span>-sha256
-</code></pre></div>
-<p>On Windows without Git Bash, PowerShell prints the same fingerprint:</p>
-<div class="highlight"><pre><span></span><code><span class="nv">$c</span> <span class="p">=</span> <span class="nb">New-Object</span> <span class="n">Security</span><span class="p">.</span><span class="n">Cryptography</span><span class="p">.</span><span class="n">X509Certificates</span><span class="p">.</span><span class="n">X509Certificate2</span> <span class="s2">"$PWD\internal-ca.pem"</span>
-<span class="no">[BitConverter]</span><span class="p">::</span><span class="n">ToString</span><span class="p">(</span><span class="no">[Security.Cryptography.SHA256]</span><span class="p">::</span><span class="n">Create</span><span class="p">().</span><span class="n">ComputeHash</span><span class="p">(</span><span class="nv">$c</span><span class="p">.</span><span class="n">RawData</span><span class="p">))</span> <span class="o">-replace</span> <span class="s1">'-'</span><span class="p">,</span> <span class="s1">':'</span>
 </code></pre></div>
 <p>If the fingerprints do not match, stop and ask your deployer. Do not go
 on to step 3 until they match.</p>
@@ -3925,7 +3856,7 @@ the optional scopes <code>offline_access</code>, <code>mcp:read</code>, <code>mc
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

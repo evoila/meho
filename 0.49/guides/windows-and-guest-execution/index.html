@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2099,34 +2071,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3488,7 +3432,7 @@ says so plainly under <a href="#honest-limits">Honest limits</a>.</p>
 <li>The ladder from <a href="../first-operations/">Run your first operations</a>.
   Every operation here is reached the same way; nothing below is a
   new tool.</li>
-<li>An <strong>operator</strong>-role session for reads and writes.
+<li>An <strong>operator</strong>-role session for reads and recoverable writes.
   The destructive operations park for a human — approval is decided
   on the operator surfaces, never from an agent
   (<a href="../approvals-and-break-glass/">Approvals and break-glass</a>).</li>
@@ -3538,13 +3482,13 @@ disk / iSCSI-initiator storage, and the server's NTP time source. The
 reboot, shutdown, feature-removal, local-user-delete, time-source and
 iSCSI-connect (<code>winsrv.storage.iscsi.connect</code>) operations wait for a
 person to approve them; everything else is a read or
-a write.</p>
+a recoverable write.</p>
 <p><strong>Active Directory (<code>msad</code>).</strong> Domain, forest, and DC topology reads, AD
 replication metadata, plus guarded day-2 writes over users, groups,
 computers, and organizational units. The SSH target <em>is</em> the domain
 controller — the AD cmdlets contact the local directory. Object deletes
 (<code>user.delete</code>, <code>group.delete</code>, <code>computer.delete</code>) park; a computer
-"unjoin" is a disable, not a delete. For building a new domain
+"unjoin" is a recoverable disable, not a delete. For building a new domain
 there are a read of the password rules and the join limit, and changes that
 wait for a person to approve them: create a group, set the password rules,
 set the join limit, and let a group create computers in an OU (and undo it).
@@ -3726,7 +3670,7 @@ ladder:</p>
 </tr>
 <tr>
 <td><code>caution</code></td>
-<td>Write. Runs at once in the web interface, unless the operation requires approval; waits for approval when it comes with a token or from an agent.</td>
+<td>Recoverable write. Runs at once in the web interface; waits for approval when it comes with a token or from an agent.</td>
 <td><code>winsrv.service.restart</code>, <code>msad.ou.create</code>, <code>wsfc.groups.move</code>, <code>mssql.backup.database</code>, <code>hyperv.export.vm</code></td>
 </tr>
 <tr>
@@ -3921,7 +3865,7 @@ mechanics behind every parked write above.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

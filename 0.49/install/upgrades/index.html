@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="../try-on-laptop/" class="md-tabs__link">
+        <a href="../which-form/" class="md-tabs__link">
           
   
   
@@ -819,34 +819,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1454,10 +1426,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1475,8 +1447,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2295,34 +2267,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -4451,221 +4395,6 @@ Rows of the next release are in this table at once.</p>
 <td>A Vault operation that puts a name or a mount into a Vault path (for example <code>vault.auth.userpass.read</code>, <code>vault.auth.approle.delete</code>, <code>vault.identity.group.delete</code>, <code>vault.sys.policy.write</code>) accepts only a plain value: a name has no <code>/</code>, is not <code>.</code> or <code>..</code>, and has no <code>?</code>, <code>#</code>, <code>%</code>, backslash or control character; a mount is such parts split by <code>/</code>. A call with another value is refused as <code>invalid_params</code> before it waits for approval. A mount that starts with a doubled slash (for example <code>//userpass</code>) is refused too. <code>vault.auth.userpass.update_password</code> has the risk level <code>dangerous</code>, the same as <code>vault.auth.userpass.write</code>, so only a tenant admin may approve it. See https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md.</td>
 <td>Check scripts and runbooks that call these operations with a name or mount holding one of these characters, and change them to the plain name. Make sure a tenant admin can approve the password changes of userpass logins.</td>
 </tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A new approval request of a hand-written operation stores the class <code>read</code> or <code>write</code> (the class of its run), not <code>other</code>, so an audit filter on the class finds it under the new class. A connector floor may now set the class <code>credential_write</code> or <code>credential_mint</code> on an imported operation; no floor that ships with MEHO sets them.</td>
-<td>If you filter approval requests or audit rows by class, add <code>read</code> and <code>write</code> to the filter for hand-written operations.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><code>meho approvals approve &lt;id&gt;</code> for a request that runs a script now shows the script's SHA-256 and asks first. From a pipe it approves only when the matching SHA-256 is given. With several ids and with <code>--in-order</code>, approve does not approve a request that runs a script: approve it on its own, with its id. An id given twice is refused.</td>
-<td>Change any script that approves such a request: pass the reviewed SHA-256 on standard input, or approve in a terminal or on the console.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>An operation answer and a trace now hide a password that stands as one plain word on a command line, for example in a log line or a process list: after an option such as <code>--password</code>, <code>sshpass -p</code>, <code>mysql -p</code>, <code>sqlcmd -P</code>, <code>ldapsearch -w</code>, <code>curl -u user:</code> or <code>smbclient -U user%</code>, or after a name such as <code>DB_PASS=</code>. The answer shows <code>[REDACTED:command_line_secret]</code> in place of the password; the option name and the other words stay. This is on for everyone, because it only replaces a secret value with a fixed mark. See https://github.com/evoila/meho/blob/main/docs/codebase/redaction.md.</td>
-<td>None.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>With <code>BACKPLANE_URL</code> set, a console write (POST, PUT, PATCH or DELETE under <code>/ui/</code>) from a browser that sends an <code>Origin</code> header and no <code>Sec-Fetch-Site</code> header counts as MEHO's own only when the scheme, host and port of the <code>Origin</code> equal those of <code>BACKPLANE_URL</code>; any other such write gets <code>403</code>. The log line <code>ui_csrf_rejected</code> of such a refusal names <code>BACKPLANE_URL</code>. The Helm chart sets <code>BACKPLANE_URL</code> from <code>config.backplaneUrl</code>, or else from <code>ingress.host</code> when the Ingress is on, with <code>https://</code> only when <code>ingress.tls.enabled</code> is true. MEHO has no setting for a second name of the console.</td>
-<td>Open MEHO under the address in <code>BACKPLANE_URL</code>, with the same scheme, host and port. When people open MEHO with <code>https://</code> but the chart builds <code>BACKPLANE_URL</code> with <code>http://</code> (an Ingress without TLS behind a load balancer that ends TLS), set <code>config.backplaneUrl</code> to the <code>https://</code> address people open. When MEHO is reached under more than one name, people use the name in <code>BACKPLANE_URL</code> for the console.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The web console shows a secret value only when the person signed in again in the last 5 minutes (the console's second sign-in at <code>/ui/auth/approval-sign-in</code>, with the console approval client <code>UI_KEYCLOAK_APPROVE_CLIENT_ID</code>, default <code>meho-web-approve</code>). This holds for the Vault read, a call with <code>reveal_secret</code> on the Operations page, and the new value page <code>/ui/secret-values/&lt;id&gt;</code>, which shows the value of an approved request for every operation. Without the fresh sign-in nothing runs and the console shows a link to sign in again. The route <code>POST /ui/vault/read/reveal</code> is gone: the Vault "Show value" link opens the value page. Each shown value, and each try refused for the sign-in, writes one <code>secret_value.web_console</code> audit row with <code>shown_in: "web_console"</code>, <code>outcome</code> (<code>released</code>, <code>refused</code> or <code>failed</code>), <code>reason</code>, and no value or field name. <code>released</code> means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it. On the value page every try writes exactly one such row.</td>
-<td>Check that the console approval client exists in Keycloak and its redirect URI <code>&lt;BACKPLANE_URL&gt;/ui/auth/approval-callback</code> is set, so people can sign in again before they see a value. No other action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><code>APPROVAL_ALLOW_DELEGATED_DECISION</code> is gone. A delegated decision (an approve or reject whose reason ends with an <code>Instructed-by:</code> block) is allowed only while test mode <code>YOLO_MODE</code> is on. The chart key <code>config.approvalAllowDelegatedDecision</code> is refused by Helm. <code>features.approval_queue.delegated_decision_posture</code> on <code>GET /ready</code> is gone; <code>features.approval_queue.yolo_mode</code> shows test mode instead. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.</td>
-<td>Remove <code>config.approvalAllowDelegatedDecision</code> from your Helm values before the upgrade, else <code>helm upgrade</code> fails. An install that needs delegated decisions must be a test install with test mode on.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The <code>meho doctor</code> line "second admin" counts the platform admins of the tenant. It reads them from the new route <code>GET /api/v1/tenants/platform-admins</code>, which only an Admin or a platform admin may call. With no platform admin or one, it warns "Some changes of rights in MEHO's own login realm need a platform admin other than the person who asked." Its fix says "add a second person to the Keycloak group MEHO-Platform-Admins; MEHO counts only the platform admins who get the rights from a group". With two or more, it is ok. A caller who is not an admin gets "not checked: needs an admin login", and the doctor does not fail. <code>/api/v1/health</code>, <code>meho status --json</code> and <code>meho_status</code> do not change: <code>approvals.rights_change_admins</code> keeps counting tenant admins and platform admins together. The note on a waiting change that can change the approval sign-in counts the people behind an agent, service or runner login like the person who asked. Who may approve does not change.</td>
-<td>Run <code>meho doctor</code> with an admin login. When the line "second admin" warns, add a second person to the Keycloak group <code>MEHO-Platform-Admins</code>. A script that reads the text of the doctor line reads the new text. No schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>On a Linux server (install form 2), every <code>meho-host</code> command that changes the machine now stops with a <code>[FAIL]</code> line and changes nothing while <code>install.sh</code> runs, for example during an update: <code>admin-network</code>, <code>log-server</code>, <code>uninstall</code>, <code>certificate</code>, <code>keyholder</code> and <code>reset-second-factor</code>, as <code>target-networks</code> already did. <code>unseal</code>, <code>check</code> and <code>support-bundle</code> still run. When <code>/run/meho</code> is not a folder that only root may open, the <code>[FAIL]</code> line names the problem and no longer suggests <code>rm -r</code>: it removes an empty folder with <code>rmdir</code>, and moves a link or a file aside with <code>mv -n</code>.</td>
-<td>None. When a <code>meho-host</code> command stops because <code>install.sh</code> runs, run it again after <code>install.sh</code> is done. See https://evoila.github.io/meho/latest/install/form-2-linux-server/#daily-work.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>On a Linux server (install form 2), the result of an update now has the <code>Target networks</code> line of the install: the list of networks in which MEHO accepts a target on a private address, or that there is none and the command that sets it. The refusal of a target on a private address, and the refusal of a host name that does not resolve when MEHO connects, now also name <code>sudo meho-host target-networks &lt;list&gt;</code>. The first words of both refusals did not change.</td>
-<td>None. When the update result says that there are no target networks, set them as described at https://evoila.github.io/meho/latest/install/form-2-linux-server/#change-the-target-networks.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A connector package can now mark its own generic operations (op ids such as <code>POST:/v1/users</code>) for its own connector only: <code>declare_op_classes</code> and <code>declare_per_call_approval</code> take <code>product=</code> and <code>impl_id=</code>, and path parameter names do not matter. MEHO stores such a class on the connector's stored rows at start. A generic op id marked without a connector still holds for every connector, and MEHO logs the warning <code>generic_op_marked_without_connector</code> at start for it. An ingest stops with <code>InvalidOpClassError</code> when the connector's floor and the package's mark give one operation two different secret classes; the message names the operation and both classes. <code>meho connector review</code> prints the server's reason under each row it lists.</td>
-<td>None for MEHO itself. If the server log shows <code>generic_op_marked_without_connector</code>, update the connector package that marks that op id to a release that names its connector. If an ingest stops because of two secret classes, update the connector package so that its floor and its mark agree.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><strong>Action needed.</strong> <code>replace_parent</code> moved to its own operation. <code>gh.composite.sub_issue_add</code> now only links an issue that has no parent. It refuses an issue that already has a parent, and the refusal names the new operation <code>gh.composite.sub_issue_move</code>, which moves an issue under another parent. When the issue is already under the parent the call names, the refusal says so and names no other operation. Its schema lists no <code>replace_parent</code> field: a call that sends it (any value) is refused by name as <code>invalid_params</code>, and the text names <code>gh.composite.sub_issue_move</code>. The move is <code>safe</code> and needs no approval, the same as <code>gh.composite.sub_issue_add</code> with <code>replace_parent=true</code> was. An agent grant or deny rule written for <code>gh.composite.sub_issue_add</code> does not cover <code>gh.composite.sub_issue_move</code>.</td>
-<td>Only a runbook, script or agent prompt that sent <code>replace_parent=true</code> switches: it calls <code>gh.composite.sub_issue_move</code> with the same parameters, without <code>replace_parent</code>. A caller that sent <code>replace_parent=false</code> keeps <code>gh.composite.sub_issue_add</code> and drops the field. An admin who has an agent grant or deny rule for <code>gh.composite.sub_issue_add</code> writes the same rule for <code>gh.composite.sub_issue_move</code>. No schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><strong>Action needed.</strong> Imported operation groups must be confirmed (<code>meho connector confirm-group</code>); with the new risk rules (#7329), a call of an operation in a group nobody confirmed waits for an Admin, unless MEHO refuses it first. "Switch on all reads" is gone. An operation imported from a vendor API file now gets its nine attributes from a person, one group at a time: <code>meho connector confirm-group &lt;connector_id&gt; &lt;group_key&gt; --as-suggested</code>, the REST route <code>POST /api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes</code>, or the button "Confirm as suggested" in the console review drawer. Only a person may confirm: an Admin of the tenant for a tenant import, a platform admin for an install import. A connector pack can declare the attributes in its catalog entry (<code>attributes_overlay</code>). "Switch on all reads by verb" (<code>meho connector enable-reads</code>, <code>POST /api/v1/connectors/{connector_id}/enable-reads</code>, the MCP tool <code>meho_connector_enable_reads</code>) is refused on every path, and the console has no "Enable reads" button any more. This change alone changes no answer of a call of an operation: MEHO decides such a call as on main, and no decision reads the confirmation. The wait for an Admin comes with the new risk rules (#7329).</td>
-<td>For each imported connector, confirm the attributes of each group: <code>meho connector review &lt;connector_id&gt;</code> lists the groups, then <code>meho connector confirm-group &lt;connector_id&gt; &lt;group_key&gt; --as-suggested</code>, or send your own answers with <code>--file &lt;answers.json&gt;</code>. Change scripts that run <code>meho connector enable-reads</code>: switch on the connector (<code>meho connector enable</code>) or single operations (<code>meho connector edit-op --enable</code>) instead. The migration adds two columns to <code>operation_group</code>; no other schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A new switch <code>K8S_APPLY_PREVIEW_DRY_RUN</code>, off by default. With it on, <code>preview_operation</code> for <code>k8s.apply</code> asks the cluster what the apply would do: it sends a server-side apply for every document of the manifest, with the target's own cluster account. Every request that can change something carries <code>dryRun=All</code>; the only other requests are <code>GET</code> reads of the cluster's API list (<code>/version</code>, <code>/api</code>, <code>/apis</code> and the group paths). Nothing is stored on the cluster. The preview then shows for each document whether the apply creates it, changes it or is refused, or that the cluster did not check it. MEHO records each such preview in one audit row of the class read. Only a caller with the role Operator or higher, whom the policy does not refuse the apply, gets this dry run. The apply itself waits for approval, and its approval request is not changed. With the switch off, nothing changes.</td>
-<td>None. To turn it on, set the switch with Helm: <code>extraEnv: [{name: K8S_APPLY_PREVIEW_DRY_RUN, value: "true"}]</code>. The cluster account of each Kubernetes target needs the rights of the real apply; the dry run needs the same rights.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A built-in operation that makes a new credential stores it and answers with the place, never the value: <code>harbor.robot.create</code> needs <code>vault_target</code>, <code>vault.auth.approle.generate_secret_id</code> needs <code>store.vault_kv</code>, and <code>vault.token.create</code> refuses every call and names <code>vault.token.create_and_store</code>; secret fields in the answer of such an operation are hidden, like in every other answer.</td>
-<td>A script or agent prompt that calls <code>harbor.robot.create</code> sets <code>vault_target</code>, one that calls <code>vault.auth.approle.generate_secret_id</code> sets <code>store.vault_kv</code>, and one that calls <code>vault.token.create</code> calls <code>vault.token.create_and_store</code>; the machine that needs the credential reads it from that Vault place.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The operation search (<code>search_operations</code>, <code>meho operation search</code>) now finds the operations that are really nearest in meaning to the question. Before, it read only a small part of its vector index and missed many of them. So the order of search results can change, and operations that were missing can now appear.</td>
-<td>None. If you saved search results to compare against, expect a new order.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>In MEHO's own login realm, in <code>master</code> and in the target's admin realm, only a platform admin approves a change of rights. The note on a waiting change of rights counts the platform admins on their own. The note shows when MEHO finds no platform admin in the tenant other than the person who asked, also when the tenant has other admins. Its last sentence is "MEHO found no other platform admin in this tenant." For a change that can change the approval sign-in, and for a change that sets the password of the asker's own login, the note leaves out the sentence "You can approve it yourself only if you are a platform admin and asked for it in the web console." Who may approve does not change.</td>
-<td>When the note shows on a waiting change of rights, add a platform admin other than the person who asks in Keycloak (in <code>MEHO-Platform-Admins</code>). A script that reads the text of the note reads the new text. No schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The policy file accepts the parts <code>limits</code> and <code>agents</code> also with the setting <code>CUSTOM_POLICY</code> off, and the diff and the export show them. <code>limits</code> gets one key for each kind of agent (<code>personal_agent</code>, <code>service_agent</code>; the old <code>personal_agent_up_to</code> still works), <code>agents</code> takes rules for <code>service_agent</code>, and a new part <code>approvals</code> makes approval stricter by risk level or for one operation. No call decision reads these parts in this version, so no run-or-wait answer and no approval answer changes. With the setting off, the card of a policy import shows its <code>limits</code>, <code>agents</code> and <code>approvals</code> parts. A stored <code>limits</code> or <code>agents</code> part that MEHO ignored while the setting was off now shows in the export. With the setting off, an import stores the <code>limits</code> and <code>agents</code> parts as the file has them. A file without such a part removes the stored part: <code>limits</code> in the install's file, <code>agents</code> in a tenant's file. The plan of the import lists each removed entry before the import. Up to 0.49, an import with the setting off kept the stored parts.</td>
-<td>Before you import a policy file with the setting <code>CUSTOM_POLICY</code> off, export the stored policy first (<code>meho policy export</code>) and start from that file, so it holds the stored <code>limits</code> and <code>agents</code> parts.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>Migration <code>0200</code> adds two tables. With the setting <code>POLICY_ENGINE_SHADOW</code> or <code>CUSTOM_POLICY</code> on, MEHO stores the counts and each difference of the shadow run of the policy evaluator. The new read route <code>GET /api/v1/audit/policy-shadow</code> answers them, page by page. Three new metrics: <code>policy_shadow_compared_total</code>, <code>policy_shadow_failed_total</code> and <code>policy_shadow_store_failed_total</code>. Rows older than 30 days are removed.</td>
-<td>None. The migration runs when MEHO starts.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A failed probe of a target (the re-probe button, <code>meho targets probe</code>, the <code>targets.probe</code> operation and the "Test connection" card) stores why it failed in a new field <code>reason</code> (<code>address_refused</code>, <code>name_unresolved</code>, <code>connect_failed</code>, <code>auth_failed</code>, <code>access_denied</code>, <code>tls_failed</code> or <code>other</code>) whenever it stores a failed probe, and the stored error is only the error's class name and the reason, never the text of the system; <code>tcp_unreachable</code> becomes <code>connect_failed</code>; an error of the target that v0.49.0 answered as an error (for example an answer MEHO cannot use, or a failed Kubernetes or vSphere Supervisor login) is answered as that error and stores nothing, as on v0.49.0, unless the new switch <code>TARGETS_PROBE_REASON</code> is on (off by default): then the REST probe and <code>targets.probe</code> store it as "not reachable" with its reason and answer it; with the switch off no answer holds <code>reason</code> or <code>refusal</code>, and a success record never holds them; an error of MEHO's own read of the target's secret keeps its answer and the stored result, and the Vault and OpenBao probes, which check MEHO's own Vault, do not change; BIND and pfSense keep a version line only when the whole line is a known version form; the target record schema keeps version 1 and gets two optional <code>fingerprint</code> fields, <code>reason</code> and <code>refusal</code>. The re-probe button stores a reason only for a failed result that the connector itself returns; it answers any other error of the target as an error, as on v0.49.0.</td>
-<td>A script that read <code>extras.error</code> or <code>tcp_unreachable</code> of a stored probe result reads <code>reachable</code> and <code>reason</code> instead, and a toolkit repo with its own copy of the target record schema takes the new copy before it checks a record that holds <code>reason</code> or <code>refusal</code>.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The answer of a failed secret read changed: it holds the kind of the error and a fixed message. An HTTP error of the secret store gives its HTTP status with the same fixed message. With <code>TARGETS_PROBE_REASON</code> off, a secret store error that the connector lets out of a probe keeps the status and error class of v0.49.0, and its message is MEHO's fixed message in place of the store's text. During a probe, the server log holds no text of the secret store's error. While the secret store is down, the stored probe result of a target stays.</td>
-<td>None.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><code>proxmox.api.get</code> refuses three paths with <code>invalid_params</code> and sends no request: <code>nodes/&lt;node&gt;/qemu/&lt;vmid&gt;/agent/exec-status</code>, <code>nodes/&lt;node&gt;/storage/&lt;storage&gt;/file-restore/list</code> and <code>nodes/&lt;node&gt;/storage/&lt;storage&gt;/file-restore/download</code>. In v0.49.0 these calls waited for a person. No MEHO operation reads the output of a guest command started through <code>proxmox.api.write</code>. <code>bind9.record.add</code> changes only the SOA serial and adds one line, so every other line of the zone file keeps its bytes and comments. It refuses a zone file whose SOA record is not written in the usual form (the word <code>SOA</code>, then names and numbers; not <code>TYPE6</code> and not hex data), and changes nothing there.</td>
-<td>A script, agent or sensor that calls one of the three paths gets <code>invalid_params</code>: read the output of a guest command, and files from a backup, in Proxmox itself. If a zone file writes its SOA record as <code>TYPE6</code> or as hex data, write that record in the usual form once before the next <code>bind9.record.add</code>. No schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A change (PUT, POST, PATCH, DELETE) that a connector of MEHO sends is sent at most twice: it follows only a 307 or 308 to the same path, and every other redirect after the change ends the call. This holds also for the typed writes of Argo CD, Proxmox and Harbor. A read and a connector login follow a redirect on the same origin. The Azure and Entra connectors follow no redirect at all. A connector package keeps the rule of a read for every request until it declares that it names its logins (<code>names_its_logins</code>), so the logins of released packages keep working. The audit row of a change that ends on a 301, 302 or 303 says that the outcome is uncertain, also when the answer names no address. Each trace entry names the address MEHO asked for, also after a followed redirect; for an operation that sends a secret, a path segment that holds a value of the call is replaced by <code>[redacted]</code>. The new switch <code>REDIRECT_ON_CHANGE_RESULT</code> (off by default) decides only the answer of such a redirect: off gives the generic <code>connector_error</code> answer, on says what the HTTP code means and tells the agent not to send the change again. See https://github.com/evoila/meho/blob/main/docs/codebase/mcp.md.</td>
-<td>None. Set <code>REDIRECT_ON_CHANGE_RESULT=true</code> to try the answer that says what the HTTP code means.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><strong>Action needed.</strong> <code>rke2.etcd-snapshot.save</code> is risk level <code>caution</code> and waits for a person to approve each call: from the web console, a person's token, an agent login and a hosted agent run. The snapshot runs as root and writes a file with all cluster data, Secrets too, on the server node. A standing grant of a service login still covers it. A run approval does not cover it.</td>
-<td>Tell the teams whose agents or runbooks save RKE2 snapshots that each call now waits for a person. Plan for a person to approve each call in the console or the CLI. A scheduled snapshot job of a service login needs a standing grant for <code>rke2.etcd-snapshot.save</code> (<code>meho service-principals grants list</code>). No schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>With <code>CUSTOM_POLICY</code> on, a step of a multi-step operation that a person approved keeps its own approval by a platform admin when it writes to MEHO's own login realm, to <code>master</code>, to the target's admin realm or to a realm that MEHO fails to read, unless a platform admin approved the run. With the switch off, nothing changes. No schema migration.</td>
-<td>With <code>CUSTOM_POLICY</code> on, make sure a platform admin approves such runs, or approves each such step in the console. No schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The open runner enrollment route (<code>POST /api/v1/runner-principals/enroll</code>) now limits requests per source address: 60 per minute by default. Over the limit it answers 429 <code>enrollment_rate_limited</code> with a <code>Retry-After</code> header. When the request counter (Valkey) cannot be reached, it answers 503 <code>enrollment_limit_unavailable</code>, and the runner tries again at its next start. Behind a proxy, MEHO uses the client address only when the proxy is trusted (<code>FORWARDED_ALLOW_IPS</code>). Otherwise all callers share the proxy address and one limit. A runner now also gets at most one refusal audit row per reason and minute.</td>
-<td>Many runners that enroll at the same time from one address (for example behind one NAT or an untrusted proxy) may need a higher limit: set <code>RUNNER_ENROLL_RATE_PER_MINUTE</code>. <code>0</code> turns the limit off and makes no Valkey call. The migration adds the table <code>runner_enroll_refusal</code>; no manual schema action.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>With <code>RUNNER_CHECKS_ENABLED=true</code>, MEHO counts a refused runner result once, also with more than one MEHO process, and a runner tells MEHO about the batches it set aside, also after a restart. With <code>RUNNER_CHECKS_ENABLED</code> on, MEHO refuses a result whose runner time is more than 30 seconds later than MEHO's clock and names it in the answer; when every result of a batch is refused, MEHO answers HTTP 422 with the code <code>results_refused</code>. A batch that MEHO refuses 3 times with a client error that a retry does not change, over at least 5 minutes, goes to the <code>set-aside</code> folder inside the runner's spool folder. Migration <code>0196</code> adds the table <code>runner_refused_results</code>, the refused runner results that MEHO has counted. When MEHO answers a notice post 3 times in a row with a client error that a retry does not change, over at least 5 minutes, the runner drops those notices and logs <code>runner_set_aside_notices_dropped</code>; with <code>RUNNER_CHECKS_ENABLED</code> on, the clean-up job removes the rows of <code>runner_refused_results</code> after <code>RUNNER_CHECK_RESULTS_RETENTION_DAYS</code> (<code>0</code> keeps all). See https://evoila.github.io/meho/latest/guides/satellite-gateway/#checks-that-run-at-a-site.</td>
-<td>None. The migration runs at start. Update the runners after MEHO, so that each runner reports its set-aside batches.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>MEHO hides more secret fields. Results, approval previews, audit rows and the call trace show <code>[REDACTED:param_name]</code> in place of the value of these fields: a session cookie (<code>cookie</code>, <code>session_cookie</code>), a one-time code (<code>otp</code>, <code>totp</code>, <code>hotp</code>, <code>otp_code</code>), a PIN (<code>pin</code>, <code>pin_code</code>, <code>ssh_key_pin</code>), a pre-shared key (<code>preshared</code>, <code>pre_shared</code>), a short password word (<code>DB_PW</code>, <code>adminPw</code>), an SNMP community named by its access (<code>read_community</code>, <code>ro_community</code>, <code>rw_community</code>, <code>trap_community</code>), and the password variables of database clients (<code>PGPASSWORD</code>, <code>SQLCMDPASSWORD</code>, <code>REDISCLI_AUTH</code>). A <code>pin</code> after a certificate word stays readable (<code>tls_ca_pin</code>, <code>cert_pin</code>, <code>ca_pin</code>, <code>spki_pin</code>, <code>public_key_pin</code>). A text value with the label <code>pw:</code> is hidden too.</td>
-<td>A caller that needs such a value reads it through its secret reference, not from the result. Check scripts that read one of these fields from a result: they get the marker. A settings file that has one of the new names under a target's <code>extras</code> is refused by the settings check: store the value in OpenBao and use <code>secret_ref</code>. To see that such a call ran, use the audit log (<code>meho audit query</code> or <code>query_audit</code>): it lists the operation and its result. The broadcast feed holds only agent announcements, not operation runs.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>MEHO hides two more kinds of secret fields. Results, approval previews, audit rows and the call trace show <code>[REDACTED:param_name]</code> in place of the value of a field whose last word ends in <code>passwd</code> (<code>USERPASSWD</code>, <code>htpasswd</code>), and of a secret name with one more last word that has no letter from a to z (<code>token_#</code>). A last word that ends in <code>nopasswd</code>, the sudo option, stays readable (<code>NOPASSWD</code>, <code>sudo_nopasswd</code>).</td>
-<td>Check scripts that read one of these fields from a result: they get the marker. A settings file that has such a name under a target's <code>extras</code> is refused by the settings check: store the value in OpenBao and use <code>secret_ref</code>, or use another key name when the value is not a secret (for example a file path).</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>When the secret store (Vault or OpenBao) refuses or fails a login, a read or a write, the answer holds a fixed MEHO sentence, for example "The secret store refused the request.", and not the store's own text or address. The error codes and the fields stay the same. The server log events <code>vault_login_failed</code> and <code>vault_request_failed</code> hold the store's text, with the address and secret values replaced by a mark.</td>
-<td>None for most installs. A script or an agent prompt that reads the store's text from <code>error</code> or <code>exception_message</code> reads <code>error_code</code> instead. An admin finds the store's text in the server log.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><code>meho sessions push</code> hides a private key block as one marker, also when the lines of two or more keys are mixed, and keeps the text after the <code>END</code> line. An open session that the earlier CLI already sent with a private key block in it can get a conflict on its next push: the push answers 409 <code>session_conflict</code>.</td>
-<td>When a push answers 409 <code>session_conflict</code> after the upgrade, start a new session. A session started with the new CLI needs nothing.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td><code>meho sessions push</code> hides more secret shapes than the CLI of v0.48.0. A line that the earlier CLI hid keeps its bytes with the new CLI, so an open session goes on uploading. A line that the earlier CLI sent in clear and that the new CLI hides shows a conflict for that open session: the next push answers 409 <code>session_conflict</code>.</td>
-<td>When a push answers 409 <code>session_conflict</code> after the upgrade, start a new session. The other sessions need nothing.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The settings file export answers 409 <code>settings_export_refused</code> while a stored text (a target note, a target <code>extras</code> value or a convention) holds a vendor access token with a clear prefix (<code>ghp_...</code>, <code>glpat-...</code>, <code>AKIA...</code>, a chat or a payment token) or a link with a password (<code>user:password@</code>). The answer names the path of each such text, never the value. The settings import refuses the same texts.</td>
-<td>Before the first export after the upgrade, move each named value into OpenBao, refer to it with <code>secret_ref</code>, and export again.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>A step of a multi-step operation that is waiting for approval, or approved and not yet run, while <code>PARAMS_HASH_KEY</code> is set or changed does not run after the change: MEHO answers with <code>approval_resume_params_unavailable</code>.</td>
-<td>After you set or change <code>PARAMS_HASH_KEY</code>, ask again for each such step.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>Before a step of a multi-step operation runs after approval, MEHO checks its whole stored parent operation (operation id, params, saved state and saved steps) against a check value made when the step's request was stored (new column <code>approval_request.resume_parent_params_hash</code>, migration <code>0197</code>). A step request stored before this release has no such value: MEHO does not run it and answers with <code>approval_resume_params_unavailable</code>. A call refused because the encrypted one-time store has no valid key now writes a <code>denied</code> row in the audit log, also for a step.</td>
-<td>After the upgrade, ask again for each step of a multi-step operation that was waiting for approval or approved and not yet run.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>At each start, MEHO cleans the stored answers of <code>vault.auth.approle.generate_secret_id</code> (field <code>secret_id</code>), <code>harbor.robot.create</code> (field <code>secret</code>) and <code>vault.token.create</code> (field <code>client_token</code>): the field gets <code>[REDACTED:secret_value]</code> in stored run results, approval results, the <code>tool_result</code> events of hosted agent runs, the check answers of runbook steps whose check calls one of these operations, and the results runners sent for a command, and the raw copy (<code>raw_payload</code>) of an audit row of these operations and their connector that has the field is set to empty. Every other field stays. The log line <code>stored_credential_values_cleared</code> gives the number of changed rows per store and operation. When a row changed or a store failed, one audit row with the path <code>operations.stored_credentials.clear</code> gives the same numbers. The session clean-up also runs when no object storage is set up, and then removes the expired sessions of hosted agent runs.</td>
-<td>Rotate every credential that one of these three operations made with an earlier release: make a new SecretID, robot secret or token, and revoke the one made before. To check the clean-up, after a start whose log has the line <code>stored_credential_values_cleared</code>, run these three counts on the MEHO database, each as written. Run results: <code>SELECT op_id, count(*) FROM operation_run WHERE (connector_id = 'vault-1.x' AND op_id = 'vault.auth.approle.generate_secret_id' AND result-&gt;'result'-&gt;&gt;'secret_id' &lt;&gt; '[REDACTED:secret_value]') OR (connector_id = 'harbor-rest-2.x' AND op_id = 'harbor.robot.create' AND result-&gt;'result'-&gt;&gt;'secret' &lt;&gt; '[REDACTED:secret_value]') OR (connector_id = 'vault-1.x' AND op_id = 'vault.token.create' AND result-&gt;'result'-&gt;&gt;'client_token' &lt;&gt; '[REDACTED:secret_value]') GROUP BY op_id;</code> Approval results: <code>SELECT op_id, count(*) FROM approval_request WHERE (connector_id = 'vault-1.x' AND op_id = 'vault.auth.approle.generate_secret_id' AND resume_result-&gt;'result'-&gt;&gt;'secret_id' &lt;&gt; '[REDACTED:secret_value]') OR (connector_id = 'harbor-rest-2.x' AND op_id = 'harbor.robot.create' AND resume_result-&gt;'result'-&gt;&gt;'secret' &lt;&gt; '[REDACTED:secret_value]') OR (connector_id = 'vault-1.x' AND op_id = 'vault.token.create' AND resume_result-&gt;'result'-&gt;&gt;'client_token' &lt;&gt; '[REDACTED:secret_value]') GROUP BY op_id;</code> Audit raw copies: <code>SELECT path, count(*) FROM audit_log WHERE method = 'DISPATCH' AND ((path = 'vault.auth.approle.generate_secret_id' AND payload-&gt;&gt;'connector_impl_id' = 'vault' AND payload-&gt;&gt;'connector_version' = '1.x' AND raw_payload-&gt;&gt;'secret_id' IS NOT NULL) OR (path = 'harbor.robot.create' AND payload-&gt;&gt;'connector_impl_id' = 'harbor-rest' AND payload-&gt;&gt;'connector_version' = '2.x' AND raw_payload-&gt;&gt;'secret' IS NOT NULL) OR (path = 'vault.token.create' AND payload-&gt;&gt;'connector_impl_id' = 'vault' AND payload-&gt;&gt;'connector_version' = '1.x' AND raw_payload-&gt;&gt;'client_token' IS NOT NULL)) GROUP BY path;</code> A count above 0 is a row that changed while the step ran, or a row written later by a server of the older release. Start MEHO again and count again. The audit row lists in <code>failed</code> a store that MEHO could not clean; the next start tries it again.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>MEHO keeps the stored answer of a run and the copy of the answer on an approved request for 30 days (<code>OPERATION_RESULT_RETENTION_DAYS</code>). A daily clean-up then replaces the answer with a short stub that keeps the result state and says that the answer was removed. The first run after the update starts about one minute after MEHO starts and replaces the answers older than 30 days. A run starts no new batch after 15 minutes, so a very large store can need more than one daily run. The audit log is not changed.</td>
-<td>To keep the answers longer, set <code>OPERATION_RESULT_RETENTION_DAYS</code> to a higher number of days before the update, or to <code>0</code> to keep them for ever. With the Helm chart, set the value <code>storedAnswers.retentionDays</code> (for example <code>--set storedAnswers.retentionDays=90</code>). The log line <code>stored_answer_retention_done</code> gives the number of changed rows. The list of all keep times is at https://github.com/evoila/meho/blob/main/docs/architecture/keep-times.md</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>MEHO now looks up a host name that is listed in <code>MEHO_TARGET_SSRF_ALLOWLIST</code> (Helm <code>config.targetSsrfAllowlist</code>), checks every address, and connects to the checked address instead of the name. A listed name still admits its private addresses, but never an address in a protected range: loopback, <code>0.0.0.0/8</code>, link-local, and the ranges in the new <code>MEHO_TARGET_SSRF_PROTECTED_RANGES</code> (Helm <code>config.targetSsrfProtectedRanges</code>, default empty). This check of a listed name comes first: a listed range does not admit a protected address through it. For an address entered directly and a name that is not listed, ranges and addresses in the allowlist work as before. A listed name that does not resolve when MEHO connects is now refused, like a name that is not listed. Only a Kubernetes target behind a proxy still hands such a name to the proxy. On a Linux server (install form 2), the update sets the new value to the pod range and the service range of the install. See https://github.com/evoila/meho/blob/main/docs/codebase/target-ssrf-guard.md.</td>
-<td>With Helm and host names in <code>config.targetSsrfAllowlist</code>: set <code>config.targetSsrfProtectedRanges</code> to the pod and service ranges of your cluster, for example <code>10.42.0.0/16,10.43.0.0/16</code>. A listed name of a service in the same cluster that MEHO must reach, such as an in-cluster docs corpus, is then refused: list its address instead. A listed name that MEHO's own DNS cannot resolve now fails to connect, except on a Kubernetes target behind a proxy: make MEHO's DNS answer the name, or use the address as the target host and list it. Without host names in the list, and on a Linux server, nothing to do.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>Every target has a new "high risk" mark, and who set it (<code>meho</code> or <code>admin</code>). MEHO sets it by itself on its own secret store (every <code>vault</code> target), its own login system (a Keycloak target at the host of <code>KEYCLOAK_ISSUER_URL</code>, <code>KEYCLOAK_ADMIN_URL</code> or <code>KEYCLOAK_DISCOVERY_URL</code>) and its own database (a <code>postgres</code> target at the host of <code>DATABASE_URL</code>). A target at the same host as a marked target gets the mark too. Migration <code>0199</code> adds the columns <code>high_risk</code> and <code>high_risk_source</code> to <code>targets</code> and marks the existing rows. A target change never sets or clears the mark: <code>high_risk</code> and <code>high_risk_source</code> in a target body, or as keys of <code>extras</code> or <code>extras_changes</code>, get HTTP 422. The target REST answers, <code>meho targets list</code>, <code>meho targets describe</code> and the console target list show the mark. With the new switch <code>AGENT_TARGET_HIGH_RISK</code> on (off by default), the rows of <code>list_targets</code> and the near-miss target rows of a <code>call_operation</code> answer show it too. No decision reads the mark yet.</td>
-<td>None. The migration runs at start. A target body or <code>extras</code> map that used the key <code>high_risk</code> or <code>high_risk_source</code> must leave it out.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The TLS settings of a target (<code>verify_tls</code>, <code>tls_ca_pin</code>, <code>tls_server_name</code>) hold only for the target's own host and port. An <code>https</code> request to another host, for example a sign-in host, gets the normal certificate check of MEHO's trust store. On a Google Cloud target, Google's hosts get the normal certificate check too; the target's TLS settings do not apply to them. A failed certificate check on another host gets its own answer: its <code>extras</code> gain <code>port</code> and <code>verify_code</code> (the OpenSSL verify code), its reason is one of MEHO's fixed sentences, its <code>exception_message</code> is MEHO's own text, it has no <code>remediation_ca_pin</code> and no <code>remediation_last_resort</code>, and <code>host</code> is the host that failed, not the target's host.</td>
-<td>An install with a target whose TLS check is off or that has its own CA, and that signs in on a host under an internal CA, adds that CA to MEHO's trust store before the upgrade. A caller that reads <code>remediation_ca_pin</code> or <code>remediation_last_resort</code> reads them only for a failed check on the target's own host. Others: none.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>An explicit <code>extras: {}</code> on a target that exists clears its stored extras when no guard below refuses the entry, in the target import of the web console (<code>/ui/connectors/import</code>) and in <code>meho targets import --update</code>; up to 0.49, both kept the stored extras. An entry with no <code>extras</code> key and no key outside the target fields keeps its stored extras. A key outside the target fields goes into <code>extras</code> (both imports skip <code>fingerprint</code>), and the sent <code>extras</code> then replace the stored ones, as on main. <code>meho targets import</code> of a file with <code>targets: []</code> writes nothing and ends with success; up to 0.49, it was refused. The target import of the web console refuses an empty list. An entry is refused for a Keycloak target when the <code>extras</code> it sends hold no valid <code>managed_realm</code> (422), and, for anyone but a platform admin, when the sent <code>extras</code> add, change or leave out <code>vault_role</code> or <code>vault_mount</code> (403 <code>vault_login_role_requires_platform_admin</code>); a key outside the target fields counts, because it goes into <code>extras</code>, and both guards work the same on main. When one entry is refused, the web console import writes no entry of the file. <code>meho targets import</code> sends every new target first and then every update, each group in file order, and stops at the first refused entry in that order: the entries sent before it stay sent, and the entries after it are not sent.</td>
-<td>Remove <code>extras: {}</code> from a target file whose stored extras must stay. A file that sends any <code>extras</code>, also through a key outside the target fields, must hold every stored key that must stay. When <code>meho targets import</code> stops at a refused entry, remove the entries that were sent from the file before you run the same file again.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>Test mode <code>YOLO_MODE</code> (Helm <code>config.yoloMode.enabled</code>, with <code>config.yoloMode.robotSub</code>) is the one switch for a test install, off by default. It replaces sandbox mode (<code>MEHO_SANDBOX_MODE</code>), which goes in a later step of this release. With test mode on, one robot login, named by <code>YOLO_MODE_ROBOT_SUB</code>, approves every waiting request in the web console without the approval sign-in, also its own change of rights or of the policy. It keeps its role. Every other login keeps every sign-in rule. MEHO refuses to start when <code>YOLO_MODE</code> is on and <code>YOLO_MODE_ROBOT_SUB</code> is empty. The console shows a red banner, <code>meho status</code> and <code>meho login</code> print a warning, MCP sessions get a warning block, and <code>/api/v1/health</code> shows <code>yolo_mode</code>. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.</td>
-<td>None on an ordinary install: test mode is off. On a test install that used sandbox mode, set <code>config.yoloMode.enabled: true</code> and <code>config.yoloMode.robotSub</code> to the <code>sub</code> of the robot's Keycloak user.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>The Vault login mount of a Vault target (<code>extras.vault_mount</code>) and the install setting <code>VAULT_OIDC_MOUNT_PATH</code> must be a plain mount path such as <code>jwt</code> or <code>team-a/jwt</code>: no empty, <code>.</code> or <code>..</code> part, and no <code>?</code>, <code>#</code>, <code>%</code>, backslash or control character. A create or update of a target with another value is refused, and MEHO does not start with another install value. A Vault target stored with text that is not a plain mount path cannot log in to Vault until its mount is corrected. A Vault target stored with a value that is not text logs in with the install mount, and MEHO refuses every change of that target that does not correct its mount. See https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md.</td>
-<td>Before the upgrade, check <code>VAULT_OIDC_MOUNT_PATH</code> and the <code>vault_mount</code> of each Vault target. Change a value that is not a plain mount path to the mount name that Vault shows for the login method.</td>
-</tr>
-<tr>
-<td><strong>v0.50.0</strong></td>
-<td>When a call waits for approval and its params hold a value under a secret name (for example a <code>password</code> or a <code>licenseKey</code>, at any depth), MEHO keeps the params only in the encrypted one-time store. The stored request keeps no params, and the parent of a step of a multi-step operation keeps only its operation name. The approved run sends the real values once. A number counts only when the last word of the name names the secret: <code>password_max_age_days: 90</code> stays in the stored request. A call with no such value is stored and runs the same way. When the one-time store has no valid key, MEHO refuses such a call, and every other call that keeps its params only there, with the text "MEHO cannot keep this call while it waits: the encrypted one-time store has no valid key (APPROVAL_HANDOFF_ENCRYPTION_KEY)." A connector that brings its own refusal text for such a call gives that text instead.</td>
-<td>A re-run of a failed run of such a call (<code>POST /api/v1/approvals/{id}/rerun</code>) needs its params sent again. On an install without <code>APPROVAL_HANDOFF_ENCRYPTION_KEY</code>, such a call is refused instead of waiting for approval: set the key as in the approvals guide. A script that matched the old refusal text reads the new text.</td>
-</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in
@@ -4884,7 +4613,7 @@ database migration first.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

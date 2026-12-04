@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="../try-on-laptop/" class="md-tabs__link">
+        <a href="../which-form/" class="md-tabs__link">
           
   
   
@@ -819,34 +819,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1833,10 +1805,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1854,8 +1826,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2478,34 +2450,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3926,18 +3870,6 @@ it in production.</p>
 </div>
 <p>This chapter takes you from a plain Linux server to a running MEHO and
 a first login. Follow it from top to bottom.</p>
-<div class="admonition info">
-<p class="admonition-title">What you need before you start</p>
-<ul>
-<li><strong>A separate machine for MEHO alone</strong>: x86-64, at least 4
-  processors and 8 GB of memory, with nothing on it that runs
-  containers (no Docker). Not your laptop.</li>
-<li><strong>A DNS name for it in your DNS server.</strong> An entry in <code>/etc/hosts</code>
-  does not count, and the install refuses such a name.</li>
-</ul>
-<p>Step 1 lists every need. To try MEHO on your laptop instead, see
-<a href="../try-on-laptop/">Try MEHO on your laptop</a>.</p>
-</div>
 <p>One download holds everything: the install script, a small built-in
 Kubernetes (RKE2), the MEHO chart, every container image, <code>helm</code> and the
 <code>meho</code> command. One script, <code>install.sh</code>, installs MEHO with its
@@ -4245,9 +4177,6 @@ entry is refused. No entry may hold an address of MEHO itself:</p>
   refused;</li>
 <li><code>127.0.0.0/8</code>, <code>0.0.0.0/8</code> and the link-local range <code>169.254.0.0/16</code>.</li>
 </ul>
-<p>The install also gives MEHO the pod range and the service range as
-protected ranges. MEHO never connects to an address in them for a
-target, also not when a host name points there.</p>
 <p>Without the option, the list is empty, and MEHO accepts no system on a
 private address. The result of the install then says so.</p>
 <h3 id="the-pod-and-service-ranges">The pod and service ranges<a class="headerlink" href="#the-pod-and-service-ranges" title="Permanent link">&para;</a></h3>
@@ -4502,9 +4431,7 @@ the firewall with your SSH range, your certificate, the data, the
 passwords and the keys. It does not
 write the two first-login files again. From v0.47.0, it writes the CA file
 again and, as the install does, names where to read the first-start list
-at the end. From v0.50.0, its result also has the <code>Target networks</code> line
-of the install: the list, or that there is none and the command that sets
-it.</p>
+at the end.</p>
 <p><strong>One minor version at a time.</strong> RKE2 moves only one minor version at a
 time, for example from v1.37 to v1.38, but not from v1.37 to v1.39. When
 you skipped MEHO releases, the script may stop and name the RKE2
@@ -4519,11 +4446,6 @@ record still names the old version. So you can fix the problem and run
 the update again, or go back to the snapshot.</p>
 <h2 id="daily-work">Daily work<a class="headerlink" href="#daily-work" title="Permanent link">&para;</a></h2>
 <p>All commands run as root on the server.</p>
-<p>While <code>install.sh</code> runs, for example during an update, a <code>meho-host</code>
-command that changes the machine stops with a <code>[FAIL]</code> line and changes
-nothing. Run it again when <code>install.sh</code> is done. <code>unseal</code> is the
-exception: in keyholder mode, a keyholder runs it during an update.
-<code>check</code> and <code>support-bundle</code> only read, so they always run.</p>
 <h3 id="check-the-server">Check the server<a class="headerlink" href="#check-the-server" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>check
 </code></pre></div>
@@ -4918,7 +4840,7 @@ your own firewall first, then remove the MEHO firewall.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

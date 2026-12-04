@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="try-on-laptop/" class="md-tabs__link">
+        <a href="which-form/" class="md-tabs__link">
           
   
   
@@ -819,34 +819,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1801,10 +1773,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1822,8 +1794,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2446,34 +2418,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3938,7 +3882,7 @@ release fails at <code>helm install</code>, not as a crash-looping Pod at 2 a.m.
 <span class="w">  </span><span class="c1"># Pin an immutable tag: v&lt;x.y.z&gt; for a release (see</span>
 <span class="w">  </span><span class="c1"># https://github.com/evoila/meho/releases), or sha-&lt;git-sha&gt; from CI.</span>
 <span class="w">  </span><span class="c1"># :latest is never published; :main is a dev-only moving alias.</span>
-<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"&lt;REPLACE:</span><span class="nv"> </span><span class="s">a</span><span class="nv"> </span><span class="s">release</span><span class="nv"> </span><span class="s">tag&gt;"</span>
+<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"v0.45.0"</span>
 
 <span class="nt">ingress</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
@@ -4055,17 +3999,12 @@ rule of the example above (public addresses on port 443) covers them.</p>
 <h3 id="step-3-install-the-chart">Step 3 — Install the chart<a class="headerlink" href="#step-3-install-the-chart" title="Permanent link">&para;</a></h3>
 <p>The chart is published as an OCI artefact. Install:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--create-namespace<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
+<span class="w">  </span>-f<span class="w"> </span>values.yaml
 </code></pre></div>
-<p>The first start takes up to 15 minutes. Helm waits only 5 minutes by
-default, so the command gives it 20.</p>
-<p>Put the chart version in place of <code>&lt;chart-version&gt;</code>, for example <code>1.2.3</code>
-(the release tag without the <code>v</code>). Find the newest with
-<code>helm show chart oci://ghcr.io/evoila/meho-chart</code>. Always give the
-version: without it, Helm uses the newest published chart.</p>
+<p>Pin <code>--version &lt;chart-version&gt;</code> in production (discover versions with
+<code>helm show chart oci://ghcr.io/evoila/meho-chart</code>); without it Helm
+uses the latest published chart.</p>
 <div class="admonition tip">
 <p class="admonition-title">Baseline: deploy by digest and verify the signature</p>
 <p>Beyond pinning an immutable <code>image.tag</code>, the production baseline is to
@@ -4166,23 +4105,20 @@ If the install made the self-signed certificate (an empty
 Secret <code>meho-core-tls</code>:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
 </code></pre></div>
-<p><strong>Finish the first sign-in in a browser first.</strong> Do this before you
-run <code>meho login</code>. At the first sign-in, the login system (Keycloak) asks
-the first admin for three more steps. They can take longer than the code
-of <code>meho login</code> is valid (10 minutes).</p>
-<p>Have this ready:</p>
-<ul>
-<li><strong>A one-time code app</strong> on your phone, for example FreeOTP, Google
-  Authenticator or Microsoft Authenticator.</li>
-<li><strong>The admin's login.</strong> The install made one Admin login with a
-  temporary password (<code>admin</code>, in <code>MEHO-Admins</code> and
-  <code>MEHO-Platform-Admins</code>). It is in the Secret <code>meho-core-first-login</code>.</li>
-<li><strong>An email address, a first name and a last name</strong> for the admin.</li>
-<li><strong>A safe place</strong> for a new password and for twelve recovery codes,
-  for example your own key store.</li>
-</ul>
-<p>Read the admin's user name, and copy the password to the clipboard so it
-does not show on screen:</p>
+<p>Then log in:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com
+</code></pre></div>
+<p>This runs the OAuth device-code flow. The CLI prints an address and a
+short code. Open the address on any device with a browser, enter the
+code, and sign in. No browser opens on the machine where the CLI runs,
+and nothing comes back to it. The CLI then stores the resulting token in
+your OS keyring.</p>
+<p><strong>Who logs in.</strong> The install made one Admin login with a temporary password (<code>admin</code>, in <code>MEHO-Admins</code> and
+<code>MEHO-Platform-Admins</code>). It is in the Secret <code>meho-core-first-login</code>. Keycloak asks for a new password, a
+name and an email at the first login. Then it asks you to set up an
+authenticator app, and shows twelve recovery codes once. Save them: each
+works one time, instead of the code from the app. Read the admin's user name,
+and copy the password to the clipboard so it does not show on screen:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-first-login<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.admin_username}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
 <span class="c1"># macOS</span>
@@ -4191,43 +4127,9 @@ kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </
 <span class="c1"># Linux with X11: ... | base64 -d | xclip -selection clipboard</span>
 <span class="c1"># Linux with Wayland: ... | base64 -d | wl-copy</span>
 </code></pre></div>
-<p>Do not run the password command without the last pipe.</p>
-<p>Then:</p>
-<ol>
-<li>Open the web console, <code>https://meho.example.com/ui/</code>, in a browser.
-   If you left the web console off, open the account page of the login
-   system instead: <code>https://meho.example.com/auth/realms/meho/account</code>.
-   It asks for the same steps. Open the page only when the browser
-   trusts the certificate of the install. For the self-signed
-   certificate, add <code>meho-ca.crt</code> from above to the trust store of your
-   system, as the documentation of your system says. If the browser
-   shows a certificate warning, stop. Do not type the password.</li>
-<li>Sign in with the user name and the temporary password.</li>
-<li><strong>Set up the one-time code app.</strong> Scan the QR code with the app and
-   type the code that the app shows. Keycloak then shows twelve recovery
-   codes once. Save them in your safe place.</li>
-<li><strong>Set a new password.</strong> Keep it in your own key store.</li>
-<li><strong>Fill in the profile:</strong> email, first name and last name.</li>
-</ol>
-<p>The first sign-in is done, and the temporary password no longer works.
-Clear the clipboard.</p>
-<p>Then log in with the CLI. With that self-signed certificate, name the CA
-with <code>--ca-file</code>; later commands against this backplane keep trusting it:</p>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com<span class="w"> </span>--ca-file<span class="w"> </span>meho-ca.crt
-</code></pre></div>
-<p>With a certificate your workstation already trusts, leave <code>--ca-file</code>
-out.</p>
-<p>This runs the OAuth device-code flow. The CLI prints an address and a
-short code. Open the address on any device with a browser, enter the
-code, and sign in with the admin's user name, the new password and a
-code from the app. No browser opens on the machine where the CLI runs,
-and nothing comes back to it. The CLI then stores the resulting token in
-your OS keyring. The code of the CLI is valid for 10 minutes. If it runs
-out, run the whole command again, with the address:</p>
-<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>login<span class="w"> </span>https://meho.example.com<span class="w"> </span>--ca-file<span class="w"> </span>meho-ca.crt
-</code></pre></div>
-<p>With a certificate your workstation already trusts, leave <code>--ca-file</code>
-out here too.</p>
+<p>Do not run the password command without the last pipe. Clear the clipboard
+after the first login.</p>
+<p>Keep this password in your own key store.</p>
 <p>Prove the whole chain end to end:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>status
 </code></pre></div>
@@ -4628,7 +4530,7 @@ error.</p>
 <span class="w">  </span><span class="c1"># Pin an immutable tag: v&lt;x.y.z&gt; for a release (see</span>
 <span class="w">  </span><span class="c1"># https://github.com/evoila/meho/releases), or sha-&lt;git-sha&gt; from CI.</span>
 <span class="w">  </span><span class="c1"># :latest is never published; :main is a dev-only moving alias.</span>
-<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"&lt;REPLACE:</span><span class="nv"> </span><span class="s">a</span><span class="nv"> </span><span class="s">release</span><span class="nv"> </span><span class="s">tag&gt;"</span>
+<span class="w">  </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="s">"v0.45.0"</span>
 
 <span class="nt">ingress</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
@@ -4859,7 +4761,7 @@ not the load balancer address.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

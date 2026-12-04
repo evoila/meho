@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2246,34 +2218,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3509,16 +3453,9 @@ command, in the same way for the sign-in and for the client:</p>
 </code></pre></div>
 <p>Without it, only <code>meho_status</code> works. Why, and how a tenant is chosen, is
 in <a href="../mcp-surface-and-scopes/#which-tenant-a-session-works-in">Which tenant a session works in</a>.</p>
-<p>The shim needs Node.js 20.18.1 or newer, with <code>npx</code>, on the machine
-where it runs. On an older Node.js it stops with an error before the
-sign-in. Check the version with:</p>
-<div class="highlight"><pre><span></span><code>node<span class="w"> </span>--version
-</code></pre></div>
-<p>Some Linux systems ship an older Node.js: Ubuntu 24.04, for example,
-ships Node.js 18. Then install a current Node.js from
-<a href="https://nodejs.org/en/download">nodejs.org</a>.</p>
-<p>For an internal CA, set <code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in
-the environment of the shim.</p>
+<p>The shim needs Node.js with <code>npx</code> on the machine where it runs. For an
+internal CA, set <code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in the
+environment of the shim.</p>
 <p>The redirect addresses the realm must accept, the CA trust setting for
 Node (<code>NODE_EXTRA_CA_CERTS</code>) and the sharp edges of the shim are the same
 as for Claude Desktop. They are on the
@@ -3531,10 +3468,9 @@ has no browser, follow the next section.</p>
 headless agent on a jump host. You sign in once from your laptop, through
 an SSH tunnel. After that the shim renews the login by itself.</p>
 <p>You need a laptop with a browser and SSH access to the jump host. The
-jump host needs Node.js 20.18.1 or newer, with <code>npx</code> (see above). For
-an internal CA, set <code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in
-the environment of every shim run on it, by hand (step 2) and from the
-client (step 6).</p>
+jump host needs Node.js with <code>npx</code>. For an internal CA, set
+<code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in the environment of
+every shim run on it, by hand (step 2) and from the client (step 6).</p>
 <ol>
 <li>
 <p><strong>Make the login folder private</strong> (on the jump host). The shim stores
@@ -3817,7 +3753,7 @@ feature — treat it as a preview.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

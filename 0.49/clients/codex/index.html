@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2245,34 +2217,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3460,10 +3404,11 @@ extension read the same config file, so you set it up once.</p>
 <p>Codex must run on a machine <strong>on the internal network / VPN</strong>. MEHO is
 internal-only, and nothing is exposed to the internet.</p>
 <div class="admonition note">
-<p class="admonition-title">Tested end to end</p>
-<p>Tested on 2026-11-23 with Codex CLI 0.171.0 on macOS and MEHO 0.48.0:
-the login, a long-lasting login, reads, a change that waits for
-approval, and a customer CA file on a machine whose system also trusts that CA.</p>
+<p class="admonition-title">Status: not yet tested end to end</p>
+<p>This page is written from the Codex documentation and from how the
+<code>meho-mcp</code> login client is set up. A live test with a Codex login is
+still open. Steps marked <strong>Check</strong> below are things to confirm on your
+first connection. If one of them fails, please report it.</p>
 </div>
 <h2 id="before-you-start">Before you start<a class="headerlink" href="#before-you-start" title="Permanent link">&para;</a></h2>
 <ul>
@@ -3512,23 +3457,23 @@ address of your fixed port to the <code>meho-mcp</code> client instead:</p>
 </code></pre></div>
 <p>Codex opens a browser. Sign in with your normal MEHO account. When the
 browser says the login is done, go back to Codex.</p>
-<p>If the login stops with an error such as <code>invalid_redirect_uri</code> or
-<code>client not found</code>, see <a href="../troubleshooting/">troubleshooting</a>.</p>
+<p><strong>Check:</strong> the login finishes without an error such as <code>invalid_redirect_uri</code>
+or <code>client not found</code>. See
+<a href="../troubleshooting/">troubleshooting</a> if it does not.</p>
 <h2 id="how-long-the-login-lasts">How long the login lasts<a class="headerlink" href="#how-long-the-login-lasts" title="Permanent link">&para;</a></h2>
-<p>Codex asks for <code>mcp:read</code>, <code>mcp:execute</code> and <code>offline_access</code>. With
-<code>offline_access</code>, the login server gives Codex a long login that renews
-itself. With MEHO's built-in login setup, the login ends at the first of
-two limits:</p>
+<p>MEHO advertises two scopes to clients: <code>mcp:read</code> and <code>mcp:execute</code>. Codex
+asks for the scopes that MEHO advertises. The <code>meho-mcp</code> client can also
+give a long-lasting login, but only when the client asks for the
+<code>offline_access</code> scope. The Claude clients ask for it. See
+<a href="../../install/keycloak-realm/#how-long-an-mcp-login-lasts">How long an MCP login lasts</a>.</p>
+<p><strong>Check:</strong> whether Codex asks for <code>offline_access</code>. Log in, wait 30
+minutes without using MEHO, then call a MEHO tool again.</p>
 <ul>
-<li><strong>48 hours without use.</strong> Each time Codex renews its login, these 48 hours start again.</li>
-<li><strong>7 days at most.</strong> A renewal does not move this limit. So after 7
-  days, Codex asks you to log in again, even if you use MEHO every day.
-  This is expected: run <code>codex mcp login meho</code>.</li>
+<li>The call works: the login renews itself.</li>
+<li>Codex asks you to log in again: Codex did not get a long-lasting login.
+  Run <code>codex mcp login meho</code> again, and tell your MEHO team, so that the
+  gap can be fixed.</li>
 </ul>
-<p>See <a href="../../install/keycloak-realm/#how-long-each-login-lasts">How long each login lasts</a>
-and <a href="../../install/keycloak-realm/#how-long-an-mcp-login-lasts">How long an MCP login lasts</a>.</p>
-<p>If Codex asks you to log in again before one of these limits, run
-<code>codex mcp login meho</code>, and tell your MEHO team.</p>
 <h2 id="customer-certificates">Customer certificates<a class="headerlink" href="#customer-certificates" title="Permanent link">&para;</a></h2>
 <p>If your deployment uses an internal CA, point Codex at the root CA file.
 Codex reads a PEM file from <code>CODEX_CA_CERTIFICATE</code>. It uses <code>SSL_CERT_FILE</code>
@@ -3536,9 +3481,6 @@ as a fallback:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">CODEX_CA_CERTIFICATE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/internal-ca.pem"</span>
 codex<span class="w"> </span>mcp<span class="w"> </span>login<span class="w"> </span>meho
 </code></pre></div>
-<p>Codex adds this file to the CAs that the system already trusts. It does
-not replace them. If the file is missing or holds no certificate, Codex
-stops with a clear error.</p>
 <p>Set the variable in the shell that starts Codex. Get the root CA file from
 the person who deployed MEHO, and check its fingerprint before you trust
 it, as described in the Claude Code page linked above.</p>
@@ -3557,18 +3499,8 @@ apply. Safe operations run at once. An operation with a higher risk level
 waits until a second person approves it in the operator console or the
 CLI. An agent cannot approve its own work. The tool-approval settings
 inside Codex do not replace this.</p>
-<p>When a change waits, Codex gets the status <code>awaiting_approval</code> and a
-request id. Give that id to the person who approves.</p>
-<p>Codex also asks you itself before each <code>call_operation</code>, because that
-tool can change things. In the Codex window, allow the call. In a run
-without a person, such as <code>codex exec</code>, Codex blocks the call with "MCP
-tool call requires approval, but approval policy is never". To let
-<code>call_operation</code> through there, set its approval mode in
-<code>~/.codex/config.toml</code>:</p>
-<div class="highlight"><pre><span></span><code><span class="k">[mcp_servers.meho.tools.call_operation]</span>
-<span class="n">approval_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"approve"</span>
-</code></pre></div>
-<p>MEHO's own approval rules still apply to every call that comes through.</p>
+<p><strong>Check:</strong> run one change of risk level <code>caution</code> or higher on a test
+target. It should wait. After a person approves it, it should run.</p>
 <h2 id="if-the-direct-login-does-not-work">If the direct login does not work<a class="headerlink" href="#if-the-direct-login-does-not-work" title="Permanent link">&para;</a></h2>
 <p>Use the <a href="../claude-desktop/"><code>mcp-remote</code> shim</a> as a local stdio server in
 Codex. The shim runs the login for the client. The setup is the same as
@@ -3679,7 +3611,7 @@ last resort, because its token ends after 5 minutes.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

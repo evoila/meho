@@ -16,14 +16,14 @@
         <link rel="prev" href="../approvals/">
       
       
-        <link rel="next" href="../../install/try-on-laptop/">
+        <link rel="next" href="../../install/which-form/">
       
       
         
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -271,7 +271,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -918,34 +918,6 @@
   
   
     <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
       <a href="../../install/which-form/" class="md-nav__link">
         
   
@@ -1545,10 +1517,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1566,8 +1538,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2190,34 +2162,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../guides/first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3371,10 +3315,9 @@ result of an operation.</p>
   <code>reveal_secret: true</code>. An agent is refused. When the operation reads a
   secret, such as a Vault secret read, the request waits until a second
   person approves it. For every request with <code>reveal_secret</code> that waits
-  for approval, approving does not run the operation. The person who
-  asked then runs it. When the operation reads an existing secret, the
-  answer has the value. This works once, and only for 15 minutes after
-  the approval. The
+  for approval, also one that creates a credential, approving does not
+  run the operation. The person who asked then runs it and gets the
+  value. This works once, and only for 15 minutes after the approval. The
   person who approved does not see the value, and MEHO does not store it.
   No browser or proxy keeps the answer with the value: it says
   <code>Cache-Control: no-store</code>. The same is true when a person sees the
@@ -3382,16 +3325,9 @@ result of an operation.</p>
 <li>A call with <code>reveal_secret: true</code> cannot run in the background. With
   <code>async: true</code> it is refused. It runs at once, or through an approval.</li>
 <li>How the person who asked gets the value:<ul>
-<li><strong>REST, for every operation:</strong> <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code>.</li>
-<li><strong>Command line, for a Vault secret read (<code>vault.kv.read</code>):</strong>
-  <code>meho secret read --approval &lt;id&gt; --field &lt;name&gt;</code>.</li>
-<li><strong>Console, for every operation:</strong> the value page,
-  <code>/ui/secret-values/&lt;id&gt;</code>. The Vault view and the approval page link
-  to it. The console shows the value only when you signed in again
-  in the last 5 minutes; otherwise it shows a link to sign in again.
-  One sign-in covers every value you open in those 5 minutes. Each
-  shown value writes an audit row that says it was shown in the web
-  console.</li>
+<li><strong>Command line:</strong> <code>meho secret read --approval &lt;id&gt; --field &lt;name&gt;</code>.</li>
+<li><strong>Console:</strong> "Show value" in the Vault view.</li>
+<li><strong>REST:</strong> <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code>.</li>
 <li><strong>MCP (an AI tool such as Claude Code):</strong> call <code>call_operation</code>
   again with the same <code>connector_id</code> and <code>op_id</code>, and
   <code>approval_request_id: &lt;id&gt;</code>. Send nothing else. This needs the
@@ -3400,11 +3336,8 @@ result of an operation.</p>
 <li>A second try is refused, and it shows no value.</li>
 </ul>
 </li>
-<li>A built-in operation that makes a new credential stores it (in Vault,
-  or for <code>vault.token.create_and_store</code> also in a Kubernetes Secret) and
-  answers with the place, never the value. The answer of every operation
-  that makes a credential hides secret fields like every other answer,
-  also when a person asks with <code>reveal_secret: true</code>.</li>
+<li>An operation that makes a new credential still gives it to the
+  caller once.</li>
 <li>A connector can mark a field that only looks secret, such as a date
   or a count, so that it stays whole.</li>
 </ul>
@@ -3486,13 +3419,13 @@ of the MEHO core, not of one connector.</p>
         
         
           
-          <a href="../../install/try-on-laptop/" class="md-footer__link md-footer__link--next" aria-label="Next: Try MEHO on your laptop">
+          <a href="../../install/which-form/" class="md-footer__link md-footer__link--next" aria-label="Next: Which install form is right for you?">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Try MEHO on your laptop
+                Which install form is right for you?
               </div>
             </div>
             <div class="md-footer__button md-icon">
@@ -3536,7 +3469,7 @@ of the MEHO core, not of one connector.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

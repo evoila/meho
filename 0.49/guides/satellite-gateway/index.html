@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2099,34 +2071,6 @@
     
   
     Register targets and secrets
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
   
 
     
@@ -3602,7 +3546,8 @@ every file in the volume, and the runner stops (see
 Keycloak's "Signed JWT" client authenticator
 (<a href="https://www.keycloak.org/docs/latest/server_admin/index.html#_client-credentials">Keycloak: Confidential client credentials</a>).
 MEHO's live test of this login runs in CI against the Keycloak image
-<code>keycloak/keycloak:26.0</code>.</p>
+<code>keycloak/keycloak:26.0</code>. It was proven on the Keycloak image
+<code>keycloak/keycloak:26.0</code> of the CI live test.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">MEHO_RUNNER_CENTRAL_URL</span><span class="o">=</span>https://meho.example.com<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_ID</span><span class="o">=</span>edge-dc-a<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_ENROLLMENT_CODE</span><span class="o">=</span>&lt;code-from-register&gt;<span class="w"> </span><span class="se">\</span>
@@ -3632,11 +3577,7 @@ result waiting in the spool carries the name of the runner that made it, and
 central refuses it under the new name.</p>
 <p><em>A fixed token.</em> Set <code>MEHO_RUNNER_TOKEN</code> to a bearer token of the runner's
 Keycloak client instead. The runner sends it as it is and does not renew
-it; give it a new one by hand when it ends. The runner uses the fixed token
-only when its <code>MEHO_RUNNER_KEY_DIR</code> holds no login record and no
-<code>MEHO_RUNNER_ENROLLMENT_CODE</code> is set. A saved login record wins over
-<code>MEHO_RUNNER_TOKEN</code>. To use a fixed token for a runner that used the key
-login, give it an empty key folder.</p>
+it; give it a new one by hand when it ends.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">MEHO_RUNNER_CENTRAL_URL</span><span class="o">=</span>https://meho.example.com<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_ID</span><span class="o">=</span>edge-dc-a<span class="w"> </span><span class="se">\</span>
 <span class="nv">MEHO_RUNNER_TOKEN</span><span class="o">=</span>&lt;token-of-runner:edge-dc-a&gt;<span class="w"> </span><span class="se">\</span>
@@ -3685,17 +3626,8 @@ and is marked revoked, and its enrollment code is cleared:
 <code>meho runner-principal list --include-revoked</code> shows it, and <code>show</code> shows it
 as revoked. The name stays taken: a new register of the same name gets <code>409</code>.
 A revoked runner cannot be brought back, because the deleted client cannot be
-turned on again. A new runner needs a new name and a new enrollment code.
-A token the runner already has works until it ends, plus a short grace time.
-Two settings decide how long:</p>
-<ul>
-<li>The access token life of the realm: 300 seconds in the realm MEHO ships.</li>
-<li><code>KEYCLOAK_JWT_LEEWAY_SECONDS</code> on central: MEHO still accepts a token this
-  many seconds after it ends, so small clock differences do no harm. The
-  default is 30 seconds.</li>
-</ul>
-<p>With both defaults, a token issued just before the revoke works for about
-330 seconds.</p>
+turned on again. A new runner needs a new name and a new enrollment code. A
+token the runner already has works until it ends.</p>
 <h2 id="satellite-vs-the-in-process-check-runner">Satellite vs. the in-process check runner<a class="headerlink" href="#satellite-vs-the-in-process-check-runner" title="Permanent link">&para;</a></h2>
 <p>Do not confuse the satellite with the <strong>in-process check runner</strong> that
 evaluates <a href="../sensors-quickstart/">sensors</a> inside the central pod.
@@ -3878,7 +3810,7 @@ Beta across the surfaces these guides cover.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

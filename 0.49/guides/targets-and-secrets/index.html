@@ -16,14 +16,14 @@
         <link rel="prev" href="../">
       
       
-        <link rel="next" href="../first-vmware-call/">
+        <link rel="next" href="../first-operations/">
       
       
         
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.0">
     
     
       
@@ -269,7 +269,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../install/try-on-laptop/" class="md-tabs__link">
+        <a href="../../install/which-form/" class="md-tabs__link">
           
   
   
@@ -814,34 +814,6 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../../install/try-on-laptop/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Try MEHO on your laptop
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-              
             
               
                 
@@ -1449,10 +1421,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_23" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_22" >
         
           
-          <label class="md-nav__link" for="__nav_3_23" id="__nav_3_23_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_3_22" id="__nav_3_22_label" tabindex="0">
             
   
   
@@ -1470,8 +1442,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_23_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3_23">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_22_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_22">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -2376,34 +2348,6 @@
   
 </nav>
       
-    </li>
-  
-
-              
-            
-              
-                
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../first-vmware-call/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    First VMware call
-  
-
-    
-  </span>
-  
-  
-
-      </a>
     </li>
   
 
@@ -3819,20 +3763,11 @@ refuses <code>product: vmware</code> with 422 <code>unknown_product</code>.</p>
   probe verb is its only writer.</li>
 <li><code>verify_tls: false</code> and <code>tls_ca_pin</code> are mutually exclusive (422):
   pin the CA <em>or</em> disable verification, never both.</li>
-<li><code>verify_tls</code>, <code>tls_ca_pin</code> and <code>tls_server_name</code> hold only for the
-  target's own host and port; an <code>https</code> request to another host is sent
-  with the normal certificate check of MEHO's trust store.</li>
 <li>Set <strong><code>tls_server_name</code></strong> whenever you reach an appliance by IP (or
   by an alias) while its certificate only carries the FQDN — without
   it, dispatch fails with <code>connector_tls_verify_failed</code>, carrying
   Python's own <em>"IP address mismatch"</em> text inside
   <code>extras.exception_message</code>.</li>
-<li>Some appliances also need their name when you reach them by IP,
-  because they pick the organisation from the name in the request. VCF
-  Automation and Aria Automation 8 (<code>product: vcfa</code>) work this way. Set
-  <strong><code>fqdn</code></strong> to the appliance's DNS name (<code>--fqdn</code> on
-  <code>meho targets add</code>), next to <code>tls_server_name</code>. See
-  <a href="#what-vcf-automation-reads">What VCF Automation reads</a>.</li>
 <li>If a target has a <code>tls_ca_pin</code> and TLS fails, the error says the pin
   is stale. It does not tell you to set a pin. <code>extras.pin_stale</code> is
   <code>true</code>, and <code>extras.presented_certificate</code> shows the issuer, the
@@ -3849,10 +3784,10 @@ refuses <code>product: vmware</code> with 422 <code>unknown_product</code>.</p>
 that run side by side. Each part has its own address and its own login,
 so <strong>each part is its own target</strong>. Add one target for each part you
 want MEHO to operate.</p>
-<p>The <code>product</code> value of a target is the first part of the connector id:
-the part before the first dash. For example <code>vmware-rest-9.0</code> gives
-<code>vmware</code>, <code>sddc-vcf5-5.0</code> gives <code>sddc</code>, and <code>vault-1.x</code> gives <code>vault</code>.
-This table lists the value for each VCF part. The connector ids
+<p>The <code>product</code> value of a target is the first part of the connector id
+(the name before the first dash that is followed by a digit). For
+example <code>vmware-rest-9.0</code> gives <code>vmware</code>, and <code>sddc-rest-9.0</code> gives
+<code>sddc</code>. This table lists the value for each VCF part. The connector ids
 are in the <a href="../../reference/connectors/#evoilas-enterprise-pack">connector reference</a>.</p>
 <table>
 <thead>
@@ -4018,8 +3953,7 @@ The toolkit repos and MEHO use the same description, so a file that
 passes the schema imports without edits. The fields are the keys listed
 above, plus <code>fingerprint</code>: the detected product and version (<code>vendor</code>,
 <code>product</code>, <code>version</code>, <code>build</code>, <code>edition</code>, <code>reachable</code>, <code>probed_at</code>,
-<code>probe_method</code> and <code>extras</code>, and the optional <code>reason</code> and <code>refusal</code> of a
-failed probe). A file may carry <code>fingerprint</code>. The import
+<code>probe_method</code> and <code>extras</code>). A file may carry <code>fingerprint</code>. The import
 skips it with a warning, because only a probe writes it.</p>
 <p>The schema allows keys it does not list. The import keeps them in
 <code>extras</code> and warns. The CLI import and the console import map the same
@@ -4093,12 +4027,8 @@ history:</p>
 <span class="c1"># → status: awaiting_approval</span>
 <span class="c1">#   approval id: 4b1c… — inspect with: meho approvals show 4b1c…</span>
 </code></pre></div>
-<p>You need no <code>--target</code> for this, also not on the built-in OpenBao.
-MEHO logs in to its own Vault with your own login, so you need no
-Vault token of your own. If you registered the Vault as a target,
-<code>--target &lt;its name&gt;</code> works too, as in
-<a href="../tenant-bootstrap/#step-8-check-the-first-login-and-the-secret-access">Add a tenant, Step 8</a>.
-The <code>--data</code> flag reads a file with <code>@&lt;file&gt;</code>. It does not read
+<p>You need no <code>--target</code> for this. MEHO logs in to Vault with your own
+token. The <code>--data</code> flag reads a file with <code>@&lt;file&gt;</code>. It does not read
 standard input, and you should never put the password in the command
 itself. If MEHO refuses the path, check that the mount is <code>secret</code> and
 that the path is the <code>secret_ref</code> from step 1.</p>
@@ -4342,9 +4272,7 @@ Ask the person who runs your MEHO install if your install uses another
 folder.</p>
 <p>To move a target into the folder:</p>
 <ol>
-<li>Store the secret again in the tenant's folder, with
-   <code>meho vault kv put</code> as in
-   <a href="#store-the-credential-through-meho">Store the credential through MEHO</a>.
+<li>Copy the secret into the tenant's folder with your own store tooling.
    With the default folder, that is <code>tenants/&lt;tenant-id&gt;/&lt;target-name&gt;</code>
    in the <code>secret</code> mount.</li>
 <li>Run <code>meho targets update &lt;name&gt; --secret-ref &lt;new path&gt;</code>. With the
@@ -4495,11 +4423,6 @@ MEHO passes that error on and changes nothing.</p>
 <td>Add your internal ranges or hostnames to the chart's <code>config.targetSsrfAllowlist</code> (env <code>MEHO_TARGET_SSRF_ALLOWLIST</code>) and upgrade the release. An entry can end in a port (<code>host.name:8443</code>); it then admits that host on that port only. On a Linux server (install form 2), run <code>sudo meho-host target-networks &lt;list&gt;</code> instead (<a href="../../install/form-2-linux-server/#the-target-networks">The target networks</a>).</td>
 </tr>
 <tr>
-<td>422 at registration: <em>"target host name is on MEHO_TARGET_SSRF_ALLOWLIST, but it points to the protected range…"</em> or <em>"…to a protected address…"</em></td>
-<td>The name is on the allowlist, but its DNS record points to one of MEHO's own address ranges: loopback, link-local (for example a cloud metadata service), or a range in <code>config.targetSsrfProtectedRanges</code> (the pod and service ranges of the cluster). Inside the MEHO pod a short name is looked up in the cluster's own DNS first, so a name such as <code>vc</code> can point to a MEHO service. MEHO never connects there through a listed name.</td>
-<td>Check the name and its DNS record. Use the full DNS name of the system (for example <code>vc.example.com</code>), not a short name.</td>
-</tr>
-<tr>
 <td>422 <code>unknown_product</code>, listing <code>valid_products</code></td>
 <td>The <code>product</code> token isn't one a registered connector advertises. Product tokens are exact — <code>k8s</code>, not <code>kubernetes</code>.</td>
 <td>Pick a token from the error's <code>valid_products</code> list.</td>
@@ -4627,13 +4550,13 @@ copy, never a value or a hash.</p>
         
         
           
-          <a href="../first-vmware-call/" class="md-footer__link md-footer__link--next" aria-label="Next: First VMware call">
+          <a href="../first-operations/" class="md-footer__link md-footer__link--next" aria-label="Next: Run your first operations">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                First VMware call
+                Run your first operations
               </div>
             </div>
             <div class="md-footer__button md-icon">
@@ -4677,7 +4600,7 @@ copy, never a value or a hash.</p>
       <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.footer", "navigation.top", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"provider": "mike"}}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.c21346df.min.js"></script>
       
     
   </body>

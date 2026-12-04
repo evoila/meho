@@ -1300,14 +1300,14 @@ The web console is the one place where MEHO shows a secret value.
   proof is the `auth_time` of its token on the session row. MEHO checks it
   in the request that shows the value, not when the page opens, and it
   checks it twice. The first check runs ahead of the read, so a sign-in
-  that is already too old uses up no value. The `shown` audit row and the
+  that is already too old uses up no value. The `released` audit row and the
   later checks go through one helper (`write_secret_value_row`, the same
   on all three pages). MEHO loads the sign-in first; each later check is a
-  clock compare that opens no database session. MEHO writes the `shown`
+  clock compare that opens no database session. MEHO writes the `released`
   row, checks the sign-in, and commits. When the sign-in is too old by
-  then, the `shown` row rolls back and the one row says `refused` /
+  then, the `released` row rolls back and the one row says `refused` /
   `sign_in_too_old_during_read`. After the commit MEHO reads the row back:
-  no value goes out without a stored `shown` row. Then the helper sets
+  no value goes out without a stored `released` row. Then the helper sets
   the deadline of the answer (`answer_deadline.py`), with the page's
   "sign in again" answer as its stand-in. The last check runs in one
   place: the audit middleware's send function, as its very last step,
@@ -1345,26 +1345,29 @@ The web console is the one place where MEHO shows a secret value.
   the page in the browser's storage. There is no browser test for this;
   the tests check the mark in each answer that shows a value.
 - **Audit.** A `secret_value.web_console` row has
-  `shown_in: "web_console"`, the operation, the target, the request id and
-  the names of the fields shown, never a value
-  ([`approvals.md`](approvals.md)). On the value page each try writes
-  exactly one row, in one place, after the outcome is known; only
-  `sign_in_too_old_after_write` adds a second row to the same try. A row
-  lists `fields` only when it says `shown`. A field that the connector
-  marks as caller-only (for example the one-time `handoff_token` of
-  `secret.handoff.export`) counts as a hidden field: the page shows it
-  only with a stored `shown` row, and the row lists its name. The value page shows no field
-  of a result unless its stored row says `shown`. On the Vault
-  and Operations pages a try refused for the sign-in and a shown value
-  write one row each. `outcome` is `shown`, `refused` or `failed`;
-  `reason` says why no value was shown (`REASONS` in
+  `shown_in: "web_console"`, the operation, the target and the request id.
+  It says what MEHO did, never what was in the answer: no value and no
+  field name ([`approvals.md`](approvals.md)). On the value page each try
+  writes exactly one row, in one place, after the outcome is known; only
+  `sign_in_too_old_after_write` adds a second row to the same try. A field
+  that the connector marks as caller-only (for example the one-time
+  `handoff_token` of `secret.handoff.export`) counts as a hidden field:
+  the page shows it only with a stored `released` row. The value page
+  shows no field of a result unless its stored row says `released`. On the
+  Vault and Operations pages a try refused for the sign-in writes one row,
+  and so does each answer that the dispatcher marked as holding secret
+  values (`no_store.py`): the row follows that mark, not the shape of the
+  result, so a marked answer of a run that ended with an error is
+  `released` too. `outcome` is `released`, `refused` or `failed`.
+  `released` means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it.
+  `reason` says why no value was released (`REASONS` in
   `ui/routes/secret_values/audit.py`):
 
   | `reason` | `outcome` | When |
   |---|---|---|
   | `sign_in_too_old` | `refused` | The second sign-in is too old when the try starts. |
   | `sign_in_too_old_during_read` | `refused` | The sign-in got too old during the read or the audit write; on the value page the approval is used. |
-  | `sign_in_too_old_after_write` | `refused` | The second row of a try: the sign-in got too old after the `shown` row was stored, and the value was not sent. |
+  | `sign_in_too_old_after_write` | `refused` | The second row of a try: the sign-in got too old after the `released` row was stored, and the value was not sent. |
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |

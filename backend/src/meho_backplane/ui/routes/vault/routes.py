@@ -60,7 +60,7 @@ is at most 5 minutes old
 (:mod:`~meho_backplane.ui.routes.secret_values.sign_in`). Without it the
 read does not run: the partial shows a link to sign in again, and one
 ``secret_value.web_console`` audit row records the refused try. A read
-that shows the value writes that row too, with ``outcome: "shown"``.
+that shows the value writes that row too, with ``outcome: "released"``.
 * ``GET /ui/vault/versions`` -- the HTMX version-history partial.
   Dispatches ``vault.kv.versions`` and renders the per-version metadata
   table (created / deleted / destroyed). Never returns secret values.
@@ -150,7 +150,6 @@ from meho_backplane.ui.auth.refresh import (
 )
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
-    shown_field_names,
     write_secret_value_row,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
@@ -468,8 +467,8 @@ async def _render_read(
         late_context["sign_in_url"] = secret_sign_in_link("/ui/vault")
         return get_templates().TemplateResponse(request, "vault/_secret.html", late_context)
 
-    # The shown row and the last sign-in check are one act; the value goes
-    # out only when the written row says ``shown``.
+    # The released row and the last sign-in check are one act; the value
+    # goes out only when the written row says ``released``.
     written = await write_secret_value_row(
         operator,
         reason=None,
@@ -477,7 +476,6 @@ async def _render_read(
         op_id=_OP_READ,
         connector_id=connector_id,
         target=target.strip() or None,
-        fields=shown_field_names(_OP_READ, envelope.get("result")),
         late_answer=_late,
     )
     if written is not None:

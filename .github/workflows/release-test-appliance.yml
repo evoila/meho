@@ -188,6 +188,24 @@ jobs:
           name: meho-appliance-ova
           path: ${{ runner.temp }}/ova
 
+      - name: Check that the build run is an appliance build of this repository
+        # The artifact brings its own checksum, so only its source can be
+        # trusted: a run of appliance-build.yml, started by hand in this
+        # repository (its only trigger), not by a fork.
+        if: ${{ inputs.build_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUILD_RUN_ID}" \
+            --jq '[.path, .event, .head_repository.full_name] | @tsv')
+          IFS=$'\t' read -r path event repo <<<"${run}"
+          if [[ "${path%%@*}" != .github/workflows/appliance-build.yml || "${event}" != workflow_dispatch || "${repo}" != "${GITHUB_REPOSITORY}" ]]; then
+            echo "::error::Run ${BUILD_RUN_ID} is not an appliance build of ${GITHUB_REPOSITORY} (workflow ${path}, event ${event}, from ${repo})."
+            exit 1
+          fi
+          echo "[ok]   run ${BUILD_RUN_ID} is an appliance build of this repository"
+
       - name: Download the OVA of the build run
         if: ${{ inputs.build_run_id != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -203,9 +221,10 @@ jobs:
           cd "${RUNNER_TEMP}/ova"
           sha256sum -c SHA256SUMS-ova
           # The name comes from the artifact: check it before it goes into
-          # the environment of the next steps.
+          # the environment of the next steps. The version part is build.sh's
+          # VERSION_PATTERN; a unit test keeps the two the same.
           name=$(awk '{ print $2 }' SHA256SUMS-ova)
-          if [[ ! "${name}" =~ ^meho-appliance-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?\.ova$ ]]; then
+          if [[ ! "${name}" =~ ^meho-appliance-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\.ova$ ]]; then
             echo "::error::SHA256SUMS-ova names '${name}', not an appliance OVA."
             exit 1
           fi
@@ -317,7 +336,7 @@ jobs:
         run: |
           set -euo pipefail
           "${TEST}" ports "${IP_A}" open
-          "${TEST}" root "${IP_B}" meho-host admin-network 192.0.2.1
+          "${TEST}" admin-network "${IP_B}" 192.0.2.1
           "${TEST}" ports "${IP_B}" closed
 
       - name: Delete the test VMs

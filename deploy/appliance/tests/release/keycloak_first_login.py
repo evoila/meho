@@ -56,6 +56,9 @@ SESSION_COOKIE = "__Host-meho_session"
 # The login form, the password change, the code app (two pages), the
 # recovery codes, the profile, and some to spare.
 MAX_PAGES = 10
+# The pages a first login must go through, from the install chapter.
+REQUIRED_STEPS = ("login", "new password", "code app", "recovery codes")
+CONSOLE_PATH = "/ui/"
 CODE_LABEL = "release test"
 
 
@@ -235,9 +238,22 @@ def first_login(
     clock: Callable[[], float] = time.time,
 ) -> tuple[str, bytes]:
     """Make the first login. Return the address where it ended, and the
-    code app's key."""
-    site = urllib.parse.urlsplit(start_url).netloc
+    code app's key. It must end in the console with its session cookie,
+    after every step in REQUIRED_STEPS, and never leave the start URL's
+    https site."""
+    start = urllib.parse.urlsplit(start_url)
+    site = start.netloc
+    if start.scheme != "https":
+        raise LoginError("the start URL must use https.")
+
+    def check_site(url: str, what: str) -> None:
+        # Same scheme, host and port: a password never goes over plain HTTP.
+        parts = urllib.parse.urlsplit(url)
+        if (parts.scheme, parts.netloc) != ("https", site):
+            raise LoginError(f"{what} goes to another site: {parts.scheme}://{parts.netloc}.")
+
     key: bytes | None = None
+    steps: set[str] = set()
     manual_opened = False
     last_kind = ""
     request = urllib.request.Request(start_url)
@@ -250,15 +266,22 @@ def first_login(
             raise LoginError(f"HTTP {err.code} at {urllib.parse.urlsplit(err.geturl()).path}: {page.error or page.title}") from None
         except urllib.error.URLError as err:
             raise LoginError(f"cannot reach {site}: {err.reason}") from None
+        check_site(url, "the login")
         where = urllib.parse.urlsplit(url)
-        if where.netloc == site and not where.path.startswith("/auth/"):
-            if key is None:
-                raise LoginError("the login ended without the code-app setup.")
+        if not where.path.startswith("/auth/"):
+            missing = [step for step in REQUIRED_STEPS if step not in steps]
+            if missing or key is None:
+                raise LoginError(f"the login ended without these steps: {', '.join(missing)}.")
+            if not where.path.startswith(CONSOLE_PATH):
+                raise LoginError(f"the login ended at {where.path}, not in the console ({CONSOLE_PATH}).")
+            if not session_cookie_set(opener):
+                raise LoginError(f"the console answered at {where.path} but set no session cookie.")
             return url, key
         page = parse_page(url, html)
         if page.manual_link and not manual_opened:
             check_code_settings(page)
             manual_opened = True
+            check_site(page.manual_link, "the code app's manual-mode link")
             request = urllib.request.Request(page.manual_link)
             continue
         if page.secret_text:
@@ -270,8 +293,8 @@ def first_login(
         if page.error and kind == last_kind:
             raise LoginError(f"Keycloak refused the {kind} form: {page.error}")
         last_kind = kind
-        if urllib.parse.urlsplit(action).netloc != site:
-            raise LoginError(f"a Keycloak form sends to another site: {urllib.parse.urlsplit(action).netloc}.")
+        check_site(action, f"the {kind} form")
+        steps.add(kind)
         request = urllib.request.Request(action, data=urllib.parse.urlencode(data).encode())
     raise LoginError(f"the login did not finish after {MAX_PAGES} pages.")
 
@@ -308,8 +331,6 @@ def main(argv: list[str]) -> int:
     try:
         url, key = first_login(opener, args.start_url, secrets)
         path = urllib.parse.urlsplit(url).path
-        if path.startswith("/ui/") and not session_cookie_set(opener):
-            raise LoginError(f"the console answered at {path} but set no session cookie.")
     except LoginError as err:
         print(f"[FAIL] The first login to MEHO failed: {err}", file=sys.stderr)
         return 1

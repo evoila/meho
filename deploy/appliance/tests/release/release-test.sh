@@ -15,12 +15,16 @@
 #   root <address> <command>...
 #       Run a command as root on the appliance: sudo -S reads the admin
 #       password from standard input.
+#   admin-network <address> <range>
+#       Change the appliance's admin network with meho-host, and answer its
+#       question when the new range leaves out this machine.
 #   ports <address> <ssh: open|closed>
 #       Scan every TCP port from here. Only 80 and 443 may answer, and 22
 #       only when it is open for this address; then 22 must refuse a
 #       password.
 #   destroy <vm>...
-#       Delete the test VMs that exist. A VM that is not there is fine.
+#       Delete the test VMs that exist. A VM that is not there is fine; a
+#       failed lookup is not.
 #
 # Environment: govc's GOVC_* settings; MEHO_TEST_SSH_KEY_FILE (the private
 # test key; its public key is next to it as .pub); MEHO_TEST_KNOWN_HOSTS;
@@ -92,8 +96,9 @@ command_first_login() {
     done
     ok "the first login changed the expired wizard password"
     waited=0
-    until ssh_admin "$address" test -e "$DONE_FILE"; do
-        if failed=$(ssh_admin "$address" cat "$FAILED_FILE" 2>/dev/null) && [[ -n $failed ]]; then
+    # /var/lib/meho is for root only, so both files are read through sudo.
+    until command_root "$address" test -e "$DONE_FILE"; do
+        if failed=$(command_root "$address" cat "$FAILED_FILE" 2>/dev/null) && [[ -n $failed ]]; then
             fail "first start stopped: $failed"
         fi
         ((waited < FIRST_START_WAIT)) || fail "first start was not done within $((FIRST_START_WAIT / 60)) minutes."
@@ -110,6 +115,13 @@ command_root() {
     # -p '' keeps sudo's prompt out of the output. printf %q keeps each
     # argument whole on the far side.
     printf '%s\n' "$MEHO_ADMIN_NEW_PASSWORD" | ssh_admin "$address" "sudo -S -p '' $(printf '%q ' "$@")"
+}
+
+command_admin_network() {
+    (($# == 2)) || usage
+    # meho-host asks "Type yes" when the new range leaves out the SSH client.
+    # shellcheck disable=SC2016 # $1 is the remote sh's argument
+    command_root "$1" sh -c 'echo yes | meho-host admin-network "$1"' sh "$2"
 }
 
 command_ports() {
@@ -140,9 +152,12 @@ command_ports() {
 }
 
 command_destroy() {
-    local vm rc=0
+    local vm found rc=0
     for vm in "$@"; do
-        if [[ -z $(govc find -type m -name "$vm") ]]; then
+        if ! found=$(govc find -type m -name "$vm"); then
+            printf '[FAIL] could not look up %s; check in vCenter that it is gone.\n' "$vm" >&2
+            rc=1
+        elif [[ -z $found ]]; then
             ok "$vm is not there"
         elif govc vm.destroy "$vm"; then
             ok "deleted $vm"
@@ -162,6 +177,7 @@ main() {
         import) command_import "$@" ;;
         first-login) command_first_login "$@" ;;
         root) command_root "$@" ;;
+        admin-network) command_admin_network "$@" ;;
         ports) command_ports "$@" ;;
         destroy) command_destroy "$@" ;;
         *) usage ;;

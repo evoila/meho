@@ -5,8 +5,10 @@
 
 No vCenter, no appliance. The Keycloak pages are real pages of Keycloak
 26.8.1 with MEHO's realm file (deploy/charts/meho/charts/keycloak/files/
-meho-realm.json), saved from one first login on a test machine; only the
-trailing spaces are gone. govc-import-spec.json is what govc 0.56.0's
+meho-realm.json), saved from one first login on a test machine. Changed
+since: no trailing spaces, no code inside the script tags, and the
+code-app secret, its QR code and the recovery codes are made-up values.
+govc-import-spec.json is what govc 0.56.0's
 import.spec prints for the OVF that rewrite-ovf.sh makes. release-test.sh
 runs against stand-in govc, nmap, ssh and first-login.exp programs, and
 first-login.exp against a stand-in ssh.
@@ -26,9 +28,11 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 import urllib.error
 import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -72,10 +76,12 @@ class _Reply(io.BytesIO):
 class FakeBrowser:
     """Answers each request with the next reply, and keeps what was sent."""
 
-    def __init__(self, replies: list[tuple[str, str] | Exception]) -> None:
+    def __init__(self, replies: list[tuple[str, str] | Exception], *, session_cookie: bool = True) -> None:
         self.replies = list(replies)
         self.sent: list[tuple[str, dict[str, str] | None]] = []
-        self.handlers: list[object] = []
+        cookies = urllib.request.HTTPCookieProcessor()
+        cookies.cookiejar = [types.SimpleNamespace(name=kc.SESSION_COOKIE)] if session_cookie else []  # type: ignore[assignment]
+        self.handlers: list[object] = [cookies]
 
     def open(self, request, timeout=None):
         data = dict(urllib.parse.parse_qsl(request.data.decode())) if request.data else None
@@ -104,9 +110,14 @@ NOW = 1_796_000_000.0
 
 
 class KeycloakFirstLoginTests(unittest.TestCase):
-    def run_login(self, replies):
-        browser = FakeBrowser(replies)
-        return browser, kc.first_login(browser, START, SECRETS, clock=lambda: NOW)
+    def run_login(self, replies, *, start=START, session_cookie=True):
+        browser = FakeBrowser(replies, session_cookie=session_cookie)
+        return browser, kc.first_login(browser, start, SECRETS, clock=lambda: NOW)
+
+    def assert_refused(self, replies, message, **kwargs) -> None:
+        with self.assertRaises(kc.LoginError) as caught:
+            self.run_login(replies, **kwargs)
+        self.assertEqual(message, str(caught.exception))
 
     def test_fills_every_page_in_the_order_keycloak_asks(self) -> None:
         browser, (url, key) = self.run_login(GOOD_RUN)
@@ -163,7 +174,27 @@ class KeycloakFirstLoginTests(unittest.TestCase):
         other = page("01-login.html").replace("https://meho.example.test:18099/auth/", "https://evil.example.test/auth/")
         with self.assertRaises(kc.LoginError) as caught:
             self.run_login([(keycloak_url(), other)])
-        self.assertEqual("a Keycloak form sends to another site: evil.example.test.", str(caught.exception))
+        self.assertEqual("the login form goes to another site: https://evil.example.test.", str(caught.exception))
+
+    def test_nothing_goes_over_plain_http(self) -> None:
+        http_site = SITE.replace("https://", "http://")
+        login = page("01-login.html").replace(f"{SITE}/auth/", f"{http_site}/auth/")
+        self.assert_refused([(keycloak_url(), login)], f"the login form goes to another site: {http_site}.")
+        code_app = page("02-code-app.html").replace(f'href="{SITE}/auth/', f'href="{http_site}/auth/')
+        self.assertNotEqual(code_app, page("02-code-app.html"))
+        self.assert_refused(GOOD_RUN[:1] + [(keycloak_url(), code_app)], f"the code app's manual-mode link goes to another site: {http_site}.")
+        # A redirect to plain HTTP.
+        self.assert_refused([(keycloak_url().replace(SITE, http_site), page("01-login.html"))], f"the login goes to another site: {http_site}.")
+        self.assert_refused([], "the start URL must use https.", start=START.replace(SITE, http_site))
+
+    def test_the_login_must_go_through_every_step(self) -> None:
+        # Back in the console right after the code app: no new password, no
+        # recovery codes.
+        self.assert_refused(GOOD_RUN[:3] + GOOD_RUN[-1:], "the login ended without these steps: new password, recovery codes.")
+
+    def test_the_login_must_end_in_the_console_with_its_session(self) -> None:
+        self.assert_refused(GOOD_RUN[:-1] + [(f"{SITE}/", "<html>home</html>")], "the login ended at /, not in the console (/ui/).")
+        self.assert_refused(GOOD_RUN, "the console answered at /ui/ but set no session cookie.", session_cookie=False)
 
     def test_a_code_app_with_other_settings_is_refused(self) -> None:
         replies = GOOD_RUN[:2] + [(keycloak_url(), page("03-code-app-manual.html").replace("SHA1", "SHA256"))]
@@ -174,7 +205,7 @@ class KeycloakFirstLoginTests(unittest.TestCase):
     def test_a_login_that_skips_the_code_app_fails(self) -> None:
         with self.assertRaises(kc.LoginError) as caught:
             self.run_login([GOOD_RUN[0], (f"{SITE}/ui/", "<html>console</html>")])
-        self.assertEqual("the login ended without the code-app setup.", str(caught.exception))
+        self.assertEqual("the login ended without these steps: new password, code app, recovery codes.", str(caught.exception))
 
     def test_network_and_http_errors_stop(self) -> None:
         with self.assertRaises(kc.LoginError) as caught:
@@ -205,9 +236,9 @@ class KeycloakFirstLoginTests(unittest.TestCase):
     def test_the_key_file_is_for_the_owner_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "code.key"
-            kc.keep_key(str(path), b"N3mozegn35dsMk42LKUQ")
+            kc.keep_key(str(path), b"MadeUpSecretForTests")
             self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))
-            self.assertEqual(b"N3mozegn35dsMk42LKUQ", base64.b32decode(path.read_text().strip()))
+            self.assertEqual(b"MadeUpSecretForTests", base64.b32decode(path.read_text().strip()))
 
     def test_main_wants_the_secrets_in_the_environment(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEHO_")}
@@ -230,6 +261,18 @@ VALUES = {
     "admin.password": OLD_PASSWORD,
     "admin.ssh_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUpMadeUpMadeUpMadeUp test",
 }
+
+
+class OvaNameTests(unittest.TestCase):
+    def test_the_workflow_takes_every_version_the_build_takes(self) -> None:
+        workflow = (APPLIANCE.parent.parent / ".github" / "workflows" / "release-test-appliance.yml").read_text()
+        name_rule = re.search(r'"\$\{name\}" =~ (\S+) \]\]', workflow).group(1)
+        version_rule = re.search(r"^readonly VERSION_PATTERN='(.*)'$", (APPLIANCE / "build.sh").read_text(), re.MULTILINE).group(1)
+        self.assertEqual(f"^meho-appliance-{version_rule[1:-1]}\\.ova$", name_rule)
+        for name in ("meho-appliance-0.49.0.ova", "meho-appliance-1.2.3-rc.1.ova", "meho-appliance-1.2.3-rc-1.ova"):
+            self.assertRegex(name, name_rule)
+        for name in ("meho-appliance-1.2.ova", "../meho-appliance-1.2.3.ova", "meho-appliance-1.2.3.ova.sh"):
+            self.assertNotRegex(name, name_rule)
 
 
 class WizardTests(unittest.TestCase):
@@ -280,7 +323,7 @@ class WizardTests(unittest.TestCase):
         self.assertEqual(200, len(passwords))
         for password in passwords:
             self.assertTrue(wizard.meets_rules(password), password)
-            self.assertTrue(set(password) <= set(wizard.ALPHABET))
+            self.assertLessEqual(set(password), set(wizard.ALPHABET))
 
     def test_the_rules_refuse_each_kind_of_bad_password(self) -> None:
         self.assertTrue(wizard.meets_rules("Nq7#Lp2!xRv9%Tz4"))
@@ -345,13 +388,13 @@ class ReleaseTestScriptTests(unittest.TestCase):
 
     # --- import -------------------------------------------------------------
 
-    def stub_govc(self, *, find: str = "", destroy_fails: str = "") -> None:
+    def stub_govc(self, *, find: str = "", destroy_fails: str = "", find_fails: str = "") -> None:
         write_program(self.bin / "govc", f"""\
             echo "govc $*" >> "$LOG"
             case $1 in
                 import.spec) cat {FIXTURES / "govc-import-spec.json"} ;;
                 import.ova) cp "$5" "$LOG.options" ;;
-                find) [[ " {find} " == *" $5 "* ]] && echo "/dc/vm/$5" || true ;;
+                find) [[ "$5" != "{find_fails}" ]] || exit 1; [[ " {find} " == *" $5 "* ]] && echo "/dc/vm/$5" || true ;;
                 vm.destroy) [[ "$2" != "{destroy_fails}" ]] ;;
             esac
             """)
@@ -397,12 +440,18 @@ class ReleaseTestScriptTests(unittest.TestCase):
             """)
         checks = self.tmp / "done-count"
         checks.write_text("0")
+        # /var/lib/meho is for root only, as on the appliance: admin reads it
+        # only through sudo with the new password.
         write_program(self.bin / "ssh", f"""\
             echo "ssh $*" >> "$LOG"
             case "$*" in
-                *" test -e /var/lib/meho/firststart.done")
+                *"sudo -S -p '' test -e /var/lib/meho/firststart.done ")
+                    [[ $(cat) == {NEW_PASSWORD!r} ]] || exit 1
                     n=$(( $(<{checks}) + 1 )); echo $n > {checks}; (( n > {done_after} )) ;;
-                *" cat /var/lib/meho/firststart/failed") printf '%s' {failed!r}; [[ -n {failed!r} ]] ;;
+                *"sudo -S -p '' cat /var/lib/meho/firststart/failed ")
+                    [[ $(cat) == {NEW_PASSWORD!r} ]] || exit 1
+                    printf '%s' {failed!r}; [[ -n {failed!r} ]] ;;
+                *" /var/lib/meho/"*) echo "Permission denied" >&2; exit 1 ;;
                 *) echo "stdin=$(cat)" >> "$LOG" ;;
             esac
             """)
@@ -416,6 +465,16 @@ class ReleaseTestScriptTests(unittest.TestCase):
         self.assertIn("[ok]   the first login changed the expired wizard password", result.stdout)
         self.assertIn("[ok]   first start is done", result.stdout)
         self.assertEqual(3, len(Path(f"{self.log}.secret").read_text().splitlines()))
+        self.assertNotIn(NEW_PASSWORD, "\n".join(self.logged()))
+
+    def test_first_start_is_not_seen_without_sudo(self) -> None:
+        # With the wrong password sudo fails, as admin alone cannot read the
+        # folder: the test waits and then stops; it never reads "done".
+        self.stub_login([0], done_after=0)
+        self.env["MEHO_ADMIN_NEW_PASSWORD"] = "Wrong-Pass-4816-xyQ"
+        result = self.run_script("first-login", "192.0.2.10")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("first start was not done within 0 minutes", result.stderr)
 
     def test_first_login_stops_when_the_change_is_refused(self) -> None:
         self.stub_login([2])
@@ -451,6 +510,30 @@ class ReleaseTestScriptTests(unittest.TestCase):
         self.assertNotIn(NEW_PASSWORD, command)
         self.assertIn("admin@192.0.2.10 sudo -S -p '' meho-host admin-network 192.0.2.1", command)
         self.assertEqual(f"stdin={NEW_PASSWORD}", stdin)
+
+    def test_admin_network_answers_meho_hosts_question(self) -> None:
+        # The stand-in ssh runs the remote command here, with a stand-in sudo
+        # and a meho-host that asks "Type yes" as the real one does.
+        write_program(self.bin / "ssh", """\
+            echo "ssh $*" >> "$LOG"
+            bash -c "${!#}"
+            """)
+        write_program(self.bin / "sudo", f"""\
+            read -r password; [[ $password == {NEW_PASSWORD!r} ]] || exit 1
+            [[ "$1 $2 $3" == "-S -p " ]] || exit 1
+            shift 3; exec "$@"
+            """)
+        write_program(self.bin / "meho-host", """\
+            printf 'Change the SSH rule anyway? Type yes to go on: '
+            read -r answer || true
+            [[ $answer == yes ]] || { echo "Stopped. Nothing was changed."; exit 1; }
+            echo "meho-host $*" >> "$LOG"
+            """)
+        result = self.run_script("admin-network", "192.0.2.10", "192.0.2.1")
+
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("meho-host admin-network 192.0.2.1", self.logged()[-1])
+        self.assertNotIn(NEW_PASSWORD, "\n".join(self.logged()))
 
     # --- ports ------------------------------------------------------------------
 
@@ -525,6 +608,15 @@ class ReleaseTestScriptTests(unittest.TestCase):
         self.assertIn("[ok]   deleted vm-b", result.stdout)
         self.assertIn("[ok]   vm-c is not there", result.stdout)
         self.assertNotIn("govc vm.destroy vm-c", self.logged())
+
+    def test_a_failed_lookup_is_not_a_deleted_vm(self) -> None:
+        self.stub_govc(find="vm-b", find_fails="vm-a")
+        result = self.run_script("destroy", "vm-a", "vm-b")
+
+        self.assertEqual(1, result.returncode)
+        self.assertIn("[FAIL] could not look up vm-a; check in vCenter that it is gone.", result.stderr)
+        self.assertNotIn("vm-a is not there", result.stdout)
+        self.assertIn("[ok]   deleted vm-b", result.stdout)
 
     def test_wrong_usage_is_exit_2(self) -> None:
         for args in ((), ("nothing",), ("ports", "192.0.2.10", "maybe"), ("import", "vm-a")):

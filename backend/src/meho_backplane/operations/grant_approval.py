@@ -310,9 +310,9 @@ def register_platform_admin_approves(
     _PLATFORM_ADMIN_APPROVES[op_id] = check
 
 
-#: A check of a call that may wait: (approval card, params, tenant) -> why it
-#: cannot run, or ``None``.
-CannotRunCheck = Callable[[dict[str, Any], dict[str, Any], uuid.UUID], Awaitable[str | None]]
+#: A check of a call that may wait: (approval card, params, tenant, whether the card
+#: comes from a stored request) -> why it cannot run, or ``None``.
+CannotRunCheck = Callable[[dict[str, Any], dict[str, Any], uuid.UUID, bool], Awaitable[str | None]]
 
 #: Operations with a check of whether the call can run: op_id -> the check.
 _NOBODY_APPROVES: dict[str, CannotRunCheck] = {}
@@ -329,14 +329,19 @@ def register_nobody_approves(op_id: str, check: CannotRunCheck) -> None:
 
 
 async def nobody_approves_reason(
-    op_id: str, proposed_effect: dict[str, Any] | None, params: Any, tenant_id: uuid.UUID
+    op_id: str,
+    proposed_effect: dict[str, Any] | None,
+    params: Any,
+    tenant_id: uuid.UUID,
+    *,
+    stored: bool,
 ) -> str | None:
     """Why a call of *op_id* with this card cannot run, or ``None`` (also with no check)."""
     check = _NOBODY_APPROVES.get(op_id)
     if check is None:
         return None
     card = (proposed_effect or {}).get("preview")
-    return await check(card if isinstance(card, dict) else {}, params or {}, tenant_id)
+    return await check(card if isinstance(card, dict) else {}, params or {}, tenant_id, stored)
 
 
 def _card_check(

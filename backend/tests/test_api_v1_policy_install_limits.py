@@ -54,8 +54,10 @@ from meho_backplane.connectors.policy.apply import (
     INSTALL_POLICY_CHANGED,
     NO_PLAN_NOBODY_APPROVES,
     PLAN_HAS_MISTAKES,
+    PLAN_NOT_THE_SAME,
     POLICY_APPLY_OP_ID,
     SWITCH_OFF_IMPORT,
+    plan_as_text,
     policy_apply,
 )
 from meho_backplane.connectors.policy.apply_card import PLANNED_WITH_INSTALL_KEY
@@ -417,7 +419,28 @@ _CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
         INSTALL_POLICY_CHANGED,
     ),
     "import off": (None, dict, {}, SWITCH_OFF_IMPORT),
+    "new operation": (None, dict, {}, PLAN_NOT_THE_SAME),
 }
+
+
+async def _add_stop_op(embedding: AsyncMock) -> str:
+    """A new fixture operation that waits for approval; it registers no check."""
+    await register_typed_operation(
+        product="inslim",
+        version="1.x",
+        impl_id="inslim",
+        op_id="inslim.vm.stop",
+        handler=h._handler,
+        summary="Fixture operation.",
+        description="Fixture operation.",
+        parameter_schema={"type": "object", "properties": {}},
+        group_key="compute",
+        when_to_use="Fixture group.",
+        safety_level="dangerous",
+        requires_approval=True,
+        embedding_service=embedding,
+    )
+    return "inslim.vm.stop"
 
 
 async def _card_fails(ctx: Any) -> dict[str, Any]:
@@ -460,6 +483,8 @@ async def test_each_reason_an_import_cannot_run_gives_one_refusal(
     if case == "import off":  # the real setting: no CUSTOM_POLICY, no POLICY_CLASSIFICATION
         monkeypatch.delenv("CUSTOM_POLICY")
         get_settings.cache_clear()
+    if case == "new operation":  # no named check knows it; the plan of now lists it
+        await _add_stop_op(embedding)
     for approver in (h.person("tenant-b", platform_admin=False), h.person("platform-b")):
         with pytest.raises(RightsChangeApprovalError) as refused:
             await h.approve(request.id, approver)
@@ -478,22 +503,7 @@ async def test_each_reason_an_import_cannot_run_gives_one_refusal(
 @pytest.mark.usefixtures("switch_on")
 async def test_an_operation_with_no_check_keeps_its_path(embedding: AsyncMock) -> None:
     """With no registered check, the call waits, the preview says so, and a click approves it."""
-    op_id = "inslim.vm.stop"
-    await register_typed_operation(
-        product="inslim",
-        version="1.x",
-        impl_id="inslim",
-        op_id=op_id,
-        handler=h._handler,
-        summary="Fixture operation.",
-        description="Fixture operation.",
-        parameter_schema={"type": "object", "properties": {}},
-        group_key="compute",
-        when_to_use="Fixture group.",
-        safety_level="dangerous",
-        requires_approval=True,
-        embedding_service=embedding,
-    )
+    op_id = await _add_stop_op(embedding)
     assert op_id not in grant_approval._NOBODY_APPROVES
     call = {
         "operator": h.person("admin-a", web=False),
@@ -507,6 +517,15 @@ async def test_an_operation_with_no_check_keeps_its_path(embedding: AsyncMock) -
     (request,) = await h.requests()
     await h.approve(request.id, h.person("admin-b"))
     assert [r.status for r in await h.requests()] == ["approved"]
+
+
+def test_the_plan_compare_does_not_count_the_order_of_a_list() -> None:
+    """The same plan with its rows in another order is equal; a different plan is not."""
+    rows = [{"op_id": "inslim.vm.list"}, {"op_id": "inslim.vm.restart"}]
+    plan = {"diff": {"operations_changed": rows}, "mistakes": [], "no_change": False}
+    other_order = {**plan, "diff": {"operations_changed": rows[::-1]}, "warnings": ["a note"]}
+    assert plan_as_text(plan) == plan_as_text(other_order)
+    assert plan_as_text(plan) != plan_as_text({**plan, "diff": {"operations_changed": rows[:1]}})
 
 
 @pytest.mark.asyncio

@@ -1811,6 +1811,18 @@ changed stored policy depend on the moment, so they can still turn up at
 the run. An admin's run at once in the web console has no card; there the
 import plans the file itself and its own checks refuse it.
 
+The last check runs only on a stored card, at the approve click and at the
+run (the hook's `stored` flag). MEHO makes the plan again, now, from the
+stored file and the state of now, and compares what it does (the diff, the
+mistakes and the no-change part, with every list sorted; not the warnings)
+with the card. When they differ, nobody can approve and the run refuses
+before its first change: "The import would do something else now than the
+card shows, so nobody can approve it. Make a new request." This catches any
+stored change that alters the import, also one no named check knows, for
+example a removed risk-level edit or a new operation in the catalog. The
+store and the preview are not compared: their card was just built, and the
+preview's card is the short form.
+
 **The audit row of a refused click in the web console.** The console
 answers a refused click on Approve or Reject with a page, often with HTTP
 200. The one audit row of the click has `outcome: refused` in its payload

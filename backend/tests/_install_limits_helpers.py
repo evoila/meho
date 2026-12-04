@@ -293,6 +293,8 @@ async def tenant_import(tenant_id: uuid.UUID) -> tuple[dict[str, Any], dict[str,
     return {"scope": "tenant", "file": content, **facts}, {
         "scope": "tenant",
         "mistakes": plan.mistakes,
+        "diff": plan.diff,
+        "no_change": plan.no_change,
         **facts,
     }
 

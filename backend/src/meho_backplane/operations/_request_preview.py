@@ -1061,7 +1061,9 @@ async def preview_dispatch(
         and governance.get("policy_verdict") == PermissionVerdict.NEEDS_APPROVAL
     ):
         effect = envelope.get("proposed_effect")
-        cannot_run = await nobody_approves_reason(op_id, effect, params, operator.tenant_id)
+        cannot_run = await nobody_approves_reason(
+            op_id, effect, params, operator.tenant_id, stored=False
+        )
         if cannot_run is not None:
             refused = result_park_check_refused(op_id, cannot_run, 0.0)
             envelope = _refused_envelope(

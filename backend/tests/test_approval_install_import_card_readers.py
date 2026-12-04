@@ -18,6 +18,7 @@ pages still answer at once: the shared test setup drops that write.
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 from unittest.mock import AsyncMock
@@ -31,7 +32,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.connectors.policy.apply_card_readers import card_without_tenant_parts
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EventOutbox
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EventOutbox
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.settings import get_settings
 
@@ -214,6 +215,13 @@ async def test_the_platform_admin_who_approves_sees_every_part_and_the_run_appli
 ) -> None:
     await setup_ops(embedding)
     key, request_id, _stored = await _ask_as(client, "kid-card-approve", tenant_data=True)
+    # The approved card must be the import's own plan: take the hand-made part out again.
+    async with get_sessionmaker()() as session, session.begin():
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        effect = copy.deepcopy(row.proposed_effect)
+        del effect["preview"]["diff"]["agents_above_limit"]
+        row.proposed_effect = effect
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         (stored_before,) = await requests()

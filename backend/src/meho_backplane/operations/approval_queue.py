@@ -5244,7 +5244,7 @@ async def _load_pending_for_approval(
         raise ApprovalRequestExpiredError(request_id)
     # A change that cannot run now is refused for every person (``register_nobody_approves``).
     cannot_run = await nobody_approves_reason(
-        request.op_id, request.proposed_effect, request.params, request.tenant_id
+        request.op_id, request.proposed_effect, request.params, request.tenant_id, stored=True
     )
     if cannot_run is not None:
         raise RightsChangeApprovalError(

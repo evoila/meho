@@ -47,6 +47,7 @@ on, like ``policy.classify``.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.delegation import resolve_actor_sub
@@ -131,6 +132,12 @@ NO_PLAN_NOBODY_APPROVES: Final[str] = (
 FILE_HASH_DIFFERS: Final[str] = (
     "The file does not match its SHA-256 (file_sha256), so the import cannot run, and "
     "nobody can approve it. Send the import again."
+)
+
+#: Why nobody approves an import and the run refuses it: the plan of now is not the card's.
+PLAN_NOT_THE_SAME: Final[str] = (
+    "The import would do something else now than the card shows, so nobody can approve "
+    "it. Make a new request."
 )
 
 #: Why nobody approves an import and it does not wait: its plan has mistakes.
@@ -275,8 +282,23 @@ def install_import_approver_refusal(card: dict[str, Any]) -> str | None:
     return None
 
 
+def plan_as_text(plan: dict[str, Any]) -> str:
+    """What a plan does (its diff, mistakes and no-change part) as text, with every list sorted."""
+
+    def _sorted(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: _sorted(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return sorted((_sorted(item) for item in value), key=lambda item: json.dumps(item))
+        return value
+
+    parts = {k: plan.get(k) for k in ("diff", "mistakes", "no_change")}
+    parts = json.loads(json.dumps(parts, default=str))
+    return json.dumps(_sorted(parts), sort_keys=True)
+
+
 async def import_refusal(
-    card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID
+    card: dict[str, Any], params: dict[str, Any], tenant_id: uuid.UUID, stored: bool
 ) -> str | None:
     """Why the import of *params* with this approval card cannot run now, or ``None``.
 
@@ -285,7 +307,8 @@ async def import_refusal(
     the import waits, every approve click, and ``preview_operation``
     (``register_nobody_approves``). The switch, the ``CUSTOM_POLICY`` value
     and a stored policy that changed after the plan depend on the moment:
-    they can still turn up at the run.
+    they can still turn up at the run. The last check, for a *stored* card
+    only (the click and the run): the plan made now equals the card's plan.
     """
     if not classification_enabled():
         return SWITCH_OFF_IMPORT
@@ -306,6 +329,16 @@ async def import_refusal(
         install = card.get(PLANNED_WITH_INSTALL_KEY)
         if custom_policy and install and install != await install_limits_sha256(session):
             return INSTALL_POLICY_CHANGED
+        if stored:
+            plan = await build_plan(
+                session,
+                scope=scope,
+                tenant_id=tenant_id,
+                content=str(params.get("file", "")).encode("utf-8"),
+                custom_policy=custom_policy,
+            )
+            if plan_as_text(vars(plan)) != plan_as_text(card):
+                return PLAN_NOT_THE_SAME
     return None
 
 
@@ -358,7 +391,7 @@ async def policy_apply(operator: Operator, target: Any, params: dict[str, Any]) 
     The admin who approves may be the person who asked.
     """
     card = approved_preview(POLICY_APPLY_OP_ID)
-    refusal = None if card is None else await import_refusal(card, params, operator.tenant_id)
+    refusal = None if card is None else await import_refusal(card, params, operator.tenant_id, True)
     if refusal is not None:
         raise ValueError(refusal)
     if not classification_enabled():

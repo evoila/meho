@@ -36220,8 +36220,8 @@
             "$ref": "#/components/schemas/SensorSeverity",
             "default": "critical"
           },
-          "failed_call_state": {
-            "$ref": "#/components/schemas/SensorFailedCallState",
+          "refused_sign_in_state": {
+            "$ref": "#/components/schemas/SensorRefusedSignInState",
             "default": "unknown"
           },
           "for_seconds": {
@@ -46033,8 +46033,8 @@
             "$ref": "#/components/schemas/SensorSeverity",
             "default": "critical"
           },
-          "failed_call_state": {
-            "$ref": "#/components/schemas/SensorFailedCallState",
+          "refused_sign_in_state": {
+            "$ref": "#/components/schemas/SensorRefusedSignInState",
             "default": "unknown"
           },
           "for_seconds": {
@@ -46092,16 +46092,6 @@
         ],
         "title": "SensorCreate",
         "description": "Request body for ``POST /api/v1/sensors``.\n\nDiscriminated by *cadence_kind*: exactly one of ``interval_seconds``\n(interval cadence, 5..86400 s) / ``cron_expr`` + ``timezone`` (cron\ncadence) must be set, matching the DB-side ``ck_sensor_cadence_fields``\ninvariant. The :meth:`_validate_cadence_and_assertion` validator\nenforces this at the wire, validates the cron expression + timezone\nexactly as :mod:`meho_backplane.scheduler.schemas` does, and caps the\nserialized assertion size.\n\n``status`` is deliberately **not** a field: sensors are\nset-at-create-only (like scheduled triggers), and a row is only ever\nparked (``status='paused'``) by #2505's runner, never at create. With\n``extra=\"forbid\"`` a body carrying ``status`` is a 422.\n\n*identity_sub* defaults to ``\"__sensor__\"`` (the sentinel #2505's\nrunner dispatches under). It is the ``sub`` every scheduled dispatch is\naudit-attributed to (``AuditLog.operator_sub`` / broadcast\n``principal_sub``), so :meth:`SensorAdminService.create` accepts only the\nsentinel or the creating operator's own sub -- any other value is refused\nwith ``sensor_identity_sub_forbidden`` (#2699). The wire model only\nlength-caps it here; the ownership check lives at the service choke point\nbecause Pydantic has no access to the authenticated operator.\n*tenant_id* (optional) lets a platform-admin caller target another tenant;\nthe boundary enforces the RBAC."
-      },
-      "SensorFailedCallState": {
-        "type": "string",
-        "enum": [
-          "unknown",
-          "degraded",
-          "critical"
-        ],
-        "title": "SensorFailedCallState",
-        "description": "The state a Sensor (a check) stores when its call fails.\n\nA failed call: the target refused the sign-in, the connector answered\nwith an error, the call ran out of time, or the call raised an error.\nunknown (the default) is what MEHO always stored before this setting.\nThe Sensor's severity still limits the state on the Dashboard."
       },
       "SensorListResponse": {
         "properties": {
@@ -46199,8 +46189,8 @@
           "severity": {
             "$ref": "#/components/schemas/SensorSeverity"
           },
-          "failed_call_state": {
-            "$ref": "#/components/schemas/SensorFailedCallState"
+          "refused_sign_in_state": {
+            "$ref": "#/components/schemas/SensorRefusedSignInState"
           },
           "for_seconds": {
             "type": "integer",
@@ -46306,7 +46296,7 @@
           "timezone",
           "next_fire_at",
           "severity",
-          "failed_call_state",
+          "refused_sign_in_state",
           "for_seconds",
           "retry_times",
           "retry_backoff_seconds",
@@ -46324,6 +46314,16 @@
         ],
         "title": "SensorRead",
         "description": "Response shape for one ``sensor`` row.\n\nMirrors :class:`~meho_backplane.db.models.Sensor`'s column set,\nprojected to the wire types the JSON renderer can serialise. Includes\nthe latest-result projection (``last_state`` / ``last_value`` /\n``last_evidence`` / ``last_evaluated_at`` / ``state_since``) so the\nlist response carries the current status view (there is no REST\nGET-by-id -- the mould exposes none). ``frozen=True`` so a route\nhandler cannot mutate the row after returning it."
+      },
+      "SensorRefusedSignInState": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "degraded",
+          "critical"
+        ],
+        "title": "SensorRefusedSignInState",
+        "description": "The state a Sensor (a check) stores when the target refused the sign-in.\n\nOnly a refused sign-in uses it: the answer's error code is\nconnector_auth_failed. Every other error stays unknown.\nunknown (the default) is what MEHO always stored before this setting.\nThe Sensor's severity still limits the state on the Dashboard."
       },
       "SensorResultListResponse": {
         "properties": {
@@ -46529,8 +46529,8 @@
             "$ref": "#/components/schemas/SensorSeverity",
             "nullable": true
           },
-          "failed_call_state": {
-            "$ref": "#/components/schemas/SensorFailedCallState",
+          "refused_sign_in_state": {
+            "$ref": "#/components/schemas/SensorRefusedSignInState",
             "nullable": true
           },
           "status": {

@@ -32,7 +32,7 @@ from pydantic.json_schema import SkipJsonSchema
 from meho_backplane.checks.assertions import AssertionSpec, CheckState
 from meho_backplane.db.models import (
     SensorCadenceKind,
-    SensorFailedCallState,
+    SensorRefusedSignInState,
     SensorSeverity,
     SensorStatus,
 )
@@ -170,9 +170,9 @@ class SensorCreate(BaseModel):
     cron_expr: Annotated[str | None, Field(max_length=_CRON_EXPR_MAX_LENGTH)] = None
     timezone: Annotated[str, Field(max_length=_TIMEZONE_MAX_LENGTH)] = "UTC"
     severity: SensorSeverity = SensorSeverity.CRITICAL
-    #: The state stored when the call fails (refused sign-in, connector
-    #: error, timeout, raised error). ``unknown`` keeps the old behaviour.
-    failed_call_state: SensorFailedCallState = SensorFailedCallState.UNKNOWN
+    #: The state stored when the target refused the sign-in. ``unknown``
+    #: keeps the old behaviour.
+    refused_sign_in_state: SensorRefusedSignInState = SensorRefusedSignInState.UNKNOWN
     for_seconds: Annotated[int, Field(ge=0)] = 0
     retry_times: Annotated[int, Field(ge=0, le=_RETRY_TIMES_MAX)] = 0
     retry_backoff_seconds: Annotated[
@@ -279,7 +279,7 @@ class SensorRead(BaseModel):
     timezone: str
     next_fire_at: datetime | None
     severity: SensorSeverity
-    failed_call_state: SensorFailedCallState
+    refused_sign_in_state: SensorRefusedSignInState
     for_seconds: int
     retry_times: int
     retry_backoff_seconds: int

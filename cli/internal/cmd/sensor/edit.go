@@ -24,7 +24,7 @@ import (
 //	  [--params @file|<json>] [--assertion @file|<json>]
 //	  [--cadence-kind interval|cron] [--interval-seconds N]
 //	  [--cron-expr E] [--timezone TZ] [--severity degraded|critical]
-//	  [--failed-call-state unknown|degraded|critical]
+//	  [--refused-sign-in-state unknown|degraded|critical]
 //	  [--tenant T] [--json] [--backplane <url>]
 //
 // Role: tenant_admin. Only the flags the operator sets are sent. The id,
@@ -39,8 +39,8 @@ func newEditCmd() *cobra.Command {
 			"its result history and its place in every dashboard. It runs " +
 			"once right after the change. Tenant_admin only.\n\n" +
 			"You can change --name, --connector-id, --op-id, --params, " +
-			"--assertion, the cadence, --severity and --failed-call-state " +
-			"(the state stored when the call fails). To switch the cadence " +
+			"--assertion, the cadence, --severity and --refused-sign-in-state " +
+			"(the state stored when the target refused the sign-in). To switch the cadence " +
 			"kind, give --cadence-kind with its field: --interval-seconds " +
 			"for interval, --cron-expr (and optionally --timezone) for cron.\n\n" +
 			"The changed sensor is checked like a new one: the operation must " +
@@ -70,8 +70,8 @@ func newEditCmd() *cobra.Command {
 	f.StringVar(&opts.CronExpr, "cron-expr", "", "new 5-field cron expression")
 	f.StringVar(&opts.Timezone, "timezone", "", "new IANA timezone for cron evaluation")
 	f.StringVar(&opts.Severity, "severity", "", "new severity: degraded | critical")
-	f.StringVar(&opts.FailedCallState, "failed-call-state", "",
-		"new state stored when the call fails: unknown | degraded | critical")
+	f.StringVar(&opts.RefusedSignInState, "refused-sign-in-state", "",
+		"new state stored when the target refused the sign-in: unknown | degraded | critical")
 	f.StringVar(&opts.Tenant, "tenant", "",
 		"target tenant UUID (platform_admin cross-tenant edit)")
 	f.BoolVar(&opts.JSONOut, "json", false, "emit raw Sensor JSON instead of the human summary")
@@ -81,21 +81,21 @@ func newEditCmd() *cobra.Command {
 }
 
 type editOptions struct {
-	SensorID          string
-	Name              string
-	ConnectorID       string
-	OpID              string
-	ParamsArg         string
-	AssertionArg      string
-	CadenceKind       string
-	IntervalSeconds   int
-	CronExpr          string
-	Timezone          string
-	Severity          string
-	FailedCallState   string
-	Tenant            string
-	JSONOut           bool
-	BackplaneOverride string
+	SensorID           string
+	Name               string
+	ConnectorID        string
+	OpID               string
+	ParamsArg          string
+	AssertionArg       string
+	CadenceKind        string
+	IntervalSeconds    int
+	CronExpr           string
+	Timezone           string
+	Severity           string
+	RefusedSignInState string
+	Tenant             string
+	JSONOut            bool
+	BackplaneOverride  string
 
 	// changed reports whether the operator set a flag. Nil means none.
 	changed func(name string) bool
@@ -224,12 +224,12 @@ func buildEditBody(cmd *cobra.Command, opts editOptions) (api.SensorUpdate, bool
 		body.Severity = &sev
 		anySet = true
 	}
-	if opts.isSet("failed-call-state") {
-		if !validFailedCallStates[opts.FailedCallState] {
-			return body, false, errors.New(errFailedCallState)
+	if opts.isSet("refused-sign-in-state") {
+		if !validRefusedSignInStates[opts.RefusedSignInState] {
+			return body, false, errors.New(errRefusedSignInState)
 		}
-		state := api.SensorFailedCallState(opts.FailedCallState)
-		body.FailedCallState = &state
+		state := api.SensorRefusedSignInState(opts.RefusedSignInState)
+		body.RefusedSignInState = &state
 		anySet = true
 	}
 	return body, anySet, nil

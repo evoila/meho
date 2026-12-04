@@ -76,7 +76,7 @@ from meho_backplane.db.models import (
     CheckDashboardSensor,
     Sensor,
     SensorCadenceKind,
-    SensorFailedCallState,
+    SensorRefusedSignInState,
     SensorSeverity,
     SensorStatus,
 )
@@ -104,7 +104,7 @@ _SENSOR_FIELDS: tuple[str, ...] = (
     "cron_expr",
     "timezone",
     "severity",
-    "failed_call_state",
+    "refused_sign_in_state",
     "for_seconds",
     "retry_times",
     "retry_backoff_seconds",
@@ -165,7 +165,7 @@ def _file_sensor(row: Sensor) -> DashboardFileSensor:
         cron_expr=row.cron_expr,
         timezone=row.timezone,
         severity=SensorSeverity(row.severity),
-        failed_call_state=SensorFailedCallState(row.failed_call_state),
+        refused_sign_in_state=SensorRefusedSignInState(row.refused_sign_in_state),
         for_seconds=row.for_seconds,
         retry_times=row.retry_times,
         retry_backoff_seconds=row.retry_backoff_seconds,
@@ -445,7 +445,7 @@ async def _sync_sensors(
                     identity_sub=body.identity_sub,
                     created_by_sub=created_by_sub,
                     base=now,
-                    failed_call_state=body.failed_call_state.value,
+                    refused_sign_in_state=body.refused_sign_in_state.value,
                 )
                 ids[body.name] = created.id
             continue

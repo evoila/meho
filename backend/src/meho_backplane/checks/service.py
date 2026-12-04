@@ -566,7 +566,7 @@ class SensorAdminService:
                     identity_sub=payload.identity_sub,
                     created_by_sub=created_by_sub,
                     runner_name=payload.runner_name,
-                    failed_call_state=payload.failed_call_state.value,
+                    refused_sign_in_state=payload.refused_sign_in_state.value,
                 )
                 await session.commit()
             except IntegrityError as exc:

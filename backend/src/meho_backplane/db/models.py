@@ -9496,11 +9496,11 @@ class SensorSeverity(StrEnum):
     CRITICAL = "critical"
 
 
-class SensorFailedCallState(StrEnum):
-    """The state a Sensor (a check) stores when its call fails.
+class SensorRefusedSignInState(StrEnum):
+    """The state a Sensor (a check) stores when the target refused the sign-in.
 
-    A failed call: the target refused the sign-in, the connector answered
-    with an error, the call ran out of time, or the call raised an error.
+    Only a refused sign-in uses it: the answer's error code is
+    connector_auth_failed. Every other error stays unknown.
     unknown (the default) is what MEHO always stored before this setting.
     The Sensor's severity still limits the state on the Dashboard.
     """
@@ -9522,9 +9522,9 @@ _SENSOR_STATUSES: tuple[str, ...] = tuple(s.value for s in SensorStatus)
 #: Closed ``sensor.severity`` vocabulary -- lock-step with :class:`SensorSeverity`.
 _SENSOR_SEVERITIES: tuple[str, ...] = tuple(s.value for s in SensorSeverity)
 
-#: Closed ``sensor.failed_call_state`` vocabulary -- lock-step with
-#: :class:`SensorFailedCallState`. Migration ``0201`` records its own literal.
-_SENSOR_FAILED_CALL_STATES: tuple[str, ...] = tuple(s.value for s in SensorFailedCallState)
+#: Closed ``sensor.refused_sign_in_state`` vocabulary -- lock-step with
+#: :class:`SensorRefusedSignInState`. Migration ``0201`` records its own literal.
+_SENSOR_REFUSED_SIGN_IN_STATES: tuple[str, ...] = tuple(s.value for s in SensorRefusedSignInState)
 
 #: Closed ``sensor.last_state`` vocabulary -- the five-state check
 #: vocabulary declared once in #2504's :data:`CheckState`. ``db.models``
@@ -9718,14 +9718,13 @@ class Sensor(Base):
         nullable=False,
         default=SensorSeverity.CRITICAL.value,
     )
-    # The state stored when the call fails (refused sign-in, connector
-    # error, timeout, raised error). ``unknown`` is the behaviour from
-    # before the setting.
-    failed_call_state: Mapped[str] = mapped_column(
+    # The state stored when the target refused the sign-in. ``unknown`` is
+    # the behaviour from before the setting.
+    refused_sign_in_state: Mapped[str] = mapped_column(
         Text,
         nullable=False,
-        default=SensorFailedCallState.UNKNOWN.value,
-        server_default=SensorFailedCallState.UNKNOWN.value,
+        default=SensorRefusedSignInState.UNKNOWN.value,
+        server_default=SensorRefusedSignInState.UNKNOWN.value,
     )
     # ``for:`` hold-time hysteresis input (#2506). Seconds a failing state
     # must persist before it counts; NOT NULL default 0. Stored here
@@ -9887,8 +9886,8 @@ class Sensor(Base):
             name="ck_sensor_severity",
         ),
         sa.CheckConstraint(
-            _ck_in("failed_call_state", _SENSOR_FAILED_CALL_STATES),
-            name="ck_sensor_failed_call_state",
+            _ck_in("refused_sign_in_state", _SENSOR_REFUSED_SIGN_IN_STATES),
+            name="ck_sensor_refused_sign_in_state",
         ),
         # ``last_state`` over exactly #2504's ``CheckState`` members. The
         # drift guard asserts this value set equals ``CheckState``.

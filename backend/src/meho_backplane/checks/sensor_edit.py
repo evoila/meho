@@ -64,7 +64,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     Sensor,
     SensorCadenceKind,
-    SensorFailedCallState,
+    SensorRefusedSignInState,
     SensorSeverity,
     SensorStatus,
 )
@@ -91,7 +91,7 @@ _EDITABLE_FIELDS: tuple[str, ...] = (
     "cron_expr",
     "timezone",
     "severity",
-    "failed_call_state",
+    "refused_sign_in_state",
 )
 
 #: The fields that decide what a Sensor runs. Changing one of them resets an
@@ -130,7 +130,7 @@ class SensorUpdate(BaseModel):
     cron_expr: Annotated[str, Field(min_length=1, max_length=_CRON_EXPR_MAX_LENGTH)] | None = None
     timezone: Annotated[str, Field(min_length=1, max_length=_TIMEZONE_MAX_LENGTH)] | None = None
     severity: SensorSeverity | None = None
-    failed_call_state: SensorFailedCallState | None = None
+    refused_sign_in_state: SensorRefusedSignInState | None = None
     status: Literal["active", "paused"] | None = None
 
     @model_validator(mode="after")
@@ -192,7 +192,7 @@ def _current_values(row: Sensor) -> dict[str, Any]:
         "cron_expr": row.cron_expr,
         "timezone": row.timezone,
         "severity": row.severity,
-        "failed_call_state": row.failed_call_state,
+        "refused_sign_in_state": row.refused_sign_in_state,
     }
 
 
@@ -290,7 +290,7 @@ def _apply(row: Sensor, merged: SensorCreate, now: datetime) -> None:
     row.cron_expr = merged.cron_expr
     row.timezone = merged.timezone
     row.severity = merged.severity.value
-    row.failed_call_state = merged.failed_call_state.value
+    row.refused_sign_in_state = merged.refused_sign_in_state.value
     row.pending_state = None
     row.pending_count = 0
     if (row.status_reason or "").startswith("invalid_cadence"):

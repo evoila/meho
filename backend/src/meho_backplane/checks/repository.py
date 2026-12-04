@@ -87,7 +87,7 @@ async def create_sensor(
     created_by_sub: str,
     base: datetime | None = None,
     runner_name: str | None = None,
-    failed_call_state: str = "unknown",
+    refused_sign_in_state: str = "unknown",
 ) -> Sensor:
     """Insert a sensor with a materialised first ``next_fire_at``.
 
@@ -132,7 +132,7 @@ async def create_sensor(
         timezone=timezone,
         next_fire_at=next_fire,
         severity=severity,
-        failed_call_state=failed_call_state,
+        refused_sign_in_state=refused_sign_in_state,
         for_seconds=for_seconds,
         retry_times=retry_times,
         retry_backoff_seconds=retry_backoff_seconds,

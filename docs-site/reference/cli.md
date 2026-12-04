@@ -5018,7 +5018,6 @@ meho sensor create [flags]
 - `--cadence-kind` — cadence kind: interval | cron
 - `--connector-id` — connector id of the operation to evaluate
 - `--cron-expr` — 5-field cron expression (required when --cadence-kind=cron)
-- `--failed-call-state` — state stored when the call fails: unknown | degraded | critical (default unknown)
 - `--for-seconds` — hold-time hysteresis in seconds a failing state must persist (default 0)
 - `--force` — create the sensor even when its connector does not fit the target's product and version
 - `--identity-sub` — identity sub the runner dispatches under (default '__sensor__')
@@ -5027,6 +5026,7 @@ meho sensor create [flags]
 - `--name` — operator-facing sensor name (unique per tenant)
 - `--op-id` — operation id (must be safety_level='safe')
 - `--params` — optional op-params JSON object (inline JSON, @<path>, or @-)
+- `--refused-sign-in-state` — state stored when the target refused the sign-in: unknown | degraded | critical (default unknown)
 - `--retry-backoff-seconds` — accelerated re-check spacing in seconds while a state change is pending, 5..300 (omitted when unset; the server then applies its default of 15)
 - `--retry-times` — consecutive confirming re-checks required before a state change commits, 0..5 (default 0 = off)
 - `--runner` — name of a runner that runs the check at its site (needs RUNNER_CHECKS_ENABLED)
@@ -5060,12 +5060,12 @@ meho sensor edit <sensor_id> [flags]
 - `--cadence-kind` — new cadence kind: interval | cron
 - `--connector-id` — new connector id
 - `--cron-expr` — new 5-field cron expression
-- `--failed-call-state` — new state stored when the call fails: unknown | degraded | critical
 - `--interval-seconds` — new interval in seconds, 5..86400
 - `--json` — emit raw Sensor JSON instead of the human summary
 - `--name` — new sensor name (unique per tenant)
 - `--op-id` — new operation id (must be safe)
 - `--params` — new op-params JSON object (inline JSON, @<path>, or @-)
+- `--refused-sign-in-state` — new state stored when the target refused the sign-in: unknown | degraded | critical
 - `--severity` — new severity: degraded | critical
 - `--tenant` — target tenant UUID (platform_admin cross-tenant edit)
 - `--timezone` — new IANA timezone for cron evaluation

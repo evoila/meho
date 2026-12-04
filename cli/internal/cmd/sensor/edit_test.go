@@ -47,7 +47,7 @@ func TestRunEditSendsOnlySetFields(t *testing.T) {
 		"--connector-id", "vmware-rest-9.1",
 		"--params", `{"folder":"<folder-id>"}`,
 		"--severity", "degraded",
-		"--failed-call-state", "critical",
+		"--refused-sign-in-state", "critical",
 		"--tenant", stubOtherTenant,
 		"--backplane", srv.URL)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestRunEditSendsOnlySetFields(t *testing.T) {
 		t.Errorf("expected tenant_filter in query; got %q", query)
 	}
 	if raw["connector_id"] != "vmware-rest-9.1" || raw["severity"] != "degraded" ||
-		raw["failed_call_state"] != "critical" {
+		raw["refused_sign_in_state"] != "critical" {
 		t.Errorf("set fields missing from body: %v", raw)
 	}
 	if params, ok := raw["params"].(map[string]any); !ok || params["folder"] != "<folder-id>" {
@@ -103,7 +103,7 @@ func TestRunEditRejectsBadInputLocally(t *testing.T) {
 	cases := [][]string{
 		{"not-a-uuid", "--name", "x"},
 		{stubSensorID, "--severity", "warning"},
-		{stubSensorID, "--failed-call-state", "ok"},
+		{stubSensorID, "--refused-sign-in-state", "ok"},
 		{stubSensorID, "--cadence-kind", "hourly"},
 		{stubSensorID, "--interval-seconds", "0"},
 		{stubSensorID, "--params", "null"},

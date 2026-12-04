@@ -255,6 +255,33 @@ async def test_runner_error_result_reads_unknown(client: TestClient, switch_on: 
     assert row.last_evidence is not None and row.last_evidence["reason"] == "runner_refused"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_code", "state", "count"),
+    [("connector_auth_failed", "critical", 1), (None, "unknown", 0)],
+)
+async def test_runner_refused_sign_in_takes_the_refused_sign_in_state(
+    client: TestClient, switch_on: None, error_code: str | None, state: str, count: int
+) -> None:
+    """Only the runner's refused sign-in takes the setting; another error stays unknown."""
+    await _seed_identities()
+    sensor_id = await _seed_sensor()
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(Sensor).where(Sensor.id == sensor_id).values(refused_sign_in_state="critical")
+        )
+        await session.commit()
+    body = {**_result(sensor_id, status="error"), "result": None, "error": "refused"}
+    if error_code is not None:
+        body["error_code"] = error_code
+    resp = _post(client, _RUNNER_A_ID, "runner-a", body)
+    assert resp.status_code == 200, resp.text
+    row = await _sensor(sensor_id)
+    assert row.last_state == state
+    assert row.last_evidence is not None and row.last_evidence["reason"] == "runner_error"
+    assert row.auth_failure_count == count
+
+
 # ---------------------------------------------------------------------------
 # What does not belong to the runner
 # ---------------------------------------------------------------------------

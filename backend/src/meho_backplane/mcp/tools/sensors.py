@@ -74,7 +74,7 @@ _SENSOR_OP_IDS: Final[dict[str, str]] = {
 
 #: Sensor fields the MCP tools neither take nor show. The REST routes, the
 #: CLI, the console and the Dashboard file have them.
-_NOT_ON_MCP: frozenset[str] = frozenset({"failed_call_state"})
+_NOT_ON_MCP: frozenset[str] = frozenset({"refused_sign_in_state"})
 
 
 def sensor_mcp_dict(entry: SensorRead) -> dict[str, Any]:

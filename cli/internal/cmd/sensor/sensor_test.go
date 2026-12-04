@@ -252,7 +252,7 @@ func TestBuildCreateBodyInterval(t *testing.T) {
 			CadenceKind:         "interval",
 			IntervalSeconds:     60,
 			Severity:            "degraded",
-			FailedCallState:     "critical",
+			RefusedSignInState:  "critical",
 			ForSeconds:          300,
 			RetryTimes:          2,
 			RetryBackoffSeconds: 30,
@@ -275,8 +275,8 @@ func TestBuildCreateBodyInterval(t *testing.T) {
 	if body.Severity == nil || string(*body.Severity) != "degraded" {
 		t.Errorf("severity not forwarded; got %+v", body.Severity)
 	}
-	if body.FailedCallState == nil || *body.FailedCallState != api.SensorFailedCallStateCritical {
-		t.Errorf("failed_call_state not forwarded; got %+v", body.FailedCallState)
+	if body.RefusedSignInState == nil || *body.RefusedSignInState != api.SensorRefusedSignInStateCritical {
+		t.Errorf("refused_sign_in_state not forwarded; got %+v", body.RefusedSignInState)
 	}
 	if body.ForSeconds == nil || *body.ForSeconds != 300 {
 		t.Errorf("for_seconds not forwarded; got %+v", body.ForSeconds)
@@ -326,8 +326,8 @@ func TestBuildCreateBodyCron(t *testing.T) {
 		t.Errorf("tenant_id not forwarded; got %+v", body.TenantId)
 	}
 	// Unset confirmation knobs stay omitted so the server defaults apply.
-	if body.FailedCallState != nil {
-		t.Errorf("failed_call_state should stay nil when unset; got %+v", body.FailedCallState)
+	if body.RefusedSignInState != nil {
+		t.Errorf("refused_sign_in_state should stay nil when unset; got %+v", body.RefusedSignInState)
 	}
 	if body.RetryTimes != nil {
 		t.Errorf("retry_times should stay nil when unset; got %+v", body.RetryTimes)
@@ -598,16 +598,16 @@ func TestRunCreateRejectsNegativeIntervalSeconds(t *testing.T) {
 	}
 }
 
-func TestRunCreateRejectsUnknownFailedCallState(t *testing.T) {
+func TestRunCreateRejectsUnknownRefusedSignInState(t *testing.T) {
 	cmd, _, stderr := newRunCmd(t)
 	err := runCreate(cmd, createOptions{
 		Name: "x", ConnectorID: "c-1.0", OpID: "o", AssertionArg: stubAssertion,
-		CadenceKind: "interval", IntervalSeconds: 60, FailedCallState: "ok",
+		CadenceKind: "interval", IntervalSeconds: 60, RefusedSignInState: "ok",
 	})
 	if err == nil {
-		t.Fatalf("expected validation error for --failed-call-state ok")
+		t.Fatalf("expected validation error for --refused-sign-in-state ok")
 	}
-	if !strings.Contains(stderr.String(), "--failed-call-state must be one of") {
+	if !strings.Contains(stderr.String(), "--refused-sign-in-state must be one of") {
 		t.Errorf("expected validation message; got %q", stderr.String())
 	}
 }

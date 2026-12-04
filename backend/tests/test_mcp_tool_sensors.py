@@ -291,35 +291,35 @@ def _create_args(**extra: Any) -> dict[str, Any]:
     }
 
 
-def test_mcp_create_does_not_offer_failed_call_state() -> None:
+def test_mcp_create_does_not_offer_refused_sign_in_state() -> None:
     """The setting is on REST, the CLI, the console and the file; not on MCP."""
     tool = get_tool("meho_sensor_create")
     assert tool is not None
     definition, _handler = tool
-    assert "failed_call_state" not in definition.inputSchema["properties"]
-    assert "failed_call_state" not in (definition.description or "")
+    assert "refused_sign_in_state" not in definition.inputSchema["properties"]
+    assert "refused_sign_in_state" not in (definition.description or "")
 
 
 @pytest.mark.asyncio
-async def test_mcp_sensor_answers_leave_out_failed_call_state() -> None:
+async def test_mcp_sensor_answers_leave_out_refused_sign_in_state() -> None:
     from meho_backplane.mcp.server import McpInvalidParamsError
 
     await _seed_tenant(_TENANT_A, "tenant-a")
     await _seed_descriptor(op_id=_SAFE_OP, safety_level="safe")
     created = await _sensor_tools._create_handler(_admin(), _create_args())
-    assert "failed_call_state" not in created["sensor"]
+    assert "refused_sign_in_state" not in created["sensor"]
     listed = await _sensor_tools._list_handler(_admin(), {})
     assert listed["sensors"]
-    assert all("failed_call_state" not in s for s in listed["sensors"])
+    assert all("refused_sign_in_state" not in s for s in listed["sensors"])
 
     # Refused like any other field the tool does not take, and nothing stored.
     with pytest.raises(McpInvalidParamsError) as other:
         await _sensor_tools._create_handler(_admin(), _create_args(name="x", bogus=1))
     with pytest.raises(McpInvalidParamsError) as hidden:
         await _sensor_tools._create_handler(
-            _admin(), _create_args(name="x", failed_call_state="critical")
+            _admin(), _create_args(name="x", refused_sign_in_state="critical")
         )
-    assert str(hidden.value) == str(other.value).replace("bogus", "failed_call_state")
+    assert str(hidden.value) == str(other.value).replace("bogus", "refused_sign_in_state")
     async with get_sessionmaker()() as session:
         names = (await session.execute(select(Sensor.name))).scalars().all()
     assert names == ["disk-space"]

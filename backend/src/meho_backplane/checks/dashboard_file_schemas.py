@@ -43,7 +43,7 @@ from meho_backplane.checks.schemas import (
     SensorCreate,
     SensorParams,
 )
-from meho_backplane.db.models import SensorCadenceKind, SensorFailedCallState, SensorSeverity
+from meho_backplane.db.models import SensorCadenceKind, SensorRefusedSignInState, SensorSeverity
 
 __all__ = [
     "DASHBOARD_FILE_FORMAT",
@@ -97,7 +97,7 @@ class DashboardFileSensor(BaseModel):
     cron_expr: Annotated[str | None, Field(max_length=_CRON_EXPR_MAX_LENGTH)] = None
     timezone: Annotated[str, Field(max_length=_TIMEZONE_MAX_LENGTH)] = "UTC"
     severity: SensorSeverity = SensorSeverity.CRITICAL
-    failed_call_state: SensorFailedCallState = SensorFailedCallState.UNKNOWN
+    refused_sign_in_state: SensorRefusedSignInState = SensorRefusedSignInState.UNKNOWN
     for_seconds: Annotated[int, Field(ge=0)] = 0
     retry_times: Annotated[int, Field(ge=0, le=_RETRY_TIMES_MAX)] = 0
     retry_backoff_seconds: Annotated[
@@ -124,7 +124,7 @@ class DashboardFileSensor(BaseModel):
             cron_expr=self.cron_expr,
             timezone=self.timezone,
             severity=self.severity,
-            failed_call_state=self.failed_call_state,
+            refused_sign_in_state=self.refused_sign_in_state,
             for_seconds=self.for_seconds,
             retry_times=self.retry_times,
             retry_backoff_seconds=self.retry_backoff_seconds,
@@ -155,7 +155,7 @@ class DashboardFile(BaseModel):
     def to_json(self) -> dict[str, Any]:
         """The file as the export writes it.
 
-        A Sensor's ``failed_call_state`` is left out when it is ``unknown``
+        A Sensor's ``refused_sign_in_state`` is left out when it is ``unknown``
         (the default), so the file still imports on a site whose importer
         does not know the field. The import reads a missing field as
         ``unknown``.
@@ -163,9 +163,9 @@ class DashboardFile(BaseModel):
         plain = {
             index
             for index, sensor in enumerate(self.sensors)
-            if sensor.failed_call_state == SensorFailedCallState.UNKNOWN
+            if sensor.refused_sign_in_state == SensorRefusedSignInState.UNKNOWN
         }
-        exclude: dict[str, Any] = {"sensors": {i: {"failed_call_state"} for i in plain}}
+        exclude: dict[str, Any] = {"sensors": {i: {"refused_sign_in_state"} for i in plain}}
         return self.model_dump(mode="json", exclude=exclude)
 
 

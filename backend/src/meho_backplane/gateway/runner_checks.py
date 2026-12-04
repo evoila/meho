@@ -81,7 +81,6 @@ from meho_backplane.checks.auth_park import (
 )
 from meho_backplane.checks.evaluate import evaluate_assertion
 from meho_backplane.checks.events import publish_sensor_changed, publish_sensor_parked
-from meho_backplane.checks.failed_call import apply_failed_call_state
 from meho_backplane.checks.investigate import (
     TransitionClaims,
     claim_transitions,
@@ -89,6 +88,7 @@ from meho_backplane.checks.investigate import (
     send_claimed_transitions,
 )
 from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
+from meho_backplane.checks.refused_sign_in import apply_refused_sign_in_state
 from meho_backplane.checks.repository import accelerate_sensor_next_fire, record_sensor_result
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -301,11 +301,10 @@ def _outcome_for(
         if item.error_code == AUTH_FAILED_ERROR_CODE:
             extra["error_code"] = AUTH_FAILED_ERROR_CODE
         outcome = _unknown(f"runner_{item.status}", **extra)
-        if item.status != "error":
-            # ``refused``: the runner did not run the call, so it did not fail.
+        if item.status != "error" or "error_code" not in extra:
             return outcome
-        # The runner's call failed: store the state the Sensor chose for it.
-        return apply_failed_call_state(outcome, sensor.failed_call_state)
+        # The target refused the runner's sign-in: store the state the Sensor chose.
+        return apply_refused_sign_in_state(outcome, sensor.refused_sign_in_state)
     try:
         spec = AssertionSpec.model_validate(sensor.assertion)
         return evaluate_assertion(spec, item.result, now=received_at)

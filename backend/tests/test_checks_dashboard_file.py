@@ -215,7 +215,9 @@ def _build_source(client: TestClient, headers: dict[str, str]) -> None:
             cron_expr="*/5 * * * *",
             timezone="Europe/Vienna",
         ),
-        _sensor_body("items-c", None, severity="critical", params={}, failed_call_state="critical"),
+        _sensor_body(
+            "items-c", None, severity="critical", params={}, refused_sign_in_state="critical"
+        ),
     ):
         resp = client.post("/api/v1/sensors", json=body, headers=headers)
         assert resp.status_code == 201, resp.text
@@ -263,7 +265,7 @@ _COMPARED = (
     "cron_expr",
     "timezone",
     "severity",
-    "failed_call_state",
+    "refused_sign_in_state",
     "for_seconds",
     "retry_times",
     "retry_backoff_seconds",
@@ -305,9 +307,9 @@ async def test_export_holds_settings_and_placeholders(client: TestClient, key: A
     assert by_name["items-c"]["target"] is None
     assert by_name["items-b"]["cron_expr"] == "*/5 * * * *"
     # The default is left out; a chosen value is in the file.
-    assert "failed_call_state" not in by_name["items-a"]
-    assert "failed_call_state" not in by_name["items-b"]
-    assert by_name["items-c"]["failed_call_state"] == "critical"
+    assert "refused_sign_in_state" not in by_name["items-a"]
+    assert "refused_sign_in_state" not in by_name["items-b"]
+    assert by_name["items-c"]["refused_sign_in_state"] == "critical"
     # No ids, no state and no mail address in the file.
     text = str(exported)
     assert "ops@example.com" not in text
@@ -315,14 +317,14 @@ async def test_export_holds_settings_and_placeholders(client: TestClient, key: A
 
 
 def _released_file_schema() -> dict[str, Any]:
-    """The file schema of release 0.49.0: today's, without ``failed_call_state``.
+    """The file schema of release 0.49.0: today's, without ``refused_sign_in_state``.
 
     That release refuses every Sensor field it does not know.
     """
     schema = DashboardFile.model_json_schema()
     sensor = schema["$defs"]["DashboardFileSensor"]
     assert sensor["additionalProperties"] is False
-    del sensor["properties"]["failed_call_state"]
+    del sensor["properties"]["refused_sign_in_state"]
     return schema
 
 
@@ -330,7 +332,7 @@ def _released_file_schema() -> dict[str, Any]:
 async def test_default_export_passes_the_released_schema(client: TestClient, key: Any) -> None:
     exported = await _setup(client, key)
     released = _released_file_schema()
-    # Only items-c chose a failed_call_state. Without it, the file is the
+    # Only items-c chose a refused_sign_in_state. Without it, the file is the
     # export of a Dashboard whose Sensors all keep the default.
     defaults = {**exported, "sensors": [s for s in exported["sensors"] if s["name"] != "items-c"]}
     jsonschema.validate(defaults, released)
@@ -414,9 +416,9 @@ async def test_export_from_a_import_into_b_gives_equal_sensors(
     assert in_b["items-a"].target == {"name": "site-b-one"}
     assert in_b["items-b"].target == {"name": "site-b-two"}
     assert in_b["items-c"].target is None
-    # A chosen failed_call_state survives export and import; the default too.
-    assert in_b["items-c"].failed_call_state == "critical"
-    assert in_b["items-a"].failed_call_state == "unknown"
+    # A chosen refused_sign_in_state survives export and import; the default too.
+    assert in_b["items-c"].refused_sign_in_state == "critical"
+    assert in_b["items-a"].refused_sign_in_state == "unknown"
 
     # Exporting from B gives the same file, with B's target names.
     again = client.get(_EXPORT, params={"name": "estate"}, headers=headers_b).json()

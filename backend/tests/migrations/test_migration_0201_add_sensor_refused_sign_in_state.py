@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Behavioural tests for ``0201_add_sensor_failed_call_state``.
+"""Behavioural tests for ``0201_add_sensor_refused_sign_in_state``.
 
-The migration adds ``sensor.failed_call_state`` (NOT NULL, default
+The migration adds ``sensor.refused_sign_in_state`` (NOT NULL, default
 ``unknown``, CHECK over ``unknown`` / ``degraded`` / ``critical``).
 An existing check gets ``unknown``, so it behaves as before.
 
@@ -90,7 +90,7 @@ def test_existing_check_gets_unknown(
 
     command.upgrade(cfg, _REVISION)
 
-    rows = _run(sync_url, "SELECT failed_call_state FROM sensor WHERE id = :id", id="7" * 32)
+    rows = _run(sync_url, "SELECT refused_sign_in_state FROM sensor WHERE id = :id", id="7" * 32)
     assert rows == [("unknown",)]
 
 
@@ -104,12 +104,12 @@ def test_check_takes_the_three_states(
     copy_migrated_db(cfg, _REVISION)
     _run(
         sync_url,
-        _INSERT.format(extra_cols="failed_call_state, ", extra_vals=":state, "),
+        _INSERT.format(extra_cols="refused_sign_in_state, ", extra_vals=":state, "),
         id="8" * 32,
         name="ok-value",
         state=value,
     )
-    assert _run(sync_url, "SELECT failed_call_state FROM sensor") == [(value,)]
+    assert _run(sync_url, "SELECT refused_sign_in_state FROM sensor") == [(value,)]
 
 
 @pytest.mark.parametrize("value", ["ok", "skip", "red"])
@@ -123,7 +123,7 @@ def test_check_refuses_other_states(
     with pytest.raises(IntegrityError):
         _run(
             sync_url,
-            _INSERT.format(extra_cols="failed_call_state, ", extra_vals=":state, "),
+            _INSERT.format(extra_cols="refused_sign_in_state, ", extra_vals=":state, "),
             id="9" * 32,
             name="bad-value",
             state=value,
@@ -135,10 +135,10 @@ def test_downgrade_then_upgrade_round_trips(
 ) -> None:
     cfg, sync_url = alembic_cfg
     copy_migrated_db(cfg, _REVISION)
-    assert "failed_call_state" in _columns(sync_url)
+    assert "refused_sign_in_state" in _columns(sync_url)
 
     command.downgrade(cfg, _DOWN_REVISION)
-    assert "failed_call_state" not in _columns(sync_url)
+    assert "refused_sign_in_state" not in _columns(sync_url)
 
     command.upgrade(cfg, _REVISION)
-    assert "failed_call_state" in _columns(sync_url)
+    assert "refused_sign_in_state" in _columns(sync_url)

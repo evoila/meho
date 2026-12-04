@@ -843,13 +843,6 @@ const (
 	SensorCadenceKindInterval SensorCadenceKind = "interval"
 )
 
-// Defines values for SensorFailedCallState.
-const (
-	SensorFailedCallStateCritical SensorFailedCallState = "critical"
-	SensorFailedCallStateDegraded SensorFailedCallState = "degraded"
-	SensorFailedCallStateUnknown  SensorFailedCallState = "unknown"
-)
-
 // Defines values for SensorReadLastState.
 const (
 	SensorReadLastStateCritical SensorReadLastState = "critical"
@@ -865,6 +858,13 @@ const (
 	SensorReadPendingStateDegraded SensorReadPendingState = "degraded"
 	SensorReadPendingStateOk       SensorReadPendingState = "ok"
 	SensorReadPendingStateUnknown  SensorReadPendingState = "unknown"
+)
+
+// Defines values for SensorRefusedSignInState.
+const (
+	SensorRefusedSignInStateCritical SensorRefusedSignInState = "critical"
+	SensorRefusedSignInStateDegraded SensorRefusedSignInState = "degraded"
+	SensorRefusedSignInStateUnknown  SensorRefusedSignInState = "unknown"
 )
 
 // Defines values for SensorResultReadState.
@@ -5863,24 +5863,24 @@ type DashboardFileSensor struct {
 	// Closed enum: widening it is a coordinated DB + model change so the
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
-	CadenceKind SensorCadenceKind `json:"cadence_kind"`
-	ConnectorId string            `json:"connector_id"`
-	CronExpr    *string           `json:"cron_expr"`
+	CadenceKind     SensorCadenceKind       `json:"cadence_kind"`
+	ConnectorId     string                  `json:"connector_id"`
+	CronExpr        *string                 `json:"cron_expr"`
+	ForSeconds      *int                    `json:"for_seconds,omitempty"`
+	IntervalSeconds *int                    `json:"interval_seconds"`
+	Name            string                  `json:"name"`
+	OpId            string                  `json:"op_id"`
+	Params          *map[string]interface{} `json:"params,omitempty"`
 
-	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	// RefusedSignInState The state a Sensor (a check) stores when the target refused the sign-in.
 	//
-	// A failed call: the target refused the sign-in, the connector answered
-	// with an error, the call ran out of time, or the call raised an error.
+	// Only a refused sign-in uses it: the answer's error code is
+	// connector_auth_failed. Every other error stays unknown.
 	// unknown (the default) is what MEHO always stored before this setting.
 	// The Sensor's severity still limits the state on the Dashboard.
-	FailedCallState     *SensorFailedCallState  `json:"failed_call_state,omitempty"`
-	ForSeconds          *int                    `json:"for_seconds,omitempty"`
-	IntervalSeconds     *int                    `json:"interval_seconds"`
-	Name                string                  `json:"name"`
-	OpId                string                  `json:"op_id"`
-	Params              *map[string]interface{} `json:"params,omitempty"`
-	RetryBackoffSeconds *int                    `json:"retry_backoff_seconds,omitempty"`
-	RetryTimes          *int                    `json:"retry_times,omitempty"`
+	RefusedSignInState  *SensorRefusedSignInState `json:"refused_sign_in_state,omitempty"`
+	RetryBackoffSeconds *int                      `json:"retry_backoff_seconds,omitempty"`
+	RetryTimes          *int                      `json:"retry_times,omitempty"`
 
 	// Severity Worst dashboard state a failing assertion on a :class:`Sensor` may drive.
 	//
@@ -11573,27 +11573,27 @@ type SensorCreate struct {
 	// Closed enum: widening it is a coordinated DB + model change so the
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
-	CadenceKind SensorCadenceKind `json:"cadence_kind"`
-	ConnectorId string            `json:"connector_id"`
-	CronExpr    *string           `json:"cron_expr"`
+	CadenceKind     SensorCadenceKind       `json:"cadence_kind"`
+	ConnectorId     string                  `json:"connector_id"`
+	CronExpr        *string                 `json:"cron_expr"`
+	ForSeconds      *int                    `json:"for_seconds,omitempty"`
+	Force           *bool                   `json:"force,omitempty"`
+	IdentitySub     *string                 `json:"identity_sub,omitempty"`
+	IntervalSeconds *int                    `json:"interval_seconds"`
+	Name            string                  `json:"name"`
+	OpId            string                  `json:"op_id"`
+	Params          *map[string]interface{} `json:"params,omitempty"`
 
-	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	// RefusedSignInState The state a Sensor (a check) stores when the target refused the sign-in.
 	//
-	// A failed call: the target refused the sign-in, the connector answered
-	// with an error, the call ran out of time, or the call raised an error.
+	// Only a refused sign-in uses it: the answer's error code is
+	// connector_auth_failed. Every other error stays unknown.
 	// unknown (the default) is what MEHO always stored before this setting.
 	// The Sensor's severity still limits the state on the Dashboard.
-	FailedCallState     *SensorFailedCallState  `json:"failed_call_state,omitempty"`
-	ForSeconds          *int                    `json:"for_seconds,omitempty"`
-	Force               *bool                   `json:"force,omitempty"`
-	IdentitySub         *string                 `json:"identity_sub,omitempty"`
-	IntervalSeconds     *int                    `json:"interval_seconds"`
-	Name                string                  `json:"name"`
-	OpId                string                  `json:"op_id"`
-	Params              *map[string]interface{} `json:"params,omitempty"`
-	RetryBackoffSeconds *int                    `json:"retry_backoff_seconds,omitempty"`
-	RetryTimes          *int                    `json:"retry_times,omitempty"`
-	RunnerName          *string                 `json:"runner_name,omitempty"`
+	RefusedSignInState  *SensorRefusedSignInState `json:"refused_sign_in_state,omitempty"`
+	RetryBackoffSeconds *int                      `json:"retry_backoff_seconds,omitempty"`
+	RetryTimes          *int                      `json:"retry_times,omitempty"`
+	RunnerName          *string                   `json:"runner_name,omitempty"`
 
 	// Severity Worst dashboard state a failing assertion on a :class:`Sensor` may drive.
 	//
@@ -11607,14 +11607,6 @@ type SensorCreate struct {
 	TenantId *openapi_types.UUID     `json:"tenant_id"`
 	Timezone *string                 `json:"timezone,omitempty"`
 }
-
-// SensorFailedCallState The state a Sensor (a check) stores when its call fails.
-//
-// A failed call: the target refused the sign-in, the connector answered
-// with an error, the call ran out of time, or the call raised an error.
-// unknown (the default) is what MEHO always stored before this setting.
-// The Sensor's severity still limits the state on the Dashboard.
-type SensorFailedCallState string
 
 // SensorListResponse Unified list envelope for “GET /api/v1/sensors“.
 //
@@ -11670,36 +11662,36 @@ type SensorRead struct {
 	// or a connector MEHO does not know). Otherwise it says in plain words
 	// what does not match, and ``matching_connector_id`` names the connector
 	// that fits the target, when there is one.
-	ConnectorFit *SensorConnectorFit `json:"connector_fit,omitempty"`
-	ConnectorId  string              `json:"connector_id"`
-	CreatedAt    time.Time           `json:"created_at"`
-	CreatedBySub string              `json:"created_by_sub"`
-	CronExpr     *string             `json:"cron_expr"`
+	ConnectorFit    *SensorConnectorFit     `json:"connector_fit,omitempty"`
+	ConnectorId     string                  `json:"connector_id"`
+	CreatedAt       time.Time               `json:"created_at"`
+	CreatedBySub    string                  `json:"created_by_sub"`
+	CronExpr        *string                 `json:"cron_expr"`
+	ForSeconds      int                     `json:"for_seconds"`
+	Id              openapi_types.UUID      `json:"id"`
+	IdentitySub     string                  `json:"identity_sub"`
+	IntervalSeconds *int                    `json:"interval_seconds"`
+	LastEvaluatedAt *time.Time              `json:"last_evaluated_at"`
+	LastEvidence    *map[string]interface{} `json:"last_evidence"`
+	LastState       SensorReadLastState     `json:"last_state"`
+	LastValue       interface{}             `json:"last_value"`
+	Name            string                  `json:"name"`
+	NextFireAt      *time.Time              `json:"next_fire_at"`
+	OpId            string                  `json:"op_id"`
+	Params          map[string]interface{}  `json:"params"`
+	PendingCount    int                     `json:"pending_count"`
+	PendingState    *SensorReadPendingState `json:"pending_state"`
 
-	// FailedCallState The state a Sensor (a check) stores when its call fails.
+	// RefusedSignInState The state a Sensor (a check) stores when the target refused the sign-in.
 	//
-	// A failed call: the target refused the sign-in, the connector answered
-	// with an error, the call ran out of time, or the call raised an error.
+	// Only a refused sign-in uses it: the answer's error code is
+	// connector_auth_failed. Every other error stays unknown.
 	// unknown (the default) is what MEHO always stored before this setting.
 	// The Sensor's severity still limits the state on the Dashboard.
-	FailedCallState     SensorFailedCallState   `json:"failed_call_state"`
-	ForSeconds          int                     `json:"for_seconds"`
-	Id                  openapi_types.UUID      `json:"id"`
-	IdentitySub         string                  `json:"identity_sub"`
-	IntervalSeconds     *int                    `json:"interval_seconds"`
-	LastEvaluatedAt     *time.Time              `json:"last_evaluated_at"`
-	LastEvidence        *map[string]interface{} `json:"last_evidence"`
-	LastState           SensorReadLastState     `json:"last_state"`
-	LastValue           interface{}             `json:"last_value"`
-	Name                string                  `json:"name"`
-	NextFireAt          *time.Time              `json:"next_fire_at"`
-	OpId                string                  `json:"op_id"`
-	Params              map[string]interface{}  `json:"params"`
-	PendingCount        int                     `json:"pending_count"`
-	PendingState        *SensorReadPendingState `json:"pending_state"`
-	RetryBackoffSeconds int                     `json:"retry_backoff_seconds"`
-	RetryTimes          int                     `json:"retry_times"`
-	RunnerName          *string                 `json:"runner_name,omitempty"`
+	RefusedSignInState  SensorRefusedSignInState `json:"refused_sign_in_state"`
+	RetryBackoffSeconds int                      `json:"retry_backoff_seconds"`
+	RetryTimes          int                      `json:"retry_times"`
+	RunnerName          *string                  `json:"runner_name,omitempty"`
 
 	// Severity Worst dashboard state a failing assertion on a :class:`Sensor` may drive.
 	//
@@ -11732,6 +11724,14 @@ type SensorReadLastState string
 
 // SensorReadPendingState defines model for SensorRead.PendingState.
 type SensorReadPendingState string
+
+// SensorRefusedSignInState The state a Sensor (a check) stores when the target refused the sign-in.
+//
+// Only a refused sign-in uses it: the answer's error code is
+// connector_auth_failed. Every other error stays unknown.
+// unknown (the default) is what MEHO always stored before this setting.
+// The Sensor's severity still limits the state on the Dashboard.
+type SensorRefusedSignInState string
 
 // SensorResultListResponse Response envelope for “GET /api/v1/sensors/{sensor_id}/results“.
 //
@@ -11858,21 +11858,21 @@ type SensorUpdate struct {
 	// Closed enum: widening it is a coordinated DB + model change so the
 	// enum, the :data:`_SENSOR_CADENCE_KINDS` literal, and migration
 	// ``0064``'s frozen tuple cannot drift.
-	CadenceKind *SensorCadenceKind `json:"cadence_kind,omitempty"`
-	ConnectorId *string            `json:"connector_id"`
-	CronExpr    *string            `json:"cron_expr"`
-
-	// FailedCallState The state a Sensor (a check) stores when its call fails.
-	//
-	// A failed call: the target refused the sign-in, the connector answered
-	// with an error, the call ran out of time, or the call raised an error.
-	// unknown (the default) is what MEHO always stored before this setting.
-	// The Sensor's severity still limits the state on the Dashboard.
-	FailedCallState *SensorFailedCallState  `json:"failed_call_state,omitempty"`
+	CadenceKind     *SensorCadenceKind      `json:"cadence_kind,omitempty"`
+	ConnectorId     *string                 `json:"connector_id"`
+	CronExpr        *string                 `json:"cron_expr"`
 	IntervalSeconds *int                    `json:"interval_seconds"`
 	Name            *string                 `json:"name"`
 	OpId            *string                 `json:"op_id"`
 	Params          *map[string]interface{} `json:"params"`
+
+	// RefusedSignInState The state a Sensor (a check) stores when the target refused the sign-in.
+	//
+	// Only a refused sign-in uses it: the answer's error code is
+	// connector_auth_failed. Every other error stays unknown.
+	// unknown (the default) is what MEHO always stored before this setting.
+	// The Sensor's severity still limits the state on the Dashboard.
+	RefusedSignInState *SensorRefusedSignInState `json:"refused_sign_in_state,omitempty"`
 
 	// Severity Worst dashboard state a failing assertion on a :class:`Sensor` may drive.
 	//

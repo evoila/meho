@@ -211,13 +211,13 @@ At `notify_min_state='degraded'` every `no` row above flips to yes —
 including `ok -> unknown`, since `unknown` shares rank 1 with
 `degraded`. `skip` never clears the bar on its own at any floor.
 
-**A failed call and the floor.** A failed call of a member (a refused
-sign-in, a connector error, a timeout, a raised error) is stored as
-`unknown` by default, so a Dashboard that mails only at `critical` sends
-no mail for it. A Sensor with `failed_call_state=critical` stores
-`critical` for such a call instead (see `sensor.md`, **What a failed call
-counts as**). Then the Dashboard turns `critical` and mails at the
-`critical` floor, and the mail shows the reason from the evidence. The
+**A refused sign-in and the floor.** When the target refuses a member's
+sign-in, the result is stored as `unknown` by default, so a Dashboard that
+mails only at `critical` sends no mail for it. A Sensor with
+`refused_sign_in_state=critical` stores `critical` for a refused sign-in
+instead (see `sensor.md`, **What a refused sign-in counts as**). Then the
+Dashboard turns `critical` and mails at the `critical` floor, and the mail
+shows the reason from the evidence. Every other error stays `unknown`. The
 member's `severity` still limits it: a `severity=degraded` member adds
 only `degraded`. The notifier itself does not change; it reads the stored
 state as before.

@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Add ``sensor.failed_call_state``: what a failed call counts as.
+"""Add ``sensor.refused_sign_in_state``: what a refused sign-in counts as.
 
 Revision ID: 0201
 Revises: 0200
 Create Date: 2026-12-04
 
-A failed call of a check (a refused sign-in, a connector error, a timeout,
-a raised error) was always stored as ``unknown``. The new column lets a
-check store ``degraded`` or ``critical`` instead:
+A check whose target refused the sign-in was always stored as
+``unknown``. The new column lets a check store ``degraded`` or
+``critical`` instead:
 
-* ``failed_call_state`` -- ``text`` NOT NULL, server default ``'unknown'``,
+* ``refused_sign_in_state`` -- ``text`` NOT NULL, server default ``'unknown'``,
   CHECK over ``unknown`` / ``degraded`` / ``critical``.
 
 The ``'unknown'`` backfill keeps every existing check as it was. The
@@ -48,29 +48,29 @@ __all__ = [
     "upgrade",
 ]
 
-_FAILED_CALL_STATES: tuple[str, ...] = ("unknown", "degraded", "critical")
+_REFUSED_SIGN_IN_STATES: tuple[str, ...] = ("unknown", "degraded", "critical")
 
 
 def upgrade() -> None:
     """Add the column and its CHECK in one batch block."""
-    quoted = ", ".join(f"'{v}'" for v in _FAILED_CALL_STATES)
+    quoted = ", ".join(f"'{v}'" for v in _REFUSED_SIGN_IN_STATES)
     with op.batch_alter_table("sensor") as batch_op:
         batch_op.add_column(
             sa.Column(
-                "failed_call_state",
+                "refused_sign_in_state",
                 sa.Text(),
                 nullable=False,
                 server_default="unknown",
             )
         )
         batch_op.create_check_constraint(
-            "ck_sensor_failed_call_state",
-            f"failed_call_state IN ({quoted})",
+            "ck_sensor_refused_sign_in_state",
+            f"refused_sign_in_state IN ({quoted})",
         )
 
 
 def downgrade() -> None:
     """Drop the CHECK and the column."""
     with op.batch_alter_table("sensor") as batch_op:
-        batch_op.drop_constraint("ck_sensor_failed_call_state", type_="check")
-        batch_op.drop_column("failed_call_state")
+        batch_op.drop_constraint("ck_sensor_refused_sign_in_state", type_="check")
+        batch_op.drop_column("refused_sign_in_state")

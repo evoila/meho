@@ -47,8 +47,8 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
 
 - `meho_backplane.db.models.Sensor` — the ORM row. 30 columns: identity
   (`connector_id` + `op_id`), `params`/`target`, `assertion` (JSON), the
-  cadence union, `severity`/`for_seconds`, `failed_call_state` (what a
-  failed call counts as, see **What a failed call counts as**), the
+  cadence union, `severity`/`for_seconds`, `refused_sign_in_state` (what a
+  refused sign-in counts as, see **What a refused sign-in counts as**), the
   confirmation knobs
   `retry_times`/`retry_backoff_seconds` (#2799, set at create; the edit
   path does not change them), the latest-result projection (including the
@@ -60,7 +60,7 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
   frozen literal.
 - `SensorCadenceKind` (`interval` | `cron`), `SensorStatus`
   (`active` | `paused`), `SensorSeverity` (`degraded` | `critical`),
-  `SensorFailedCallState` (`unknown` | `degraded` | `critical`) —
+  `SensorRefusedSignInState` (`unknown` | `degraded` | `critical`) —
   closed StrEnums with DB `CHECK`s. The five-state `last_state` vocabulary
   is **not** re-declared here — it is #2504's
   `meho_backplane.checks.assertions.CheckState`
@@ -447,7 +447,7 @@ the runs in a row where the dispatcher answered `connector_auth_failed`
 stops calling the target. Only a run whose call to the target succeeded
 sets the count back to 0; a timeout or another failed call leaves it as it
 is. The runner decides this from the stored reason, not from the state, so
-a failed call stored as `critical` (see below) does not reset the count. A
+a refused sign-in stored as `critical` (see below) does not reset the count. A
 call that waits for a person (`op_waits_for_person`) is never sent to the
 target, so it does not reset the count either.
 The count,
@@ -462,43 +462,32 @@ event (same reason, `checks/events.py`) that an event trigger can match. A
 resume re-arms the Sensor: if the credential is still stale, it is paused
 again after the same number of refused logins.
 
-**What a failed call counts as** (`sensor.failed_call_state`, migration
-`0201`, `checks/failed_call.py`). A failed call is one of these:
-
-- the target refused the sign-in, or the connector answered with an error
-  (`reason: dispatch_not_ok`),
-- the call ran out of time (`reason: evaluation_timeout`),
-- the call raised an error (`reason: dispatch_error`),
-
-and in each case the call reached the connector.
-
-MEHO stores such a result as `unknown` by default. A Sensor with
-`failed_call_state` set to `degraded` or `critical` stores that state
-instead. The evidence keeps the reason, as before. So a daily "does every
+**What a refused sign-in counts as** (`sensor.refused_sign_in_state`,
+migration `0201`, `checks/refused_sign_in.py`). A refused sign-in is a
+result whose `error_code` is `connector_auth_failed`: the connector signed
+in to the target, and the target said no. MEHO stores it as `unknown` by
+default. A Sensor with `refused_sign_in_state` set to `degraded` or
+`critical` stores that state instead. The evidence keeps the reason
+(`dispatch_not_ok`) and the `error_code`, as before. So a daily "does every
 system still answer through MEHO" check can turn its Dashboard red, and
 mail a Dashboard that mails only at `critical`, when a sign-in is refused.
 
+- Only this one case uses the setting. A connector error, a timeout, a
+  raised error and every refusal by MEHO itself (a rate limit, a policy
+  refusal, a call that waits for a person, parameters that do not fit the
+  operation) stay `unknown`, whatever the setting says.
 - Only the stored state changes. The Sensor's `severity` still limits what
   it adds to the Dashboard: a `severity=degraded` Sensor with
-  `failed_call_state=critical` stores `critical` and adds `degraded`. The
+  `refused_sign_in_state=critical` stores `critical` and adds `degraded`. The
   re-check window (`retry_times`), the `for_seconds` hold, the mails and
   the investigator read the stored state as before.
-- The setting applies only when the call reached the connector. The
-  dispatcher marks this in one place, right before the connector's handler
-  starts (`operations/connector_ran.py`). Every end before that point is
-  MEHO's own decision and stays `unknown`, whatever the setting says: a
-  rate limit, a policy refusal, a call that waits for a person, parameters
-  that do not fit the operation (`invalid_params`), a stop while MEHO
-  shuts down, an unknown operation or target. An end that is added later
-  stays `unknown` too, because it does not set the mark.
-- Other `unknown` results stay `unknown`: a target that does not resolve,
-  an operation that is no longer a safe read, a rule that cannot read the
-  answer, an answer too large to check.
+- The count of refused sign-ins and the pause after the limit work as
+  before, whatever the setting says (see above).
 - A Sensor on a satellite runner (`runner_name`) uses the same setting for
-  a result with `status=error` (`reason: runner_error`). A result the runner
-  refused to run (`runner_refused`) stays `unknown`.
+  a result with `status=error` and `error_code=connector_auth_failed`
+  (`reason: runner_error`). Every other runner result stays `unknown`.
 - The setting is set at create and at edit through REST, in the Dashboard
-  file and with `meho sensor create|edit --failed-call-state`. The
+  file and with `meho sensor create|edit --refused-sign-in-state`. The
   console's sensor page only shows Sensors; it does not set it. A Sensor
   without it keeps `unknown`. The MCP tools do not take or show it.
 - The Dashboard file export leaves the field out when it is `unknown`, so
@@ -517,7 +506,7 @@ Dashboard memberships stay:
 1. The body (`SensorUpdate`, `extra="forbid"`) can change `name`,
    `connector_id`, `op_id`, `params`, `assertion`, the cadence
    (`cadence_kind`, `interval_seconds`, `cron_expr`, `timezone`),
-   `severity` and `failed_call_state`. A field left out or sent as `null` keeps its value; an
+   `severity` and `refused_sign_in_state`. A field left out or sent as `null` keeps its value; an
    empty body is a 422. Sending `cadence_kind` clears the field of the
    other kind.
 2. In one transaction: the shared connector-usage lock, then the row with
@@ -618,7 +607,7 @@ A Dashboard and its Sensors can move to another site as one JSON file
   file (`format: meho-dashboard/1`) holds the Dashboard's description,
   `notify_min_state` and `investigator_prompt`, and for each member Sensor
   the fields of a create: operation, params, rule, cadence, severity,
-  `failed_call_state`, `for_seconds` and the retry settings. It holds no ids, no state and no
+  `refused_sign_in_state`, `for_seconds` and the retry settings. It holds no ids, no state and no
   mail address. Each Sensor's target is a placeholder: its target name at
   this site. Other keys of a stored target are left out.
 - **Import** (`POST /api/v1/checks/dashboard-files/import`,
@@ -698,7 +687,7 @@ A Dashboard and its Sensors can move to another site as one JSON file
   check runner a login (see above).
 - **A connector that refuses to execute must fail the dispatch, not
   return a reading.** The runner synthesizes only `unknown` (or the
-  Sensor's `failed_call_state` for a failed call), so a
+  Sensor's `refused_sign_in_state` for a refused sign-in), so a
   connector that answers `status="ok"` with a plausible-looking payload
   for work it never did makes the sensor state a lie. `net.*` shipped
   exactly that shape: a probe outside `MEHO_NETDIAG_PROBE_ALLOWLIST`

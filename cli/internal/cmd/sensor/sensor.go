@@ -184,10 +184,10 @@ var validStatuses = map[string]bool{"active": true, "paused": true}
 // validSeverities mirrors the backend SensorSeverity enum.
 var validSeverities = map[string]bool{"degraded": true, "critical": true}
 
-// validFailedCallStates mirrors the backend SensorFailedCallState enum.
-var validFailedCallStates = map[string]bool{"unknown": true, "degraded": true, "critical": true}
+// validRefusedSignInStates mirrors the backend SensorRefusedSignInState enum.
+var validRefusedSignInStates = map[string]bool{"unknown": true, "degraded": true, "critical": true}
 
-const errFailedCallState = "--failed-call-state must be one of: unknown, degraded, critical"
+const errRefusedSignInState = "--refused-sign-in-state must be one of: unknown, degraded, critical"
 
 // errMissingAccessToken is the sentinel newAuthedClient returns when the
 // stored token row exists but its access_token field is empty. It's a
@@ -502,8 +502,8 @@ func printSensorSummary(w io.Writer, s *api.SensorRead) {
 		fmt.Fprintf(w, "%-22s %s\n", "next_fire_at:", formatTime(s.NextFireAt))
 	}
 	fmt.Fprintf(w, "%-22s %s\n", "severity:", string(s.Severity))
-	if s.FailedCallState != api.SensorFailedCallStateUnknown {
-		fmt.Fprintf(w, "%-22s %s\n", "failed_call_state:", string(s.FailedCallState))
+	if s.RefusedSignInState != api.SensorRefusedSignInStateUnknown {
+		fmt.Fprintf(w, "%-22s %s\n", "refused_sign_in_state:", string(s.RefusedSignInState))
 	}
 	fmt.Fprintf(w, "%-22s %d\n", "for_seconds:", s.ForSeconds)
 	if s.RetryTimes > 0 {

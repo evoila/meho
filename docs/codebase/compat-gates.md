@@ -21,8 +21,12 @@ lists every breaking change.
 
 ## Control flow
 
-1. A pull request to `main` opens, gets a new commit, gets or loses a label,
-   or gets new text. Each of these runs the job again.
+1. A pull request to `main` opens, gets a new commit, gets a new body or a
+   new base branch, or gets or loses the `breaking-change` label. Each of
+   these runs the job again. Another label or a new title starts a run whose
+   job is skipped at once: it cancels no running check, and the merge does
+   not wait for it. A skipped check counts as passed, and the earlier result
+   stays in the check list.
 2. The job checks out the merge commit. `HEAD^1` is the base branch.
 3. It installs `oasdiff` (pinned version, checked against its sha256).
 4. `scripts/ci/check_contract_compat.py --base HEAD^1` runs all checks:

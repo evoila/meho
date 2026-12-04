@@ -14,9 +14,11 @@ against small throw-away git repositories, with a stand-in for the
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +26,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts" / "ci" / "check_contract_compat.py"
@@ -878,3 +881,74 @@ def test_script_skips_helm_files_that_are_not_on_the_base_yet(tmp_path: Path) ->
     assert result.returncode == 0, result.stdout
     assert "Helm values check skipped" in result.stdout
     assert "Helm schema check skipped" in result.stdout
+
+
+# --- the workflow runs the check only when its answer can change -----------
+
+_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "compat-gates.yml"
+
+
+def _skip_condition(expr: str) -> str:
+    # The text inside `${{ ... }}`, without the `!( ... )` of the job's `if`.
+    inner = expr.strip().removeprefix("${{").removesuffix("}}").strip()
+    return inner.removeprefix("!(").removesuffix(")") if inner.startswith("!(") else inner
+
+
+def _evaluate(condition: str, event: dict[str, Any]) -> bool:
+    # A tiny stand-in for the GitHub expression syntax this condition uses:
+    # `==`, `!=`, `&&`, `||`, `!`, strings and `github.event.<path>`.
+    def lookup(path: str) -> Any:
+        value: Any = event
+        for part in path.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return value
+
+    py = condition.replace("&&", " and ").replace("||", " or ")
+    py = py.replace("!=", "<>").replace("!", " not ").replace("<>", "!=")
+    py = re.sub(r"github\.event\.([a-z_.]+)", lambda m: repr(m.group(1)), py)
+
+    def walk(node: ast.expr) -> Any:
+        # A string alone is a path into the event; a string in a compare
+        # with a path is a plain value.
+        if isinstance(node, ast.BoolOp):
+            values = [bool(walk(v)) for v in node.values]
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not walk(node.operand)
+        if isinstance(node, ast.Compare) and len(node.ops) == 1:
+            left = walk(node.left)
+            right = node.comparators[0]
+            assert isinstance(right, ast.Constant)
+            equal = left == right.value
+            return equal if isinstance(node.ops[0], ast.Eq) else not equal
+        assert isinstance(node, ast.Constant) and isinstance(node.value, str)
+        return lookup(node.value)
+
+    return bool(walk(ast.parse(py, mode="eval").body))
+
+
+@pytest.mark.parametrize(
+    ("event", "runs"),
+    [
+        ({"action": "synchronize"}, True),
+        ({"action": "opened"}, True),
+        ({"action": "reopened"}, True),
+        ({"action": "labeled", "label": {"name": "breaking-change"}}, True),
+        ({"action": "unlabeled", "label": {"name": "breaking-change"}}, True),
+        ({"action": "labeled", "label": {"name": "documentation"}}, False),
+        ({"action": "unlabeled", "label": {"name": "documentation"}}, False),
+        ({"action": "edited", "changes": {"body": {"from": "old"}}}, True),
+        ({"action": "edited", "changes": {"base": {"ref": {"from": "dev"}}}}, True),
+        ({"action": "edited", "changes": {"title": {"from": "old"}}}, False),
+        ({}, True),  # workflow_dispatch has no action
+    ],
+)
+def test_workflow_runs_only_when_the_answer_can_change(event: dict[str, Any], runs: bool) -> None:
+    workflow = yaml.safe_load(_WORKFLOW.read_text())
+    job_if = workflow["jobs"]["compat"]["if"]
+    skip = _skip_condition(job_if)
+    assert _evaluate(skip, event) is not runs
+
+    # A skipped run gets a group of its own, so it cancels no running check.
+    group = workflow["concurrency"]["group"]
+    assert f"${{{{ ({skip}) && github.run_id || 'check' }}}}" in group

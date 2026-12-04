@@ -4354,7 +4354,10 @@ Every workflow that runs on `pull_request` also has `concurrency` with
 `cancel-in-progress`, so a new push cancels the run of the old commit.
 For `merge_group` it is always off, because a cancelled queue check
 fails the merge. `test_pull_request_workflows_cancel_old_runs_but_not_merge_group`
-checks this.
+checks this. `compat-gates.yml` runs again for a label change only when
+the label is `breaking-change`, and for a text change only when the body or
+the base changed: another label or a new title skips its job and cancels no
+running check (`docs/codebase/compat-gates.md`).
 
 ### Enforcement outside PR-editable YAML
 

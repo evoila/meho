@@ -13,7 +13,10 @@
 #     a narrower schema), with the same script.
 # A breaking change passes only when the pull request has the
 # `breaking-change` label and a "## Breaking changes" section in its text.
-# The job runs again when a label or the text changes.
+# The job runs again only when its answer can change: a new commit, a new
+# body or base of the pull request, and when the `breaking-change` label is
+# added or removed. Another label or a new title starts a run whose job is
+# skipped at once: it cancels no running check and waits for no runner.
 #
 # Other checks keep the snapshots equal to the code: the ci.yml job
 # `cli-api-snapshot-freshness` and backend/tests/test_mcp_tools_snapshot_drift.py.
@@ -44,8 +47,17 @@ on:
 permissions:
   contents: read
 
+# A run for another label or a new title gets a group of its own (its run
+# id), so it cancels no running check. Keep the condition equal to the
+# job's `if`.
 concurrency:
-  group: compat-gates-${{ github.ref }}-${{ github.event_name }}
+  group: >-
+    compat-gates-${{ github.ref }}-${{ github.event_name }}-${{
+    (((github.event.action == 'labeled' || github.event.action == 'unlabeled')
+    && github.event.label.name != 'breaking-change')
+    || (github.event.action == 'edited'
+    && !github.event.changes.body && !github.event.changes.base))
+    && github.run_id || 'check' }}
   cancel-in-progress: true
 
 env:
@@ -56,6 +68,13 @@ env:
 jobs:
   compat:
     name: REST API, MCP tools and Helm values compatibility
+    # The check reads only the `breaking-change` label, the body and the
+    # base. Skip the job for another label or a change of the title alone.
+    if: >-
+      ${{ !(((github.event.action == 'labeled' || github.event.action == 'unlabeled')
+      && github.event.label.name != 'breaking-change')
+      || (github.event.action == 'edited'
+      && !github.event.changes.body && !github.event.changes.base)) }}
     # Own pool, except a fork pull request (hosted runner). The job needs
     # only git, Python and a public download.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || 'meho-runners-ci' }}

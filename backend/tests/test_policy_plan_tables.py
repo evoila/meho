@@ -20,6 +20,7 @@ from scripts.write_policy_plan_tables import (
     COMMAND,
     DEFAULT_POLICY,
     HIGH_RISK,
+    IMPORTED_LEVEL,
     WHO_APPROVES,
     PlanTablesError,
     load_plan,
@@ -71,7 +72,7 @@ _KNOWLEDGE_RULES = ["knowledge_write", "memory_and_broadcast"]
 #: The high-risk rules: the reasons that policy/level.py gives.
 _HIGH_RISK_RULES = ["high_risk_target", "inside_meho"]
 #: The columns that name a row of each table.
-_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2, HIGH_RISK: 1}
+_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2, HIGH_RISK: 1, IMPORTED_LEVEL: 1}
 
 
 def _cells(line: str) -> list[str]:
@@ -319,6 +320,16 @@ def _check_shape(plan: dict[str, Any]) -> None:
     (meho,) = [r for r in high_risk if r["id"] == "inside_meho"]
     assert meho["removed_by"] == []
 
+    imported = plan["imported_level"]["rows"]
+    _assert_once([row["stored"] for row in imported], _LEVELS, "imported level rows")
+    for row in imported:
+        assert set(row) == {"stored", *_LEVELS}, row
+        for by_facts in _LEVELS:
+            assert _LEVELS.index(row[by_facts]) >= _LEVELS.index(row["stored"]), (
+                f"imported, stored {row['stored']}, facts give {by_facts}: "
+                "lower than the stored level"
+            )
+
     missing = plan["missing_attribute"]
     assert missing["own_code"] == "refused"
     assert missing["package_or_import"] == "destructive"
@@ -457,3 +468,22 @@ def test_a_changed_high_risk_docs_cell_is_named() -> None:
         "table 'high-risk', row '`high_risk_target`', cell 'Who takes it off': "
         "the docs say 'Admin', the plan file says 'Platform Admin'"
     ]
+
+
+@pytest.mark.parametrize(("index", "cell"), [(1, "safe"), (2, "caution"), (3, "dangerous")])
+def test_the_shape_check_fails_on_an_imported_level_below_the_stored_level(
+    index: int, cell: str
+) -> None:
+    plan = load_plan()
+    plan["imported_level"]["rows"][index][cell] = "safe"
+    with pytest.raises(AssertionError, match="lower than the stored level"):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize("change", ["remove", "double"])
+def test_the_shape_check_fails_on_a_removed_or_doubled_imported_level_row(change: str) -> None:
+    plan = load_plan()
+    rows = plan["imported_level"]["rows"]
+    plan["imported_level"]["rows"] = rows[1:] if change == "remove" else [*rows, rows[0]]
+    with pytest.raises(AssertionError):
+        _check_shape(plan)

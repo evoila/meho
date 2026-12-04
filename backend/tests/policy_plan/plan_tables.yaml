@@ -149,18 +149,23 @@ imported_level:
     - {stored: destructive, safe: destructive, caution: destructive, dangerous: destructive, destructive: destructive}
   text: "The stored level comes from the import (the HTTP verb, the import's rule for delete names, the connector's floors and its corrections) or from a later edit of the operation. The raises in \"The level in force\" still count on top: the install, the tenant, the steps and the high-risk raise."
 
-# An imported operation that the level code classes as `destructive` (by its
-# stored level or its facts). MEHO refuses a `destructive` call with no
-# preview, so without a preview such an operation counts as `dangerous`, and
-# every call of it waits for a person. The owner's decision of 4 December
+# An imported operation with no preview. The stored level is a floor.
+# MEHO refuses a `destructive` call with no preview. So an imported operation
+# whose stored level is below `destructive`, whose facts raise it to
+# `destructive`, and that has no preview, counts as `dangerous`, and every
+# call of it waits for a person. An imported operation stored as
+# `destructive` stays `destructive`: without a preview the dispatcher refuses
+# its call (`preview_binding_required`). The owner's decision of 4 December
 # 2026. policy/level.py and policy/model.py give these answers;
 # tests/test_policy_level.py runs every row through them, for every caller
-# kind, every role, every agent cell and every grant.
+# kind, every role, every agent cell and every grant. The refusal is checked
+# at the dispatcher in tests/test_destructive_preview_binding.py.
 imported_no_preview:
   rows:
-    - {preview: true, level: destructive, answer: wait, rule: "model:destructive_waits", grant_runs: false}
-    - {preview: false, level: dangerous, answer: wait, rule: "model:always_waits", grant_runs: false}
-  text: "Without a preview, every call of such an operation waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`."
+    - {stored: below destructive, preview: true, level: destructive, answer: wait, rule: "model:destructive_waits", grant_runs: false}
+    - {stored: below destructive, preview: false, level: dangerous, answer: wait, rule: "model:always_waits", grant_runs: false}
+    - {stored: destructive, preview: false, level: destructive, answer: refused, rule: preview_binding_required, grant_runs: false}
+  text: "Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview."
 
 # 4. The rule table: the attributes of an operation give its lowest risk
 # level. Every rule that fits counts, and the highest level wins. On a tie,

@@ -1060,12 +1060,13 @@ call of it waits for a person. A row stored as `destructive` stays
 
 <!-- policy-plan:imported-no-preview -->
 
-| Has a preview | Level in force | Every caller | A grant lets it run |
-| --- | --- | --- | --- |
-| yes | `destructive` | `wait` (`model:destructive_waits`) | no |
-| no | `dangerous` | `wait` (`model:always_waits`) | no |
+| Stored level | Has a preview | Level in force | Every caller | A grant lets it run |
+| --- | --- | --- | --- | --- |
+| below destructive | yes | `destructive` | `wait` (`model:destructive_waits`) | no |
+| below destructive | no | `dangerous` | `wait` (`model:always_waits`) | no |
+| destructive | no | `destructive` | `refused` (`preview_binding_required`) | no |
 
-Without a preview, every call of such an operation waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`.
+Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview.
 
 <!-- end policy-plan:imported-no-preview -->
 

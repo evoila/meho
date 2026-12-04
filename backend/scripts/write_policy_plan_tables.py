@@ -166,9 +166,16 @@ def _yes_no(value: bool) -> str:
 
 def render_imported_no_preview(plan: dict[str, Any]) -> str:
     part = plan["imported_no_preview"]
-    header = ["Has a preview", "Level in force", "Every caller", "A grant lets it run"]
+    header = [
+        "Stored level",
+        "Has a preview",
+        "Level in force",
+        "Every caller",
+        "A grant lets it run",
+    ]
     rows = [
         [
+            row["stored"],
             _yes_no(row["preview"]),
             f"`{row['level']}`",
             f"`{row['answer']}` (`{row['rule']}`)",

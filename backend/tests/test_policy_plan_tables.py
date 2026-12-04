@@ -78,7 +78,7 @@ _KEY_COLUMNS = {
     WHO_APPROVES: 2,
     HIGH_RISK: 1,
     IMPORTED_LEVEL: 1,
-    IMPORTED_NO_PREVIEW: 1,
+    IMPORTED_NO_PREVIEW: 2,
 }
 
 
@@ -348,13 +348,23 @@ def _check_shape(plan: dict[str, Any]) -> None:
 
 
 def _check_imported_no_preview(rows: list[dict[str, Any]]) -> None:
-    """One row with a preview, one without; each waits, and no grant lets it run."""
-    previews = [str(row["preview"]) for row in rows]
-    _assert_once(previews, ["True", "False"], "imported no-preview rows")
+    """Stored below ``destructive``: one row with a preview, one without; each waits.
+
+    Stored as ``destructive`` (the stored level is a floor): no preview,
+    ``destructive``, and the call is refused. No grant lets any row run.
+    """
+    keys = [f"{row['stored']}, {row['preview']}" for row in rows]
+    expected = ["below destructive, True", "below destructive, False", "destructive, False"]
+    _assert_once(keys, expected, "imported no-preview rows")
     for row in rows:
-        assert set(row) == {"preview", "level", "answer", "rule", "grant_runs"}, row
-        assert row["answer"] == "wait", f"imported, preview {row['preview']}: does not wait"
-        assert row["grant_runs"] is False, f"imported, preview {row['preview']}: a grant runs it"
+        name = f"imported, stored {row['stored']}, preview {row['preview']}"
+        assert set(row) == {"stored", "preview", "level", "answer", "rule", "grant_runs"}, row
+        assert row["grant_runs"] is False, f"{name}: a grant runs it"
+        if row["stored"] == "destructive":
+            assert row["level"] == "destructive", f"{name}: below the stored level"
+            assert row["answer"] == "refused", f"{name}: not refused"
+        else:
+            assert row["answer"] == "wait", f"{name}: does not wait"
     (with_preview,) = [row for row in rows if row["preview"]]
     assert with_preview["level"] == "destructive"
 
@@ -517,7 +527,19 @@ def test_the_shape_check_fails_when_an_imported_row_with_no_preview_can_run(
     key: str, value: object
 ) -> None:
     plan = load_plan()
-    (row,) = [r for r in plan["imported_no_preview"]["rows"] if not r["preview"]]
+    rows = plan["imported_no_preview"]["rows"]
+    (row,) = [r for r in rows if not r["preview"] and r["stored"] == "below destructive"]
     row[key] = value
-    with pytest.raises(AssertionError, match="imported, preview False"):
+    with pytest.raises(AssertionError, match="imported, stored below destructive, preview False"):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize(("key", "value"), [("level", "dangerous"), ("answer", "wait")])
+def test_the_shape_check_fails_when_a_row_stored_as_destructive_goes_below_the_floor(
+    key: str, value: object
+) -> None:
+    plan = load_plan()
+    (row,) = [r for r in plan["imported_no_preview"]["rows"] if r["stored"] == "destructive"]
+    row[key] = value
+    with pytest.raises(AssertionError, match="imported, stored destructive, preview False"):
         _check_shape(plan)

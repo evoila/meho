@@ -388,7 +388,14 @@ code, and sign in with the admin's user name, the new password and a
 code from the app. No browser opens on the machine where the CLI runs,
 and nothing comes back to it. The CLI then stores the resulting token in
 your OS keyring. The code of the CLI is valid for 10 minutes. If it runs
-out, run `meho login` again.
+out, run the whole command again, with the address:
+
+```bash
+meho login https://meho.example.com --ca-file meho-ca.crt
+```
+
+With a certificate your workstation already trusts, leave `--ca-file`
+out here too.
 
 Prove the whole chain end to end:
 

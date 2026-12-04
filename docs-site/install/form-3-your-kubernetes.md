@@ -395,8 +395,15 @@ The CLI prints an address and a short code. Open the address on any
 device with a browser and enter the code. No browser opens on the
 machine where the CLI runs, and nothing comes back to it. Sign in with
 the admin's user name, the new password and a code from the app. The
-code of the CLI is valid for 10 minutes. If it runs out, run
-`meho login` again.
+code of the CLI is valid for 10 minutes. If it runs out, run the whole
+command again, with the address:
+
+```bash
+meho login https://meho.example.com --ca-file meho-ca.crt
+```
+
+With a certificate your workstation already trusts, leave `--ca-file`
+out here too.
 
 Prove the whole chain:
 

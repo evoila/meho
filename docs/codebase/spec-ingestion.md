@@ -1668,7 +1668,12 @@ Each entry must be complete, and the list is unique on `(method, path)`;
 otherwise the catalog is refused, like a bad `safety_overlay`. At import,
 a row the overlay names gets these attributes (also on a new import). An
 entry whose credential class or caller-address mark differs from the
-floors stops the import with the op id. After the grouping step, a group
+floors stops the import with the op id. An import of several files checks
+the entries of all its files before the first file writes anything
+(`check_declared_attributes` in `ingest/register_ingested.py`, called by
+the pipeline's register phase). So a bad entry in any file refuses the
+whole import (422 `attributes_not_confirmable`), and the import wrote
+nothing: no row, no cleared mark, no audit row. After the grouping step, a group
 whose imported operations are all named counts as confirmed by
 `pack:<product>/<version>` (`refresh_group_marks` in
 `ingest/group_attributes.py`, called by the pipeline's grouping phase).

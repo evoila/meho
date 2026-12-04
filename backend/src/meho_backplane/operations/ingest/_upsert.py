@@ -61,6 +61,7 @@ __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
     "build_upsert_context",
+    "op_class_after_import",
     "upsert_one_operation",
     "with_source_marker",
     "without_source_marker",
@@ -417,6 +418,17 @@ def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bo
     )
 
 
+def op_class_after_import(stored: str | None, incoming: str | None) -> str | None:
+    """The op class an existing imported row holds after a new import.
+
+    The class from the floor (*incoming*) is stored. When the floor gives
+    none, the stored class stays. A stored secret class is never replaced.
+    """
+    if incoming is not None and stored not in SECRET_CLASSES:
+        return incoming
+    return stored
+
+
 def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Refresh safety metadata without weakening a connector-owned floor.
 
@@ -429,8 +441,7 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     Its nine attributes are kept or cleared by :func:`_apply_attributes`.
     """
     existing.hard_to_undo = None
-    if ctx.proto.op_class is not None and existing.op_class not in SECRET_CLASSES:
-        existing.op_class = ctx.proto.op_class
+    existing.op_class = op_class_after_import(existing.op_class, ctx.proto.op_class)
     if not _keeps_stored_policy(existing, ctx):
         existing.safety_level = ctx.proto.safety_level
         existing.requires_approval = ctx.proto.requires_approval

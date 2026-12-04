@@ -130,14 +130,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import Sensor
+from meho_backplane.db.models import EndpointDescriptor, Sensor
 from meho_backplane.operations.ingest._llm_grouping_internals import build_connector_id
 from meho_backplane.operations.ingest._upsert import (
     SafetyLevelChange,
     build_upsert_context,
+    op_class_after_import,
     upsert_one_operation,
 )
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
+from meho_backplane.operations.ingest.catalog import attributes_overlay_for
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
     check_version_covered_by_registered_class,
@@ -146,6 +148,7 @@ from meho_backplane.operations.ingest.connector_registration import (
 from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     AnswerChange,
+    apply_overlay,
     clear_marks_of_changed_answers,
     lock_connector_groups,
     pack_confirmer,
@@ -165,6 +168,7 @@ __all__ = [
     "IngestionResult",
     "RefusedOp",
     "SafetyChange",
+    "check_declared_attributes",
     "register_ingested_operations",
 ]
 
@@ -550,6 +554,64 @@ async def register_ingested_operations(
         dropped=allowlist_result.dropped,
         refused=refused,
     )
+
+
+async def check_declared_attributes(
+    session: AsyncSession,
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    tenant_id: UUID | None,
+    operations: Sequence[EndpointDescriptorProto],
+) -> None:
+    """Check the pack's declared attributes of *operations* and write nothing.
+
+    Each operation the import would store and the pack's ``attributes_overlay``
+    names gets the check that :func:`register_ingested_operations` runs when it
+    writes the row: the declared credential class and caller-address mark must
+    be what the floors set. The check reads the op class of each stored row, so
+    it sees the class the row holds after the import. The pipeline runs it for
+    every file of an import before the first file writes anything.
+
+    Raises :class:`~.group_attributes.AttributesNotConfirmableError` with the
+    op id of the first entry that does not fit.
+    """
+    overlay = attributes_overlay_for(product, version)
+    if not overlay:
+        return
+    kept = apply_op_allowlist(product=product, version=version, operations=operations).kept
+    protos = _prepare_ingested_operations(kept, product=product, version=version, impl_id=impl_id)
+    named = [p for p in protos if (p.method.upper(), p.path) in overlay]
+    if not named:
+        return
+    stmt = select(
+        EndpointDescriptor.op_id, EndpointDescriptor.source_kind, EndpointDescriptor.op_class
+    ).where(
+        EndpointDescriptor.product == product,
+        EndpointDescriptor.version == version,
+        EndpointDescriptor.impl_id == impl_id,
+        EndpointDescriptor.op_id.in_([proto.op_id for proto in named]),
+        EndpointDescriptor.tenant_id.is_(None)
+        if tenant_id is None
+        else EndpointDescriptor.tenant_id == tenant_id,
+    )
+    stored = {op_id: (kind, op_class) for op_id, kind, op_class in (await session.execute(stmt))}
+    for proto in named:
+        op_class = proto.op_class
+        if proto.op_id in stored:
+            kind, stored_class = stored[proto.op_id]
+            if kind != "ingested":
+                continue
+            op_class = op_class_after_import(stored_class, proto.op_class)
+        probe = EndpointDescriptor(
+            op_id=proto.op_id,
+            method=proto.method,
+            path=proto.path,
+            parameter_schema=proto.parameter_schema,
+            op_class=op_class,
+        )
+        apply_overlay(probe, overlay)
 
 
 def _preflight_and_register_class(

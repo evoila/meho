@@ -142,6 +142,7 @@ from meho_backplane.operations.ingest.llm_groups import (
 from meho_backplane.operations.ingest.login_setup import LOGIN_SETUP_APPLIED, LoginSetupOutcome
 from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
 from meho_backplane.operations.ingest.openapi import (
+    ParsedSpecProvenance,
     parse_openapi,
     parse_openapi_with_provenance,
     read_spec_info_version,
@@ -150,9 +151,11 @@ from meho_backplane.operations.ingest.register_ingested import (
     IngestionResult,
     RefusedOp,
     SafetyChange,
+    check_declared_attributes,
     register_ingested_operations,
 )
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
+from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
 from meho_backplane.operations.ingest.spec_provenance import upsert_spec_provenance
@@ -1174,8 +1177,24 @@ class IngestionPipelineService:
         stays the interlock. ``login_setup`` on the result says what
         happened to it, and ``connector_registered`` is ``True`` when the
         scope's calls use the new class (``"registered"`` or ``"replaced"``).
+
+        Every spec is parsed, and the pack's declared attributes of all of
+        them are checked (:func:`check_declared_attributes`), before the
+        first spec writes anything. So a bad declaration in any file
+        refuses the whole import, and the import wrote nothing.
         """
         register_shim = execution_profile is None
+        parsed = [await self._parse_spec(spec) for spec in specs]
+        async with sessionmaker() as session:
+            for protos, _provenance in parsed:
+                await check_declared_attributes(
+                    session,
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
+                    tenant_id=tenant_id,
+                    operations=protos,
+                )
         aggregated_inserted = 0
         aggregated_updated = 0
         aggregated_skipped = 0
@@ -1185,9 +1204,11 @@ class IngestionPipelineService:
         connector_registered = False
         login_setup: LoginSetupOutcome | None = None
 
-        for spec in specs:
+        for spec, (protos, provenance) in zip(specs, parsed, strict=True):
             partial = await self._register_one_spec(
                 spec,
+                protos,
+                provenance,
                 product=product,
                 version=version,
                 impl_id=impl_id,
@@ -1229,9 +1250,28 @@ class IngestionPipelineService:
             refused_ops=tuple(aggregated_refused),
         )
 
+    @staticmethod
+    async def _parse_spec(
+        spec: SpecSource,
+    ) -> tuple[list[EndpointDescriptorProto], ParsedSpecProvenance]:
+        """Parse one spec into its operations and its provenance.
+
+        G0.16-T1 (#1303): the synchronous parser is offloaded to a thread
+        pool -- it is the worst event-loop-blocking offender on real vendor
+        specs (vmware/9.0 ingest blocked the loop for ~30 s before this hop).
+        """
+        return await asyncio.to_thread(
+            parse_openapi_with_provenance,
+            spec.uri,
+            spec_source=spec.uri,
+            content=spec.content,
+        )
+
     async def _register_one_spec(
         self,
         spec: SpecSource,
+        protos: Sequence[EndpointDescriptorProto],
+        provenance: ParsedSpecProvenance,
         *,
         product: str,
         version: str,
@@ -1241,14 +1281,7 @@ class IngestionPipelineService:
         sessionmaker: async_sessionmaker[AsyncSession],
         register_shim: bool,
     ) -> IngestionResult:
-        """Parse one spec, upsert its descriptor rows, persist its provenance.
-
-        G0.16-T1 (#1303): the synchronous parser is offloaded to a
-        thread pool -- it is the worst event-loop-blocking offender on
-        real vendor specs (vmware/9.0 ingest blocked the loop for ~30 s
-        before this hop). ``register_ingested_operations`` is already an
-        async coroutine that yields on every DB write, so it needs no
-        such treatment.
+        """Upsert the descriptor rows of one parsed spec, persist its provenance.
 
         After the descriptor rows land, the spec's durable provenance
         (#2291) — sha256 over the raw bytes + ``fetched`` / ``inline`` /
@@ -1257,12 +1290,6 @@ class IngestionPipelineService:
         is record-and-surface metadata and must not roll back the
         operations it describes, hence the separate write.
         """
-        protos, provenance = await asyncio.to_thread(
-            parse_openapi_with_provenance,
-            spec.uri,
-            spec_source=spec.uri,
-            content=spec.content,
-        )
         partial = await register_ingested_operations(
             product=product,
             version=version,

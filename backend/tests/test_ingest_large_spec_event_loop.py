@@ -17,7 +17,7 @@ The crash mechanics were fixed on main incrementally:
   ``asyncio.create_task`` and returns ``202`` + a job handle
   (#2275 / PR #2317);
 * the synchronous parse + proto-build run inside ``asyncio.to_thread``
-  (``operations/ingest/pipeline.py`` ``_register_one_spec``);
+  (``operations/ingest/pipeline.py`` ``_parse_spec``);
 * YAML uses ``CSafeLoader``.
 
 What was never pinned end-to-end is the *event-loop responsiveness* of a
@@ -370,7 +370,7 @@ async def test_blocking_parse_stays_off_the_event_loop(
     Deterministic companion to the timing-sensitive end-to-end test:
     instead of relying on the real parse being CPU-heavy enough to expose
     an on-loop regression, inject a fixed blocking ``time.sleep`` into the
-    parse call. Because ``_register_one_spec`` runs it via
+    parse call. Because ``_parse_spec`` runs it via
     ``asyncio.to_thread``, the block executes on a worker thread and the
     loop stays free — the heartbeat keeps ticking and the worst gap stays
     far below the block. If the ``to_thread`` hop were removed the block

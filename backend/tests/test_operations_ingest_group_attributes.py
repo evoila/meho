@@ -836,6 +836,117 @@ async def test_register_without_an_operator_refuses_to_clear_a_persons_mark(
     assert await _changed_answers_audit() == []
 
 
+_GET = "GET:/items/{id}"
+_SPEC_WITH_GET = (
+    _spec()
+    + """    get:
+      operationId: getItem
+      summary: Show an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"200": {description: The item.}}
+"""
+)
+
+
+@pytest.mark.asyncio
+async def test_confirmation_between_register_and_grouping_is_cleared_by_the_grouping(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+
+    class _ConfirmFirst(_StubLlm):
+        async def generate_json(
+            self, *, system_prompt: str, user_prompt: str, max_output_tokens: int
+        ) -> str:
+            assert (await _rows())[_GET].group_id is None
+            await _confirm()
+            return await super().generate_json(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                max_output_tokens=max_output_tokens,
+            )
+
+    stub = _ConfirmFirst([json.dumps({_GET: "items"})])
+    await IngestionPipelineService(
+        _operator(),
+        sessionmaker=get_sessionmaker(),
+        embedding_service=embedding,
+        llm_client_factory=lambda: stub,
+    ).ingest(
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        specs=[SpecSource(uri="items.yaml", content=_SPEC_WITH_GET)],
+        tenant_id=_TENANT,
+    )
+
+    rows = await _rows()
+    group = await _group()
+    assert rows[_GET].group_id == group.id
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    assert {change["op_id"] for change in audit.payload["changes"]} == {_GET}
+
+
+_TAGS_SPEC = """
+openapi: 3.0.3
+info: {title: Tags, version: "1.0"}
+paths:
+  /tags:
+    get:
+      operationId: listTags
+      summary: List tags
+      responses: {"200": {description: The tags.}}
+"""
+
+
+@pytest.mark.asyncio
+async def test_refused_second_file_leaves_the_first_file_unwritten(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    confirmed = await _group()
+    rows_before = await _rows()
+
+    bad = "    attributes_overlay:\n" + _overlay_entry(
+        "GET", "/tags", effect="read", credential="read"
+    )
+    _serve_catalog(monkeypatch, _CATALOG_HEAD + bad)
+    service = IngestionPipelineService(
+        _operator(),
+        sessionmaker=get_sessionmaker(),
+        embedding_service=embedding,
+        llm_client_factory=lambda: _StubLlm([]),
+    )
+    with pytest.raises(AttributesNotConfirmableError) as refused:
+        await service.ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[
+                SpecSource(uri="items.yaml", content=_spec("item_id")),
+                SpecSource(uri="tags.yaml", content=_TAGS_SPEC),
+            ],
+            tenant_id=_TENANT,
+        )
+
+    assert refused.value.op_id == "GET:/tags"
+    group = await _group()
+    assert group.attributes_confirmed_by == "person-7327"
+    assert group.attributes_confirmed_at == confirmed.attributes_confirmed_at
+    rows = await _rows()
+    assert set(rows) == set(rows_before)
+    assert rows[_DROP].parameter_schema == rows_before[_DROP].parameter_schema
+    assert rows[_DROP].cannot_be_undone is True
+    assert await _changed_answers_audit() == []
+
+
 # ---------------------------------------------------------------------------
 # The pack's overlay
 # ---------------------------------------------------------------------------

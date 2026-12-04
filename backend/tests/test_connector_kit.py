@@ -86,6 +86,15 @@ def test_kit_exports_the_root_shell_mark() -> None:
     assert kit.declare_root_shell is declare_root_shell
 
 
+def test_kit_exports_the_core_error_for_a_missing_sign_in() -> None:
+    # A package raises the same class that the core and the scheduler catch.
+    from meho_backplane.connectors._shared.vault_creds import OperatorTokenRequiredError
+
+    assert "OperatorTokenRequiredError" in kit.__all__
+    assert kit.OperatorTokenRequiredError is OperatorTokenRequiredError
+    assert issubclass(kit.OperatorTokenRequiredError, kit.VaultCredentialsReadError)
+
+
 def test_kit_names_file_matches_the_code() -> None:
     message = check_message(read_names_file()["names"], build_names())
     assert message is None, message

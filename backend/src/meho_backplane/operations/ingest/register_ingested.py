@@ -138,6 +138,7 @@ from meho_backplane.operations.ingest._upsert import (
     upsert_one_operation,
 )
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
+from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
     check_version_covered_by_registered_class,
     ensure_connector_class_registered,
@@ -702,6 +703,9 @@ async def _register_in_session(
     refused: list[RefusedOp] = []
     answer_changes: list[AnswerChange] = []
     marks_cleared: dict[UUID, str] = {}
+    # The start step stores marked classes under this lock, so the two
+    # never run at the same time (one lock, taken before any other).
+    await lock_connector_op_classes(session, product=coords.product, impl_id=coords.impl_id)
     await lock_connector_groups(
         session,
         product=coords.product,

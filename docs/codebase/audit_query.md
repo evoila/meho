@@ -48,6 +48,15 @@ A typed or multi-step op called on a target whose connector does not
 have its handler writes a `policy_decision` row with result status
 `target_connector_mismatch` (#5948).
 
+A refused click on Approve or Reject in the web console has one row: the
+request row of `POST /ui/approvals/{id}/approve` (or `/reject`). The
+console answers with a page, often with HTTP 200, so the row itself says
+that MEHO refused the click: `payload["outcome"]` is `refused`, and
+`payload["error"]` names the kind of reason. That is `exception_class`
+(for example `RightsChangeApprovalError`), or `error_code`
+`fresh_sign_in_required` when the console's own sign-in check refused it
+(`ui/routes/approvals/routes.py`, `_decide`).
+
 A refused call's row says why (#5773). `payload["error"]` holds the
 `error_code` the caller got, a `reason_code`, and the `reason` text. The
 `reason_code` names the rule that refused the call

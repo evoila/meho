@@ -13,7 +13,9 @@ For every stored ingested write below ``destructive`` the report recomputes
 the posture a fresh ingest would assign today -- the parser default
 (:func:`~meho_backplane.operations.ingest.openapi.default_safety_posture`),
 then the connector floor and the catalog overlay
-(:func:`~meho_backplane.operations.ingest.safety_floors.apply_safety_floor`)
+(:func:`~meho_backplane.operations.ingest.safety_floors.apply_safety_floor`,
+given the stored row, so two secret classes from the floor and the package
+give the row's stored class and the review still answers)
 -- and keeps the row when it is delete-shaped: a ``DELETE`` verb, a write
 the floor treats as a removal (the vCenter tag detach actions), or a vendor
 action name that means delete (``POST:/VirtualMachine/{moId}/Destroy_Task``;
@@ -26,10 +28,15 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from meho_backplane.delete_names import destructive_action_name_in_op_id
+from meho_backplane.operations.ingest._upsert import without_source_marker
 from meho_backplane.operations.ingest.openapi import default_safety_posture
 from meho_backplane.operations.ingest.payload import ConnectorReviewDeleteOp
-from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
+from meho_backplane.operations.ingest.safety_floors import (
+    apply_safety_floor,
+    secret_classes_that_differ,
+)
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
+from meho_backplane.operations.switch_registration import switch_names_problem
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
@@ -42,21 +49,38 @@ _SAFETY_RANK: dict[str, int] = {"safe": 0, "caution": 1, "dangerous": 2, "destru
 
 def _expected_posture(
     row: EndpointDescriptor, scope: ConnectorScope, method: str, path: str
-) -> tuple[SafetyLevel, bool]:
-    """What a fresh ingest of ``(method, path)`` would store today."""
+) -> tuple[SafetyLevel, bool, tuple[str, str] | None]:
+    """What a fresh ingest of ``(method, path)`` would store today.
+
+    The floor gets the same inputs as in the ingest: the row's stored
+    texts, tags (without the source marker the row write adds) and
+    schemas. The third value names the floor's and the package's secret
+    classes when they differ: then a fresh ingest stops instead.
+    """
     safety_level, requires_approval = default_safety_posture(method, path=path)
     proto = EndpointDescriptorProto(
         op_id=row.op_id,
         method=method,
         path=path,
-        parameter_schema={"type": "object", "properties": {}},
+        summary=row.summary or None,
+        description=row.description or None,
+        tags=without_source_marker(row.tags or []),
+        parameter_schema=row.parameter_schema or {},
+        response_schema=row.response_schema,
         safety_level=safety_level,
         requires_approval=requires_approval,
     )
     floored = apply_safety_floor(
+        product=scope.product,
+        version=scope.version,
+        impl_id=scope.impl_id,
+        proto=proto,
+        stored_row=row,
+    )
+    two_classes = secret_classes_that_differ(
         product=scope.product, version=scope.version, impl_id=scope.impl_id, proto=proto
     )
-    return floored.safety_level, floored.requires_approval
+    return floored.safety_level, floored.requires_approval, two_classes
 
 
 def _reason(
@@ -91,7 +115,7 @@ def build_delete_review(
         path = row.path or ""
         if not method or not path:
             continue
-        expected_level, expected_approval = _expected_posture(row, scope, method, path)
+        expected_level, expected_approval, two_classes = _expected_posture(row, scope, method, path)
         if (
             method != "DELETE"
             and expected_level != "destructive"
@@ -104,6 +128,20 @@ def build_delete_review(
             expected_level=expected_level,
             expected_approval=expected_approval,
         )
+        # Every problem that stops a new ingest, in the order the ingest meets them.
+        stops: list[str] = []
+        switch_problem = switch_names_problem(row.parameter_schema, op_id=row.op_id)
+        if switch_problem is not None:
+            stops.append(
+                f"the stored parameter schema fails the check that a new ingest runs first: "
+                f"{switch_problem}. A new ingest of the same schema stops."
+            )
+        if two_classes is not None:
+            stops.append(
+                f"the connector's floor gives the secret class {two_classes[0]}, and the "
+                f"package's mark gives {two_classes[1]}. They must agree before a new "
+                "ingest of the connector can run."
+            )
         report.append(
             ConnectorReviewDeleteOp(
                 op_id=row.op_id,
@@ -114,7 +152,7 @@ def build_delete_review(
                 expected_safety_level=expected_level,
                 expected_requires_approval=expected_approval,
                 needs_correction=needs_correction,
-                reason=reason,
+                reason=" ".join(stops) if stops else reason,
             )
         )
     return report

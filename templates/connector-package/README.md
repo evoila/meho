@@ -67,7 +67,9 @@ version. It is not the MEHO release number. A package that uses
 `meho-connector-kit>=1.10,<2`. A package that uses
 `AUTH_REASON_MISSING_RIGHT` needs kit 1.11 or higher: set
 `meho-connector-kit>=1.11,<2`. A package that uses `build_http_client` needs
-kit 1.12 or higher: set `meho-connector-kit>=1.12,<2`.
+kit 1.12 or higher: set `meho-connector-kit>=1.12,<2`. A package that uses
+`OperatorTokenRequiredError` needs kit 1.14 or higher: set
+`meho-connector-kit>=1.14,<2`.
 
 - The first number goes up when a change can break a package: a name
   is removed, a function gets a new input that can be given by its place

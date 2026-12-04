@@ -82,6 +82,7 @@ from meho_backplane.operations._catalog_guard import (
 from meho_backplane.operations._errors import (
     result_denied,
     result_license_read_off,
+    result_park_check_refused,
     result_target_required,
     result_unqualified_target_version,
 )
@@ -122,6 +123,7 @@ from meho_backplane.operations._validate import (
     validate_params,
 )
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
+from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.op_policy import plain_mark_counts_as_level
@@ -1071,6 +1073,20 @@ async def preview_dispatch(
             connector_id=connector_id,
             params=params,
         )
+    # A call that would wait gets the op's check of its card, as the call does.
+    if (
+        envelope.get("status") == "ok"
+        and governance.get("policy_verdict") == PermissionVerdict.NEEDS_APPROVAL
+    ):
+        effect = envelope.get("proposed_effect")
+        cannot_run = await nobody_approves_reason(
+            op_id, effect, params, operator.tenant_id, stored=False
+        )
+        if cannot_run is not None:
+            refused = result_park_check_refused(op_id, cannot_run, 0.0)
+            envelope = _refused_envelope(
+                refused, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
+            )
     return {**envelope, **governance}
 
 

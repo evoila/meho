@@ -186,7 +186,9 @@ async def test_approved_resume_is_refused_before_the_claim(
 ) -> None:
     claim = MagicMock(side_effect=AssertionError("the claim must stay free"))
     monkeypatch.setattr(approval_queue, "claim_resume", claim)
-    request = MagicMock(op_id="demo.thing.change", params={}, execution_handle=None)
+    request = MagicMock(
+        op_id="demo.thing.change", params={}, execution_handle=None, tenant_id=_TENANT
+    )
     shutdown_drain.begin_drain()
 
     result = await approval_queue.resume_dispatch_after_approval(
@@ -195,6 +197,16 @@ async def test_approved_resume_is_refused_before_the_claim(
 
     assert result.extras["error_code"] == shutdown_drain.SHUTTING_DOWN_ERROR_CODE
     claim.assert_not_called()
+
+
+async def test_approved_resume_of_another_tenant_is_not_found_also_during_a_stop() -> None:
+    shutdown_drain.begin_drain()
+    other = MagicMock(op_id="demo.thing.change", params={}, tenant_id=uuid.uuid4())
+    with pytest.raises(approval_queue.ApprovalNotFoundError):
+        await approval_queue.resume_dispatch_after_approval(operator=_operator(), request=other)
+    same = MagicMock(op_id="demo.thing.change", params={}, execution_handle=None, tenant_id=_TENANT)
+    result = await approval_queue.resume_dispatch_after_approval(operator=_operator(), request=same)
+    assert result.extras["error_code"] == shutdown_drain.SHUTTING_DOWN_ERROR_CODE
 
 
 async def test_agent_approved_resume_is_refused_before_the_claim(
@@ -253,6 +265,7 @@ async def test_approved_resume_is_refused_when_the_stop_comes_during_the_target_
         params_hash=compute_params_hash({}),
         execution_handle=None,
         reveal_secret=False,
+        tenant_id=_TENANT,
     )
 
     result = await approval_queue.resume_dispatch_after_approval(

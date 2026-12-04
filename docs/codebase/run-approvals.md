@@ -198,8 +198,14 @@ Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation-w
 
 A connector marks an operation with `declare_per_call_approval(op_ids)`
 (`op_classes.py`) when a person approves each of its calls.
-`needs_per_call_approval(op_id)` reads the mark. Neither a run approval nor
-a standing grant covers such an operation:
+`needs_per_call_approval(op_id, product, impl_id)` reads the mark. A
+package can mark a generic operation for its own connector only
+(`product=` and `impl_id=`). The run approval check looks up the row of
+the listed connector and passes its `product` and `impl_id`, so a mark of
+one connector does not hold for another connector with the same op id.
+With no connector, or when no row is found, a mark of any connector
+counts. Neither a run approval nor a standing grant covers such an
+operation:
 
 - `RunApprovalService.request` refuses a list with a marked operation (422).
 - At call time the gate never lets a run approval or a standing grant clear

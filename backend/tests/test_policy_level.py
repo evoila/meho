@@ -6,16 +6,19 @@
 from __future__ import annotations
 
 import inspect
+import itertools
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from typing import Any
 
 import pytest
+from scripts.write_policy_plan_tables import load_plan
 
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations.attribute_rules import facts_of, lowest_level
 from meho_backplane.policy.level import LevelInForce, Step, level_in_force
 from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
 
@@ -164,16 +167,69 @@ def test_an_imported_row_with_an_empty_changes_rights_is_destructive() -> None:
     )
 
 
-def test_an_imported_post_that_declares_a_read_is_safe() -> None:
+def test_an_imported_post_that_declares_a_read_keeps_its_stored_level() -> None:
     row = _row("caution", "lvl.search.post", source_kind="ingested", **_ALL_NO)
+    assert level_in_force(row, high_risk=False) == LevelInForce(
+        "caution", ("imported_stored_level",)
+    )
+
+
+def test_an_imported_read_stored_as_safe_is_safe_by_the_table() -> None:
+    row = _row("safe", "lvl.widget.get", source_kind="ingested", **_ALL_NO)
     assert level_in_force(row, high_risk=False) == LevelInForce("safe", ("imported_by_table",))
 
 
-def test_an_imported_row_never_reads_its_stored_level() -> None:
-    change = {**_ALL_NO, "effect": "change"}
-    for stored in ("safe", "destructive"):
-        row = _row(stored, source_kind="ingested", **change)
-        assert level_in_force(row, high_risk=False).level == "caution"
+def test_the_facts_of_an_imported_row_raise_its_stored_level() -> None:
+    row = _row("safe", source_kind="ingested", **{**_ALL_NO, "effect": "change"})
+    assert level_in_force(row, high_risk=False) == LevelInForce("caution", ("imported_by_table",))
+
+
+def test_an_imported_row_with_an_unknown_stored_level_is_destructive() -> None:
+    row = _row("weird", source_kind="ingested", **_ALL_NO)
+    assert level_in_force(row, high_risk=False) == LevelInForce(
+        "destructive", ("unknown_is_destructive",)
+    )
+
+
+_STORED_ANSWERS = (
+    "changes_rights",
+    "cannot_be_undone",
+    "runs_caller_code",
+    "turns_off_safeguard",
+    "interrupts_service",
+    "deletes",
+)
+_LEVELS = ("safe", "caution", "dangerous", "destructive")
+
+
+def test_no_confirm_result_puts_an_imported_row_below_its_stored_level() -> None:
+    """Every stored level, every answer a confirm can store, with and without the floors."""
+    floors = [
+        {"op_class": None, "parameter_schema": {"type": "object", "properties": {}}},
+        {"op_class": "credential_write", "parameter_schema": {"type": "object", "properties": {}}},
+        {
+            "op_class": None,
+            "parameter_schema": {
+                "type": "object",
+                "properties": {"url": {"type": "string", "x-meho-caller-address": True}},
+            },
+        },
+    ]
+    checked = 0
+    for stored in _LEVELS:
+        for floor in floors:
+            for effect in ("read", "change", None):
+                for flags in itertools.product((True, False, None), repeat=len(_STORED_ANSWERS)):
+                    answers = dict(zip(_STORED_ANSWERS, flags, strict=True))
+                    row = _row(stored, source_kind="ingested", effect=effect, **answers, **floor)
+                    by_table = lowest_level(
+                        replace(facts_of(row), changes_rights=row.changes_rights)
+                    )
+                    level = level_in_force(row, high_risk=False).level
+                    assert _LEVELS.index(level) >= _LEVELS.index(stored), (stored, effect, answers)
+                    assert level == max(stored, by_table.level, key=_LEVELS.index)
+                    checked += 1
+    assert checked == 4 * 3 * 3 * 3 ** len(_STORED_ANSWERS)
 
 
 @cache
@@ -314,3 +370,26 @@ def test_on_the_built_in_operations_only_rights_and_credential_writes_move(
             "targets.update",
             "tools.sign_out",
         }
+
+
+#: Confirmed facts of an imported operation that give each level in the rule table.
+_FACTS_FOR_LEVEL: dict[str, dict[str, Any]] = {
+    "safe": {"effect": "read"},
+    "caution": {"effect": "change"},
+    "dangerous": {"effect": "change", "deletes": True},
+    "destructive": {"effect": "change", "deletes": True, "cannot_be_undone": True},
+}
+
+
+def _imported_row(stored: str, by_facts: str) -> EndpointDescriptor:
+    facts = {**_ALL_NO, **_FACTS_FOR_LEVEL[by_facts]}
+    return _row(stored, "POST:/plan/items", source_kind="ingested", **facts)
+
+
+def test_every_imported_level_cell_of_the_plan_is_what_the_level_code_gives() -> None:
+    for row in load_plan()["imported_level"]["rows"]:
+        for by_facts in _LEVELS:
+            operation = _imported_row(row["stored"], by_facts)
+            assert lowest_level(facts_of(operation)).level == by_facts
+            answer = level_in_force(operation, high_risk=False)
+            assert answer.level == row[by_facts], (row["stored"], by_facts, answer)

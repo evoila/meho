@@ -82,8 +82,8 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         description=(
             "Runs ``BACKUP DATABASE [<name>] TO DISK = <path> WITH INIT``. The "
             "database name is validated + bracket-escaped; the path binds as a "
-            "value. safety_level=caution — a recoverable write (creates a backup "
-            "file; overwrites the named device via WITH INIT), satellite-"
+            "value. safety_level=caution — a write that cannot be undone by MEHO "
+            "(creates a backup file; overwrites the named device via WITH INIT), satellite-"
             "executable only through the Stage-3 composed write gate."
         ),
         parameter_schema={
@@ -109,7 +109,7 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
                 "Back up a database to a disk device the SQL Server service "
                 "account can write. It overwrites an older backup at the same "
                 "path: that older backup is gone. "
-                "Recoverable; safety_level=caution. " + TDS_TRANSPORT_NOTE
+                "safety_level=caution. " + TDS_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "database": "Required. The database to back up.",

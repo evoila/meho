@@ -547,7 +547,7 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 | op_id | group | Tier | Params | Returns |
 |---|---|---|---|---|
 | `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
-| `linux.service.control` | `service` | `caution` (no approval) | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
+| `linux.service.control` | `service` | `caution`, `requires_approval=False`; a call with a token or from an agent waits | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
 | `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
 | `linux.firewall.load` | `firewall` | `dangerous` + approval | `ruleset`, `backend?`, `rollback_after_seconds?` | `{applied, backend, validated}`, plus `{rollback_id, rollback_due_at}` with the timer |
@@ -556,17 +556,17 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 ### Tier rationale
 
 `service.control` is `caution`, not `dangerous`: a systemd action
-(start / stop / restart / reload / enable / disable) is recoverable, so it
-follows the estate `service.*` mold and runs immediately rather than
-parking — no approval, but still audited and broadcast. The other four are
+(start / stop / restart / reload / enable / disable) follows the estate
+`service.*` mold: `requires_approval=False`, still audited and broadcast. It
+declares `cannot_be_undone`: stopping the SSH service cuts MEHO's own way into
+the host, and MEHO cannot start it again. The other four are
 `dangerous` + `requires_approval=True`: they write config, run arbitrary
 code, change a kernel parameter, or replace a firewall ruleset — a botched
 one wedges the host, so a human approves first. **No op is `destructive`**:
 none of these deletes an irreplaceable object, so the destructive-tier
 blast-radius builder gate (which refuses to park a `destructive` op without
 a bound blast-radius preview) does not apply here — `file.write` is
-`dangerous`, not `destructive`, because its backup + rollback make it
-recoverable.
+`dangerous`, not `destructive`.
 
 `sysctl.write` of a key or a value that can make the kernel run a program
 or write a file is a credential call: a person approves each call, and no

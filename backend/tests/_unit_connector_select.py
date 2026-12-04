@@ -94,6 +94,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_broadcast_classifier_coverage.py",
     # The checked-in table of class, risk level and approval of every typed operation.
     "tests/cross/test_approval_table_snapshot.py",
+    # Every text of every typed operation and group, read against its declared facts.
+    "tests/cross/test_op_texts_match_declared_attributes.py",
     # Every typed operation in the flight recorder.
     "tests/cross/test_flight_recorder_typed_spans.py",
     "tests/cross/test_flight_recorder_secret_field_guard.py",

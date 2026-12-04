@@ -49,6 +49,7 @@ from fastapi import HTTPException
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, resolve_route_target
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.auth.store_errors import logs_without_store_text
+from meho_backplane.connectors._shared.fingerprint import SecretReadAnswer
 from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
@@ -285,9 +286,9 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             target_id, name = str(row.id), row.name
     except HTTPException as exc:
         detail = exc.detail
-        raise ValueError(
-            detail if isinstance(detail, str) else f"{exc.status_code}: {detail}"
-        ) from exc
+        # A failed read at the store keeps the store's status in the error.
+        keep_status = not isinstance(detail, str) or isinstance(exc, SecretReadAnswer)
+        raise ValueError(f"{exc.status_code}: {detail}" if keep_status else detail) from exc
     return {
         "target_id": target_id,
         "name": name,

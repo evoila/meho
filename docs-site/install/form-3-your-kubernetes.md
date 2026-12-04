@@ -363,8 +363,7 @@ Then:
 2. Sign in with the user name and the temporary password.
 3. **Set up the one-time code app.** Scan the QR code with the app and
    type the code that the app shows. Keycloak then shows twelve
-   recovery codes once. Save them: each one works one time, instead of
-   a code from the app.
+   recovery codes once. Save them in your safe place.
 4. **Set a new password.** Keep it in your own key store.
 5. **Fill in the profile:** email, first name and last name.
 

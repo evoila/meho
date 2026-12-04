@@ -18,10 +18,10 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import uuid
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
@@ -636,7 +636,7 @@ class RunnerTest(unittest.TestCase):
                 raise RuntimeError("crash")
             return real(install, token, tool, arguments, ref)
 
-        with mock.patch.object(runner_module.Install, "mcp", crash):
+        with unittest.mock.patch.object(runner_module.Install, "mcp", crash):
             code, _, err, lines = self.run_runner()
         self.assertEqual(code, 1)
         self.assertIn("the run stopped: RuntimeError", err)
@@ -658,7 +658,7 @@ class RunnerTest(unittest.TestCase):
         def crash(_: Any, case: dict[str, Any]) -> list[Any]:
             raise RuntimeError(f"broke at {case['id']} with {SECRET}")
 
-        with mock.patch.object(runner_module.Runner, "_case_rule_table", crash):
+        with unittest.mock.patch.object(runner_module.Runner, "_case_rule_table", crash):
             code, _, err, lines = self.run_runner()
         self.assertEqual(code, 1)
         self.assertIn("the run stopped: RuntimeError", err)

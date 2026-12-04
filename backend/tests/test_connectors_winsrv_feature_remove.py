@@ -6,10 +6,9 @@
 ``winsrv.feature.remove`` uninstalls a Windows role/feature. It shipped
 caution-tier + approval-free; the #3288 operator ruling promotes it to
 ``safety_level="dangerous"`` + ``requires_approval=True`` — disruptive enough to
-demand a human, but **not** ``destructive`` (reversible by reinstall,
-data-preserving), so the destructive tier's preview-hash binding + mandatory
-blast-radius statement do NOT apply. It mirrors the ``winsrv.localuser.delete``
-dangerous-tier mould.
+demand a human, but **not** ``destructive``, so the destructive tier's
+preview-hash binding + mandatory blast-radius statement do NOT apply. It
+mirrors the ``winsrv.localuser.delete`` dangerous-tier mould.
 
 These tests prove the dangerous tier holds:
 

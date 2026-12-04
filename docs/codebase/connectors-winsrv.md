@@ -38,7 +38,7 @@ Source: `backend/src/meho_backplane/connectors/winsrv/`.
 ## Op surface (26 ops across seven groups, plus one multi-step read)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
-= `safe` (ride satellite runners); recoverable writes = `caution` (satellite-
+= `safe` (ride satellite runners); writes = `caution` (satellite-
 executable only through the Stage-3 composed write gate, #2901); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).
@@ -100,14 +100,18 @@ The four `dangerous` ops (`power.reboot`, `power.shutdown`, `localuser.delete`,
 (#1856) surfaces the target / params redaction-safely to the reviewer).
 `feature.remove` was promoted from `caution` by the #3288 operator ruling:
 uninstalling a role is disruptive enough to demand a human, but it is
-deliberately **not** `destructive` — removal is reversible by reinstall and
-data-preserving, and the destructive tier is reserved for unrecoverable deletes,
-so no blast-radius preview is required at the `dangerous` tier (unlike the
+deliberately **not** `destructive`, so no blast-radius preview is required at the `dangerous` tier (unlike the
 destructive `windns.record.remove` / `harbor.robot.delete` governed under
 #3288). The **agent-principal ceiling** therefore applies: an agent session
 cannot self-approve these — approval is a human decision (v0.1-spec §7), so a
 `winsrv.power.*` / `localuser.delete` / `feature.remove` dispatch from an agent
 floors at the approval queue until an operator approves in the console / CLI.
+
+`feature.remove` declares `cannot_be_undone`: removing the Windows PowerShell
+feature cuts the way MEHO runs every call, so MEHO cannot install it again.
+`service.stop` declares `cannot_be_undone` too: stopping the SSH service cuts
+MEHO's own way into the host. `service.start` and `service.restart` can be
+undone.
 Reads ride satellite runners; the `dangerous` ops are excluded from satellites
 by the tier ladder.
 

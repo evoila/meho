@@ -132,9 +132,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for record-level reads and mutations inside a known zone: "
         "query records (``windns.record.get``), add an A / CNAME record "
         "(``windns.record.add``), or remove matching records "
-        "(``windns.record.remove``). ``add`` / ``remove`` are mutating "
-        "ops -- the future policy gate keys on their ``caution`` "
-        "safety_level. Transport: pwsh-over-SSH driving the DnsServer "
+        "(``windns.record.remove``). ``add`` (``caution``) and ``remove`` "
+        "(``destructive``) are mutating ops. Transport: pwsh-over-SSH driving the DnsServer "
         "cmdlets."
     ),
     "forwarder": (

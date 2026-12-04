@@ -830,20 +830,55 @@ A probe that cannot detect the system stores `reachable: false` and a
     message. No answer, card, stored result or log line holds any text of
     the store's error, which can hold a secret. A missing secret and one
     the store refuses keep MEHO's own answer for them. A `reachable: true` result is
-    stored as usual, because the system answered. A read that works later
-    in the same probe (a retry) empties the noted errors
-    (`note_secret_read_success`): the earlier failed read is then not the
-    cause, and the probe's result is the target's. A cancel passes too.
+    stored as usual, because the system answered. A read of the same
+    secret that works later in the same probe (a retry) removes the noted
+    errors of that secret (`note_secret_read_success`). The same secret
+    means the same store kind and parsed place, under any name: for Vault
+    the mount and the path, for Google the project, the secret name and the
+    version (`latest` when none is written). So `targets/x` and
+    `vault:targets/x` are one secret, and so are `gsm:p/s` and
+    `gsm:p/s/versions/latest`. The earlier failed
+    read is then not the cause, and the probe's result is the target's. A
+    good read of another secret removes nothing. A cancel passes too.
   - **The "Test connection" card** says "MEHO could not read the secret
     of the target from the secret store" for every error of that read,
     also one the store raised as an HTTP error (the card watches the
     secret reads of its probe itself), not a text about the system. A
     secret that is missing or that the store refuses keeps its own text.
+    When MEHO did not call the store at all, the card says so: the target
+    has no secret path, or its path is in a wrong form (a kind of store
+    that MEHO does not have, or a Vault path that starts with
+    `secret/data/`, or a Google path with no secret name). A Google project
+    that is not on MEHO's list of allowed projects gets its own text, which
+    names the project setting. Each failed read is noted once, as a
+    `SecretReadFailure` record: the store kind and the parsed place, and the
+    reason, set at the step where the read failed. The card shows the text
+    for the reason of the read that ended the probe: the newest failed read
+    that no good read cleared. The answer carries that reason.
+  - **The REST probe, `targets.probe` and the console re-probe** read the
+    same records: `fingerprint_or_unreachable` gives them to its caller.
+    The read of the target's field map (`check_secret_field_map_sources`)
+    runs first, under the same watch, for every kind, also for the Vault
+    and OpenBao kinds. When a probe ends with an error and a failed read at
+    the store is on record, one function (`secret_read_answer`) builds the
+    answer from the newest such record, whatever error the connector
+    raises (also its own error that repeats the store's text), never from
+    an error's text: the store's HTTP status (`store_error_status`, for
+    FastAPI's and Starlette's `HTTPException`) and the fixed message; else
+    MEHO's usual `fingerprint_failed` 500 with the class of the store's
+    error and the fixed message. The `targets.probe` error starts with the
+    store's status. A connector's own message is used only when no failed
+    read at the store is on record. Before MEHO's answer replaces the
+    store's error, that error is logged once as `vault_request_failed`,
+    with the store's request ID and, during a probe, no store text.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the
     REST probe and `targets.probe` answer the `fingerprint_failed` error of
-    v0.49.0, nothing is stored, and the stored result stays. With the
+    v0.49.0, nothing is stored, and the stored result stays. One answer
+    differs from v0.49.0 on purpose: a secret store error that the
+    connector lets out keeps the status and error class of v0.49.0, with
+    MEHO's fixed message in place of the store's text. With the
     switch off no REST or operation answer holds `reason` or `refusal`.
     With the switch on, both store such a result with its `reason` and
     answer it. A result that a connector's own catch of v0.49.0 returns for

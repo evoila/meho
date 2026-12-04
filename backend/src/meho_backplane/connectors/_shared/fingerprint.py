@@ -28,7 +28,7 @@ an error of the target that a connector lets out also ends as a
 from __future__ import annotations
 
 import ssl
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -38,11 +38,14 @@ import httpx
 import hvac.exceptions
 import structlog
 from fastapi import HTTPException
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+from meho_backplane.auth.store_errors import log_store_error
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.credential_backend import (
     CredentialsReadError,
+    SecretReadFailure,
     UnknownCredentialBackendError,
     watch_secret_reads,
 )
@@ -66,10 +69,13 @@ __all__ = [
     "SECRET_READ_PATH_ERRORS",
     "CaughtSecretReadError",
     "FingerprintFailureReason",
+    "SecretReadAnswer",
     "address_refusal",
     "failure_reason",
     "fingerprint_or_unreachable",
     "redact_fingerprint_error",
+    "secret_read_answer",
+    "store_error_status",
     "unreachable_fingerprint",
 ]
 
@@ -274,18 +280,68 @@ SECRET_READ_CAUGHT_MESSAGE = "MEHO could not read the secret of the target from 
 
 
 class CaughtSecretReadError(Exception):
-    """MEHO's own read of the target's secret failed, and the connector caught the error.
+    """MEHO's own read of a secret failed, and that read ended the probe.
 
-    It holds only the kind of the store's error (``kind``), its HTTP status
-    when the store raised an HTTP error (``status_code``), and the fixed
+    It holds only the reason in the record of that read (``fault``), the
+    kind of the store's error (``kind``), its HTTP status when the store
+    raised an HTTP error (``status_code``), and the fixed
     :data:`SECRET_READ_CAUGHT_MESSAGE`. It holds no text of the store's error
     and no link to it, because that text can hold a secret.
     """
 
-    def __init__(self, error: BaseException) -> None:
+    def __init__(self, failure: SecretReadFailure) -> None:
         super().__init__(SECRET_READ_CAUGHT_MESSAGE)
-        self.kind = type(error).__name__
-        self.status_code = error.status_code if isinstance(error, HTTPException) else None
+        # Logged once here, before this error replaces it (the probe's log
+        # guard keeps the store's text out of the line).
+        log_store_error(failure.error, op_id="targets.probe")
+        self.fault = failure.fault
+        self.kind = type(failure.error).__name__
+        self.status_code = store_error_status(failure.error)
+
+
+class SecretReadAnswer(HTTPException):
+    """A probe's answer to a failed read at the store: its HTTP status and the fixed message."""
+
+    def __init__(self, caught: CaughtSecretReadError, status_code: int) -> None:
+        super().__init__(status_code, detail=SECRET_READ_CAUGHT_MESSAGE)
+        self.fault = caught.fault
+
+
+def store_error_status(error: BaseException) -> int | None:
+    """The HTTP status that an error of the secret store carries, or ``None``.
+
+    FastAPI's HTTP error and Starlette's share the Starlette base type.
+    """
+    return error.status_code if isinstance(error, StarletteHTTPException) else None
+
+
+def secret_read_answer(
+    exc: BaseException, failed_reads: list[SecretReadFailure]
+) -> Exception | None:
+    """The answer of every probe way when *exc* ended it after a failed read at the store.
+
+    Built from the record of the newest failed read at the store, whatever
+    error the connector raised, never from an error's text: the store's
+    status (:class:`SecretReadAnswer`), else the :class:`CaughtSecretReadError`
+    that the caller answers as every failed secret read. ``None`` (the error
+    keeps its own answer) when no failed read at the store is on record, or
+    when *exc* is MEHO's own error of a read that failed before the store.
+    """
+    if isinstance(exc, CaughtSecretReadError):
+        caught = exc
+    else:
+        own = (TargetSecretNotFoundError, TargetSecretForbiddenError)
+        if isinstance(exc, own) or any(
+            f.error is exc and f.fault != "store_error" for f in failed_reads
+        ):
+            return None
+        store_reads = [f for f in failed_reads if f.fault == "store_error"]
+        if not store_reads:
+            return None
+        if isinstance(store_reads[-1].error, own):
+            return store_reads[-1].error
+        caught = CaughtSecretReadError(store_reads[-1])
+    return SecretReadAnswer(caught, caught.status_code) if caught.status_code else caught
 
 
 #: The errors of catches that v0.49.0 did not have, during one
@@ -301,6 +357,8 @@ async def fingerprint_or_unreachable(
     operator: Operator | None,
     *,
     target_errors: list[Exception] | None = None,
+    failed_reads: list[SecretReadFailure] | None = None,
+    check_first: Callable[[], Awaitable[None]] | None = None,
 ) -> FingerprintResult:
     """The connector's fingerprint of *target*; an error of the target is returned, not raised.
 
@@ -341,13 +399,21 @@ async def fingerprint_or_unreachable(
     caller decides whether it is stored: a caller with
     ``TARGETS_PROBE_REASON`` off answers it as the error of v0.49.0 and
     stores nothing.
+
+    *failed_reads* gets the record of each failed secret read that no later
+    read repaired, also when the call raises. The caller answers from it.
+    *check_first*, MEHO's own check that reads the secret too (the field
+    map), runs first under the same watch, for every kind; its errors pass
+    unchanged.
     """
-    if getattr(connector, "probes_meho_secret_store", False):
-        return await connector.fingerprint(target, operator=operator)
     released: list[Exception] = []
     token = _released_as_errors.set(released)
     try:
         with watch_secret_reads() as secret_read_failures:
+            if check_first is not None:
+                await check_first()
+            if getattr(connector, "probes_meho_secret_store", False):
+                return await connector.fingerprint(target, operator=operator)
             try:
                 result = await connector.fingerprint(target, operator=operator)
             except Exception as exc:
@@ -357,13 +423,16 @@ async def fingerprint_or_unreachable(
                 released.append(exc)
     finally:
         _released_as_errors.reset(token)
+        if failed_reads is not None:
+            failed_reads.extend(secret_read_failures)
     if secret_read_failures and not result.reachable:
         # The connector caught MEHO's own failed secret read and made its own
-        # "not reachable" result: not a fact about the target.
-        error = secret_read_failures[0]
-        if isinstance(error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
-            raise error
-        raise CaughtSecretReadError(error)
+        # "not reachable" result: not a fact about the target. The newest
+        # failed read that no good read cleared is the one that ended it.
+        ended = secret_read_failures[-1]
+        if isinstance(ended.error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
+            raise ended.error
+        raise CaughtSecretReadError(ended)
     if target_errors is not None:
         target_errors.extend(released)
     return result

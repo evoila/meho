@@ -82,12 +82,12 @@ CAN_BE_UNDONE = re.compile(
 #: with a general one ("one", "a field", "anything", "data"). "Never deletes
 #: more than one" or "does not remove the NS record" limit the promise, so
 #: they are no hit. "Only adds or overwrites" is a hit only with no object or
-#: with "fields" or "data": "only adds or overwrites top-level fields" is true
-#: for an operation that can still delete a nested field.
+#: with "a field", "fields" or "data": "only adds or overwrites top-level
+#: fields" is true for an operation that can still delete a nested field.
 NEVER_DELETES = re.compile(
     r"\b(?:(?:never|does not|doesn't) (?:deletes?|removes?)"
     r"(?: (?:one|a field|any field|anything|data))?(?=$|[.,;:)])"
-    r"|only adds or overwrites(?: (?:fields|data))?(?=$|[.,;:)]| and))",
+    r"|only adds or overwrites(?: (?:a field|fields|data))?(?=$|[.,;:)]| and))",
     re.IGNORECASE,
 )
 
@@ -252,6 +252,7 @@ def test_the_patterns_match_phrases_not_words() -> None:
         "This op never deletes one.",
         "vault.kv.patch never deletes a field",
         "It only adds or overwrites fields.",
+        "It only adds or overwrites a field.",
     ):
         assert NEVER_DELETES.search(text), text
     for text in (
@@ -304,6 +305,10 @@ def test_named_operations_and_group_texts_are_checked_with_the_right_facts() -> 
     )
     group.when_to_use = "Both ops can change data."
     assert text_problems([gone], [group]) == {}
+    gone.description = "It only adds or overwrites a field."
+    assert text_problems([gone], [group]) == {
+        "x.item.remove": ["'only adds or overwrites a field' but x.item.remove declares deletes"]
+    }
 
 
 @pytest.mark.parametrize(

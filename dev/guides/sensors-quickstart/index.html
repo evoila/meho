@@ -3752,7 +3752,11 @@ The more severe band wins.</p>
 <li><code>--for-seconds</code> is hold-time hysteresis: a failing state only
   counts toward the rollup after it has held that long (recovery is
   immediate). Our <code>120</code> means a single flapping pod won't page
-  anyone.</li>
+  anyone. With a hold time, the dashboard page shows the new state when
+  the hold time ends. A mail, if the dashboard sends one (see Step 4),
+  goes out with the next result of a check of that dashboard. For a
+  dashboard of daily checks, that can be the next day. A hold time of 0
+  sends the mail with the result itself.</li>
 </ul>
 <p>Verify:</p>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>sensor<span class="w"> </span>list
@@ -3828,6 +3832,13 @@ with these rules:</p>
 <li><code>skip</code> members are excluded from the fold; <code>unknown</code> members
   contribute as <code>degraded</code> — a sensor that cannot evaluate is a
   problem, not a pass.</li>
+<li>A dashboard created or edited with <code>--no-answer-state critical</code>
+  counts a member as <code>critical</code> in two cases: its last confirmed result
+  is <code>unknown</code> (after its hold time), or MEHO paused it after refused
+  sign-ins (at once). A late member, a member that never ran, and a
+  member a person paused count as before. The page shows the state
+  each time it is read. The stored state and the mails change only when
+  a member check posts a result (see <code>--for-seconds</code> above).</li>
 <li>Each member's contribution is capped at its <code>severity</code>.</li>
 <li>A failing state inside its <code>for:</code> window contributes <code>ok</code> and shows
   as <em>pending</em> in the member breakdown.</li>
@@ -3863,6 +3874,14 @@ deployment at a nonexistent image tag (it schedules, then sticks in
 <li>Fix the deployment. Recovery is immediate on the next evaluation —
    no hold-time on the way back to <code>ok</code>.</li>
 </ol>
+<p>The example dashboard changes only on the page. It sends no mail: it
+has no recipient, and its mail floor is <code>critical</code> by default. To get a
+mail at <code>degraded</code>, run
+<code>meho dashboard edit &lt;dashboard_id&gt; --notify-email &lt;address&gt; --notify-min-state degraded</code>;
+the server sends only to addresses its <code>MAIL_RECIPIENT_ALLOWLIST</code>
+allows. Then the mail goes out with the next evaluation of a sensor of
+that dashboard after the hold time, and an all-clear mail goes out when
+the dashboard turns green.</p>
 <p>Each evaluation stores its evidence on the sensor's projection
 (<code>last_value</code>, <code>last_evidence</code>, <code>last_evaluated_at</code>) — enough to see
 <em>what</em> the assertion saw last. MEHO also keeps each evaluation: see the
@@ -3935,7 +3954,8 @@ and its real state stays visible.</p>
 for example from <code>degraded</code> to <code>critical</code>. Then the warnings come back:
 the advisory warns again, and when the sensor still fails at the end
 time, the dashboard's recipients get a mail that says the
-acknowledgement ended. MEHO writes an <a href="../../reference/words/#audit-record">audit row</a> when you acknowledge,
+acknowledgement ended, if the sensor's state reaches the dashboard's
+mail floor (<code>--notify-min-state</code>). MEHO writes an <a href="../../reference/words/#audit-record">audit row</a> when you acknowledge,
 and when it ends.</p>
 <p>You need the <code>operator</code> role or higher, or the approver right (a person
 who may approve requests can acknowledge too, even with the <code>read_only</code>
@@ -4141,9 +4161,11 @@ it changes state, for example to find the cause. See
 <li><strong>Threshold bands.</strong> The assertion's <code>degraded</code> and <code>critical</code> bounds
   (Step 2) let one sensor carry two severities from a single evaluation
   — a soft warning and a hard alarm.</li>
-<li><strong>Notifications on transition.</strong> A dashboard can email its configured
-  recipients when its rollup crosses into a non-green state, so a red
-  estate reaches a person without anyone watching the console.</li>
+<li><strong>Notifications on transition.</strong> A dashboard with recipients
+  (<code>--notify-email</code>) mails them when its state changes and the old or
+  the new state reaches its mail floor (<code>--notify-min-state</code>, <code>critical</code>
+  by default). So a red estate reaches a person, and so does its
+  all-clear, without anyone watching the console.</li>
 <li><strong>Which items breached.</strong> When a sensor fails on an aggregate (a count
   over a threshold), its evidence carries a bounded <strong>sample</strong> of the
   offending rows — the specific objects or series that broke the check —

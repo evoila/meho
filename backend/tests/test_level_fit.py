@@ -38,6 +38,8 @@ from tests.fixtures.composites.handlers import composite_dispatch_child_handler
 
 _PRODUCT, _VERSION, _IMPL = "level-demo", "1.x", "level-demo"
 _OP = "level-demo.widget.work"
+#: The exception key of the fake operation: its connector id and its op id.
+_KEY = (f"{_IMPL}-{_VERSION}", _OP)
 
 _READ: dict[str, Any] = {
     "effect": "read",
@@ -103,7 +105,9 @@ async def _register(
     return (
         await session.execute(
             select(EndpointDescriptor).where(
-                EndpointDescriptor.product == _PRODUCT, EndpointDescriptor.op_id == _OP
+                EndpointDescriptor.product == common["product"],
+                EndpointDescriptor.version == common["version"],
+                EndpointDescriptor.op_id == _OP,
             )
         )
     ).scalar_one_or_none()
@@ -283,7 +287,7 @@ async def test_a_level_reason_must_be_one_line_of_text(session: AsyncSession, ba
 async def test_a_listed_built_in_operation_may_wait_at_dangerous_but_no_lower(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(level_fit, "NO_BLAST_RADIUS_PREVIEW_YET", frozenset({_OP}))
+    monkeypatch.setattr(level_fit, "NO_BLAST_RADIUS_PREVIEW_YET", frozenset({_KEY}))
     undone = {**_CHANGE, "cannot_be_undone": True}
     with capture_logs() as logs:
         assert (
@@ -305,7 +309,7 @@ async def test_a_listed_built_in_operation_may_wait_at_dangerous_but_no_lower(
 async def test_a_pinned_built_in_operation_registers_only_at_its_pinned_level_and_mark(
     session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pinned = {_OP: ("caution", False)}
+    pinned = {_KEY: ("caution", False)}
     monkeypatch.setattr(level_exceptions, "AS_ON_MAIN", pinned)
     monkeypatch.setattr(level_fit, "AS_ON_MAIN", pinned)
     deletes = {**_CHANGE, "deletes": True}
@@ -319,6 +323,55 @@ async def test_a_pinned_built_in_operation_registers_only_at_its_pinned_level_an
     row = await _register(session, safety_level="caution", requires_approval=False, **deletes)
     assert row is not None
     assert (row.safety_level, row.requires_approval) == ("caution", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_an_exception_holds_for_its_own_connector_version_only(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second version that registers the same op id is checked like a new operation."""
+    monkeypatch.setattr(level_fit, "AS_ON_MAIN", {_KEY: ("safe", False)})
+    monkeypatch.setattr(level_fit, "NO_BLAST_RADIUS_PREVIEW_YET", frozenset({_KEY}))
+    undone = {**_CHANGE, "deletes": True, "cannot_be_undone": True}
+    with capture_logs() as logs:
+        for level, approval in (("safe", False), ("dangerous", True)):
+            assert (
+                await _register(
+                    session,
+                    version="2.x",
+                    safety_level=level,
+                    requires_approval=approval,
+                    **undone,
+                )
+                is None
+            )
+    left_out = _events(logs, "operation_left_out")
+    assert len(left_out) == 2
+    assert all("(rule cannot_be_undone)" in entry["reason"] for entry in left_out)
+    row = await _register(session, safety_level="safe", requires_approval=False, **undone)
+    assert row is not None
+    assert (row.version, row.safety_level, row.requires_approval) == (_VERSION, "safe", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_an_exact_pin_wins_over_the_no_preview_list(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On both lists, the operation registers only at its pin, not at ``dangerous``."""
+    monkeypatch.setattr(level_fit, "AS_ON_MAIN", {_KEY: ("caution", True)})
+    monkeypatch.setattr(level_fit, "NO_BLAST_RADIUS_PREVIEW_YET", frozenset({_KEY}))
+    undone = {**_CHANGE, "deletes": True, "cannot_be_undone": True}
+    with capture_logs() as logs:
+        assert (
+            await _register(session, safety_level="dangerous", requires_approval=True, **undone)
+            is None
+        )
+    assert len(_events(logs, "operation_left_out")) == 1
+    row = await _register(session, safety_level="caution", requires_approval=True, **undone)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("caution", True)
 
 
 @pytest.mark.asyncio

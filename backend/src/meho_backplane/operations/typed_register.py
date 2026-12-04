@@ -1234,6 +1234,7 @@ _MARK_FIT_CHECKS: tuple[Callable[[_Marks], str | None], ...] = (
 def _fit_marks(
     op_id: str,
     *,
+    connector_id: str,
     handler_ref: str,
     parameter_schema: dict[str, Any],
     safety_level: str,
@@ -1252,6 +1253,7 @@ def _fit_marks(
         declared=declared,
     )
     fit = fit_to_table(
+        connector_id=connector_id,
         op_id=op_id,
         handler_ref=handler_ref,
         level=level,
@@ -1850,6 +1852,7 @@ async def register_typed_operation(
     )
     marks = _fit_marks(
         op_id,
+        connector_id=f"{impl_id}-{version}",
         handler_ref=handler_ref,
         parameter_schema=parameter_schema,
         safety_level=safety_level,
@@ -2130,6 +2133,7 @@ async def register_composite_operation(
     )
     marks = _fit_marks(
         op_id,
+        connector_id=f"{impl_id}-{version}",
         handler_ref=handler_ref,
         parameter_schema=parameter_schema,
         safety_level=safety_level,

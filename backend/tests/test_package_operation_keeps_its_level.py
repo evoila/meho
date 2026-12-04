@@ -12,7 +12,8 @@ control with all six facts at the table.
 Each is called by a person in the web console (``dispatch``), a person's
 token and an agent's token (REST ``/api/v1/operations/call``), with the
 switch ``CUSTOM_POLICY`` off and on. A plain read runs; a write with the
-approval mark waits, with one approval request. The answers are the
+approval mark waits: the caller gets ``awaiting_approval``, one approval
+request is stored, and the handler does not run. The answers are the
 answers of the same calls without the level check.
 """
 
@@ -242,7 +243,7 @@ async def test_a_call_gets_the_answer_of_the_declared_level(
         assert len(RUNS) == 1
         assert await _requests() == 0
     else:
-        assert status != "ok"
+        assert status == "awaiting_approval"
         assert RUNS == []
         assert await _requests() == 1
 

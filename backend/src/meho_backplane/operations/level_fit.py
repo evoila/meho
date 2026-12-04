@@ -86,6 +86,7 @@ _NOT_ON_A_READ: Final[tuple[str, ...]] = (
 class Fit(NamedTuple):
     """The level and approval mark an operation registers with, and the table's answer."""
 
+    connector_id: str
     op_id: str
     level: str
     requires_approval: bool
@@ -101,15 +102,18 @@ def is_built_in(handler_ref: str) -> bool:
 def below_table_allowed(fit: Fit) -> bool:
     """Whether a built-in *fit* may stay below the table, by the lists of :mod:`level_exceptions`.
 
-    An operation of ``AS_ON_MAIN`` may only have exactly the level and the
-    approval mark the list names. An operation of
-    ``NO_BLAST_RADIUS_PREVIEW_YET`` may only be ``dangerous`` with
-    ``requires_approval=True`` where the table gives ``destructive``.
+    Each list entry is one operation of one connector: ``(connector_id,
+    op_id)``. A pinned operation (``AS_ON_MAIN``) passes only at exactly its
+    pinned level and approval mark, and no other list changes that. An
+    operation of ``NO_BLAST_RADIUS_PREVIEW_YET`` that is not pinned may only
+    be ``dangerous`` with ``requires_approval=True`` where the table gives
+    ``destructive``.
     """
-    if AS_ON_MAIN.get(fit.op_id) == (fit.level, fit.requires_approval):
-        return True
+    key = (fit.connector_id, fit.op_id)
+    if (pin := AS_ON_MAIN.get(key)) is not None:
+        return pin == (fit.level, fit.requires_approval)
     return (
-        fit.op_id in NO_BLAST_RADIUS_PREVIEW_YET
+        key in NO_BLAST_RADIUS_PREVIEW_YET
         and fit.table.level == "destructive"
         and fit.level == "dangerous"
         and fit.requires_approval
@@ -162,6 +166,7 @@ def read_says_yes(facts: OperationFacts) -> list[str]:
 
 def fit_to_table(
     *,
+    connector_id: str,
     op_id: str,
     handler_ref: str,
     level: str,
@@ -190,7 +195,7 @@ def fit_to_table(
             rule=table.rule,
             level_reason=level_reason,
         )
-    fit = Fit(op_id, level, requires_approval, table, built_in=built_in)
+    fit = Fit(connector_id, op_id, level, requires_approval, table, built_in=built_in)
     if built_in:
         return fit
     if missing := missing_facts(declared):

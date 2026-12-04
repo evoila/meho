@@ -623,20 +623,34 @@ The approval table snapshot (`tests/cross/test_approval_table_snapshot.py`)
 fails in CI when a built-in operation is left out: its row is gone.
 
 Three named lists in `operations/level_exceptions.py` are the only built-in
-operations that may stay below the table. Each list may only get shorter
-(`tests/test_level_fit_exceptions.py`):
+operations that may stay below the table. Each entry is one operation of one
+connector: the connector id (`<impl_id>-<version>`) and the operation id.
+Another connector, or another version of the same connector, that registers
+the same operation id gets no exception from an entry.
 
-- `AS_ON_MAIN`: every built-in operation that is below the table in the
-  release that brought this check (180 operations). Each one keeps exactly
-  the level and the approval mark that the list names. Any other level or
-  mark below the table leaves it out.
+- `AS_ON_MAIN`: 180 built-in operations, each with exactly one level and one
+  approval mark. A pinned operation registers only at that level and mark.
+  Any other level or mark below the table leaves it out, and no other list
+  allows it another one.
 - `NO_BLAST_RADIUS_PREVIEW_YET`: the table gives `destructive`, but the
   operation has no preview with a blast-radius statement, and MEHO refuses
-  every `destructive` call without one. It may register at `dangerous` with
-  `requires_approval=True` while it has no such preview.
+  every `destructive` call without one. An operation here that is not pinned
+  may register at `dangerous` with `requires_approval=True`.
 - `MOVES_WITH_SWITCH`: operations without an approval mark whose higher
   level would make calls wait. Each one is also on `AS_ON_MAIN`, so it keeps
   exactly its level and mark.
+
+The lists only lose entries. `backend/tests/snapshots/level_exceptions.json`
+lists every member (connector id, operation id, list).
+`tests/test_level_fit_exceptions.py` fails when the file does not match the
+lists; write it again from `backend/` with
+`MEHO_WRITE_LEVEL_EXCEPTIONS=1 uv run pytest -o tmp_path_retention_policy=failed tests/test_level_fit_exceptions.py::test_the_member_file_matches_the_lists`.
+The step "Judge the level exception lists against the base branch" of the CI
+job "Secret hiding compared with the base branch" runs
+`scripts/ci/level_exceptions_judge.py` on the file of the base branch and the
+file of the pull request. Both the script and the base file are read from the
+base branch. A member that the base does not have fails, also when another
+member is removed in the same change; a removed member passes.
 
 Any **other** operation (a connector package, or code outside MEHO's own
 package) keeps the level and the approval mark it declares. These checks
@@ -654,7 +668,7 @@ They read what the operation declares.
 
 A level **above** the table registers as it is, with one
 `operation_level_above_table` warning. The optional keyword `level_reason`
-(one line of text, on both register functions and in the connector kit from
+of `register_typed_operation` (one line of text, in the connector kit from
 kit 1.15) says why; the warning carries it. It is not stored and not
 required.
 

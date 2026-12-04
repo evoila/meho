@@ -153,8 +153,9 @@ gh catalog ingest.
   - `gh.composite.sub_issue_add` only adds a link. It reads the child's
     parent first (`GET .../issues/{sub_issue_number}/parent`, a 404
     means none) and refuses a child that has a parent, with a text that
-    names that parent and `gh.composite.sub_issue_move`. Nothing is
-    written then. Its schema lists no `replace_parent` field. A call that
+    names that parent and `gh.composite.sub_issue_move`. When that parent
+    is the one the call names, the text says the child is already its
+    sub-issue and names no other operation. Nothing is written then. Its schema lists no `replace_parent` field. A call that
     sends it, with any value, is refused by name as `invalid_params`
     before any call to GitHub, and the text names
     `gh.composite.sub_issue_move`.

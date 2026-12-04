@@ -2163,19 +2163,25 @@ class _LetsTheSecretReadOut(_FakeConnector):
         return await super().fingerprint(target, operator)
 
 
+#: The stored result of a target that :func:`_reprobe_target` seeds. It differs
+#: from the fresh result of :class:`_FakeConnector`, so a test sees an overwrite.
+_REPROBE_STORED: dict[str, Any] = {
+    "vendor": "FakeVendor",
+    "product": "fakeprod",
+    "version": "0.9",
+    "build": "stored-build-7",
+    "reachable": True,
+    "probed_at": "2026-05-25T10:00:00+00:00",
+    "probe_method": "stored",
+}
+
+
 def _reprobe_target(name: str, secret_ref: str, field_map: dict[str, str] | None = None) -> Any:
     """Seed a probed target with *secret_ref*, re-probe it on the served app, log checked."""
-    stored = {
-        "vendor": "FakeVendor",
-        "product": "fakeprod",
-        "version": "1.0",
-        "build": "fake-build-42",
-        "reachable": True,
-        "probed_at": "2026-05-25T10:00:00+00:00",
-        "probe_method": "test",
-    }
     _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_target(tenant_id=_TENANT_A, name=name, product="fakeprod", fingerprint=stored)
+    _seed_target(
+        tenant_id=_TENANT_A, name=name, product="fakeprod", fingerprint=dict(_REPROBE_STORED)
+    )
 
     async def _set_secret() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -2306,7 +2312,24 @@ def test_reprobe_refuses_a_secret_field_map_that_names_a_missing_field(
     assert "made-up-user" not in response.text
     # The alert replaces the card, so it keeps the button to try again.
     assert 'hx-post="/ui/connectors/bad-map/probe"' in response.text
-    assert _stored_fingerprint("bad-map")["probe_method"] == "test"
+    assert _stored_fingerprint("bad-map") == _REPROBE_STORED
+
+
+class _RaisesA422(_FakeConnector):
+    """Refuses the probe with a 422 of its own."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        raise HTTPException(422, detail="invalid version")
+
+
+def test_reprobe_shows_another_422_with_its_own_text() -> None:
+    """A connector's own 422 is not the field-map alert: it keeps its status and text."""
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=_RaisesA422)
+    response = _reprobe_target("own-422", f"tenants/{_TENANT_A}/own-422")
+    assert response.status_code == 422, response.text
+    assert "invalid version" in response.text
+    assert "The secret field map does not match the secret" not in response.text
+    assert _stored_fingerprint("own-422") == _REPROBE_STORED
 
 
 def test_reprobe_returns_404_for_unknown_target() -> None:

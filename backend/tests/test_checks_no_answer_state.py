@@ -169,3 +169,58 @@ async def test_a_refused_sign_in_turns_the_board_red_until_a_good_read(
 
 async def _both(red: uuid.UUID, plain: uuid.UUID) -> tuple[str | None, str | None]:
     return await _board_state(red), await _board_state(plain)
+
+
+async def _set_hold(sensor_id: uuid.UUID, for_seconds: int) -> None:
+    async with get_sessionmaker()() as session:
+        row = await session.get(Sensor, sensor_id)
+        assert row is not None
+        row.for_seconds = for_seconds
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_pause_inside_the_hold_time_turns_the_board_red_with_one_mail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a ten-minute hold, the refused sign-ins wait in the hold; the pause counts at once."""
+    mails: list[list[str]] = []
+
+    async def _send_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        mails.append(list(to))
+        return MailSendResult(sent=True)
+
+    async def _send_pause_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        return MailSendResult(sent=True)
+
+    results = [_ok_result({"count": 1}), _refused_sign_in(), _refused_sign_in(), _refused_sign_in()]
+
+    async def _dispatch(**_kwargs: Any) -> OperationResult:
+        return results.pop(0)
+
+    monkeypatch.setattr(notify, "send_email", _send_email)
+    monkeypatch.setattr("meho_backplane.checks.park_notify.send_email", _send_pause_email)
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
+
+    sensor_id = await _create_interval_sensor()
+    await _set_hold(sensor_id, 600)
+    red = await _add_dashboard(sensor_id, _RED, "critical")
+    plain = await _add_dashboard(sensor_id, _PLAIN, None)
+
+    assert (await _tick(sensor_id)).last_state == "ok"
+    assert await _both(red, plain) == ("ok", "ok")
+
+    # Refused sign-ins 1 and 2 wait in the hold time: still ok, no mail.
+    for _ in range(2):
+        row = await _tick(sensor_id)
+        assert (row.last_state, row.status) == ("unknown", "active")
+        assert await _both(red, plain) == ("ok", "ok")
+    assert mails == []
+
+    # Refused sign-in 3 pauses the check. The board with the setting turns
+    # red at once and sends one mail; the board without it leaves the check out.
+    row = await _tick(sensor_id)
+    assert (row.status, row.status_reason) == ("paused", AUTH_PARK_REASON)
+    assert await _both(red, plain) == ("critical", "skip")
+    assert mails == [[_RED]]
+    assert results == []

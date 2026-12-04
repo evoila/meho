@@ -15,13 +15,16 @@ target row first, so step 1 sends the secret path that is stored now.
 
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors.targets.probe import probe_refusal_now
 from meho_backplane.db.engine import get_raw_session
-from meho_backplane.targets.keycloak_same_login import probe_login_keys
+from meho_backplane.targets.keycloak_same_login import probe_login_keys, require_probe_check
 from meho_backplane.targets.resolver import resolve_target, resolve_target_by_id
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.routes.connectors.connection_check import (
@@ -60,7 +63,7 @@ def build_connection_router() -> APIRouter:
         async with db_session.begin():
             found = await resolve_target(db_session, session_ctx.tenant_id, name)
             # The login key check commits on its own, so it runs before the lock.
-            await probe_login_keys(found)
+            await probe_login_keys(found, partial(probe_refusal_now, operator, policy=False))
             # Lock the row and read it again before step 1 reads its secret path,
             # so a change saved meanwhile is not written back with the old path.
             target = await resolve_target_by_id(
@@ -68,6 +71,7 @@ def build_connection_router() -> APIRouter:
             )
             if target is None:
                 raise HTTPException(status_code=404, detail=f"target {name!r} not found")
+            require_probe_check(target)  # the locked row is the row the key check saw
             steps = await check_credential_and_product(db_session, operator, target)
         result = CheckResult(target_name=target.name, steps=steps)
         if len(steps) == 2:

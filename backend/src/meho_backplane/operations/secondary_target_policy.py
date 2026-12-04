@@ -340,7 +340,7 @@ async def _approved_requester_refusal(
 
 
 async def secondary_target_refusal(
-    operator: Operator, write: SecondaryTargetWrite, target: Any
+    operator: Operator, write: SecondaryTargetWrite, target: Any, *, decide_only: bool = False
 ) -> str | None:
     """Check MEHO policy for *write* on *target*, before any appliance call; ``None`` = allowed.
 
@@ -358,13 +358,14 @@ async def secondary_target_refusal(
     (:func:`bind_approved_requester`), checks the requester the same way,
     live: a requester ``deny`` refuses.
 
-    Returns the refusal reason (naming the target), or ``None``.
+    Returns the refusal reason (naming the target), or ``None``. With
+    *decide_only* it records nothing (no use of a grant or run approval).
     """
     from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.operations._audit import policy_decision_var
 
     approved = policy_decision_var.get() == PermissionVerdict.NEEDS_APPROVAL.value
-    refusal = await _refusal(operator, write, target, approved=approved)
+    refusal = await _refusal(operator, write, target, approved=approved, decide_only=decide_only)
     if refusal is not None:
         return refusal
     return await _approved_requester_refusal(operator, write, target)

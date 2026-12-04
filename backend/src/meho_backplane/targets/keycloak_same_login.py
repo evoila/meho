@@ -36,6 +36,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
+from sqlalchemy.orm.attributes import set_committed_value
 
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.targets.high_risk import SOURCE_MEHO, is_keycloak, read_settings
@@ -82,7 +83,9 @@ _NOT_FOUND: Final = 404
 _OK: Final = 200
 
 #: The target whose probe check ran in this request (:func:`probe_login_keys`).
-_checked_for: ContextVar[uuid.UUID | None] = ContextVar("login_keys_checked_for", default=None)
+_checked_for: ContextVar[tuple[uuid.UUID, int | None] | None] = ContextVar(
+    "login_keys_checked_for", default=None
+)
 
 
 def _key_set(jwks: object) -> tuple[set[tuple[str, bytes]], bool] | None:
@@ -116,13 +119,12 @@ def _key_set(jwks: object) -> tuple[set[tuple[str, bytes]], bool] | None:
     return found, readable == len(keys)
 
 
-async def _own_login_keys() -> set[tuple[str, bytes]] | None:
+async def _own_login_keys() -> tuple[set[tuple[str, bytes]], bool] | None:
     """The keys of MEHO's own login realm, read fresh from MEHO's own login address."""
     from meho_backplane.auth.jwt import _http_get_json, _resolve_jwks_uri
     from meho_backplane.settings import get_settings
 
-    found = _key_set(await _http_get_json(await _resolve_jwks_uri(get_settings())))
-    return found[0] if found else None
+    return _key_set(await _http_get_json(await _resolve_jwks_uri(get_settings())))
 
 
 def login_address(target: Any) -> str | None:
@@ -169,7 +171,9 @@ async def _target_key_list(target: Any, realm: str, path: str) -> tuple[int, obj
         return response.status_code, None
 
 
-async def _path_verdict(target: Any, realm: str, path: str, own: set[Any]) -> PathVerdict:
+async def _path_verdict(
+    target: Any, realm: str, path: str, own: tuple[set[Any], bool]
+) -> PathVerdict:
     """The verdict of one path. A block refusal is raised; every other error is ``unknown``."""
     try:
         status, body = await _target_key_list(target, realm, path)
@@ -183,9 +187,10 @@ async def _path_verdict(target: Any, realm: str, path: str, own: set[Any]) -> Pa
     found = _key_set(body) if status == _OK else None
     if found is None:
         return "unknown"
-    if own & found[0]:
+    if own[0] & found[0]:
         return "same"
-    return "other" if found[1] else "unknown"
+    # Other keys only when MEHO could read every entry of both lists.
+    return "other" if found[1] and own[1] else "unknown"
 
 
 def _combined(verdicts: Sequence[PathVerdict]) -> bool | None:
@@ -261,9 +266,10 @@ async def probe_login_keys(
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import Target
 
-    _checked_for.set(row.id)
+    _checked_for.set((row.id, None))
     if not is_keycloak(row):
         return None
+    structlog.contextvars.bind_contextvars(audit_login_keys=_result(None))
     try:
         async with get_sessionmaker()() as session, session.begin():
             now = await session.get(Target, row.id, with_for_update=True)
@@ -280,6 +286,8 @@ async def probe_login_keys(
     except Exception as exc:
         detail = "MEHO could not start the login key check, so the probe proved nothing."
         raise HTTPException(status_code=503, detail=detail) from exc
+    _checked_for.set((row.id, mine))
+    set_committed_value(row, "login_keys_check_number", mine)
     address = login_address(now)
     same = await same_login_keys(now)
     found = update(Target).where(Target.id == row.id)
@@ -298,6 +306,14 @@ async def probe_login_keys(
 
 
 def require_probe_check(row: Any) -> None:
-    """Refuse to probe a Keycloak *row* whose path did not run :func:`probe_login_keys`."""
-    if is_keycloak(row) and _checked_for.get() != row.id:
-        raise RuntimeError("a probe path must call probe_login_keys first")
+    """Refuse a Keycloak *row* unless :func:`probe_login_keys` checked this row state.
+
+    The row must carry the check number the start step wrote; else (no
+    check, or the row changed after it) the probe stops with the 409.
+    """
+    from fastapi import HTTPException
+
+    checked = (row.id, getattr(row, "login_keys_check_number", None))
+    if is_keycloak(row) and _checked_for.get() != checked:
+        structlog.contextvars.bind_contextvars(audit_login_keys=_result(None))
+        raise HTTPException(status_code=409, detail=_TARGET_CHANGED)

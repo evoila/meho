@@ -275,6 +275,20 @@ async def test_only_proved_other_keys_is_low_risk(
     assert (row.login_keys_checked_at is not None) is (result == "other_login_keys")
 
 
+async def test_an_unreadable_entry_in_meho_own_list_never_proves_other_keys() -> None:
+    # MEHO's own list: its login key, and an entry for a second key it cannot read.
+    second = public_jwks(make_rsa_keypair("meho-second-kid"))["keys"][0]
+    own = {"keys": [_LOGIN_JWK, {**second, "n": "!!"}]}
+    row = _row()
+
+    with respx.mock as mock_router:
+        _mock(mock_router, {_ALIAS: (_body(200, json={"keys": [second]}), _NO_REALM)})
+        mock_discovery_and_jwks(mock_router, own)
+        assert await keycloak_same_login.check_login_keys(row) == "not_checked"
+
+    assert is_high_risk(row) is True
+
+
 async def test_meho_keys_are_read_fresh_not_from_the_login_cache() -> None:
     # The cache holds a retired key; MEHO's login address serves the new one.
     jwt._jwks_cache = public_jwks(_OTHER_KEY)
@@ -622,10 +636,15 @@ async def test_a_probe_result_never_lands_on_an_address_changed_while_it_ran(
 async def test_a_probe_path_that_does_not_run_the_key_check_first_is_refused() -> None:
     row = await _insert_target(name="kc", product="keycloak", host=_ALIAS)
 
-    with pytest.raises(RuntimeError, match="probe_login_keys"):
+    with pytest.raises(HTTPException) as refused:
         await targets_api.probe_and_store_fingerprint(
             AsyncMock(), row, operator=_agent(), store_target_errors=True
         )
+
+    assert (refused.value.status_code, refused.value.detail) == (
+        409,
+        "The target changed while the probe started. Run the probe again.",
+    )
 
 
 async def test_a_probe_ends_when_the_key_check_cannot_start(

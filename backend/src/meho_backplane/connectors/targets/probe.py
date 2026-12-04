@@ -59,6 +59,7 @@ from meho_backplane.connectors.targets.ops import (
     TARGETS_REGISTRY_CONNECTOR_ID,
 )
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.operations._target_connector_limit import targets_within_limit
 from meho_backplane.operations.secondary_target_policy import (
     SecondaryTargetWrite,
     requester_policy_preflight,
@@ -243,6 +244,22 @@ def probe_reason_on() -> bool:
     return parse_bool_env(os.environ.get("TARGETS_PROBE_REASON"))
 
 
+async def probe_refusal_now(operator: Operator, row: Any, *, policy: bool = True) -> str | None:
+    """May *operator* probe *row* now? Read only; ``None`` = yes.
+
+    Every limit a probe path applies at its start: the role, the connector
+    list of a hosted agent and, with *policy*, MEHO's policy. It records
+    nothing (no use of a run approval or standing grant).
+    """
+    if operator.tenant_role is TenantRole.READ_ONLY:
+        return "the read_only role may not probe"
+    if not await targets_within_limit([row]):
+        return "the target's connector is not in the agent's connector list"
+    if not policy:
+        return None
+    return await secondary_target_refusal(operator, _PROBE_ON_TARGET, row, decide_only=True)
+
+
 async def probe_policy_refusal(operator: Operator, row: Any) -> str | None:
     """MEHO's policy for ``targets.probe`` on the found target *row*; ``None`` = allowed.
 
@@ -282,7 +299,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             refusal = await probe_policy_refusal(operator, row)
             if refusal is not None:
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
-            await probe_login_keys(row, partial(probe_policy_refusal, operator))
+            await probe_login_keys(row, partial(probe_refusal_now, operator))
             # With the switch off, an error of the target that v0.49.0
             # answered as an error is that error, and nothing is stored.
             fp = await probe_and_store_fingerprint(

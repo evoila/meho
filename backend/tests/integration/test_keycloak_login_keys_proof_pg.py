@@ -53,7 +53,13 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, OperationPolicyOverride
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
+from meho_backplane.operations._target_connector_limit import (
+    allowed_connectors_var,
+    connector_id_of,
+)
 from meho_backplane.operations.meta_tools import call_operation
+from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
+from meho_backplane.operations.run_approvals import RunApprovalService
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.high_risk import is_high_risk
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
@@ -67,6 +73,7 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests._people_behind_helpers import give_service_a_known_person
 
 #: The tenant ``pg_engine`` seeds on entry.
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -107,6 +114,8 @@ def _console_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 class _FakeKeycloak(Connector):
     product = "keycloak"
+    version = "26.x"
+    impl_id = "keycloak-fake"
     credential_ways = ()
     #: What the product probe raises; ``None`` = it answers.
     error: BaseException | None = None
@@ -401,6 +410,37 @@ async def _lock_waits() -> bool:
         return bool((await session.execute(query)).scalar_one())
 
 
+async def _edit_while_the_probe_starts(
+    row_id: uuid.UUID, values: dict[str, Any], probe: Callable[[], Awaitable[Any]]
+) -> Any:
+    """Commit *values* on the row while *probe* waits for the row, and return its answer.
+
+    The edit holds the row until it commits; the probe passes its permission
+    check, then waits for the row.
+    """
+    async with get_sessionmaker()() as edit, edit.begin():
+        await edit.execute(update(TargetORM).where(TargetORM.id == row_id).values(**values))
+        task = asyncio.create_task(probe())
+        for _ in range(200):
+            if await _lock_waits():
+                break
+            await asyncio.sleep(0.05)
+        assert await _lock_waits()
+    return await asyncio.wait_for(task, _WAIT_SECONDS)
+
+
+def _refused_as_changed(path: str, answer: Any) -> None:
+    if path != "operation":
+        assert answer.status_code == 409, answer.text
+        assert "The target changed while the probe started" in answer.text
+    else:
+        assert answer != "ok"
+
+
+def _contacted(setup: _Setup) -> list[Any]:
+    return [call for call in setup.router.calls if call.request.url.host == _HOST]
+
+
 @pytest.mark.parametrize("path", list(_PATHS))
 async def test_a_product_edit_while_the_probe_starts_clears_and_contacts_nothing(
     _setup: _Setup, path: str
@@ -408,25 +448,133 @@ async def test_a_product_edit_while_the_probe_starts_clears_and_contacts_nothing
     _setup.serve(_setup.meho_keys, _plain_404)
     await _register_probe_op()
     before = await _row(_setup.name)
-    # The edit holds the row until it commits; the probe passes its
-    # permission check, then waits for the row in its start step.
-    async with get_sessionmaker()() as edit, edit.begin():
-        changed = update(TargetORM).where(TargetORM.id == before.id).values(product="linux")
-        await edit.execute(changed)
-        probe = asyncio.create_task(_PATHS[path](_setup))
-        for _ in range(200):
-            if await _lock_waits():
-                break
-            await asyncio.sleep(0.05)
-        assert await _lock_waits()
-    answer = await asyncio.wait_for(probe, _WAIT_SECONDS)
 
-    if path != "operation":
-        assert answer.status_code == 409, answer.text
-        assert "The target changed while the probe started" in answer.text
-    else:
-        assert answer != "ok"
+    answer = await _edit_while_the_probe_starts(
+        before.id, {"product": "linux"}, lambda: _PATHS[path](_setup)
+    )
+
+    _refused_as_changed(path, answer)
     after = await _row(_setup.name)
     assert after.product == "linux"
     assert _state(after) == _state(before)
-    assert [call for call in _setup.router.calls if call.request.url.host == _HOST] == []
+    assert _contacted(_setup) == []
+    assert await _audit_login_keys(before.id) == ["not_checked"]
+
+
+class _OtherKeycloak(_FakeKeycloak):
+    impl_id = "keycloak-other"
+
+
+async def test_a_connector_change_outside_the_agents_list_clears_and_contacts_nothing(
+    _setup: _Setup,
+) -> None:
+    register_connector_v2(
+        product="keycloak", version="26.x", impl_id="keycloak-other", cls=_OtherKeycloak
+    )
+    _setup.serve(_setup.meho_keys, _plain_404)
+    await _register_probe_op()
+    before = await _row(_setup.name)
+    async with get_sessionmaker()() as session, session.begin():
+        picked = update(TargetORM).where(TargetORM.id == before.id)
+        await session.execute(picked.values(preferred_impl_id="keycloak-fake"))
+    before = await _row(_setup.name)
+    # A hosted agent whose connector list has only the first connector.
+    limit = allowed_connectors_var.set(frozenset({connector_id_of(_FakeKeycloak)}))
+    try:
+        answer = await _edit_while_the_probe_starts(
+            before.id, {"preferred_impl_id": "keycloak-other"}, lambda: _operation(_setup)
+        )
+    finally:
+        allowed_connectors_var.reset(limit)
+
+    assert answer != "ok"
+    after = await _row(_setup.name)
+    assert (after.product, after.preferred_impl_id) == ("keycloak", "keycloak-other")
+    assert _state(after) == _state(before)
+    assert _contacted(_setup) == []
+
+
+async def test_the_console_stops_when_the_row_became_keycloak_after_the_key_check(
+    _setup: _Setup,
+) -> None:
+    _setup.serve(_setup.meho_keys, _plain_404)
+    before = await _row(_setup.name)
+    async with get_sessionmaker()() as session, session.begin():
+        linux = update(TargetORM).where(TargetORM.id == before.id).values(product="linux")
+        await session.execute(linux)
+
+    # The console reads the Linux row, runs no key check, then locks the
+    # row after the edit to Keycloak has committed.
+    answer = await _edit_while_the_probe_starts(
+        before.id, {"product": "keycloak"}, lambda: _console(_setup)
+    )
+
+    _refused_as_changed("console", answer)
+    assert "data-step-state" not in answer.text
+    after = await _row(_setup.name)
+    assert after.product == "keycloak"
+    assert after.fingerprint is None
+    assert _contacted(_setup) == []
+    assert await _audit_login_keys(before.id) == ["not_checked"]
+
+
+async def test_one_probe_of_a_service_login_records_one_run_approval_use(
+    _setup: _Setup,
+) -> None:
+    _setup.serve(_setup.meho_keys, _plain_404)
+    await _register_probe_op()
+    row = await _row(_setup.name)
+    service = "svc-probe-proof"
+    await give_service_a_known_person(_TENANT_A, service)
+    rule = OperationPolicyOverride(
+        tenant_id=_TENANT_A,
+        product="targets",
+        version="1.x",
+        impl_id="targets-registry",
+        op_id=TARGETS_PROBE_OP_ID,
+        requires_approval=True,
+        set_by_sub="admin-a",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(rule)
+    entry = RunApprovalEntry(
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID, op_id=TARGETS_PROBE_OP_ID, target_id=row.id
+    )
+    requester = Operator(
+        sub=service,
+        name=None,
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.SERVICE,
+    )
+    approver = requester.model_copy(
+        update={"sub": "person-approver", "principal_kind": PrincipalKind.USER}
+    )
+    payload = RunApprovalCreate(work_ref="run-probe-1", entries=[entry], reason="probe once")
+    asked = await RunApprovalService().request(requester, payload)
+    await RunApprovalService().approve(approver, asked.id)
+    token = mint_token(
+        _setup.key,
+        sub=service,
+        tenant_id=str(_TENANT_A),
+        tenant_role=TenantRole.OPERATOR.value,
+        principal_kind=PrincipalKind.SERVICE.value,
+    )
+    try:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="https://testserver",
+            headers={"Authorization": f"Bearer {token}", "Meho-Work-Ref": "run-probe-1"},
+        ) as client:
+            response = await client.post(f"/api/v1/targets/{_setup.name}/probe")
+    finally:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.delete(await session.get(OperationPolicyOverride, rule.id))
+
+    assert response.status_code == 200, response.text
+    async with get_sessionmaker()() as session:
+        uses = await session.scalars(select(AuditLog).where(AuditLog.path == "approval.decision"))
+        mine = [use for use in uses if use.payload.get("run_approval_id") == str(asked.id)]
+    assert len(mine) == 1

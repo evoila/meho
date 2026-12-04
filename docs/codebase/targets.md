@@ -393,7 +393,8 @@ Keycloak target by its login keys (`targets/keycloak_same_login.py`):
 4. Each path gets a verdict:
    - `same`: a readable entry is one of MEHO's keys, also when another
      entry of the list cannot be read;
-   - `other`: every entry is readable and none is one of MEHO's keys, or
+   - `other`: every entry is readable and none is one of MEHO's keys
+     (and MEHO could read every entry of its own list too), or
      Keycloak's own answer that the realm does not exist (404 with
      exactly `{"error": "Realm does not exist"}`);
    - `absent`: any other 404 (for example a path Keycloak does not serve);
@@ -440,11 +441,15 @@ check, before connector selection and the credential check. So a refused
 caller changes nothing, and a 409 or a 422 still has the key result. It
 works in its own committed steps:
 
-1. Start: it reads the row fresh and holds it. If the row is no longer a
-   live Keycloak target, or the path's permission check now refuses it,
-   the probe ends with a 409 ("The target changed while the probe
-   started. Run the probe again."), before it clears or contacts
-   anything. Else it clears `login_keys_other_address` and
+1. Start: it reads the row fresh and holds it. Then it asks one read-only
+   question (`probe_refusal_now` in `connectors/targets/probe.py`): may
+   this caller probe this row now? It applies every limit of the path's
+   start: the role, the connector list of a hosted agent and, where the
+   path checks it, MEHO's policy, which records nothing here (no second
+   use of a run approval). If the row is no longer a live Keycloak target
+   or the answer is no, the probe ends with a 409 ("The target changed
+   while the probe started. Run the probe again."), before it clears or
+   contacts anything. Else it clears `login_keys_other_address` and
    `login_keys_checked_at`, and raises the check number. If this step
    fails, the probe ends with a 503: MEHO could not start the login key
    check, and the probe proves nothing.
@@ -457,8 +462,13 @@ works in its own committed steps:
 A probe that cannot reach the target stores nothing, so the target
 counts as high risk. The audit row of the probe names the result in
 `login_keys`: `same_login_keys`, `other_login_keys` or `not_checked`.
-`probe_and_store_fingerprint` refuses to probe a Keycloak target whose
-path did not run `probe_login_keys` first.
+A check counts only for the row state it checked: the start step notes
+the check number it wrote. `probe_and_store_fingerprint`, and the console
+right after it locks the row, accept a Keycloak row only when its check
+number is that number. Else (no check, or the row became a Keycloak
+target or changed after the check) the probe ends with the same 409,
+before the credential step. Every way out of the key check names the
+result in the audit row; for the 409 it is `not_checked`.
 
 It never runs inside a call decision. Existing Keycloak rows start
 without a stored proof; their next probe runs the check.

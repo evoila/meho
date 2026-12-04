@@ -253,6 +253,11 @@ class InvalidOpClassError(InvalidSchemaError):
     (``credential_read``, ``credential_write``, ``credential_mint`` and
     ``write``) may be set. The message names the
     operation and the allowed classes.
+
+    The ingest also stops with it when the connector's floor and a class
+    the package declared for the connector set two different secret
+    classes for one operation. That message names the operation, the
+    connector and both classes.
     """
 
 

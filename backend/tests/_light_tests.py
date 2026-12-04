@@ -51,6 +51,7 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_chart_core_postgres.py",
     "tests/test_chart_core_wiring.py",
     "tests/test_chart_dispatch_limits.py",
+    "tests/test_chart_example_values_render.py",
     "tests/test_chart_image_digest_pin.py",
     "tests/test_chart_image_registry.py",
     "tests/test_chart_k3s.py",

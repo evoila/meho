@@ -82,7 +82,7 @@ image:
   # Pin an immutable tag: v<x.y.z> for a release (see
   # https://github.com/evoila/meho/releases), or sha-<git-sha> from CI.
   # :latest is never published; :main is a dev-only moving alias.
-  tag: "v0.45.0"
+  tag: "<REPLACE: a release tag>"
 
 ingress:
   enabled: true
@@ -190,13 +190,19 @@ The chart is published as an OCI artefact. Install:
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+  --version <chart-version> \
   --namespace meho --create-namespace \
-  -f values.yaml
+  -f values.yaml \
+  --wait --wait-for-jobs --timeout 20m
 ```
 
-Pin `--version <chart-version>` in production (discover versions with
-`helm show chart oci://ghcr.io/evoila/meho-chart`); without it Helm
-uses the latest published chart.
+The first start takes up to 15 minutes. Helm waits only 5 minutes by
+default, so the command gives it 20.
+
+Put the chart version in place of `<chart-version>`, for example `1.2.3`
+(the release tag without the `v`). Find the newest with
+`helm show chart oci://ghcr.io/evoila/meho-chart`. Always give the
+version: without it, Helm uses the newest published chart.
 
 !!! tip "Baseline: deploy by digest and verify the signature"
 
@@ -821,7 +827,7 @@ image:
   # Pin an immutable tag: v<x.y.z> for a release (see
   # https://github.com/evoila/meho/releases), or sha-<git-sha> from CI.
   # :latest is never published; :main is a dev-only moving alias.
-  tag: "v0.45.0"
+  tag: "<REPLACE: a release tag>"
 
 ingress:
   enabled: true

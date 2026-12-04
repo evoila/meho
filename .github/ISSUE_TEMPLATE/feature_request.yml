@@ -11,6 +11,17 @@ body:
       value: |
         Thank you for suggesting a feature. Please describe your idea below.
 
+        This form is for work of the MEHO team. Not on the team? Use the form "Report a problem".
+
+  - type: input
+    id: parent_initiative
+    attributes:
+      label: Parent initiative
+      description: The number of the Initiative this belongs to.
+      placeholder: "123"
+    validations:
+      required: true
+
   - type: textarea
     id: description
     attributes:

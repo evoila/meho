@@ -42,8 +42,8 @@ address.
 
 ## Files
 
-Every file here except `values-openshift.yaml`, `values-vks.yaml` and
-`values-k3s.yaml` brings
+Every file here except `values-openshift.yaml`, `values-vks.yaml`,
+`values-k3s.yaml` and `values-kind.yaml` brings
 its own PostgreSQL,
 Keycloak and Vault (or GSM), so each sets `corePostgres.enabled`,
 `coreKeycloak.enabled` and `coreVault.enabled` to `false`. Since chart
@@ -61,7 +61,12 @@ instead, from `values-openshift.yaml` on OpenShift, or from
 | [`values-openshift.yaml`](./values-openshift.yaml) | **OpenShift** with the built-in core, installed by an admin of one project under the default security rule `restricted-v2` (#4102). `global.openshift: true` lets OpenShift pick every pod's user id; the router turns the Ingress into Routes. The network rules stay off until the chart lets the router in (#4050). | Tested on a single-node OpenShift 4.22 in the lab on 2026-11-04. Your own values file adds `image.tag`, `ingress.host`, `coreKeycloak.hostname` and `coreKeycloak.firstTenantId`. |
 | [`values-vks.yaml`](./values-vks.yaml) | **VKS** (vSphere Kubernetes Service) with the built-in core, installed by an admin of one namespace under the enforced pod security rule `restricted` (#5833). VKS brings no ingress controller: the cluster admin installs Traefik into the namespace `traefik` first. VKS enforces network rules, so the file also turns on the rules of the built-in OpenBao and Keycloak (off by default) and lets Traefik into Keycloak. It turns on the web console (off by default) and keeps the Ingress on Traefik's HTTPS entry point, so nothing answers on plain HTTP. | Tested on a VKS cluster with Kubernetes v1.35.5 (VCF 9.1) in the lab on 2026-11-09. Your own values file adds `image.tag`, `ingress.host`, `coreKeycloak.hostname`, `coreKeycloak.firstTenantId` and `networkPolicy.extraEgress` (the vCenter and NSX networks). |
 | [`values-k3s.yaml`](./values-k3s.yaml) | **k3s** with its built-in Traefik and the built-in core. Traefik runs in `kube-system`, so the file lets that namespace into MEHO and names the Traefik pods, so MEHO can reach its own address (the first-start checks `dns` and `certificate` need it). It keeps the Ingress on Traefik's HTTPS entry point, turns on the web console (off by default), and turns on the network rules of the built-in OpenBao and Keycloak with the namespace `kube-system`, where Traefik runs, allowed into Keycloak. It has a commented example of `config.targetSsrfAllowlist`. | The Traefik labels and port come from the Traefik chart of k3s v1.37.2+k3s1, checked by `helm template`. A render test keeps the file valid: `backend/tests/test_chart_k3s.py`. Not yet run on a live k3s cluster. Your own values file adds `image.tag`, `ingress.host`, `coreKeycloak.hostname`, `coreKeycloak.firstTenantId` and `networkPolicy.extraEgress`. |
+| [`values-kind.yaml`](./values-kind.yaml) | **A kind cluster on a laptop**, for trying MEHO, with the built-in core. It uses ingress-nginx, the name `meho.localhost` (a line in the hosts file of the laptop) and the self-signed certificate the install makes. It turns on the web console. | The page [Try MEHO on your laptop](../../docs-site/install/try-on-laptop.md) has every command; the page writes this file inline. The install command line adds `image.tag` and `coreKeycloak.firstTenantId`. |
 | [`values-bring-your-own-fixture.yaml`](./values-bring-your-own-fixture.yaml) | **Not a template — a test fixture** (#4039). With the built-in core parts off, `helm template` of this file must stay the same from one chart version to the next; `backend/tests/test_chart_bring_your_own_render.py` compares it with a saved copy. | Built from the non-secret parts of the values file of our own bring-your-own install, with example host names and addresses. |
+
+Every file here renders: `backend/tests/test_chart_example_values_render.py`
+runs `helm template` with each file, filling in only the values the file
+leaves to you. Add a new file to that test.
 
 ## Using `values-example-lab.yaml`
 

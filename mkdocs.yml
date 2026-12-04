@@ -64,6 +64,7 @@ nav:
       - Approvals: can-do/approvals.md
       - Secret values stay hidden: can-do/hidden-secrets.md
   - Install & operate:
+      - Try MEHO on your laptop: install/try-on-laptop.md
       - Which install form is right for you?: install/which-form.md
       - "Form 1: VMware appliance": install/form-1-vmware-appliance.md
       - "Form 2: Linux server": install/form-2-linux-server.md

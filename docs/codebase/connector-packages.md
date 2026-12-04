@@ -450,10 +450,12 @@ To test before you push anywhere, load the image into a
 
 1. Build without `--push`, with a tag that is not `latest`. The image goes
    into the local Docker.
-2. Copy it into the cluster's nodes:
+2. Make the cluster with Step 1 of
+   [Try MEHO on your laptop](../../docs-site/install/try-on-laptop.md)
+   (cluster name `meho`). Then copy the image into the cluster's nodes:
 
    ```bash
-   kind load docker-image meho-overlay:dev-1 --name <cluster>
+   kind load docker-image meho-overlay:dev-1 --name meho
    ```
 
 3. Put these chart values into your values file, in place of the release
@@ -468,10 +470,11 @@ To test before you push anywhere, load the image into a
      pullPolicy: Never  # use the loaded image; never try to pull it
    ```
 
-4. Install MEHO with real login, policy and Vault. The kind example file
-   (`deploy/values-examples/values-kind.yaml`) uses mocks only. Use the
-   recipe with MEHO's built-in parts in
-   [`docs/deploying.md`, "A throwaway install with the built-in parts"](../deploying.md#a-throwaway-install-with-the-built-in-parts).
+4. Install MEHO with real login, policy and Vault. Go on with Step 2 of
+   [Try MEHO on your laptop](../../docs-site/install/try-on-laptop.md),
+   in the same cluster, with the `image` block of step 3 in its
+   `values-kind.yaml` and without `--set image.tag=...` on the install
+   command.
 5. Check that `GET /version` lists your package under `connector_packages`.
 
 A test vendor often has no TLS and sits on a private address:
@@ -838,6 +841,12 @@ package sends its own login with `send_login_request` (kit 1.13, in the kit
 module): it sends one request on the pooled client inside `login_request`, so a
 package never calls the private `_http_client`. The docs page for package authors explains it ("Logins and redirects"), and
 `tests/test_connector_kit_login_request.py` checks it with a made-up package.
+
+The kit also has `OperatorTokenRequiredError` (kit 1.14), from
+`connectors/_shared/vault_creds.py`. A package raises it when a call needs a
+person's sign-in to read the target's secret and has none, for any secret
+store. It is a subclass of `VaultCredentialsReadError`. The scheduled topology
+run counts it as a skipped target, not a failure (see `topology.md`).
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,

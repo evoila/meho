@@ -8,6 +8,17 @@
 This chapter takes you from a plain Linux server to a running MEHO and
 a first login. Follow it from top to bottom.
 
+!!! info "What you need before you start"
+
+    - **A separate machine for MEHO alone**: x86-64, at least 4
+      processors and 8 GB of memory, with nothing on it that runs
+      containers (no Docker). Not your laptop.
+    - **A DNS name for it in your DNS server.** An entry in `/etc/hosts`
+      does not count, and the install refuses such a name.
+
+    Step 1 lists every need. To try MEHO on your laptop instead, see
+    [Try MEHO on your laptop](try-on-laptop.md).
+
 One download holds everything: the install script, a small built-in
 Kubernetes (RKE2), the MEHO chart, every container image, `helm` and the
 `meho` command. One script, `install.sh`, installs MEHO with its

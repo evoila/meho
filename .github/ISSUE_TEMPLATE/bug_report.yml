@@ -11,7 +11,18 @@ body:
       value: |
         Thank you for reporting a bug. Please fill out the form below to help us investigate.
 
+        This form is for work of the MEHO team. Not on the team? Use the form "Report a problem".
+
         **Security vulnerabilities**: do NOT file a public bug. See [SECURITY.md](https://github.com/evoila/meho/blob/main/SECURITY.md).
+
+  - type: input
+    id: parent_initiative
+    attributes:
+      label: Parent initiative
+      description: The number of the Initiative this belongs to.
+      placeholder: "123"
+    validations:
+      required: true
 
   - type: textarea
     id: description

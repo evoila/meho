@@ -107,6 +107,7 @@ from meho_backplane.connectors._shared.credential_backend import (
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
     note_secret_read_failure,
+    note_secret_read_success,
     parse_credential_scheme,
     register_credential_backend,
     resolve_credential_backend,
@@ -249,13 +250,15 @@ class VaultCredentialsReadError(CredentialsReadError):
 
 
 class OperatorTokenRequiredError(VaultCredentialsReadError):
-    """The Vault read was refused because the call has no person's token.
+    """The credential read was refused because the call has no person's token.
 
     Raised by :meth:`VaultCredentialBackend.load_secret_data` before any
     network round-trip when ``operator.raw_jwt`` is empty: a
     system-initiated call (the topology scheduler, a legacy
     ``execute()`` shim) cannot read a target's
-    credentials from Vault. Callers that treat that refusal as an
+    credentials from Vault. The connectors' own guards in front of their
+    credential caches raise it too, for any credential store (#7435).
+    Callers that treat that refusal as an
     expected outcome (#4952) catch this class; every other read-phase
     failure stays a plain :class:`VaultCredentialsReadError`.
     """
@@ -422,7 +425,8 @@ def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     The one **backend-agnostic** precondition — every credential backend
     needs a ref to resolve — so it runs in the shared loader before the
     scheme is split and the backend is dispatched. A target with
-    ``secret_ref=None`` is unconfigured → :class:`VaultCredentialsReadError`.
+    ``secret_ref=None``, or a ``secret_ref`` of only whitespace (spaces,
+    tabs, newlines), is unconfigured → :class:`VaultCredentialsReadError`.
     The stripped value is returned so trailing whitespace never slips into
     the scheme split or the downstream store read.
 
@@ -430,11 +434,12 @@ def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     API-path shape check) live in the resolved backend, not here — a
     non-Vault backend does not share them.
     """
-    if not target.secret_ref:
+    ref = (target.secret_ref or "").strip()
+    if not ref:
         raise VaultCredentialsReadError(
             f"target {target.name!r} has no secret_ref configured; cannot resolve its credentials"
         )
-    return target.secret_ref.strip()
+    return ref
 
 
 def secret_field_map_of(target: object) -> Mapping[str, str]:
@@ -677,12 +682,14 @@ async def _resolve_and_load(
     is handed back so the caller can name it in a missing-field error.
     """
     try:
-        return await _read_target_secret(target, operator, mount=mount)
+        read = await _read_target_secret(target, operator, mount=mount)
     except BaseException as exc:
         # The place decides: every error that leaves this read is MEHO's own,
         # whatever its class (a probe does not store it as the target's).
         note_secret_read_failure(exc)
         raise
+    note_secret_read_success()
+    return read
 
 
 async def _read_target_secret(

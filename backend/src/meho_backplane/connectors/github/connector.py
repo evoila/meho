@@ -109,7 +109,8 @@ from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
-    VaultCredentialsReadError,
+    OperatorTokenRequiredError,
+    _require_secret_ref,
 )
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.github.session import (
@@ -299,14 +300,20 @@ class GitHubRestConnector(HttpConnector):
         Vault payload's field shape — see the module docstring for
         the rationale (G0.16-T2 reconciliation, #1304).
 
-        Raises :class:`VaultCredentialsReadError` when
+        For a call without a person's token, raises
+        :class:`~meho_backplane.connectors._shared.vault_creds.VaultCredentialsReadError`
+        first when ``target.secret_ref`` is unset (a configuration error).
+        Raises
+        :class:`OperatorTokenRequiredError` when
         ``operator.raw_jwt`` is empty (defence in depth — the loader's
         own guard already rejects this; raising before the cache lookup
         ensures a primed token cannot leak to a system-initiated
         caller).
         """
         if not operator.raw_jwt:
-            raise VaultCredentialsReadError(
+            # No secret reference is a setup error, not a sign-in that needs a person.
+            _require_secret_ref(target)
+            raise OperatorTokenRequiredError(
                 "operator-context credential read requires an authenticated operator; "
                 f"target={target.name!r} has no operator JWT (system-initiated calls "
                 "cannot read per-target vendor credentials)"

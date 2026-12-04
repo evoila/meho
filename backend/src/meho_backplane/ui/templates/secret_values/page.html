@@ -1,0 +1,54 @@
+{#-
+  SPDX-License-Identifier: Apache-2.0
+  Copyright (c) 2026 evoila Group
+
+  The value page of the web console (``GET /ui/secret-values/{request_id}``):
+  the one place where MEHO shows the value of an approved request with
+  ``reveal_secret``, for any operation. This page never holds a value;
+  the "Show value" POST swaps it into ``#secret-value-region``.
+
+  Context: see ``secret_values/_value.html``.
+-#}
+{% extends "base.html" %}
+
+{% block page_title %}Secret value &middot; MEHO Operator Console{% endblock %}
+
+{% block content %}
+<section class="space-y-5" data-secret-value-page>
+  <header>
+    <h1 class="text-2xl font-semibold">Secret value</h1>
+    <p class="text-sm text-muted">
+      The value of your approved request. MEHO shows it once, to you only,
+      and keeps no copy.
+    </p>
+  </header>
+
+  <dl class="max-w-2xl space-y-1 text-sm">
+    <div class="flex items-baseline justify-between gap-4">
+      <dt class="shrink-0 text-subtle">Operation</dt>
+      <dd class="font-mono [overflow-wrap:anywhere] text-right" data-secret-value-op>{{ request.op_id }}</dd>
+    </div>
+    <div class="flex items-baseline justify-between gap-4">
+      <dt class="shrink-0 text-subtle">Connector</dt>
+      <dd class="font-mono [overflow-wrap:anywhere] text-right">{{ request.connector_id }}</dd>
+    </div>
+    {% if request.target_id %}
+      <div class="flex items-baseline justify-between gap-4">
+        <dt class="shrink-0 text-subtle">Target</dt>
+        <dd class="font-mono [overflow-wrap:anywhere] text-right">{{ request.target_id }}</dd>
+      </div>
+    {% endif %}
+    <div class="flex items-baseline justify-between gap-4">
+      <dt class="shrink-0 text-subtle">Request</dt>
+      <dd class="text-right">
+        <a class="link font-mono" href="/ui/approvals/{{ request.id }}">{{ request.id }}</a>
+        &middot; {{ request.status }}
+      </dd>
+    </div>
+  </dl>
+
+  <div id="secret-value-region" class="max-w-2xl">
+    {% include "secret_values/_value.html" %}
+  </div>
+</section>
+{% endblock %}

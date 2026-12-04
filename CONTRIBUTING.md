@@ -293,7 +293,13 @@ landing on `main`.
 
 See [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md).
 
-## Reporting bugs
+## Opening an issue
+
+On the website, every issue starts from a form. There is no blank issue.
+
+- A bug or a feature request from the team names its parent Initiative.
+- Not on the team? Use the form "Report a problem". It needs no parent.
+- The team sorts each report into the plan within one working day.
 
 Use the issue templates at
 <https://github.com/evoila/meho/issues/new/choose>. For bugs that
@@ -302,7 +308,7 @@ regression, image start-failure), attach: chart version, image tag,
 `kubectl get pods -n meho`, and the relevant pod logs.
 
 For broader proposals (new connector, new policy primitive, deploy
-flow change), start with the feature request template or a thread in
+flow change), start with the form "Report a problem" or a thread in
 [GitHub Discussions](https://github.com/evoila/meho/discussions).
 Maintainers turn an accepted proposal into a Goal → Initiative → Task
 hierarchy on `evoila/meho`, and a PR closes one of the Tasks.

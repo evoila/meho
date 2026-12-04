@@ -9,7 +9,12 @@ connector kind of the core registry. On the release it records the answers
 ``tests/fixtures/probe_release_v0_49_0.json``. On this tree, with the switch
 ``TARGETS_PROBE_REASON`` off, the REST answer and the ``targets.probe``
 answer must equal the release's for every kind and case, and the stored
-record may differ only by the closed list :data:`_ALLOWED`.
+record may differ only by the closed list :data:`_ALLOWED`. One case differs
+on purpose: when MEHO's read of the target's secret fails and the kind
+catches that error itself, the release stored the kind's "not reachable";
+this tree answers what the release gave when the error left the probe, with
+a fixed message in place of the error's text, and keeps the record
+(:func:`_let_out`).
 
 The faults go in at the transport, through each kind's real read:
 
@@ -772,23 +777,65 @@ def _assert_secret_read_case(
         return
     assert product not in _READS_NO_SECRET, key
     kept = (release["stored_after_rest"] or {}).get("probe_method") == "an earlier probe"
-    if kept:
+    if kept and key not in _CAUGHT_WITH_A_MARK:
         # The release let the error out (500) and kept the record: exactly that.
         assert observed == release, key
         return
-    # The release stored the kind's own result (a catch 0.49.0 had): the answers
-    # are equal (``extras.error`` of the REST answer is the record's own field);
-    # the record differs only by ``reason`` and ``extras.error``.
-    assert observed["rest"]["status"] == release["rest"]["status"], key
-    assert _without_allowed(observed["rest"]["body"]) == _without_allowed(
-        release["rest"]["body"]
-    ), key
-    assert observed["operation"] == release["operation"], key
-    assert observed["secret_read"] == release["secret_read"], key
-    for side in ("stored_after_rest", "stored_after_operation"):
-        ours, theirs = observed[side], release[side]
-        assert ours is not None and theirs is not None, (key, side)
-        _assert_only_added(f"{key} {side}", ours, theirs, _added_fields("reason"))
+    # A case of the table: the recorded answer, with the fixed message as the
+    # error's message. Else the kind's catch returns its own result: the
+    # expected answer is the kind's let-out answer (:func:`_let_out`), with the
+    # fixed message, and the record is kept.
+    expected = _with_fixed_message(release) if kept else _let_out(product, key.split("/", 1)[1])
+    # The operation answer cuts a long error text; the cut part must match.
+    ours = observed["operation"].pop("exception_message")
+    theirs = expected["operation"].pop("exception_message")
+    assert theirs.startswith(ours.removesuffix("...<truncated>")), key
+    assert observed == expected, key
+
+
+#: The message of a secret read error that the connector caught.
+_SECRET_READ_CAUGHT = "MEHO could not read the secret of the target from the secret store."
+
+#: The cases of the compare table whose kind catches a failed secret read with a
+#: catch marked ``released_as_error``. The reason for each case:
+_CAUGHT_WITH_A_MARK: dict[str, str] = {
+    "k8s/secret-read-timeout": "the answer of a caught secret read is the fixed message",
+    "k8s/secret-read-oserror": "the answer of a caught secret read is the fixed message",
+    "k8s/secret-read-connectionerror": "the answer of a caught secret read is the fixed message",
+    "harbor/secret-read-valueerror": "the answer of a caught secret read is the fixed message",
+}
+
+
+def _with_fixed_message(answers: dict[str, Any]) -> dict[str, Any]:
+    """*answers* with the fixed message as the error's message."""
+    text = json.dumps(answers)
+    for old in ("made-up store failure", "made-up store timeout"):
+        text = text.replace(old, _SECRET_READ_CAUGHT)
+    changed: dict[str, Any] = json.loads(text)
+    return changed
+
+
+def _let_out(product: str, case: str) -> dict[str, Any]:
+    """The release's answers for *product* when the error of *case* left its probe.
+
+    The release's ``secret-read`` case of the kind (an error class no
+    connector catches) with the class name and the target names of *case*.
+    The error's text is the fixed message MEHO gives for a secret read error
+    that the connector caught: no text of the store's error.
+    """
+    base = _RELEASE[f"{product}/secret-read"]
+    assert (base["stored_after_rest"] or {}).get("probe_method") == "an earlier probe", product
+    error = _secret_read_error(case)
+    assert error is not None, case
+    text = json.dumps(base)
+    for old, new in (
+        ("_MadeUpStoreError", type(error).__name__),
+        ("made-up store failure", _SECRET_READ_CAUGHT),
+        (f"-{product}-secret-read", f"-{product}-{case}"),
+    ):
+        text = text.replace(old, new)
+    expected: dict[str, Any] = _normal(json.loads(text))
+    return expected
 
 
 def _without_allowed(body: Any) -> Any:
@@ -963,7 +1010,7 @@ _HEALTHY_PFSENSE_LINES = (
 
 def _bind9_fingerprint(banner: str) -> dict[str, Any]:
     """The version and build the BIND probe stores for *banner* (``named -v``)."""
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
 
     from meho_backplane.connectors.bind9.connector import Bind9Connector
 
@@ -989,12 +1036,10 @@ def _bind9_fingerprint(banner: str) -> dict[str, Any]:
         auth_model="shared_service_account",
         extras={},
     )
-    original = Bind9Connector._run_command
-    Bind9Connector._run_command = _run  # type: ignore[method-assign]
-    try:
+    # patch.object removes the attribute again: the class inherits _run_command
+    # from SshConnector, and a copy left on Bind9Connector hides later patches.
+    with patch.object(Bind9Connector, "_run_command", _run):
         fp = asyncio.run(connector.fingerprint(target))
-    finally:
-        Bind9Connector._run_command = original  # type: ignore[method-assign]
     return {"version": fp.version, "build": fp.build}
 
 
@@ -1018,6 +1063,16 @@ def test_a_healthy_version_line_gives_the_release_version() -> None:
         return
     for key, value in observed.items():
         assert _plain(value) == _RELEASE[key], key
+
+
+def test_the_bind9_probe_helper_leaves_no_method_on_the_connector_class() -> None:
+    """The helper's patch is gone after it runs, so a patch on SshConnector reaches Bind9."""
+    from meho_backplane.connectors.bind9.connector import Bind9Connector
+
+    assert "_run_command" not in Bind9Connector.__dict__
+    _bind9_fingerprint(_HEALTHY_BIND_BANNERS[0])
+    assert "_run_command" not in Bind9Connector.__dict__
+    assert Bind9Connector._run_command is SshConnector._run_command
 
 
 def test_the_release_answers_pass_the_new_response_schema() -> None:

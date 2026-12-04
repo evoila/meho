@@ -27,20 +27,36 @@ Example::
         credential_write=("example.user.set_password",),
         write=("example.cache.flush",),
     )
+
+A package that ingests a vendor API file names its connector for the
+generic operations (op ids such as ``POST:/v1/users``). The mark then holds
+for that connector only, and the names of path parameters do not matter
+(``{id}`` matches ``{clusterId}``)::
+
+    declare_op_classes(
+        credential_write=("POST:/v1/users", "PATCH:/v1/clusters/{id}"),
+        product="example",
+        impl_id="example-rest",
+    )
+    declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="example-rest")
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
 __all__ = [
+    "CONNECTOR_OP_CLASSES",
     "CREDENTIAL_CHANGE_OP_CLASSES",
     "CREDENTIAL_OP_CLASSES",
     "DECLARABLE_OP_CLASSES",
+    "GENERIC_OP_METHODS",
     "SECRET_REQUEST_OP_CLASSES",
     "UNREADABLE_DELETE_REASON",
     "call_always_waits",
+    "connector_op_class_marks",
     "declare_credential_capable",
     "declare_credential_capable_match",
     "declare_credential_check",
@@ -54,12 +70,15 @@ __all__ = [
     "declare_safe_writes",
     "declare_sandbox_delete_grant",
     "declare_wait_when_set",
+    "declared_connector_op_class",
     "declared_op_class",
     "declared_op_ids",
+    "generic_op_key",
     "hidden_stored_map_values",
     "hidden_stored_param",
     "hidden_stored_param_refusal",
     "is_credential_capable",
+    "is_generic_op_id",
     "is_root_shell",
     "is_safe_write",
     "needs_per_call_approval",
@@ -67,6 +86,7 @@ __all__ = [
     "params_make_credential_call",
     "returns_no_secret_value",
     "sandbox_delete_grant_allowed",
+    "unscoped_generic_marks",
     "waits_when_set",
 ]
 
@@ -102,6 +122,27 @@ CREDENTIAL_CHANGE_OP_CLASSES: Final[frozenset[str]] = frozenset(
 #: multi-step operation it is a step of, only in the one-time store.
 SECRET_REQUEST_OP_CLASSES: Final[frozenset[str]] = frozenset({"credential_write", "credential_use"})
 
+#: The classes a package may declare for a generic operation of one
+#: connector: the classes a connector's ingest floor may set, because MEHO
+#: stores them on the rows of that connector.
+CONNECTOR_OP_CLASSES: Final[frozenset[str]] = CREDENTIAL_CHANGE_OP_CLASSES | {
+    "credential_read",
+    "write",
+}
+
+#: An op id that starts with an HTTP method and ``:`` names a generic
+#: (ingested) operation, for example ``POST:/v1/users``.
+_GENERIC_OP_ID: Final[re.Pattern[str]] = re.compile(r"^[A-Z]+:/")
+#: The HTTP methods the OpenAPI importer makes operations for. A mark for
+#: one connector must start with one of them.
+GENERIC_OP_METHODS: Final[frozenset[str]] = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"}
+)
+#: A path parameter: an optional leading operator (the same ones as
+#: :mod:`meho_backplane.operations._rfc6570`, kept only when a name follows
+#: it) and the name.
+_PATH_PARAM: Final[re.Pattern[str]] = re.compile(r"\{([+#./;?&](?=[^{}]))?[^{}]*\}")
+
 _DECLARED: dict[str, str] = {}
 _SAFE_WRITES: set[str] = set()
 _ROOT_SHELL: set[str] = set()
@@ -116,6 +157,59 @@ _DELETE_CHECKS: dict[str, Callable[[Mapping[str, Any]], str | None]] = {}
 #: ``op_id`` -> (param name, check, refusal text or ``None``).
 _HIDDEN_STORED_PARAMS: dict[str, tuple[str, Callable[[Mapping[str, Any]], bool], str | None]] = {}
 _HIDDEN_STORED_MAP_VALUES: dict[str, str] = {}
+#: (product, impl_id, generic op key) -> class, and the per-call marks with
+#: the same key. A mark here holds for that one connector.
+_CONNECTOR_DECLARED: dict[tuple[str, str, str], str] = {}
+_CONNECTOR_PER_CALL: set[tuple[str, str, str]] = set()
+#: Generic op ids declared without a connector: they hold for every
+#: connector, and MEHO logs a warning for each at start.
+_UNSCOPED_GENERIC: set[str] = set()
+
+
+def is_generic_op_id(op_id: str) -> bool:
+    """Return ``True`` when *op_id* names a generic operation (``POST:/v1/users``)."""
+    return _GENERIC_OP_ID.match(op_id) is not None
+
+
+def generic_op_key(op_id: str) -> str:
+    """Return *op_id* with the names of its path parameters taken out.
+
+    ``PATCH:/v1/clusters/{clusterId}`` and ``PATCH:/v1/clusters/{id}`` both
+    give ``PATCH:/v1/clusters/{}``. An operator before the name stays,
+    because it changes how MEHO sends the value: ``GET:/files/{+path}``
+    gives ``GET:/files/{+}``, not ``GET:/files/{}``.
+    """
+    return _PATH_PARAM.sub(lambda match: "{" + (match.group(1) or "") + "}", op_id)
+
+
+def _connector_key(product: str | None, impl_id: str | None) -> tuple[str, str] | None:
+    """Check the connector arguments of a mark; ``None`` when none is given."""
+    if product is None and impl_id is None:
+        return None
+    if not product or not impl_id:
+        raise ValueError("a mark for one connector needs both product and impl_id")
+    return product, impl_id
+
+
+def _check_generic(op_ids: Iterable[str]) -> tuple[str, ...]:
+    op_ids = tuple(op_ids)
+    for op_id in op_ids:
+        if not is_generic_op_id(op_id):
+            raise ValueError(
+                f"op id {op_id!r} is not a generic operation; a mark for one connector "
+                "takes only ids such as 'POST:/v1/users'"
+            )
+        method = op_id.split(":", 1)[0]
+        if method not in GENERIC_OP_METHODS:
+            raise ValueError(
+                f"op id {op_id!r} starts with {method!r}, which is not an HTTP method "
+                f"MEHO imports; use one of: {', '.join(sorted(GENERIC_OP_METHODS))}"
+            )
+    return op_ids
+
+
+def _note_unscoped(op_ids: Iterable[str]) -> None:
+    _UNSCOPED_GENERIC.update(op_id for op_id in op_ids if is_generic_op_id(op_id))
 
 
 def declare_op_classes(
@@ -125,6 +219,8 @@ def declare_op_classes(
     credential_write: Iterable[str] = (),
     credential_use: Iterable[str] = (),
     write: Iterable[str] = (),
+    product: str | None = None,
+    impl_id: str | None = None,
 ) -> None:
     """Declare the class of the given op ids.
 
@@ -132,7 +228,30 @@ def declare_op_classes(
     the connector module changes nothing. Raises :exc:`ValueError` when an
     op id already has a different class: two declarations for one op id
     must not disagree.
+
+    With *product* and *impl_id*, the ids are generic op ids of that one
+    connector (:func:`declared_connector_op_class`). MEHO stores the class
+    on the operation rows of that connector, at ingest and at start, and no
+    other connector gets it. Only the classes of
+    :data:`CONNECTOR_OP_CLASSES` are allowed there.
+
+    A generic op id declared without a connector holds for every connector
+    that has an operation with that exact id, and MEHO logs a warning for
+    it at start.
     """
+    connector = _connector_key(product, impl_id)
+    if connector is not None:
+        _declare_connector_classes(
+            connector,
+            (
+                ("credential_read", credential_read),
+                ("credential_mint", credential_mint),
+                ("credential_write", credential_write),
+                ("credential_use", credential_use),
+                ("write", write),
+            ),
+        )
+        return
     for op_class, op_ids in (
         ("credential_read", credential_read),
         ("credential_mint", credential_mint),
@@ -148,6 +267,46 @@ def declare_op_classes(
                     f"cannot redeclare it as {op_class!r}"
                 )
             _DECLARED[op_id] = op_class
+            _note_unscoped((op_id,))
+
+
+def _declare_connector_classes(
+    connector: tuple[str, str], entries: Iterable[tuple[str, Iterable[str]]]
+) -> None:
+    for op_class, op_ids in entries:
+        op_ids = _check_generic(op_ids)
+        if op_ids and op_class not in CONNECTOR_OP_CLASSES:
+            raise ValueError(
+                f"the class {op_class!r} cannot be declared for one connector; "
+                f"allowed: {', '.join(sorted(CONNECTOR_OP_CLASSES))}"
+            )
+        for op_id in op_ids:
+            key = (*connector, generic_op_key(op_id))
+            known = _CONNECTOR_DECLARED.get(key)
+            if known is not None and known != op_class:
+                raise ValueError(
+                    f"op id {op_id!r} of {connector[1]!r} is already declared as {known!r}; "
+                    f"cannot redeclare it as {op_class!r}"
+                )
+            _CONNECTOR_DECLARED[key] = op_class
+
+
+def declared_connector_op_class(product: str, impl_id: str, op_id: str) -> str | None:
+    """Return the class a package declared for *op_id* of one connector, or ``None``."""
+    return _CONNECTOR_DECLARED.get((product, impl_id, generic_op_key(op_id)))
+
+
+def connector_op_class_marks() -> dict[tuple[str, str], dict[str, str]]:
+    """Return every class declared for one connector: (product, impl_id) -> {op key: class}."""
+    marks: dict[tuple[str, str], dict[str, str]] = {}
+    for (product, impl_id, key), op_class in _CONNECTOR_DECLARED.items():
+        marks.setdefault((product, impl_id), {})[key] = op_class
+    return marks
+
+
+def unscoped_generic_marks() -> tuple[str, ...]:
+    """Return the generic op ids that a package marked without naming its connector."""
+    return tuple(sorted(_UNSCOPED_GENERIC))
 
 
 def declared_op_class(op_id: str) -> str | None:
@@ -189,8 +348,16 @@ def is_root_shell(op_id: str) -> bool:
     return op_id in _ROOT_SHELL
 
 
-def declare_per_call_approval(op_ids: Iterable[str]) -> None:
+def declare_per_call_approval(
+    op_ids: Iterable[str], *, product: str | None = None, impl_id: str | None = None
+) -> None:
     """Mark *op_ids* as operations that a person approves call by call.
+
+    With *product* and *impl_id*, the ids are generic op ids of that one
+    connector, and the mark holds for that connector only. The names of
+    path parameters do not matter. A generic op id marked without a
+    connector holds for every connector, and MEHO logs a warning for it at
+    start.
 
     Neither a standing grant nor a run approval covers such an operation:
     each call waits for its own approval. A connector calls this for an
@@ -209,12 +376,34 @@ def declare_per_call_approval(op_ids: Iterable[str]) -> None:
     ``pfsense.openvpn.user.create``, keeps its approval: the edit does not
     end its wait.
     """
+    connector = _connector_key(product, impl_id)
+    if connector is not None:
+        _CONNECTOR_PER_CALL.update(
+            (*connector, generic_op_key(op_id)) for op_id in _check_generic(op_ids)
+        )
+        return
+    op_ids = tuple(op_ids)
     _PER_CALL_APPROVAL.update(op_ids)
+    _note_unscoped(op_ids)
 
 
-def needs_per_call_approval(op_id: str) -> bool:
-    """Return ``True`` when a connector marked *op_id* with :func:`declare_per_call_approval`."""
-    return op_id in _PER_CALL_APPROVAL
+def needs_per_call_approval(
+    op_id: str, product: str | None = None, impl_id: str | None = None
+) -> bool:
+    """Return ``True`` when a connector marked *op_id* with :func:`declare_per_call_approval`.
+
+    A mark for one connector counts for the connector named by *product*
+    and *impl_id*. A reader that names no connector gets ``True`` when any
+    connector marked the op id: not sure means the call waits.
+    """
+    if op_id in _PER_CALL_APPROVAL:
+        return True
+    if not _CONNECTOR_PER_CALL or not is_generic_op_id(op_id):
+        return False
+    key = generic_op_key(op_id)
+    if product is None or impl_id is None:
+        return any(marked[2] == key for marked in _CONNECTOR_PER_CALL)
+    return (product, impl_id, key) in _CONNECTOR_PER_CALL
 
 
 def declare_no_secret_value(op_ids: Iterable[str]) -> None:
@@ -512,3 +701,6 @@ def _reset_declared_op_classes_for_testing() -> None:
     _DELETE_CHECKS.clear()
     _HIDDEN_STORED_PARAMS.clear()
     _HIDDEN_STORED_MAP_VALUES.clear()
+    _CONNECTOR_DECLARED.clear()
+    _CONNECTOR_PER_CALL.clear()
+    _UNSCOPED_GENERIC.clear()

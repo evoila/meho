@@ -1,0 +1,5 @@
+## Note
+A connector package can now mark its own generic operations (op ids such as `POST:/v1/users`) for its own connector only: `declare_op_classes` and `declare_per_call_approval` take `product=` and `impl_id=`, and path parameter names do not matter. MEHO stores such a class on the connector's stored rows at start. A generic op id marked without a connector still holds for every connector, and MEHO logs the warning `generic_op_marked_without_connector` at start for it. An ingest stops with `InvalidOpClassError` when the connector's floor and the package's mark give one operation two different secret classes; the message names the operation and both classes. `meho connector review` prints the server's reason under each row it lists.
+
+## Action
+None for MEHO itself. If the server log shows `generic_op_marked_without_connector`, update the connector package that marks that op id to a release that names its connector. If an ingest stops because of two secret classes, update the connector package so that its floor and its mark agree.

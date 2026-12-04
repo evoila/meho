@@ -783,6 +783,7 @@
   "tests/test_gateway_deadman.py": 1.29,
   "tests/test_gateway_effect_endpoint.py": 0.44,
   "tests/test_gateway_unreported_mint.py": 0.34,
+  "tests/test_generic_op_marks_per_connector.py": 27.5,
   "tests/test_github_board_composite_flow.py": 0.03,
   "tests/test_governed_subops.py": 0.16,
   "tests/test_grant_use_lineage.py": 0.35,

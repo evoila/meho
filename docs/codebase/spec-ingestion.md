@@ -549,6 +549,97 @@ approval flag and never lowers them. Existing
 enablement, review state, and other operator metadata are unchanged by this
 promotion. The dry-run path applies the same floor before reporting its result.
 
+#### A package marks its own generic operations for its connector
+
+A connector package can mark a generic operation (an op id such as
+`POST:/v1/users`) without a floor, and the mark holds for its own connector
+only. It names the connector with `product=` and `impl_id=`. The two
+functions are in `meho_backplane.op_classes`. They are not in the connector
+kit, so today only a package that imports `meho_backplane` directly can
+use them; a package made from the public template cannot:
+
+```python
+from meho_backplane.op_classes import declare_op_classes, declare_per_call_approval
+
+declare_op_classes(
+    credential_write=("POST:/v1/users", "PATCH:/v1/clusters/{id}"),
+    product="example",
+    impl_id="example-rest",
+)
+declare_per_call_approval(("POST:/v1/users",), product="example", impl_id="example-rest")
+```
+
+- **One connector.** The marks are keyed by product, `impl_id` and op id
+  (`op_classes.py`). Another connector with the same op id keeps its own
+  class, and its calls can still be covered by a standing grant or a run
+  approval.
+- **Path parameter names do not matter.** The key takes the names out of
+  path parameters, so `{id}` matches `{clusterId}`. An operator before the
+  name stays in the key, because it changes how MEHO sends the value:
+  `{+path}` does not match `{path}`. Two marks of one connector that give
+  one path two classes stop the import with `ValueError`.
+- **Allowed classes and methods.** The classes a floor may set:
+  `credential_read`, `credential_write`, `credential_mint` and `write`.
+  The op id must start with an HTTP method the importer reads
+  (`GENERIC_OP_METHODS`). Another class, an op id that is not generic, or
+  an unknown method (`POTS:/v1/users`) stops the import with `ValueError`.
+- **Stored on the rows.** An ingest stores the class after the connector
+  floor (`_apply_declared_class` in `ingest/safety_floors.py`), unless the
+  floor already set a secret class. When the floor and the mark set two
+  different secret classes (for example `credential_read` and
+  `credential_write`), the ingest stops with `InvalidOpClassError`, which
+  names the operation, the connector and both classes. Only the ingest
+  that stores the class stops. A read of a stored row, such as the
+  connector review (`GET /api/v1/connectors/{id}/review`), takes the
+  row's stored class and answers. The review gives the connector floor
+  the same inputs as the ingest: the row's stored texts, tags and
+  schemas. So it says what a new ingest gives, or, for a stored delete
+  with two secret classes, its `reason` says that the floor and the mark
+  must agree before a new ingest can run. A stored parameter schema that
+  fails the switch check a new ingest runs first (for example a switch
+  name this version does not know) does not stop the review either: its
+  `reason` says so. `meho connector review` prints
+  each listed row's `reason` and adds no advice of its own. At start,
+  `ingest/connector_op_classes.py` stores it on the rows an earlier ingest
+  wrote, so no new ingest is needed. It runs in the start-up transaction
+  of the operation rows (`operation_catalog_write`), so a start that fails
+  changes no row. Each write checks the stored class in the database, so
+  it never replaces a secret class, also not one an ingest saved at the
+  same time. When a row keeps its secret class and the mark names another
+  secret class, MEHO logs one warning line
+  (`connector_op_class_not_stored`) with the connector, the operation and
+  both classes. The start step and an ingest of the same connector never
+  run at the same time: both take one lock per connector
+  (`lock_connector_op_classes`, a PostgreSQL advisory lock for the
+  transaction). The start takes the locks of all marked connectors first,
+  in the order of the key, and then reads, decides, writes and warns
+  under them. An ingest by an older MEHO version that runs at the same
+  moment can still store its own class; the next start warns about it.
+  It writes
+  only the rows that need the class, at most 1,000 in one write, so a
+  second start writes nothing. It runs no package code.
+- **The start writes the class only.** The stored risk level and approval
+  flag stay as they are. The look-up of the row
+  (`lookup_descriptor`, through `apply_effective_policy`) applies the class
+  on each call, so a row that got `credential_write` at start waits for
+  approval.
+- **A release that drops a mark.** The stored class stays. The start step
+  only adds classes, and a new ingest never lowers a stored class
+  (`_apply_safety_metadata` in `ingest/_upsert.py`). The class goes away
+  only when the connector's ingested operations are deleted and ingested
+  again.
+- **Per-call marks.** `needs_per_call_approval(op_id, product, impl_id)`
+  checks the connector of the call. The grant, run approval, approval
+  edit and policy readers pass the connector of the row. A reader that
+  names no connector, or finds no row, gets "yes" when any connector
+  marked the op id, so the call waits.
+- **The form without a connector.** A generic op id marked without
+  `product=` and `impl_id=` holds for every connector with that exact op
+  id. MEHO logs one warning line at start for each such op id
+  (`generic_op_marked_without_connector`). This form works as before,
+  also with a method the importer does not read. Hand-written op ids
+  (`example.user.set_password`) take no connector.
+
 #### A floor sees the answer and sets the op class
 
 A connector floor gets one operation at a time, with its full answer
@@ -3181,9 +3272,11 @@ review payload therefore carries a report:
 `operations/ingest/delete_review.py` builds the report from
 `load_ingested_writes_in_scope` (full descriptor universe, group or not).
 `meho connector review` prints the count line and a WARNING table of the
-rows that need correction; `--json` and the MCP `meho_connector_review`
-tool carry the full list. The fix is the same as for `needs_reingest`:
-ingest the connector again, or correct single rows with `edit-op`.
+rows that need correction, each with its `reason` under it; `--json` and
+the MCP `meho_connector_review` tool carry the full list. The `reason`
+says what to do: in most cases ingest the connector again, or correct
+single rows with `edit-op`; for a row whose floor and mark give two
+secret classes, make the two agree first.
 `test_operations_ingest_review.py` seeds stored unsafe rows (the issue's
 `caution` category delete, a `caution` detach, a `dangerous` delete without
 approval) and checks the report and the count.

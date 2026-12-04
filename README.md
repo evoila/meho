@@ -286,8 +286,8 @@ progress, not released.
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
   --version <chart-version> \
-  -n meho --create-namespace \
-  -f your-values.yaml \
+  --namespace meho --create-namespace \
+  -f values.yaml \
   --wait --wait-for-jobs --timeout 20m
 ```
 
@@ -295,11 +295,11 @@ The first start takes up to 15 minutes, so give Helm 20 minutes. The
 step-by-step page is
 [Form 3: your Kubernetes](docs-site/install/form-3-your-kubernetes.md).
 
-With the built-in parts, `your-values.yaml` needs only the values listed
+With the built-in parts, `values.yaml` needs only the values listed
 under [Helm chart values reference](#helm-chart-values-reference).
 To bring your own parts, see
 [`deploy/values-examples/values-example-lab.yaml`](./deploy/values-examples/values-example-lab.yaml)
-for the shape `your-values.yaml` should follow and
+for the shape `values.yaml` should follow and
 [`deploy/values-examples/README.md`](./deploy/values-examples/README.md)
 for the **External Secrets Operator (ESO) sync patterns** the chart
 expects. Then you also need: Vault address + role, Keycloak issuer +

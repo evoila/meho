@@ -21,6 +21,8 @@ ordinary unit suite.
 from __future__ import annotations
 
 import base64
+import json
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -60,9 +62,12 @@ from meho_backplane.connectors.wsfc.ops_resources import (
 )
 from meho_backplane.connectors.wsfc.ops_witness import (
     WitnessChangeRefusedError,
+    _last_check_condition,
+    _state_is_allowed,
     wsfc_witness_get,
     wsfc_witness_set,
 )
+from meho_backplane.operations._errors import result_connector_error
 from meho_backplane.settings import get_settings
 
 
@@ -567,7 +572,7 @@ async def test_witness_set_node_majority_uses_no_witness() -> None:
     assert "Set-ClusterQuorum -NoWitness" in _script_from_call(run_mock)
 
 
-async def test_witness_set_reads_the_current_witness_before_the_change() -> None:
+async def test_witness_set_reads_the_current_state_before_the_change() -> None:
     connector = WsfcConnector()
     run_mock = _run_read_then_set(
         _DISK_WITNESS, '{"ok":true,"quorum_type":"NodeMajority","quorum_resource":null}'
@@ -577,69 +582,241 @@ async def test_witness_set_reads_the_current_witness_before_the_change() -> None
     read, change = _scripts_sent(run_mock)
     assert "Get-ClusterResource -Name $wname" in read
     assert "Set-ClusterQuorum" not in read
-    assert "Set-ClusterQuorum -NoWitness" in change
-    # The change script checks the witness again before the change.
-    recheck = "@('Physical Disk', 'File Share Witness') -notcontains"
-    assert recheck in change
-    assert change.index(recheck) < change.index("throw") < change.index("Set-ClusterQuorum")
+    # The last check runs first, with the condition made from the list, and
+    # the refusal branch holds no Set-ClusterQuorum.
+    condition = f"if (-not ({_last_check_condition()})) {{"
+    assert condition in change
+    refusal_branch = change[change.index(condition) : change.index("} else {")]
+    assert "Set-ClusterQuorum" not in refusal_branch
+    assert change.index(condition) < change.index("Set-ClusterQuorum -NoWitness")
 
 
-@pytest.mark.parametrize(
-    "current",
-    [
-        pytest.param(_CLOUD_WITNESS, id="cloud-witness"),
-        pytest.param(
-            '{"witness_resource":"Cloud Witness","witness_type":"cloud witness"}',
-            id="cloud-witness-lower-case",
-        ),
-        pytest.param('{"witness_resource":"W","witness_type":"Other Type"}', id="unknown-type"),
-        pytest.param('{"witness_resource":"W","witness_type":null}', id="type-not-read"),
-        pytest.param('{"witness_resource":"W","witness_type":" "}', id="type-empty"),
-        pytest.param('{"witness_resource":"W"}', id="type-missing"),
-        pytest.param('{"cluster":"c1","quorum_type":"NodeMajority"}', id="resource-missing"),
-        pytest.param("{}", id="empty-object"),
-        pytest.param("[]", id="not-an-object"),
-        pytest.param("null", id="json-null"),
-    ],
-)
-async def test_witness_set_changes_nothing_when_the_current_witness_cannot_be_set_again(
-    current: str,
-) -> None:
+_ABSENT = object()
+
+
+def _first_read(quorum_type: Any, witness: Any, kind: Any) -> str:
+    """Answer of the first read with these three values."""
+    return json.dumps(
+        {"cluster": "c1", "quorum_type": quorum_type, "witness_resource": witness}
+        | ({} if kind is _ABSENT else {"witness_type": kind})
+    )
+
+
+#: First reads that wsfc.witness.set accepts: the states of its own options.
+_ALLOWED_READS = [
+    pytest.param(_NO_WITNESS, id="no-witness"),
+    pytest.param(_DISK_WITNESS, id="disk-witness"),
+    pytest.param(_FILE_SHARE_WITNESS, id="file-share-witness"),
+    pytest.param(
+        _first_read("nodeanddiskmajority", "Disk", "physical disk"), id="disk-witness-lower-case"
+    ),
+]
+
+#: First reads that wsfc.witness.set refuses, with the reason code.
+_REFUSED_READS = [
+    pytest.param(_CLOUD_WITNESS, "state-not-allowed", id="cloud-witness"),
+    pytest.param(
+        _first_read("NodeAndCloudMajority", "Cloud Witness", "Cloud Witness"),
+        "state-not-allowed",
+        id="cloud-witness-other-mode",
+    ),
+    pytest.param(
+        _first_read("DiskOnly", "Disk", "Physical Disk"),
+        "state-not-allowed",
+        id="disk-only-with-physical-disk",
+    ),
+    pytest.param(
+        _first_read("NodeMajority", "Disk", "Physical Disk"),
+        "state-not-allowed",
+        id="node-majority-with-a-witness",
+    ),
+    pytest.param(
+        _first_read("NodeAndDiskMajority", None, _ABSENT),
+        "state-not-allowed",
+        id="disk-mode-without-a-witness",
+    ),
+    pytest.param(
+        _first_read("NodeAndDiskMajority", "W", "Other Type"),
+        "state-not-allowed",
+        id="unknown-witness-kind",
+    ),
+    # Get-ClusterQuorum gave no object: the read script answers this shape.
+    pytest.param(
+        '{"cluster":"","quorum_type":"","witness_resource":null,"witness_type":null,'
+        '"witness_state":null,"online":false}',
+        "quorum-mode-missing",
+        id="empty-quorum-lookup",
+    ),
+    pytest.param("{}", "read-empty", id="empty-object"),
+    pytest.param("[]", "read-empty", id="not-an-object"),
+    pytest.param("null", "read-empty", id="json-null"),
+    pytest.param('{"witness_resource":null}', "quorum-mode-missing", id="quorum-mode-missing"),
+    pytest.param(_first_read(None, None, _ABSENT), "quorum-mode-missing", id="quorum-mode-null"),
+    pytest.param(
+        '{"cluster":"c1","quorum_type":"NodeMajority"}', "witness-missing", id="witness-missing"
+    ),
+    pytest.param(
+        _first_read("NodeAndDiskMajority", "", "Physical Disk"),
+        "witness-missing",
+        id="witness-name-empty",
+    ),
+    pytest.param(
+        _first_read("NodeAndDiskMajority", "Disk", None),
+        "witness-kind-missing",
+        id="witness-kind-null",
+    ),
+    pytest.param(
+        _first_read("NodeAndDiskMajority", "Disk", _ABSENT),
+        "witness-kind-missing",
+        id="witness-kind-absent",
+    ),
+    pytest.param(
+        _first_read("NodeAndDiskMajority", "Disk", " "),
+        "witness-kind-missing",
+        id="witness-kind-blank",
+    ),
+]
+
+
+def _nothing_changed(code: str) -> str:
+    return (
+        "MEHO changed nothing: wsfc.witness.set stopped before it sent a change "
+        f"to the quorum witness (reason: {code})."
+    )
+
+
+def _caller_text(exc: BaseException) -> tuple[str | None, str]:
+    """The error text and message a caller of ``call_operation`` sees."""
+    result = result_connector_error("wsfc.witness.set", exc, 1.0)
+    return result.error, result.extras["exception_message"]
+
+
+@pytest.mark.parametrize("current", _ALLOWED_READS)
+async def test_witness_set_proceeds_from_a_state_it_can_set_again(current: str) -> None:
+    connector = WsfcConnector()
+    run_mock = _run_read_then_set(current, '{"ok":true,"quorum_type":"NodeMajority"}')
+    with patch.object(connector, "_run_command", run_mock):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert run_mock.await_count == 2
+    assert "Set-ClusterQuorum -NoWitness" in _scripts_sent(run_mock)[1]
+
+
+@pytest.mark.parametrize(("current", "code"), _REFUSED_READS)
+async def test_witness_set_refuses_every_other_first_read(current: str, code: str) -> None:
     connector = WsfcConnector()
     run_mock = _run_read_then_set(current, '{"ok":true}')
     with (
         patch.object(connector, "_run_command", run_mock),
-        pytest.raises(WitnessChangeRefusedError),
+        pytest.raises(WitnessChangeRefusedError) as raised,
     ):
         await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
     assert run_mock.await_count == 1
     assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
+    error, message = _caller_text(raised.value)
+    assert message == _nothing_changed(code)
+    assert error is not None and error.endswith(_nothing_changed(code))
 
 
 @pytest.mark.parametrize(
     "read_answer",
     [
-        pytest.param(_completed_process(stdout="", exit_status=1), id="read-fails"),
+        pytest.param(_completed_process(stdout="", exit_status=1), id="read-exits-not-0"),
         pytest.param(_completed_process(stdout=""), id="read-gives-nothing"),
         pytest.param(_completed_process(stdout="not json"), id="read-not-json"),
+        pytest.param(OSError("connection lost"), id="read-raises"),
     ],
 )
-async def test_witness_set_changes_nothing_when_the_read_fails(read_answer: Any) -> None:
+async def test_witness_set_refuses_when_the_first_read_fails(read_answer: Any) -> None:
     connector = WsfcConnector()
     run_mock = AsyncMock(side_effect=[read_answer, _completed_process(stdout='{"ok":true}')])
-    with patch.object(connector, "_run_command", run_mock), pytest.raises(PwshRunError):
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(WitnessChangeRefusedError) as raised,
+    ):
         await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
     assert run_mock.await_count == 1
     assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
+    assert _caller_text(raised.value)[1] == _nothing_changed("read-failed")
 
 
-async def test_witness_set_changes_nothing_when_the_read_raises() -> None:
+_LAST_CHECK_CLAUSE = re.compile(
+    r"\(\(\$cqt -eq '(?P<mode>[^']+)'\) -and "
+    r"(?:\(\$null -eq \$crt\)|\(\$crt -eq '(?P<kind>[^']+)'\))\)"
+)
+
+
+def _last_check_allows(quorum_mode: str, witness_kind: str | None) -> bool:
+    """Evaluate the PowerShell last-check condition the way PowerShell does.
+
+    The condition must be only ``-or``-joined clauses of the one shape the
+    regex reads; ``-eq`` on strings ignores case, and ``$null -eq ''`` is false.
+    """
+    clauses = _last_check_condition().split(" -or ")
+    matches = [_LAST_CHECK_CLAUSE.fullmatch(clause) for clause in clauses]
+    assert all(matches), _last_check_condition()
+    for match in matches:
+        assert match is not None
+        kind = match["kind"]
+        mode_ok = quorum_mode.casefold() == match["mode"].casefold()
+        kind_ok = (
+            witness_kind is None
+            if kind is None
+            else witness_kind is not None and witness_kind.casefold() == kind.casefold()
+        )
+        if mode_ok and kind_ok:
+            return True
+    return False
+
+
+@pytest.mark.parametrize(
+    ("quorum_mode", "witness_kind", "allowed"),
+    [
+        pytest.param("NodeMajority", None, True, id="no-witness"),
+        pytest.param("NodeAndDiskMajority", "Physical Disk", True, id="disk-witness"),
+        pytest.param("NodeAndFileShareMajority", "File Share Witness", True, id="file-share"),
+        pytest.param("NodeAndCloudMajority", "Cloud Witness", False, id="cloud-witness"),
+        pytest.param("DiskOnly", "Physical Disk", False, id="disk-only-with-physical-disk"),
+        # Get-ClusterQuorum gave no object: $cqt is '' and $crt stays $null.
+        pytest.param("", None, False, id="empty-quorum-lookup"),
+        pytest.param("NodeMajority", "", False, id="witness-without-a-kind"),
+        pytest.param("NodeAndDiskMajority", "Other Type", False, id="unknown-witness-kind"),
+    ],
+)
+def test_last_check_uses_the_same_list_as_the_first_read(
+    quorum_mode: str, witness_kind: str | None, allowed: bool
+) -> None:
+    assert _last_check_allows(quorum_mode, witness_kind) is allowed
+    assert _state_is_allowed(quorum_mode, witness_kind) is allowed
+
+
+async def test_witness_set_refuses_when_the_last_check_refuses() -> None:
     connector = WsfcConnector()
-    run_mock = AsyncMock(side_effect=[OSError("connection lost"), _completed_process("{}")])
-    with patch.object(connector, "_run_command", run_mock), pytest.raises(OSError):
+    run_mock = _run_read_then_set(_DISK_WITNESS, '{"refused":"last-check-refused"}')
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(WitnessChangeRefusedError) as raised,
+    ):
         await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
-    assert run_mock.await_count == 1
-    assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
+    assert _caller_text(raised.value)[1] == _nothing_changed("last-check-refused")
+
+
+async def test_a_failure_after_the_change_was_sent_keeps_its_own_message() -> None:
+    connector = WsfcConnector()
+    run_mock = AsyncMock(
+        side_effect=[
+            _completed_process(stdout=_DISK_WITNESS),
+            _completed_process(stdout="", stderr="Set-ClusterQuorum failed", exit_status=1),
+        ]
+    )
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(PwshRunError) as raised,
+    ):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert run_mock.await_count == 2
+    error, message = _caller_text(raised.value)
+    assert "MEHO changed nothing" not in message
+    assert error is not None and "MEHO changed nothing" not in error
 
 
 def test_witness_set_declares_that_it_can_be_undone() -> None:

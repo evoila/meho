@@ -219,25 +219,38 @@ same pattern by which winsrv's `iscsi.connect` defers CHAP. A unit test
 (`test_no_write_op_exposes_a_secret_value_field`) pins this at the schema level:
 no op declares a `password` / `secret` / `access_key` parameter.
 
-### `witness.set` replaces only a witness MEHO can set again
+### `witness.set` replaces only a state MEHO can set again
 
 `wsfc.witness.set` declares that it can be undone (`cannot_be_undone=False`):
-the old witness can be put back with the same operation. To keep that true,
-the handler sends two requests. First it reads the current witness (the
-`witness.get` script). Then it sends `Set-ClusterQuorum`, but only when the
-cluster has no witness, or a witness of type `Physical Disk` (disk witness) or
-`File Share Witness`. In every other case MEHO stops with
-`WitnessChangeRefusedError` and sends no change:
+calling it again with the old values brings the old state back. To keep that
+true, the handler first reads the current state (the `witness.get` script). It
+sends `Set-ClusterQuorum` only when that state is one of the states the
+operation's own options produce. The list is data (`_STATES_MEHO_CAN_SET` in
+`ops_witness.py`), one entry per option, as the quorum mode together with the
+kind of the witness resource:
 
-- the current witness is a cloud witness (type `Cloud Witness`), which MEHO
-  cannot set;
-- the type is one MEHO does not know, or the read does not give it;
-- the read fails, or its answer does not name the witness.
+| Option | Quorum mode | Witness kind |
+|---|---|---|
+| `node_majority` (`-NoWitness`) | `NodeMajority` | no witness |
+| `disk` (`-DiskWitness`) | `NodeAndDiskMajority` | `Physical Disk` |
+| `file_share` (`-FileShareWitness`) | `NodeAndFileShareMajority` | `File Share Witness` |
 
-The change script checks the witness type again right before
-`Set-ClusterQuorum`, in case the witness changed after the read. When it is not
-a disk or file-share witness, the script stops with an error and changes
-nothing. To replace a cloud witness, change it outside MEHO.
+Every other first read stops the operation before any write: a cloud witness,
+a quorum mode the operation cannot set (also with a known witness kind, for
+example `DiskOnly` with a `Physical Disk`), an empty answer, a missing quorum
+mode, a missing or unknown witness kind, and a failed read. "No witness" counts
+only together with the quorum mode `NodeMajority`.
+
+The change script checks the state again right before `Set-ClusterQuorum`. Its
+condition is made from the same list, and an empty quorum answer matches no
+entry. When the state is not in the list, the script sends no change.
+
+Every stop before the write raises `WitnessChangeRefusedError` with one fixed
+sentence: "MEHO changed nothing: wsfc.witness.set stopped before it sent a
+change to the quorum witness (reason: `<code>`)." The codes are `read-failed`,
+`read-empty`, `quorum-mode-missing`, `witness-missing`, `witness-kind-missing`,
+`state-not-allowed` and `last-check-refused`. A failure after the change was
+sent keeps its own message.
 
 ## `fingerprint(target)` / `probe(target)`
 
@@ -444,7 +457,7 @@ the injection-safety escape on every parameterized script (node / group name,
 target node, disk resource, file-share path, `Test-Cluster` include —
 single-quote doubling), the raised `Test-Cluster` timeout, the witness
 `witness_type` validation (incl. cloud-witness rejection), the stop before a
-witness MEHO cannot set again (each case counts the requests sent), the secret-hygiene
+state MEHO cannot set again (each case counts the requests sent), the secret-hygiene
 invariant (no secret-value parameter on any op), the `about` fingerprint mapping,
 and the probe reason matrix (incl. `failover_module_absent` / `not_cluster_member`).
 The connector is also covered by the registry-driven flight-recorder conformance

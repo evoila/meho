@@ -54,11 +54,11 @@ before it runs the handler, and each handler makes one write, so no
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
+from meho_backplane.connectors.adapters.http import ResponseTooLargeError, SsrfBlockedError
 from meho_backplane.connectors.github.composites._git import GitRepo
 from meho_backplane.connectors.github.composites._issues import current_parent
 from meho_backplane.connectors.github.composites._names import owner_repo_params_problem
@@ -99,18 +99,23 @@ _SUB_ISSUES_PATH: Final = "/repos/{owner}/{repo}/issues/{number}/sub_issues"
 
 
 def add_params_problem(params: dict[str, Any]) -> dict[str, Any] | None:
-    """The params check of ``sub_issue_add``: ``replace_parent`` is refused, then the name check.
+    """The params check of ``sub_issue_add``: every undeclared key is refused, then the name check.
 
     A move is its own operation, so ``sub_issue_add`` never takes a child away
-    from its parent. The schema lets the field through only so that this check
-    can name the move.
+    from its parent. The schema lets ``replace_parent`` through only so that
+    this check can name the move.
     """
-    if "replace_parent" in params:
+    unknown = [key for key in params if key not in SUB_ISSUE_ADD_PARAMETER_SCHEMA["properties"]]
+    if any(key.strip() == "replace_parent" for key in unknown):
         return params_problem(
             "replace_parent",
             "no replace_parent: gh.composite.sub_issue_add only links a child that has no parent",
             f"To move a child to another parent, call {MOVE_OP_ID} with the same "
             "parameters, without replace_parent. Nothing was sent.",
+        )
+    if unknown:
+        return params_problem(
+            "$", "no unknown field", "Remove the unknown field. Nothing was sent."
         )
     return owner_repo_params_problem(params)
 
@@ -164,9 +169,14 @@ async def sub_issue_add_composite(
         # GitHub then refuses the write with 422; any other 422 stays as it is.
         parent = None
         if exc.response.status_code == httpx.codes.UNPROCESSABLE_ENTITY:
-            # A failed second read cannot confirm a parent: GitHub's own 422 stays.
-            with contextlib.suppress(httpx.HTTPError):
+            # The second read can only add the parent's name: any failed or
+            # unreadable answer gives GitHub's own 422. MEHO's own refusals pass.
+            try:
                 parent = await current_parent(repo, str(sub_issue_number))
+            except (SsrfBlockedError, ResponseTooLargeError):
+                raise
+            except Exception:
+                parent = None
         if parent is None:
             raise
         raise _has_parent(

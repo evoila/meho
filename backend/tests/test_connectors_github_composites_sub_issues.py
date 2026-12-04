@@ -43,6 +43,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.permissions import resolve_verdict
+from meho_backplane.connectors.adapters.http import SsrfBlockedError
 from meho_backplane.connectors.github.composites import (
     _register,
     register_github_composite_operations,
@@ -52,6 +53,7 @@ from meho_backplane.connectors.github.composites._sub_issues import (
     COMPOSITES,
     MOVE_OP_ID,
     SubIssueHasParentError,
+    add_params_problem,
     sub_issue_add_composite,
     sub_issue_move_composite,
 )
@@ -240,7 +242,7 @@ async def test_sub_issue_add_parent_read_error_propagates_and_writes_nothing() -
 def test_sub_issue_add_schema_has_no_replace_parent_and_names_the_move() -> None:
     """No property, requirement, example or text names the field; one exact pattern lets it in."""
     schema = SUB_ISSUE_ADD_PARAMETER_SCHEMA
-    assert schema["patternProperties"] == {"^replace_parent$": {}}
+    assert schema["patternProperties"] == {"^replace_parent(?![\\s\\S])": {}}
     rest = {key: value for key, value in schema.items() if key != "patternProperties"}
     assert "replace_parent" not in json.dumps(rest)
     (add,) = [spec for spec in COMPOSITES if spec.op_id == _ADD_OP_ID]
@@ -420,9 +422,20 @@ class _ParentReads(_RecordingConnector):
 
 
 @pytest.mark.asyncio
-async def test_sub_issue_add_keeps_githubs_422_when_the_second_read_fails() -> None:
-    """422 from the write, then 503 from the second parent read: the caller gets the 422."""
-    connector = _ParentReads(_http_error(404), _http_error(503))
+@pytest.mark.parametrize(
+    "second_read",
+    [
+        _http_error(503),
+        json.JSONDecodeError("Expecting value", "<html>", 0),
+        httpx.ReadTimeout("timed out"),
+    ],
+    ids=["503", "broken_body", "time_out"],
+)
+async def test_sub_issue_add_keeps_githubs_422_when_the_second_read_fails(
+    second_read: Exception,
+) -> None:
+    """422 from the write, then a failed or unreadable second parent read: the caller gets 422."""
+    connector = _ParentReads(_http_error(404), second_read)
     with pytest.raises(httpx.HTTPStatusError) as caught:
         await _link(connector)
     assert caught.value.response.status_code == 422
@@ -617,3 +630,48 @@ async def test_rule_table_gives_caution_for_the_add_and_destructive_for_the_move
 ) -> None:
     """Adding a link can be undone; a move can leave an old parent MEHO cannot reach."""
     assert lowest_level(facts_of((await _rows())[op_id])) == (level, rule)
+
+
+@pytest.mark.asyncio
+async def test_sub_issue_add_passes_meho_own_block_from_the_second_read() -> None:
+    """MEHO's own refusal of the address stays visible; it is not a GitHub answer."""
+    connector = _ParentReads(_http_error(404), SsrfBlockedError("blocked"))
+    with pytest.raises(SsrfBlockedError):
+        await _link(connector)
+
+
+_SPACED_KEYS = ["replace_parent\n", " replace_parent", "replace_parent ", "\treplace_parent"]
+
+
+@pytest.mark.parametrize("key", _SPACED_KEYS)
+def test_sub_issue_add_check_names_the_move_for_a_spaced_key(key: str) -> None:
+    problem = add_params_problem({**_params(), key: True})
+    assert problem is not None
+    assert problem["path"] == "replace_parent"
+    assert "gh.composite.sub_issue_move" in problem["remediation"]
+
+
+def test_sub_issue_add_check_refuses_any_other_unknown_key() -> None:
+    problem = add_params_problem({**_params(), "other": 1})
+    assert problem is not None
+    assert (problem["path"], problem["expected"]) == ("$", "no unknown field")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", _SPACED_KEYS)
+async def test_dispatch_refuses_a_spaced_key_before_any_call_to_github(
+    key: str, registered: None
+) -> None:
+    register_connector_v2(product="gh", version="3", impl_id="gh-rest", cls=_CountingStub)
+    _CountingStub.get_calls.clear()
+    _CountingStub.post_calls.clear()
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id="gh-rest-3",
+        op_id=_ADD_OP_ID,
+        target=_FakeTarget(),
+        params={**_params(), key: True},
+    )
+    assert str(result.error).startswith("invalid_params")
+    assert _CountingStub.get_calls == []
+    assert _CountingStub.post_calls == []

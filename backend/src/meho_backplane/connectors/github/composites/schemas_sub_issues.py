@@ -71,7 +71,7 @@ SUB_ISSUE_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
     "properties": _PROPERTIES,
     # Not a parameter: any value is refused by the add's own check, which
     # names gh.composite.sub_issue_move. Listed only so that check can answer.
-    "patternProperties": {"^replace_parent$": {}},
+    "patternProperties": {"^replace_parent(?![\\s\\S])": {}},
     "description": (
         "Parameters for gh.composite.sub_issue_add. Wraps "
         "POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues."

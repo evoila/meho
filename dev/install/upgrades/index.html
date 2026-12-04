@@ -4658,6 +4658,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The new operation <code>vault.kv.read_hidden</code> returns the key names and version of a secret and never a value.</td>
+<td>Nothing to do.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>The Vault login mount of a Vault target (<code>extras.vault_mount</code>) and the install setting <code>VAULT_OIDC_MOUNT_PATH</code> must be a plain mount path such as <code>jwt</code> or <code>team-a/jwt</code>: no empty, <code>.</code> or <code>..</code> part, and no <code>?</code>, <code>#</code>, <code>%</code>, backslash or control character. A create or update of a target with another value is refused, and MEHO does not start with another install value. A Vault target stored with text that is not a plain mount path cannot log in to Vault until its mount is corrected. A Vault target stored with a value that is not text logs in with the install mount, and MEHO refuses every change of that target that does not correct its mount. See https://github.com/evoila/meho/blob/main/docs/codebase/connectors-vault.md.</td>
 <td>Before the upgrade, check <code>VAULT_OIDC_MOUNT_PATH</code> and the <code>vault_mount</code> of each Vault target. Change a value that is not a plain mount path to the mount name that Vault shows for the login method.</td>
 </tr>

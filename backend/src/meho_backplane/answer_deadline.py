@@ -16,12 +16,19 @@ deadline.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 from starlette.types import Message
 
-__all__ = ["AnswerDeadline", "answer_deadline", "set_answer_deadline"]
+__all__ = [
+    "AnswerDeadline",
+    "AnswerDeadlinePassedError",
+    "answer_deadline",
+    "close_answer_deadline",
+    "open_answer_deadline",
+    "set_answer_deadline",
+]
 
 
 @dataclass(frozen=True)
@@ -33,6 +40,20 @@ class AnswerDeadline:
 
 
 _deadline_var: ContextVar[AnswerDeadline | None] = ContextVar("answer_deadline", default=None)
+
+
+class AnswerDeadlinePassedError(RuntimeError):
+    """The deadline passed after the headers were sent: the body stays in MEHO."""
+
+
+def open_answer_deadline() -> Token[AnswerDeadline | None]:
+    """Give the current request its own empty deadline; :func:`close_answer_deadline` ends it."""
+    return _deadline_var.set(None)
+
+
+def close_answer_deadline(token: Token[AnswerDeadline | None]) -> None:
+    """Drop the deadline of the request that :func:`open_answer_deadline` started."""
+    _deadline_var.reset(token)
 
 
 def set_answer_deadline(deadline: AnswerDeadline | None) -> None:

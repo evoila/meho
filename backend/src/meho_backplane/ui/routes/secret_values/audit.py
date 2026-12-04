@@ -129,7 +129,7 @@ def shown_field_names(op_id: str, answer: Any) -> list[str]:
     hidden = fingerprint_hidden_values(answer, hide_secret_values(op_id, answer, raw=answer))
     marked = without_caller_only_fields(op_id, answer)
     caller_only = (
-        [k for k, v in answer.items() if v and marked[k] is CALLER_ONLY_VALUE_MARK]
+        [k for k, v in answer.items() if v is not None and marked[k] is CALLER_ONLY_VALUE_MARK]
         if isinstance(answer, dict)
         else []
     )

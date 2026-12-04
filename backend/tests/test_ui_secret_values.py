@@ -41,6 +41,7 @@ from meho_backplane.db.models import ApprovalRequest, AuditLog, Base, Tenant
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.operations.approval_queue import approve_request, resume_dispatch_after_approval
 from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
@@ -51,10 +52,12 @@ from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_st
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.secret_values import audit as secret_value_audit
 from meho_backplane.ui.routes.secret_values import routes as page_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from tests._production_log_lines import production_logging
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
     SECRET_VALUE,
@@ -712,3 +715,56 @@ def test_the_real_handoff_export_with_an_old_sign_in_uses_up_nothing(
     (token,) = store.handoffs
     assert token in shown.text
     assert _outcomes()[-1] == ("shown", None)
+
+
+@pytest.mark.parametrize("value", [0, False])
+def test_a_caller_only_field_with_zero_or_false_has_a_value(value: object) -> None:
+    """A field has a value when it is there and not null, also ``0`` and ``false``."""
+    register_caller_only_fields("test.counter.read", ["counter"])
+    assert secret_value_audit.shown_field_names("test.counter.read", {"counter": value}) == [
+        "counter"
+    ]
+    assert secret_value_audit.shown_field_names("test.counter.read", {"counter": None}) == []
+
+
+@pytest.mark.parametrize("fails", ["the-check", "the-callback"])
+def test_a_failing_deadline_sends_no_value_and_keeps_the_request_row(
+    monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """When the deadline check or its callback raises, no value goes out; the request row stays."""
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console()
+    console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
+    console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
+    console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
+    if fails == "the-check":
+        checks = {"count": 0}
+        check = secret_value_audit.is_fresh_secret_sign_in
+
+        def _check(operator: Any, proof: Any) -> bool:
+            checks["count"] += 1
+            if checks["count"] > 1:
+                raise RuntimeError("the deadline check failed")
+            return check(operator, proof)
+
+        monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _check)
+    else:
+
+        async def _broken(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("the correction row failed")
+
+        monkeypatch.setattr(secret_value_audit, "write_secret_value_row", _broken)
+        time_passes_during(monkeypatch, request_audit, "_write_audit_row", 400)
+
+    # The production log setup: no frame locals in a logged error.
+    with production_logging():
+        answer = console.show(request_id)
+
+    assert answer.status_code == 500
+    assert SECRET_VALUE not in answer.text
+
+    async def _request_rows() -> list[str]:
+        async with get_sessionmaker()() as session:
+            return list((await session.execute(select(AuditLog.path))).scalars())
+
+    assert f"/ui/secret-values/{request_id}" in asyncio.run(_request_rows())

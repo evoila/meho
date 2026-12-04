@@ -141,7 +141,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from meho_backplane.answer_deadline import answer_deadline
+from meho_backplane.answer_deadline import (
+    AnswerDeadlinePassedError,
+    answer_deadline,
+    close_answer_deadline,
+    open_answer_deadline,
+)
 from meho_backplane.audit_cutover import (
     classified_record_id,
     close_classified_record_scope,
@@ -951,15 +956,21 @@ def _add_audit_id_header(buffered: list[Message], audit_id: uuid.UUID | None) ->
 async def _send_buffered(send: Send, buffered: list[Message], audit_id: uuid.UUID | None) -> None:
     """Send a buffered answer: the one place where it leaves MEHO.
 
-    The very last step: an answer whose deadline has passed
-    (:mod:`meho_backplane.answer_deadline`) is not sent; its stand-in is
-    sent instead, with the same ``Meho-Audit-Id``.
+    An answer whose deadline (:mod:`meho_backplane.answer_deadline`) has
+    passed is not sent; its stand-in (no deadline, same ``Meho-Audit-Id``)
+    is. The check runs again right before each body goes to the server, the
+    last point in MEHO's own code: after the headers, the body stays here,
+    ``instead()`` runs, and :class:`AnswerDeadlinePassedError` ends the request.
     """
     deadline = answer_deadline()
     if deadline is not None and deadline.passed():
         buffered = await deadline.instead()
         _add_audit_id_header(buffered, audit_id)
+        deadline = None
     for message in buffered:
+        if deadline is not None and message["type"] == "http.response.body" and deadline.passed():
+            await deadline.instead()
+            raise AnswerDeadlinePassedError("the answer deadline passed after the headers")
         await send(message)
 
 
@@ -1018,6 +1029,8 @@ class AuditMiddleware:
         # #3757: watch for classified audit rows written inside the request,
         # so the wrapper row is not written twice (see audit_cutover).
         record_scope = open_classified_record_scope()
+        # Each request starts with its own empty answer deadline.
+        deadline_scope = open_answer_deadline()
         try:
             if usage is None:
                 await self._handle_http(scope, receive, send)
@@ -1028,6 +1041,7 @@ class AuditMiddleware:
                 await usage.close(scope)
         finally:
             close_classified_record_scope(record_scope)
+            close_answer_deadline(deadline_scope)
 
     async def _handle_http(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Audit one HTTP request: bind the work-ref, run the inner app, write the row."""

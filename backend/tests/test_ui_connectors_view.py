@@ -2148,8 +2148,11 @@ def test_reprobe_failed_secret_read_logs_no_store_text(
 class _HttpErrorStore:
     """A made-up store that answers an HTTP 503 with a password in its detail."""
 
+    def __init__(self, error_type: type[StarletteHTTPException] = HTTPException) -> None:
+        self._error_type = error_type
+
     async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
-        raise HTTPException(503, detail=f"store answer: {_STORE_PASSWORD}")
+        raise self._error_type(503, detail=f"store answer: {_STORE_PASSWORD}")
 
 
 class _LetsTheSecretReadOut(_FakeConnector):
@@ -2197,18 +2200,60 @@ def _reprobe_target(name: str, secret_ref: str, field_map: dict[str, str] | None
     return response
 
 
-def test_reprobe_keeps_the_http_status_of_the_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A store HTTP error that the connector lets out keeps its status, with the fixed message."""
+@pytest.mark.parametrize(
+    "error_type", [HTTPException, StarletteHTTPException], ids=["fastapi", "starlette"]
+)
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+def test_reprobe_keeps_the_http_status_of_the_store(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[StarletteHTTPException], catches: bool
+) -> None:
+    """A store HTTP error of either type, let out or caught: its status and the fixed message."""
     monkeypatch.setitem(
-        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _HttpErrorStore()
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _HttpErrorStore(error_type)
     )
-    register_connector_v2(
-        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
-    )
+    connector = _CatchesTheSecretRead if catches else _LetsTheSecretReadOut
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=connector)
     response = _reprobe_target("store-503", "made-up:tenants/x/store-503")
     assert response.status_code == 503, response.text
     assert _STORE_PASSWORD not in response.text
     assert "MEHO could not read the secret of the target from the secret store." in response.text
+
+
+class _VendorStatusError(Exception):
+    """A made-up error of a connector that carries an HTTP status of its own."""
+
+    status_code = 418
+
+
+class _RaisesItsOwnStatus(_FakeConnector):
+    """Reads the target's secret; when the read fails, raises an error with a status."""
+
+    error: Exception = _VendorStatusError("made-up connector error")
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        try:
+            await load_vault_secret_data(target, operator)
+        except Exception:
+            raise self.error from None
+        return await super().fingerprint(target, operator)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_VendorStatusError("made-up connector error"), HTTPException(404, detail="made-up")],
+    ids=["status-attribute", "http-exception"],
+)
+def test_reprobe_takes_no_status_from_an_error_that_is_not_the_stores(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Only an HTTP error of the secret store gives its status; a connector's own does not."""
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FailingStore())
+    connector = type("_OwnStatus", (_RaisesItsOwnStatus,), {"error": error})
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=connector)
+    response = _reprobe_target("own-status", "made-up:tenants/x/own-status")
+    assert response.status_code == 500, response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _stored_fingerprint("own-status")["reachable"] is True
 
 
 @pytest.mark.parametrize("field_map", [None, {"username": "user"}], ids=["no-map", "map"])

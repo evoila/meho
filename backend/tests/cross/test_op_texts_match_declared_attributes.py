@@ -81,10 +81,13 @@ CAN_BE_UNDONE = re.compile(
 #: A promise that a call removes no data: "never deletes" with no object, or
 #: with a general one ("one", "a field", "anything", "data"). "Never deletes
 #: more than one" or "does not remove the NS record" limit the promise, so
-#: they are no hit.
+#: they are no hit. "Only adds or overwrites" is a hit only with no object or
+#: with "fields" or "data": "only adds or overwrites top-level fields" is true
+#: for an operation that can still delete a nested field.
 NEVER_DELETES = re.compile(
     r"\b(?:(?:never|does not|doesn't) (?:deletes?|removes?)"
-    r"(?: (?:one|a field|any field|anything|data))?(?=$|[.,;:)])|only adds or overwrites)",
+    r"(?: (?:one|a field|any field|anything|data))?(?=$|[.,;:)])"
+    r"|only adds or overwrites(?: (?:fields|data))?(?=$|[.,;:)]| and))",
     re.IGNORECASE,
 )
 
@@ -251,7 +254,11 @@ def test_the_patterns_match_phrases_not_words() -> None:
         "It only adds or overwrites fields.",
     ):
         assert NEVER_DELETES.search(text), text
-    for text in ("It never deletes more than one record.", "MEHO does not delete SOA records."):
+    for text in (
+        "It never deletes more than one record.",
+        "MEHO does not delete SOA records.",
+        "It only adds or overwrites top-level fields.",
+    ):
         assert not NEVER_DELETES.search(text), text
     for text in ("Recoverable.", "It can be undone.", "enable turns it on again"):
         assert CAN_BE_UNDONE.search(text), text
@@ -292,6 +299,11 @@ def test_named_operations_and_group_texts_are_checked_with_the_right_facts() -> 
         "x.item.remove": ["'never deletes a field' but x.item.remove declares deletes"],
         "group x items": ["'never deletes a field' but x.item.remove declares deletes"],
     }
+    gone.description = (
+        "It only adds or overwrites top-level fields. A nested object is replaced as a whole."
+    )
+    group.when_to_use = "Both ops can change data."
+    assert text_problems([gone], [group]) == {}
 
 
 @pytest.mark.parametrize(

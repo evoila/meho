@@ -1019,7 +1019,7 @@ _ROUTE_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
         "nothing changes. WARNING: this changes "
         "the live routing table for the whole firewall. safety_level=caution. "
         "Surgical -- it touches only the static-route config, never "
-        "interfaces. MEHO cannot always undo this change."
+        "interfaces."
     ),
     "parameter_hints": {
         "network": "Required. Destination CIDR, e.g. ``10.9.0.0/24`` (canonicalised).",

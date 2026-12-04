@@ -624,6 +624,15 @@ the Secrets with the passwords and keys, and the objects of the setup
 Jobs. Delete them together, or none of them. New passwords do not match
 old data, and old passwords do not match a new database.
 
+Before you delete anything, list the disks of the cluster:
+
+```bash
+kubectl get pv
+```
+
+Note the two volumes of this install: their `CLAIM` column starts with
+`meho/`. Also note their `RECLAIM POLICY`.
+
 The third command below deletes every Secret of the setup Job in the
 namespace. So run it only in a namespace that holds this one release.
 
@@ -642,34 +651,55 @@ Then check:
 
 ```bash
 kubectl -n meho get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings,networkpolicies,jobs,ingress
-kubectl -n meho get pvc,secrets,roles,rolebindings,networkpolicies,jobs --no-headers | wc -l
+kubectl -n meho get pvc,secrets,roles,rolebindings,networkpolicies,jobs -o name
 ```
 
-The first command shows only the account `default` and the ConfigMap
+The first command shows the account `default` and the ConfigMap
 `kube-root-ca.crt` that every namespace has. The MEHO Pod can show for a
-short time while it stops. The second command must print `0`: nothing
-of the install is left. Objects you made in the namespace yourself (for
-example your own TLS Secret) count too.
+short time while it stops.
 
-If Step 4 made the namespace only for MEHO, delete it too:
+The second command lists what is left of the install and what you made
+yourself. Nothing of the install is left. Only your own Secrets may be
+in the list:
+
+- your own TLS Secret, if you named one in `ingress.tls.secretName`
+  (Step 2);
+- the Secret with your model key, if you made one for hosted agents
+  (Step 3).
+
+When the list is empty, or holds only these names, the removal is done.
+
+If the namespace `meho` holds nothing else, delete it too:
 
 ```bash
 kubectl delete namespace meho --wait=true --timeout=120s
 ```
 
+Check the disks again:
+
+```bash
+kubectl get pv
+```
+
+- With the reclaim policy `Delete`, the two volumes are gone from the
+  list. Right after you delete the claims, a volume can show for a
+  short time with the status `Released`. Then run the command again
+  after a minute. The default storage class of k3s, `local-path`, uses
+  `Delete`.
+- With the reclaim policy `Retain`, the two volumes stay in the list
+  with the status `Released`. They still hold MEHO's data. Remove them
+  and their data as the Kubernetes page
+  [Retain](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#retain)
+  and the tool of your storage say.
+
 To remove k3s too, run its uninstall script:
 
 ```bash
-/usr/local/bin/k3s-uninstall.sh
+sudo /usr/local/bin/k3s-uninstall.sh
 ```
 
-The data on disk: in the test run on k3s, `kubectl get pv` showed both
-disks with the reclaim policy `Delete`. The k3s uninstall script then
-removed all k3s data, also the data of the default local storage.
-
-With another storage and the reclaim policy `Retain`, deleting the
-disk's record in Kubernetes does not delete its data. Remove the data
-with the tool of your storage.
+The k3s uninstall script removes all k3s data, also the data of
+`local-path`.
 
 On VKS, follow
 [Remove the install fully](form-3-vks.md#step-8-remove-the-install-fully).

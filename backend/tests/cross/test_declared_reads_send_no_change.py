@@ -6,17 +6,20 @@
 Most operations that declare ``effect="read"`` are ``safe``, so every agent
 may run them at once, without approval. A wrong "read" declaration is
 therefore a real risk. This test calls the handler of every built-in typed or
-composite operation that declares ``effect="read"`` and whose connector talks
-HTTP through ``httpx`` (a file in the handler's connector package imports
-``httpx``). It calls each handler with example parameters, against a
-recording HTTP transport:
+composite operation that declares ``effect="read"``, chosen by its registered
+row, except the reads of the connectors in :data:`OUT_OF_REACH`. It calls each
+handler with example parameters, against a recording HTTP transport:
 
 * ``httpx.AsyncHTTPTransport.handle_async_request`` (and the sync one) are
   replaced. So every ``httpx`` client of every connector is covered, without
   a change of connector code. The transport answers every request with one
   fixed, harmless answer (:data:`ANSWER`) and writes down the method, the
   host, the path and the command in the body (the FreeIPA JSON-RPC method,
-  the SOAP action, the GraphQL operation type).
+  the SOAP action, the GraphQL operation type). A body it cannot read gives
+  a command that no list allows.
+* A composite's calls of other operations go to a stand-in that notes each
+  operation and answers empty. Each must be a declared read of this test,
+  or the pair is in :data:`CHANGE_CHILDREN`, with the reason.
 * No other network call leaves the test: name lookups, socket connects,
   datagram sends and the Kubernetes client's requests fail.
 * The example parameters come from the operation's parameter schema: the
@@ -33,18 +36,16 @@ leaves, unless it is a login (the client marks it, or it is in
 :data:`UNMARKED_LOGINS`) or the operation is in :data:`NON_GET_READS`: a
 vendor that reads by ``POST``, with the one request and command the read may
 send, and the reason. An operation whose handler ran and sent no request must
-be named in :data:`NOT_REACHED`, with the reason. A read whose handler only
-calls other operations is not run; it is named in :data:`NOT_RUN`, with the
-reason. The lists hold single
+be named in :data:`NOT_REACHED`, with the reason. The lists hold single
 operations and only what is still true: a listed operation that sends a
 request, or an allowed one that sends only ``GET`` or ``HEAD``, fails the
-test. The test prints the operations it checked (counts by connector), the
-"not reached" list, the "not run" list and the allowed list.
+test. Every declared read is checked, not reached or out of reach; one in no
+class fails the test. The test prints the operations it checked (counts by
+connector), the "not reached" list, the reads out of reach and the allowed list.
 
-The connectors with no ``httpx`` in their package (``vault`` with ``hvac``,
-the database drivers, the SSH and WinRM connectors) are not called here.
-Their read declarations are covered by the second, independent check on each
-declaration pull request, and by the live read probes on a test install.
+The read declarations of the connectors in :data:`OUT_OF_REACH` are covered
+by the second, independent check on each declaration pull request, and by the
+live read probes on a test install.
 """
 
 from __future__ import annotations
@@ -56,8 +57,7 @@ import re
 import socket
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, Final
 from unittest.mock import AsyncMock
@@ -68,7 +68,6 @@ import pytest
 from kubernetes_asyncio.client.rest import RESTClientObject
 from sqlalchemy import select
 
-import meho_backplane.connectors as connectors_package
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.login_mark import in_login_request, is_login
@@ -94,8 +93,6 @@ ANSWER: Final[dict[str, Any]] = {
 #: How long one handler may run before the test stops it.
 HANDLER_TIME_LIMIT_S: Final[float] = 10.0
 
-_CONNECTORS_DIR: Final[Path] = Path(connectors_package.__file__).parent
-_HANDLER_PREFIX: Final[str] = "meho_backplane.connectors."
 _ZERO_GUID: Final[str] = "00000000-0000-0000-0000-000000000000"
 _TENANT_ID: Final[UUID] = UUID(int=5)
 
@@ -232,12 +229,42 @@ NOT_REACHED: Final[Mapping[str, str]] = {
     "net.tcp_check": "a TCP connect, no HTTP",
     "net.tls_inspect": "a TLS handshake over a TCP socket, no HTTP",
     "net.trace": "UDP datagrams with a growing TTL, no HTTP",
+    **dict.fromkeys(
+        ("k8s.migration.inventory", "proxmox.migration.inventory"),
+        "the handler sends nothing itself, it only calls other operations",
+    ),
+    "audit.loose_rows": "it reads MEHO's own audit table, no HTTP",
+    "inventory.export": "it reads an inventory MEHO stored, no HTTP",
+    "spaces.drift": "it reads MEHO's own space records, no HTTP",
+    "spaces.overview": "it reads MEHO's own space records, no HTTP",
 }
 
-#: Reads of an HTTP connector that this test does not run, and why.
-NOT_RUN: Final[Mapping[str, str]] = {
-    "proxmox.migration.inventory": (
-        "the handler sends nothing itself, it only calls other operations"
+#: (read, operation it calls that is declared a change) -> why the read stays a read.
+CHANGE_CHILDREN: Final[Mapping[tuple[str, str], str]] = {
+    ("proxmox.migration.inventory", "proxmox.api.get"): (
+        "proxmox.api.get is declared a read by pull request #7676 (Task #7348); "
+        "follow-up Task #7698"
+    ),
+}
+
+#: Registered connectors out of reach of an HTTP recorder, and why. Their
+#: reads are counted, not run.
+OUT_OF_REACH: Final[Mapping[str, str]] = {
+    "vault": "the hvac library",
+    **dict.fromkeys(("mongodb-wire", "mssql-tds", "postgres-wire"), "a database driver"),
+    **dict.fromkeys(
+        (
+            "bind9-ssh",
+            "hyperv-ssh",
+            "linux-ssh",
+            "msad-ssh",
+            "pfsense-ssh",
+            "rke2-ssh",
+            "windns-ssh",
+            "winsrv-ssh",
+            "wsfc-ssh",
+        ),
+        "commands over SSH or WinRM",
     ),
 }
 
@@ -310,19 +337,40 @@ class SentRequest:
         return " ".join(part for part in (self.method, self.path, self.command) if part)
 
 
-_GRAPHQL_COMMAND: Final[re.Pattern[str]] = re.compile(r"\s*(query|mutation|subscription)\b")
+_UNREADABLE: Final[str] = "(a body this test cannot read)"
+_GRAPHQL_NOISE: Final[re.Pattern[str]] = re.compile(r'"(?:\\.|[^"\\])*"|#[^\n]*')
 _SOAP_COMMAND: Final[re.Pattern[bytes]] = re.compile(rb"<(?:\w+:)?Body\b[^>]*>\s*<(?:\w+:)?(\w+)")
 
 
-def _command(body: bytes) -> str | None:
-    """The FreeIPA JSON-RPC method, the GraphQL operation type or the SOAP action in *body*."""
+def _graphql_command(document: str) -> str:
+    """``query`` only when the scan reads *document* fully as exactly one query operation.
+
+    A second operation, braces that do not balance, or a string it cannot
+    follow give ``(not one query)``.
+    """
+    text = _GRAPHQL_NOISE.sub("", document)
+    depth, low, operations = 0, 0, 0
+    for char in text:
+        operations += char == "{" and depth == 0
+        depth += {"{": 1, "}": -1}.get(char, 0)
+        low = min(low, depth)
+    whole = depth == 0 and low == 0 and '"' not in text
+    one_query = whole and operations == 1 and re.match(r"\s*query\b", text)
+    return "query" if one_query else "(not one query)"
+
+
+def _command(path: str, body: bytes) -> str | None:
+    """The FreeIPA JSON-RPC method, the GraphQL operation or the SOAP action in *body*.
+
+    A command field of an unknown shape raises, so the body counts as unreadable.
+    """
     with contextlib.suppress(ValueError):
         data = json.loads(body)
-        if isinstance(data, dict) and isinstance(data.get("method"), str):
-            return str(data["method"])
-        graphql = _GRAPHQL_COMMAND.match(data.get("query", "")) if isinstance(data, dict) else None
-        if graphql:
-            return graphql.group(1)
+        if isinstance(data, dict) and "method" in data:
+            return str(data["method"]) if isinstance(data["method"], str) else _UNREADABLE
+        if path.endswith("/graphql"):
+            return _graphql_command(data["query"])
+        return None
     found = _SOAP_COMMAND.search(body)
     return found.group(1).decode() if found else None
 
@@ -334,7 +382,12 @@ def _is_unmarked_login(method: str, host: str, path: str) -> bool:
 def _record(sent: list[SentRequest], request: httpx.Request) -> httpx.Response:
     method, host, path = request.method, request.url.host, request.url.path
     login = in_login_request() or is_login(request) or _is_unmarked_login(method, host, path)
-    sent.append(SentRequest(method, host, path, login, _command(request.content)))
+    sent.append(SentRequest(method, host, path, login))
+    try:
+        command = _command(path, request.content)
+    except Exception:  # a body this test cannot read is never an allowed command
+        command = _UNREADABLE
+    sent[-1] = replace(sent[-1], command=command)
     return httpx.Response(
         200,
         json=ANSWER,
@@ -392,10 +445,6 @@ def check_requests(
     ]
 
 
-async def _no_sub_operation(*_args: object, **_kwargs: object) -> Any:
-    raise RuntimeError("a read here runs no sub-operation")
-
-
 async def run_handler(
     handler: Callable[..., Awaitable[Any]],
     *,
@@ -403,12 +452,21 @@ async def run_handler(
     params: dict[str, Any],
     sent: list[SentRequest],
     composite_of: Any = None,
+    children: list[str] | None = None,
 ) -> tuple[list[SentRequest], str | None]:
     """Run *handler* once; return the requests it sent and its error, if any.
 
     *composite_of* is the connector of a composite operation: the handler
     then runs the way the dispatcher runs a composite, with that connector.
+    Its calls of other operations go to a stand-in for MEHO's sub-operation
+    step, which adds each operation to *children* and answers empty.
     """
+
+    async def child_stand_in(*, op_id: str, **_kwargs: object) -> Any:
+        if children is not None:
+            children.append(op_id)
+        return SimpleNamespace(status="ok", result={})
+
     sent.clear()
     operator = Operator(
         sub="declared-reads-test",
@@ -427,7 +485,7 @@ async def run_handler(
             op_id="declared-reads-test",
             target=target,
             params=params,
-            dispatch_child=_no_sub_operation,
+            dispatch_child=child_stand_in,
             audit_id=uuid4(),
             connector_instance=composite_of,
         )
@@ -522,20 +580,6 @@ def example_target(impl_id: str, product: str) -> Target:
 # ---------------------------------------------------------------------------
 
 
-def _imports_httpx(package: str) -> bool:
-    pattern = re.compile(r"^\s*(?:import httpx|from httpx\b)", re.MULTILINE)
-    folder = _CONNECTORS_DIR / package
-    return any(pattern.search(path.read_text("utf-8")) for path in folder.rglob("*.py"))
-
-
-def http_package(handler_ref: str) -> str | None:
-    """The connector package of *handler_ref*, when a file in it imports ``httpx``."""
-    if not handler_ref.startswith(_HANDLER_PREFIX):
-        return None
-    package = handler_ref.removeprefix(_HANDLER_PREFIX).split(".", 1)[0]
-    return package if _imports_httpx(package) else None
-
-
 @dataclass(frozen=True)
 class DeclaredRead:
     """One typed or composite operation declared ``effect="read"``."""
@@ -555,8 +599,8 @@ def _stub_embedding_service() -> AsyncMock:
     return service
 
 
-async def declared_http_reads() -> list[DeclaredRead]:
-    """Every built-in typed or composite read whose connector talks HTTP through ``httpx``."""
+async def declared_reads() -> list[DeclaredRead]:
+    """Every built-in typed or composite read of the registry."""
     await run_typed_op_registrars(embedding_service=_stub_embedding_service())
     async with get_sessionmaker()() as session:
         rows = (
@@ -578,7 +622,6 @@ async def declared_http_reads() -> list[DeclaredRead]:
                 row.source_kind == "composite",
             )
             for row in rows
-            if http_package(row.handler_ref or "") or row.op_id in NOT_RUN
         ),
         key=lambda read: read.op_id,
     )
@@ -638,32 +681,54 @@ class RunReport:
     not_reached: dict[str, str]
     non_get_seen: set[str]
     problems: list[str]
+    out_of_reach: Counter[str] = field(default_factory=Counter)
+    #: op_id -> its class: checked, not reached or out of reach.
+    classes: dict[str, str] = field(default_factory=dict)
+    #: (read, operation it asked for through the stand-in).
+    children: list[tuple[str, str]] = field(default_factory=list)
 
     def text(self) -> str:
         lines = [f"Checked {sum(self.checked.values())} declared reads:"]
         lines += [f"  {impl_id}: {count}" for impl_id, count in sorted(self.checked.items())]
         lines.append(f"Not reached ({len(self.not_reached)}):")
         lines += [f"  {op_id}: {why}" for op_id, why in sorted(self.not_reached.items())]
-        lines.append(f"Not run ({len(NOT_RUN)}):")
-        lines += [f"  {op_id}: {why}" for op_id, why in sorted(NOT_RUN.items())]
+        lines.append(f"Out of reach ({sum(self.out_of_reach.values())}):")
+        lines += [
+            f"  {impl}: {count}, {OUT_OF_REACH[impl]}"
+            for impl, count in sorted(self.out_of_reach.items())
+        ]
+        lines.append(f"Reads that call a child declared as a change ({len(CHANGE_CHILDREN)}):")
+        lines += [
+            f"  {parent} -> {child}: {why}" for (parent, child), why in CHANGE_CHILDREN.items()
+        ]
         lines.append(f"Allowed non-GET reads ({len(NON_GET_READS)}):")
         lines += [f"  {op_id}: {why}" for op_id, (_, why) in sorted(NON_GET_READS.items())]
         return "\n".join(lines)
 
 
 async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[DeclaredRead], RunReport]:
-    """Run each declared HTTP read once and check what it sent."""
-    reads = await declared_http_reads()
+    """Run each declared read once and check what it sent."""
+    reads = await declared_reads()
     report = RunReport(Counter(), {}, set(), [])
     for read in reads:
-        if read.op_id in NOT_RUN:
+        if read.impl_id in OUT_OF_REACH:
+            report.out_of_reach[read.impl_id] += 1
+            report.classes[read.op_id] = "out of reach"
             continue
         handler, target, composite_of = _bound_handler(read)
         params = example_params(read.op_id, read.parameter_schema)
+        children: list[str] = []
         requests, error = await run_handler(
-            handler, target=target, params=params, sent=sent, composite_of=composite_of
+            handler,
+            target=target,
+            params=params,
+            sent=sent,
+            composite_of=composite_of,
+            children=children,
         )
+        report.children += [(read.op_id, child) for child in children]
         if not [request for request in requests if not request.login]:
+            report.classes[read.op_id] = "not reached"
             reason = NOT_REACHED.get(read.op_id)
             report.not_reached[read.op_id] = reason or f"not listed (error: {error})"
             if reason is None:
@@ -673,17 +738,18 @@ async def run_every_declared_read(sent: list[SentRequest]) -> tuple[list[Declare
                 )
             continue
         report.checked[read.impl_id] += 1
+        report.classes[read.op_id] = "checked"
         report.problems += check_requests(read.op_id, requests)
         if any(r.method not in READ_METHODS and not r.login for r in requests):
             report.non_get_seen.add(read.op_id)
     return reads, report
 
 
-def stale_list_entries(reads: list[DeclaredRead], report: RunReport) -> list[str]:
+def stale_list_entries(report: RunReport) -> list[str]:
     """Entries of the lists that are no longer true, so each list stays short."""
     messages = [
-        f"NOT_RUN names {op_id}, which is no declared read here; take it off the list"
-        for op_id in sorted(set(NOT_RUN) - {read.op_id for read in reads})
+        f"OUT_OF_REACH names {impl_id}, which has no declared read; take it off the list"
+        for impl_id in sorted(set(OUT_OF_REACH) - set(report.out_of_reach))
     ]
     messages += [
         f"NOT_REACHED names {op_id}, which sends a request or is no declared read here; "
@@ -695,6 +761,12 @@ def stale_list_entries(reads: list[DeclaredRead], report: RunReport) -> list[str
         "take it off the list"
         for op_id in sorted(set(NON_GET_READS) - report.non_get_seen)
     ]
+    messages += [
+        f"CHANGE_CHILDREN names {parent} calling {child}, which it does not call or which "
+        "is a declared read now; take it off the list"
+        for parent, child in sorted(CHANGE_CHILDREN)
+        if (parent, child) not in report.children or child in report.classes
+    ]
     return messages
 
 
@@ -704,7 +776,15 @@ async def test_declared_reads_send_no_change(sent: list[SentRequest]) -> None:
     reads, report = await run_every_declared_read(sent)
     print(report.text())
     assert report.checked, "no declared read of an HTTP connector was checked"
-    messages = report.problems + stale_list_entries(reads, report)
+    messages = report.problems + stale_list_entries(report)
+    messages += [
+        f"{parent} calls {child}, which is no declared read that this test checks or lists"
+        for parent, child in report.children
+        if child not in report.classes and (parent, child) not in CHANGE_CHILDREN
+    ]
+    counted = sum(report.checked.values()) + len(report.not_reached)
+    if len(reads) != counted + sum(report.out_of_reach.values()):
+        messages += [f"{r.op_id} is in no class" for r in reads if r.op_id not in report.classes]
     assert not messages, "\n".join(messages)
 
 
@@ -714,12 +794,14 @@ async def test_declared_reads_send_no_change(sent: list[SentRequest]) -> None:
 
 
 def _fake_read(
-    method: str, path: str = "/api/things", body: Any = None
+    method: str, path: str = "/api/things", body: Any = None, first_get: bool = False
 ) -> Callable[..., Awaitable[Any]]:
     """A fake operation declared a read whose handler sends *method* to *path*."""
 
     async def handler(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
         async with httpx.AsyncClient(base_url="https://target.example.com") as client:
+            if first_get:
+                await client.get(path)
             return (await client.request(method, path, json=body)).json()
 
     return handler
@@ -771,5 +853,43 @@ async def test_a_graphql_mutation_sent_as_a_read_fails(sent: list[SentRequest]) 
     requests, _ = await run_handler(handler, target=None, params={}, sent=sent)
 
     assert check_requests("gh.composite.project_view", requests) == [
-        "gh.composite.project_view is declared a read but sends POST /graphql mutation"
+        "gh.composite.project_view is declared a read but sends POST /graphql (not one query)"
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_write_after_a_read_with_an_odd_body_fails(sent: list[SentRequest]) -> None:
+    handler = _fake_read("DELETE", body={"query": {"id": 1}}, first_get=True)
+    requests, _ = await run_handler(handler, target=None, params={}, sent=sent)
+
+    assert check_requests("fake.thing.list", requests, non_get_reads={}) == [
+        "fake.thing.list is declared a read but sends DELETE /api/things"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_selected_mutation_after_a_query_fails(sent: list[SentRequest]) -> None:
+    document = "query Q { viewer { login } }\nmutation M { deleteProjectV2(input: {}) { x } }"
+    body = {"query": document, "operationName": "M"}
+    handler = _fake_read("POST", "/graphql", body)
+    requests, _ = await run_handler(handler, target=None, params={}, sent=sent)
+
+    assert check_requests("gh.composite.project_view", requests) == [
+        "gh.composite.project_view is declared a read but sends POST /graphql (not one query)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("document", "command"),
+    [
+        ("query Q { viewer { login } }", "query"),
+        # The scan reads past a whole string, so braces and "mutation" in it change nothing.
+        ('query { search(q: "{ mutation M { x } }") { n } }', "query"),
+        ("query Q { a }\nmutation M { b }", "(not one query)"),
+        ("mutation M { b }", "(not one query)"),
+        ("query { a", "(not one query)"),
+        ('query { search(q: "open) { n } }', "(not one query)"),
+    ],
+)
+def test_the_graphql_scan_passes_only_one_whole_query(document: str, command: str) -> None:
+    assert _graphql_command(document) == command

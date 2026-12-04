@@ -17,7 +17,8 @@ depends on a parameter):
 
 * :func:`sub_issue_add_composite` (``gh.composite.sub_issue_add``) only
   adds a link. It refuses a child that already has a parent and names the
-  move operation, unless that parent is the one the call names. The link can be removed again, so it can be undone.
+  move operation, unless that parent is the one the call names. The link
+  can be removed again, so it can be undone.
 * :func:`sub_issue_move_composite` (``gh.composite.sub_issue_move``) moves
   a child that has a parent under a new parent (GitHub's
   ``replace_parent=true``). The old parent can be in another repository,

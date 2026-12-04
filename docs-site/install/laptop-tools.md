@@ -17,8 +17,9 @@ Ask the person who runs your MEHO (your admin) for these:
   Use your own address instead.
 - **Your login.** A user name and password for MEHO.
 - **Claude Code or Claude Desktop.** Install the one you want to use.
-  Claude Desktop also needs [Node.js](https://nodejs.org/) 20.18.1 or
-  newer, and so does the Claude Code plugin. On an older Node.js the
+  The Claude Desktop bundle (`.mcpb`) uses the Node.js built into Claude
+  Desktop. The Claude Code plugin and the manual shim setup need your own
+  [Node.js](https://nodejs.org/) 20.18.1 or newer. On an older Node.js the
   MCP shim stops with an error. Check the version with `node --version`.
   Some Linux systems ship an older one: Ubuntu 24.04, for example, ships
   Node.js 18.

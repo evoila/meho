@@ -610,9 +610,9 @@ meho targets probe web-01
 
 ### Check at probe time
 
-`POST /api/v1/targets/{name}/probe` (`meho targets probe`) reads the
-target's secret when the target has a map, and checks that every mapped
-**source** field exists. If one is missing, the probe fails with a 422 and
+`POST /api/v1/targets/{name}/probe` (`meho targets probe`), and every
+other probe of the target, reads the target's secret when the target has
+a map, and checks that every mapped **source** field exists. If one is missing, the probe fails with a 422 and
 does not save a fingerprint. When Vault has no secret at the ref during
 this check, the probe answers 422 `target_secret_not_found`; when Vault
 refuses the read, 422 `connector_vault_forbidden`. A missing source field
@@ -736,6 +736,12 @@ and each register path says so and names the probe:
   `api/v1/targets.py`. It picks the connector, asks the system, and stores
   the answer in `targets.fingerprint`. When something fails, nothing is
   stored and the last answer stays.
+- **Every probe goes through one function.** The REST probe, the
+  `targets.probe` operation, the console's "Test connection" and the
+  console's "Re-probe" all call `probe_and_store_fingerprint`. So a check
+  added there (for example the secret field map check) runs on all four.
+  `tests/cross/test_probe_runs_in_one_place.py` fails when other code calls
+  the product probe.
 - **Policy on the named target.** The op is targetless: the dispatcher's
   policy gate runs with no target, so a grant that names one target does
   not match there. The handler checks MEHO's policy for `targets.probe` on

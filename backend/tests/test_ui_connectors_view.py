@@ -2287,6 +2287,28 @@ def test_every_store_call_of_a_reprobe_runs_inside_the_log_guard(
     assert all(guard_on), guard_on
 
 
+def test_reprobe_refuses_a_secret_field_map_that_names_a_missing_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A map that points to a field the secret lacks: a 422 alert, and nothing is stored."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+    get_settings.cache_clear()
+    install_fake_client(monkeypatch, secret={"user": "made-up-user"})
+    register_connector_v2(
+        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
+    )
+    field_map = {"username": "no-such-field"}
+    response = _reprobe_target("bad-map", f"tenants/{_TENANT_A}/bad-map", field_map)
+    assert response.status_code == 422, response.text
+    assert "The secret field map does not match the secret" in response.text
+    assert "no-such-field" in response.text
+    assert "made-up-user" not in response.text
+    # The alert replaces the card, so it keeps the button to try again.
+    assert 'hx-post="/ui/connectors/bad-map/probe"' in response.text
+    assert _stored_fingerprint("bad-map")["probe_method"] == "test"
+
+
 def test_reprobe_returns_404_for_unknown_target() -> None:
     """A re-probe POST against an unknown target returns 404."""
     _seed_tenant(_TENANT_A, "tenant-a")

@@ -19,36 +19,41 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
    :func:`~meho_backplane.targets.resolver.resolve_target`. 404 on
    a cross-tenant or near-miss name (alias-aware match).
 
-3. Re-runs the connector probe through the same shared helper
-   :func:`~meho_backplane.connectors.resolver.resolve_connector_or_label`
-   the ``/api/v1/targets/{name}/probe`` REST route uses, so the two
-   surfaces stay byte-compatible -- a future change to the
-   resolver's tie-break ladder takes effect on both at once. The
-   resolver's two error labels are surfaced as alert HTML fragments
-   so HTMX can swap them into the fingerprint card slot without a
-   full-page reload:
+3. Runs the probe through
+   :func:`~meho_backplane.api.v1.targets.probe_and_store_fingerprint`,
+   the one function behind every probe of a target (the REST route,
+   the ``targets.probe`` operation and the "Test connection" card use
+   it too). So every check of that function runs here as well, for
+   example the check of the target's secret field map. Its errors
+   become alert HTML fragments, which HTMX swaps into the fingerprint
+   card slot without a full-page reload:
 
-   * ``no_connector`` -> 501 + alert fragment naming the missing
-     ``(product, version)`` pair. The cached fingerprint (if any)
-     survives unchanged on the DB row.
-   * ``ambiguous_connector`` -> 409 + alert fragment naming the
-     candidate set and the remediation step (set
-     ``target.preferred_impl_id`` to one of them). Same survival
-     semantics.
+   * ``no_connector`` (501) -> an alert naming the missing
+     ``(product, version)`` pair.
+   * ``ambiguous_connector`` (409) -> an alert naming the candidate
+     set and the fix (set ``target.preferred_impl_id`` to one of
+     them).
+   * a secret field map that names a field the secret does not have
+     (422) -> an alert naming the missing fields.
+   * a target secret MEHO cannot read (422) -> an alert with the
+     answer a call gets, with no Vault text and no Vault address.
 
-4. Persists the new :class:`FingerprintResult` to
-   ``targets.fingerprint`` and bumps ``updated_at`` -- the same
-   write the REST route does, in the same shape, so a re-render of
-   the detail page after a UI re-probe is indistinguishable from a
-   re-render after a CLI re-probe.
+   None of these writes to the row, so the stored fingerprint stays.
+
+4. On success the shared function has stored the new
+   :class:`FingerprintResult` in ``targets.fingerprint`` and bumped
+   ``updated_at``, so a re-render of the detail page after a UI
+   re-probe is the same as after a CLI re-probe.
 
 5. Returns the freshly-rendered ``_fingerprint_card.html`` fragment.
    The HTMX swap replaces the previous card in place.
 
-An error of the target stores nothing and ends as an HTTP 500, as on
-v0.49.0. The error that leaves the handler is
-:class:`TargetProbeFailedError`: only the class name of the target's
-error and the reason, with no cause, so no log gets the system's text.
+An error of the target, and MEHO's own failure, store nothing and end as
+an HTTP 500, as on v0.49.0. The error that leaves the handler is
+:class:`TargetProbeFailedError`: only the class name of the error and the
+reason, with no cause, so no log and no answer gets the system's text. A
+failed read at the secret store that carries an HTTP status keeps that
+status, with only the fixed message.
 
 The handler is **server-side authoritative** on the RBAC gate; the
 template hides the button when the operator isn't admin, but a
@@ -59,29 +64,21 @@ fails on the 403 from
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any
+from typing import cast
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.api.v1.targets import FingerprintFailed, probe_and_store_fingerprint
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
-from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
-from meho_backplane.connectors._shared.fingerprint import (
-    CaughtSecretReadError,
-    fingerprint_or_unreachable,
-    secret_read_answer,
-)
+from meho_backplane.connectors._shared.fingerprint import SecretReadAnswer
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
 )
-from meho_backplane.connectors.base import Connector
-from meho_backplane.connectors.resolver import resolve_connector_or_label
-from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.db.engine import get_session
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.targets.resolver import resolve_target
@@ -121,46 +118,36 @@ def _render_alert(
     )
 
 
-class TargetProbeFailedError(RuntimeError):
-    """The console re-probe failed on an error of the target.
+def _alert_message(detail: object) -> str:
+    """The alert text of an answer of the shared probe: its ``message``, else its text."""
+    if isinstance(detail, dict):
+        return str(detail.get("message", ""))
+    return str(detail)
 
-    It holds only the class name of the target's error and the probe's
-    reason, never the error's text, headers or body, and it has no cause.
+
+class TargetProbeFailedError(RuntimeError):
+    """The console re-probe failed with an HTTP 500 of the shared probe.
+
+    It holds only the class name of the error and the probe's reason,
+    never the error's text, headers or body, and it has no cause.
     """
 
     def __init__(self, exception_class: str, reason: str | None) -> None:
         super().__init__(f"the probe of the target failed: {exception_class}: {reason}")
 
 
+#: The alert title for each answer of the shared probe that the card shows.
+_ALERT_TITLES: dict[int, str] = {
+    501: "No matching connector",
+    409: "Connector resolution ambiguous",
+    422: "The secret field map does not match the secret",
+}
+
+
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_ui_session_dep = Depends(require_ui_session)
 _get_session_dep = Depends(get_session)
 _require_admin_operator_dep = Depends(resolve_operator_or_403)
-
-
-async def _probe(
-    connector: Connector, target: Any, operator: Operator, target_errors: list[Exception]
-) -> FingerprintResult:
-    """The probe of the re-probe: no error that leaves it holds store text.
-
-    A failed read of the target's secret leaves as the fixed-message error,
-    with no link to the store's error, also after a retry in the connector.
-    An HTTP error of the store keeps its status; no other error gives one.
-    """
-    failed: Exception | None = None
-    failed_reads: list[SecretReadFailure] = []
-    try:
-        return await fingerprint_or_unreachable(
-            connector, target, operator, target_errors=target_errors, failed_reads=failed_reads
-        )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
-        raise
-    except Exception as exc:
-        if not failed_reads:
-            raise
-        # Any other error after a failed read: the fixed message, HTTP 500.
-        failed = secret_read_answer(exc, failed_reads) or CaughtSecretReadError(failed_reads[-1])
-    raise failed  # outside the handler, so it has no link to the store's error
 
 
 @logs_without_store_text  # the whole re-probe: no log line holds store text
@@ -174,47 +161,13 @@ async def _do_probe(
 ) -> HTMLResponse:
     """Re-run the connector probe and return the refreshed card or alert."""
     target = await resolve_target(db_session, session_ctx.tenant_id, target_name)
-    cls, label, message = resolve_connector_or_label(target, for_probe=True)
-    if label == "no_connector":
-        return _render_alert(
-            request,
-            target_name=target.name,
-            title="No matching connector",
-            message=message or f"no connector registered for product={target.product!r}",
-            status_code=501,
-        )
-    if label == "ambiguous_connector":
-        return _render_alert(
-            request,
-            target_name=target.name,
-            title="Connector resolution ambiguous",
-            message=message
-            or (
-                f"connector resolution ambiguous for product={target.product!r}; "
-                "set target.preferred_impl_id to disambiguate."
-            ),
-            status_code=409,
-        )
-    assert cls is not None  # narrow for mypy; resolver contract guarantees this
-    # Forward the route operator so the connector's fingerprint reads
-    # per-target Vault credentials under the operator's identity, the
-    # same code path the dispatch surface uses. G0.16-T4 (#1306)
-    # converged probe + dispatch on this signature; pre-fix the UI
-    # re-probe path passed nothing (so the connector synthesised a
-    # system operator with a placeholder JWT) and Vault rejected the
-    # JWT/OIDC login as ``malformed jwt: must have three parts`` on
-    # the connectors whose fingerprint authenticates via Vault
-    # (for example k8s-1.x).
+    failed: TargetProbeFailedError | None = None
     try:
-        # As on v0.49.0: an error of the target ends as an HTTP 500 and
-        # nothing is stored (the net only tells it from MEHO's own failure,
-        # which it raises unchanged). The net has logged its class name and
-        # reason; the error raised here holds only those two, with no cause,
-        # so the request log gets none of the system's text.
-        target_errors: list[Exception] = []
-        fp = await _probe(cls(), target, operator, target_errors)
-        if target_errors:
-            raise TargetProbeFailedError(type(target_errors[0]).__name__, fp.reason) from None
+        # The REST probe's switch is not used: an error of the target stores
+        # nothing and ends as an HTTP 500, as on v0.49.0.
+        await probe_and_store_fingerprint(
+            db_session, target, operator=operator, store_target_errors=False
+        )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
@@ -234,12 +187,26 @@ async def _do_probe(
             message=str(detail["message"]),
             status_code=422,
         )
-    # ``model_dump(mode='json')`` produces a JSONB-safe dict; plain
-    # ``model_dump()`` would leak Python-native types into the JSON
-    # column. Mirror the REST route's write shape exactly.
-    target.fingerprint = fp.model_dump(mode="json")
-    target.updated_at = datetime.now(UTC)
-    await db_session.flush()
+    except FingerprintFailed as exc:
+        # Only the class name and the reason; the detail holds the error's text.
+        reason = exc.probe_result.reason if exc.probe_result is not None else None
+        detail = cast("dict[str, str]", exc.detail)  # FingerprintFailed sets a dict
+        failed = TargetProbeFailedError(detail["exception_class"], reason)
+    except SecretReadAnswer:
+        raise  # a failed read at the store: its HTTP status and the fixed message
+    except HTTPException as exc:
+        title = _ALERT_TITLES.get(exc.status_code)
+        if title is None:
+            raise
+        return _render_alert(
+            request,
+            target_name=target.name,
+            title=title,
+            message=_alert_message(exc.detail),
+            status_code=exc.status_code,
+        )
+    if failed is not None:
+        raise failed  # outside the handler, so it has no link to the target's error
     _log.info(
         "ui_target_reprobe_success",
         target_id=str(target.id),

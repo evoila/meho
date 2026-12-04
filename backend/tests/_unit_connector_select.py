@@ -145,6 +145,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_audit_rows_are_orm_objects.py",
     # Kubeconfig loader calls of the Kubernetes library, read from every module in the package.
     "tests/cross/test_k8s_kubeconfig_loader_one_place.py",
+    # Calls of the product probe of a target, read from every module in the package.
+    "tests/cross/test_probe_runs_in_one_place.py",
     # Log calls that hold a web address, read from every module in the package.
     "tests/cross/test_log_lines_hold_scheme_and_host.py",
     # Test mode words in the approval paths, read from every module in the package.

@@ -40,6 +40,7 @@
   "tests/cross/test_operations_typed_register.py": 2.06,
   "tests/cross/test_people_behind_docs.py": 0.71,
   "tests/cross/test_people_behind_doors_guard.py": 5.8,
+  "tests/cross/test_probe_runs_in_one_place.py": 4.3,
   "tests/cross/test_reference_docs_drift.py": 0.31,
   "tests/cross/test_sandbox_mode_audit_mark.py": 5.47,
   "tests/cross/test_sandbox_mode_boot.py": 13.69,

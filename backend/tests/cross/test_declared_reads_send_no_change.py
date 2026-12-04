@@ -343,7 +343,7 @@ class SentRequest:
     host: str
     path: str
     login: bool
-    #: ``None`` until the body stream is read; stays ``None`` when reading it fails.
+    #: ``b""`` when the request has no body; ``None`` when its body stream failed.
     body: bytes | None = None
 
     def __str__(self) -> str:
@@ -449,10 +449,16 @@ def check_requests(
     """One message per request of *op_id* that can change something."""
     allowed = non_get_reads.get(op_id)
     body_rule = BODY_RULES.get(op_id, lambda _body: True)
-    return [
+    failed = [
+        f"{op_id} is declared a read but sends {request}, whose body stream failed"
+        for request in requests
+        if request.body is None
+    ]
+    return failed + [
         f"{op_id} is declared a read but sends {request}"
         for request in requests
-        if not request.login
+        if request.body is not None
+        and not request.login
         and request.method not in READ_METHODS
         and not (
             allowed
@@ -859,7 +865,7 @@ async def test_a_read_that_sends_post_passes_on_the_allowed_list(
 async def test_a_read_that_sends_only_get_passes(sent: list[SentRequest]) -> None:
     requests, _ = await run_handler(_fake_read("GET"), target=None, params={}, sent=sent)
 
-    assert [str(request) for request in requests] == ["GET /api/things"]
+    assert [(str(request), request.body) for request in requests] == [("GET /api/things", b"")]
     assert check_requests("fake.thing.list", requests, non_get_reads={}) == []
 
 
@@ -895,18 +901,20 @@ class _BrokenStream(httpx.AsyncByteStream):
         raise OSError("the body stream broke")
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD", "DELETE"])
 @pytest.mark.asyncio
-async def test_a_write_whose_body_stream_fails_is_recorded(sent: list[SentRequest]) -> None:
+async def test_a_failed_body_stream_fails(sent: list[SentRequest], method: str) -> None:
     async def handler(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
         async with httpx.AsyncClient(base_url="https://target.example.com") as client:
             await client.get("/api/things")
-            await client.request("DELETE", "/api/things/1", content=_BrokenStream())
+            await client.request(method, "/api/things/1", content=_BrokenStream())
 
     requests, error = await run_handler(handler, target=None, params={}, sent=sent)
 
     assert error == "OSError"
     assert check_requests("fake.thing.list", requests, non_get_reads={}) == [
-        "fake.thing.list is declared a read but sends DELETE /api/things/1"
+        f"fake.thing.list is declared a read but sends {method} /api/things/1, "
+        "whose body stream failed"
     ]
 
 

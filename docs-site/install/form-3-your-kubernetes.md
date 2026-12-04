@@ -401,7 +401,8 @@ To add a second admin:
 
     ```bash
     helm upgrade meho oci://ghcr.io/evoila/meho-chart \
-      --namespace meho --version <chart-version> \
+      --version <chart-version> \
+      --namespace meho \
       --reuse-values --set coreKeycloak.ingress.exposeAdmin=true
     ```
 
@@ -418,7 +419,8 @@ To add a second admin:
 
     ```bash
     helm upgrade meho oci://ghcr.io/evoila/meho-chart \
-      --namespace meho --version <chart-version> \
+      --version <chart-version> \
+      --namespace meho \
       --reuse-values --set coreKeycloak.ingress.exposeAdmin=false
     ```
 
@@ -434,7 +436,8 @@ options, so the chart stays at the version you run:
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
-  --namespace meho --version <chart-version> \
+  --version <chart-version> \
+  --namespace meho \
   -f values.yaml
 ```
 

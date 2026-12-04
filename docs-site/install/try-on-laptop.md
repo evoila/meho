@@ -245,8 +245,9 @@ else
   TARBALL="meho_${TAG#v}_${OS}_${ARCH}.tar.gz"
   if curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/${TARBALL}" \
     && curl -fsSLO "https://github.com/evoila/meho/releases/download/${TAG}/SHA256SUMS"; then
-    grep " ${TARBALL}\$" SHA256SUMS > meho.sha256
-    if sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
+    if ! grep " ${TARBALL}\$" SHA256SUMS > meho.sha256; then
+      echo "The checksum file does not list ${TARBALL}. Do not install this file." >&2
+    elif sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
       tar xzf "$TARBALL" meho
       sudo install -m 0755 meho /usr/local/bin/meho
       meho --version
@@ -265,7 +266,9 @@ type, the block prints that there is no build, and installs nothing.
 The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your
 laptop can reach `github.com`, then run the block again. If the
-checksum does not match, download the file again.
+checksum file does not list the downloaded file, or the checksum does
+not match, the block says so and installs nothing. Then download the
+file again.
 
 ## Step 8: Log in
 
@@ -367,8 +370,10 @@ and remove the old one.
   that Docker has too little memory or CPU. A pod in `ImagePullBackOff`
   means the laptop cannot download an image. Fix it and run the same
   install command again.
-- **`curl` says "Could not resolve host".** The message names the host.
-  For `meho.localhost`, the hosts line of Step 3 is missing. For
+- **`curl` says "Could not resolve host" or "Failed to connect".** The
+  message names the host. For `meho.localhost`, the hosts line of Step 3
+  is missing: an older `curl` says "Could not resolve host", a newer one
+  says "Failed to connect". For
   `api.github.com` (Step 4) or `github.com` (Step 7), your laptop cannot
   reach GitHub. Check the network and run the step again.
 - **`meho login` stops with a certificate error.** The file `meho-ca.crt`

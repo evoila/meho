@@ -61,14 +61,25 @@ members -> ``unknown``; ``>= 1`` member but all ``skip`` -> ``skip``.
 **A check without an answer** (the Dashboard's ``no_answer_state``):
 
 * ``degraded`` (the default) -- every rule above holds as written.
-* ``critical`` -- a member whose raw state is ``unknown`` and that ran at
-  least once (its last result is ``unknown``, or it is overdue) contributes
-  ``critical``. A member that MEHO paused after refused sign-ins
-  (:attr:`MemberState.paused_after_refused_sign_in`) is not left out: its
-  raw state is ``unknown`` and it contributes ``critical``. A member that a
-  person paused stays ``skip``. A member that never ran still contributes
-  ``degraded``. The severity cap and the hold time apply as for any
-  failing member.
+* ``critical`` -- a member counts as ``critical`` only in two cases:
+
+  * its last confirmed result is ``unknown`` (``last_state == "unknown"``
+    and ``state_since`` is set). The hold time applies as for every
+    failing result;
+  * MEHO paused it after refused sign-ins
+    (:attr:`MemberState.paused_after_refused_sign_in`). It is not left out
+    and counts as ``critical`` at once, with no hold time: MEHO does not
+    run it again, so no later result could end a hold.
+
+  In every other case a raw ``unknown`` contributes ``degraded``, as
+  today: a late member, a member that never ran, and a first reading that
+  still waits for its confirmation (``state_since`` not set). A member
+  that a person paused stays ``skip``. The severity cap applies in all
+  cases.
+
+  So every ``critical`` that the setting causes starts with a result the
+  check posted. The stored state and the mails change only when a member
+  check posts a result; no timer is needed.
 """
 
 from __future__ import annotations
@@ -182,9 +193,7 @@ def _cap(state: str, severity: str) -> CheckState:
 def _derive_raw(state: MemberState, now: datetime, no_answer_state: NoAnswerState) -> CheckState:
     """Derive the member's current raw state (see the module rules)."""
     if state.status == "paused":
-        if no_answer_state == "critical" and state.paused_after_refused_sign_in:
-            return "unknown"
-        return "skip"
+        return "unknown" if _paused_by_meho(state, no_answer_state) else "skip"
     if state.last_evaluated_at is None:
         return "unknown"
     if state.next_fire_at is not None:
@@ -194,11 +203,26 @@ def _derive_raw(state: MemberState, now: datetime, no_answer_state: NoAnswerStat
     return state.last_state
 
 
+def _paused_by_meho(state: MemberState, no_answer_state: NoAnswerState) -> bool:
+    """``True`` for a member MEHO paused after refused sign-ins, under ``critical``."""
+    return (
+        no_answer_state == "critical"
+        and state.status == "paused"
+        and state.paused_after_refused_sign_in
+    )
+
+
 def _no_answer_contribution(state: MemberState, no_answer_state: NoAnswerState) -> CheckState:
-    """What a raw ``unknown`` contributes. A member that never ran stays ``degraded``."""
-    if state.last_evaluated_at is None:
-        return "degraded"
-    return no_answer_state
+    """What a raw ``unknown`` contributes (see the module rules)."""
+    if _paused_by_meho(state, no_answer_state):
+        return "critical"
+    if (
+        no_answer_state == "critical"
+        and state.last_state == "unknown"
+        and state.state_since is not None
+    ):
+        return "critical"
+    return "degraded"
 
 
 def evaluate_member(
@@ -223,6 +247,11 @@ def evaluate_member(
         _no_answer_contribution(state, no_answer_state) if raw == "unknown" else raw
     )
     capped = _cap(contribution, state.severity)
+
+    # MEHO does not run a member it paused again, so no later result could
+    # end a hold: it counts at once.
+    if _paused_by_meho(state, no_answer_state):
+        return MemberEvaluation(raw_state=raw, effective_state=capped, pending=False)
 
     # Hysteresis: a failing state that has not yet held for ``for_seconds``
     # contributes ok and is displayed pending. A member with no

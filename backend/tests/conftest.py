@@ -40,10 +40,12 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import sys
 import time
 import warnings
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Final
 
 import httpx
@@ -397,8 +399,41 @@ def _shared_model_cache_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     and ``tmp_path_factory`` keeps each worker's dir distinct so there
     is no cross-worker write race on first fetch (the partial/
     symlink-broken-cache failure mode of evoila/meho#574).
+
+    When ``MEHO_TEST_MODEL_CACHE_SEED`` names a filled model cache (CI
+    sets it to the cache its warm step fills), the worker's dir starts as
+    a copy of it. fastembed then loads the model from disk and makes no
+    network call. Without the copy, each worker downloaded the model from
+    HuggingFace during the setup of its first app test, and on busy runners
+    that download alone took 3 to 6 minutes (evoila/meho#7718).
     """
-    return str(tmp_path_factory.mktemp("fastembed-cache-shared"))
+    cache_dir = tmp_path_factory.mktemp("fastembed-cache-shared")
+    seed = os.environ.get(_MODEL_CACHE_SEED_ENV)
+    if seed:
+        _copy_model_cache_seed(seed, cache_dir)
+    return str(cache_dir)
+
+
+_MODEL_CACHE_SEED_ENV: Final = "MEHO_TEST_MODEL_CACHE_SEED"
+
+
+def _copy_model_cache_seed(seed: str, cache_dir: Path) -> None:
+    """Copy the filled model cache ``seed`` into ``cache_dir``.
+
+    A seed that is set but missing or empty stops the run: the tests
+    would otherwise fall back to the slow download without a sign.
+    The HuggingFace cache links each model file to its blob with a
+    relative symlink, so the links are copied as links.
+    """
+    seed_dir = Path(seed)
+    if not seed_dir.is_dir() or not any(seed_dir.iterdir()):
+        pytest.fail(
+            f"{_MODEL_CACHE_SEED_ENV}={seed!r} is not a filled model cache. "
+            "Fill it first with `python -m meho_backplane.retrieval.warm` "
+            "(MEHO_WARM_CACHE_DIR set to the same dir), or unset it.",
+            pytrace=False,
+        )
+    shutil.copytree(seed_dir, cache_dir, symlinks=True, dirs_exist_ok=True)
 
 
 @pytest.fixture(autouse=True)

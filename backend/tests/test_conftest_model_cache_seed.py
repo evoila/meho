@@ -11,11 +11,12 @@ that download alone ran past the 180 s test limit.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import _copy_model_cache_seed
+from tests.conftest import _copy_model_cache_seed, _shared_model_cache_dir
 
 _REPO = "models--Qdrant--bge-small-en-v1.5-onnx-Q"
 
@@ -43,6 +44,23 @@ def test_copy_keeps_the_model_file_readable_in_the_copy(tmp_path: Path) -> None:
     assert model.read_bytes() == b"onnx bytes"
     # The link points into the copy, so the copy works without the seed.
     assert model.resolve().is_relative_to(copy.resolve())
+
+
+def test_worker_cache_dir_starts_as_a_copy_of_the_seed(
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed = tmp_path / "seed"
+    _hf_style_cache(seed)
+    monkeypatch.setenv("MEHO_TEST_MODEL_CACHE_SEED", str(seed))
+    worker_fixture: Callable[[pytest.TempPathFactory], str] = _shared_model_cache_dir.__wrapped__
+
+    cache_dir = Path(worker_fixture(tmp_path_factory))
+
+    model = cache_dir / _REPO / "snapshots" / "abc123" / "model_optimized.onnx"
+    assert model.read_bytes() == b"onnx bytes"
+    assert cache_dir != seed
 
 
 @pytest.mark.parametrize("make_seed", [False, True], ids=["missing", "empty"])

@@ -752,3 +752,40 @@ async def test_basic_auth_when_username_password_secret(
     assert result.status == "ok", result.error
     expected = base64.b64encode(b"tempo-ro:s3cr3t").decode("ascii")
     assert route.calls[0].request.headers.get("authorization") == f"Basic {expected}"
+
+
+# ---------------------------------------------------------------------------
+# A redirect answer ends the call
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_get_passthrough_ends_on_a_redirect_answer(
+    _stub_embedding: AsyncMock, session: AsyncSession, status: int
+) -> None:
+    """tempo.get sends one request; a redirect answer ends the call with an error."""
+    await _register_ops(_stub_embedding)
+
+    async with respx.mock(base_url=_TEMPO_BASE_URL, assert_all_called=False) as mock:
+        first = mock.get("/api/search").respond(
+            status, headers={"Location": "/api/v2/traces/1234abcd"}
+        )
+        other = mock.route(path="/api/v2/traces/1234abcd").respond(200, json=_TRACE_RESPONSE)
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id="tempo.get",
+            target=_TempoTarget(),
+            params={"path": "/api/search"},
+        )
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_error"
+    assert result.extras["http_status"] == status
+    assert result.extras["exception_message"].startswith(
+        f"Redirect response {status} from {_TEMPO_HOST} to "
+    )
+    assert "traces" not in str(result.model_dump(mode="json"))
+    assert first.call_count == 1
+    assert other.call_count == 0

@@ -37,7 +37,7 @@ from sqlalchemy import select
 import meho_backplane.connectors.proxmox  # noqa: F401 -- registry side-effects
 import meho_backplane.flight_recorder.agent_read as agent_read_mod
 import meho_backplane.operations.result_query as result_query_core
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
 from meho_backplane.connectors.proxmox import ProxmoxConnector
@@ -759,3 +759,91 @@ async def test_api_get_refuses_file_restore_before_any_request(
     assert result["status"] != "ok", result
     assert result["extras"]["error_code"] == "invalid_params", result
     assert route.call_count == 0
+
+
+# ---------------------------------------------------------------------------
+# proxmox.api.get answers a redirect with an error
+# ---------------------------------------------------------------------------
+
+_REDIRECT_CODES = [301, 302, 303, 307, 308]
+_FIRST_PATH = "/api2/json/cluster/resources"
+_OTHER_PATH = "/api2/json/nodes/pve/qemu/100/status/current"
+
+_AGENT_OPERATOR = Operator(
+    sub=str(uuid.uuid5(uuid.NAMESPACE_URL, "agent:proxmox-e2e")),
+    raw_jwt="<proxmox-e2e-raw-jwt>",
+    tenant_id=_TENANT_ID,
+    tenant_role=TenantRole.OPERATOR,
+    principal_kind=PrincipalKind.AGENT,
+    client_id="agent:proxmox-e2e",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("status", _REDIRECT_CODES)
+async def test_api_get_answers_a_redirect_with_an_error(status: int, method: str) -> None:
+    """proxmox.api.get sends one request and ends on a redirect answer."""
+    connector = ProxmoxConnector(credentials_loader=_token_loader)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        first = mock.route(path=_FIRST_PATH).respond(status, headers={"Location": _OTHER_PATH})
+        other = mock.route(path=_OTHER_PATH).respond(200, json={"data": {}})
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            await connector.api_get(
+                _OPERATOR,
+                cast(Any, _fake_target()),
+                {"path": "cluster/resources", "method": method},
+            )
+    assert raised.value.response.status_code == status
+    assert first.call_count == 1
+    assert other.call_count == 0
+    await connector.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("location", [_OTHER_PATH, f"{_PVE_BASE_URL}{_OTHER_PATH}"])
+@pytest.mark.parametrize("who", ["agent", "person"])
+@pytest.mark.parametrize("status", _REDIRECT_CODES)
+async def test_api_get_dispatch_answers_a_redirect_with_an_error(
+    proxmox_dispatch: ProxmoxConnector, status: int, who: str, location: str
+) -> None:
+    """Through dispatch the error names the status and a host name, no path."""
+    operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        first = mock.route(path=_FIRST_PATH).respond(status, headers={"Location": location})
+        other = mock.route(path=_OTHER_PATH).respond(200, json={"data": {"vmid": 100}})
+        result = await dispatch(
+            operator=operator,
+            connector_id=_CONNECTOR_ID,
+            op_id="proxmox.api.get",
+            target=target,
+            params={"path": "cluster/resources"},
+        )
+    dumped = result.model_dump(mode="json")
+    assert first.call_count == 1
+    assert other.call_count == 0
+    assert dumped["status"] == "error", dumped
+    assert dumped["extras"]["error_code"] == "connector_error", dumped
+    assert dumped["extras"]["exception_message"].startswith(
+        f"Redirect response {status} from {_PVE_HOST} to "
+    )
+    assert "status/current" not in json.dumps(dumped)
+
+
+@pytest.mark.asyncio
+async def test_other_proxmox_reads_follow_a_redirect_on_the_same_host(
+    proxmox_dispatch: ProxmoxConnector,
+) -> None:
+    """proxmox.about keeps the shared rule: a redirect on the same host is followed."""
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        mock.get("/api2/json/version").respond(301, headers={"Location": "/api2/json/version/"})
+        followed = mock.get("/api2/json/version/").respond(
+            200, json={"data": {"version": "8.4.1", "release": "8.4", "repoid": "abc"}}
+        )
+        mock.get("/api2/json/nodes").respond(200, json={"data": []})
+        result = await _dispatch("proxmox.about", {})
+    assert followed.call_count == 1
+    assert result["status"] == "ok", result

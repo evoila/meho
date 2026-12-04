@@ -129,6 +129,18 @@ No typed operation reads these paths. The check is registered with
 `register_params_check`. The handler checks the path again, because the
 satellite runner calls the handler without the dispatcher's check.
 
+### A redirect answer ends the call
+
+`proxmox.api.get` reads only the path it was given. It follows no redirect.
+When the target answers with a redirect (`301`, `302`, `303`, `307` or
+`308`), MEHO sends no second request, and the call ends with
+`connector_error`. The error text names the status code and host names
+only, no path. The `GET` and the `HEAD` work the same way. A ticket login
+inside the call follows a redirect on the same host, as everywhere.
+`api_get` sends its request inside `follow_no_redirect()` from
+`connectors/adapters/http.py`. Every other Proxmox operation keeps the
+shared rule: a read follows a redirect on the same origin.
+
 ### Reads that wait for a person
 
 Most `proxmox.api.get` calls run at once: nodes, VM lists, VM status and

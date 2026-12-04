@@ -74,6 +74,7 @@ from meho_backplane.connectors.adapters.http import (
     HttpConnector,
     ResponseTooLargeError,
     _read_capped_json_response,
+    follow_no_redirect,
 )
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
@@ -345,13 +346,16 @@ class TempoConnector(HttpConnector):
         """
         path = str(params["path"])
         extra = params.get("params")
-        return await self._tempo_get(
-            operator,
-            target,
-            path,
-            params=extra if isinstance(extra, dict) and extra else None,
-            tenant=params.get("tenant"),
-        )
+        # The call reads only the path it was given: a redirect answer
+        # ends it with an error that names host names only.
+        with follow_no_redirect():
+            return await self._tempo_get(
+                operator,
+                target,
+                path,
+                params=extra if isinstance(extra, dict) and extra else None,
+                tenant=params.get("tenant"),
+            )
 
     # ------------------------------------------------------------------
     # Fingerprint / probe -- tenant-free and unauthenticated

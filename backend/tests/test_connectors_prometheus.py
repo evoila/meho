@@ -36,9 +36,11 @@ dispatcher) so the suite stays a pure unit test.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -63,6 +65,9 @@ from meho_backplane.connectors.prometheus.ops_read import (
     _sample_pair_value,
 )
 from meho_backplane.connectors.registry import all_connectors_v2
+from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._handler_resolve import reset_handler_cache
+from meho_backplane.settings import get_settings
 
 _HOST = "prometheus.test.invalid"
 _BASE = f"https://{_HOST}"
@@ -759,3 +764,91 @@ async def test_first_sample_value_drives_threshold_sensor_end_to_end() -> None:
         now=now,
     )
     assert raw.state == "unknown"
+
+
+# ---------------------------------------------------------------------------
+# Dispatch: a redirect answer ends the call
+# ---------------------------------------------------------------------------
+
+_PROM_CONNECTOR_ID = "prometheus-api-2.x"
+_LABELS_FIXTURE = {"status": "success", "data": ["__name__", "job"]}
+
+
+def _dispatch_target() -> Any:
+    target = _target()
+    target.product = "prometheus"
+    target.fingerprint = SimpleNamespace(version="2.x")
+    target.preferred_impl_id = None
+    target.auth_model = None
+    target.verify_tls = True
+    target.tls_ca_pin = None
+    target.tls_server_name = None
+    return target
+
+
+@pytest.fixture
+def _prometheus_dispatch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setattr(
+        "meho_backplane.operations.typed_register.encode_endpoint_text",
+        AsyncMock(return_value=[0.1] * 384),
+    )
+    get_settings.cache_clear()
+    reset_dispatcher_caches()
+    reset_handler_cache()
+    yield
+    reset_dispatcher_caches()
+    reset_handler_cache()
+    get_settings.cache_clear()
+
+
+async def _dispatch_prometheus(op_id: str, params: dict[str, Any]) -> Any:
+    await PrometheusConnector.register_operations()
+    return await dispatch(
+        operator=_operator(),
+        connector_id=_PROM_CONNECTOR_ID,
+        op_id=op_id,
+        target=_dispatch_target(),
+        params=params,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_get_ends_on_a_redirect_answer(_prometheus_dispatch: None, status: int) -> None:
+    """prometheus.get sends one request; a redirect answer ends the call with an error."""
+    with respx.mock(base_url=_BASE, assert_all_called=False) as mock:
+        first = mock.get("/api/v1/labels").respond(
+            status, headers={"Location": "/api/v1/status/flags"}
+        )
+        other = mock.route(path="/api/v1/status/flags").respond(200, json=_LABELS_FIXTURE)
+        result = await _dispatch_prometheus("prometheus.get", {"path": "/api/v1/labels"})
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_error"
+    assert result.extras["http_status"] == status
+    assert result.extras["exception_message"].startswith(
+        f"Redirect response {status} from {_HOST} to "
+    )
+    assert "status/flags" not in str(result.model_dump(mode="json"))
+    assert first.call_count == 1
+    assert other.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op_id", "params"),
+    [("prometheus.get", {"path": "/api/v1/labels"}), ("prometheus.labels", {})],
+)
+async def test_reads_without_a_redirect_return_the_answer(
+    _prometheus_dispatch: None, op_id: str, params: dict[str, Any]
+) -> None:
+    with respx.mock(base_url=_BASE, assert_all_called=False) as mock:
+        route = mock.get("/api/v1/labels").respond(200, json=_LABELS_FIXTURE)
+        result = await _dispatch_prometheus(op_id, params)
+
+    assert result.status == "ok", result.error
+    assert route.call_count == 1
+    assert result.result["data"] == _LABELS_FIXTURE["data"]

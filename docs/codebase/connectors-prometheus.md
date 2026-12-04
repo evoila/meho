@@ -70,6 +70,14 @@ curated ops do not cover (`/api/v1/status/tsdb`, `/api/v1/metadata`, …);
 its `path` param is re-validated by the same gate, so the passthrough
 cannot leave the read-only surface.
 
+`prometheus.get` follows no redirect. When the target answers with a
+redirect (`301`, `302`, `303`, `307` or `308`), MEHO sends no second
+request, and the call ends with `connector_error`. The error text names the
+status code and host names only. The handler sends its request inside
+`follow_no_redirect()` from `connectors/adapters/http.py`. The curated
+Prometheus operations keep the shared rule: a read follows a redirect on the
+same origin.
+
 ## Derived numeric sample values (#2871)
 
 The Prometheus HTTP API encodes every sample value as a JSON **string**

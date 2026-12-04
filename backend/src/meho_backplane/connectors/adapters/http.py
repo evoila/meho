@@ -902,6 +902,30 @@ def change_sent_once_before() -> Iterator[None]:
         _change_sent_before.reset(token)
 
 
+#: Set while an operation sends a request that follows no redirect
+#: (:func:`follow_no_redirect`).
+_follow_no_redirect: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "meho_follow_no_redirect", default=False
+)
+
+
+@contextlib.contextmanager
+def follow_no_redirect() -> Iterator[None]:
+    """Give back a redirect answer to the requests sent inside, unfollowed.
+
+    For an operation that reads only the path it was given. The caller's
+    ``raise_for_status`` then ends the call on the 3xx answer, with the
+    refusal text of a redirect MEHO does not follow (host names only). A
+    login sent inside the block follows a redirect on the same origin, as
+    everywhere. Every request outside the block keeps the normal rule.
+    """
+    token = _follow_no_redirect.set(True)
+    try:
+        yield
+    finally:
+        _follow_no_redirect.reset(token)
+
+
 @contextlib.contextmanager
 def last_send_of_a_change() -> Iterator[None]:
     """Mark the change request sent inside as the second and last send.
@@ -1111,6 +1135,17 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
                     reason=_refusal_reason(
                         request.url, next_request.url if next_request is not None else None
                     ),
+                )
+                return response
+            if _follow_no_redirect.get() and not is_login:
+                # The operation reads only the path it sent; the caller ends
+                # the call on this answer. Host names only, as above.
+                logger.warning(
+                    "connector_redirect_not_followed_by_operation",
+                    method=request.method,
+                    status_code=response.status_code,
+                    from_url=host_for_log(request.url),
+                    location=host_for_log(next_request.url),
                 )
                 return response
             if is_change and (

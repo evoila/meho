@@ -420,13 +420,13 @@ _MODEL_CACHE_SEED_ENV: Final = "MEHO_TEST_MODEL_CACHE_SEED"
 def _copy_model_cache_seed(seed: str, cache_dir: Path) -> None:
     """Copy the filled model cache ``seed`` into ``cache_dir``.
 
-    A seed that is set but missing or empty stops the run: the tests
+    A seed that is set but holds no model file stops the run: the tests
     would otherwise fall back to the slow download without a sign.
     The HuggingFace cache links each model file to its blob with a
     relative symlink, so the links are copied as links.
     """
     seed_dir = Path(seed)
-    if not seed_dir.is_dir() or not any(seed_dir.iterdir()):
+    if not _holds_model_file(seed_dir):
         pytest.fail(
             f"{_MODEL_CACHE_SEED_ENV}={seed!r} is not a filled model cache. "
             "Fill it first with `python -m meho_backplane.retrieval.warm` "
@@ -434,6 +434,15 @@ def _copy_model_cache_seed(seed: str, cache_dir: Path) -> None:
             pytrace=False,
         )
     shutil.copytree(seed_dir, cache_dir, symlinks=True, dirs_exist_ok=True)
+
+
+def _holds_model_file(seed_dir: Path) -> bool:
+    """Return whether ``seed_dir`` holds a readable ONNX model file.
+
+    ``is_file`` follows the HuggingFace cache's symlinks, so a link
+    whose blob is missing does not count.
+    """
+    return seed_dir.is_dir() and any(path.is_file() for path in seed_dir.rglob("*.onnx"))
 
 
 @pytest.fixture(autouse=True)
@@ -490,6 +499,13 @@ def _default_retrieval_model_cache_dir(
     return the previous cache_dir value.
     """
     monkeypatch.setenv("RETRIEVAL_MODEL_CACHE_DIR", _shared_model_cache_dir)
+    if os.environ.get(_MODEL_CACHE_SEED_ENV):
+        # The copied model must be enough: fastembed reads HF_HUB_OFFLINE on
+        # each load and then loads from disk only, so a model the copy lacks
+        # fails at once instead of a silent download (#7734). It is set per
+        # test, not in the CI step: huggingface_hub reads it once at import,
+        # and test_mcp_tool_text_budget.py must still download its tokenizer.
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

@@ -3,8 +3,8 @@
 
 """The attributes of imported operations: suggested, confirmed per group, declared by a pack.
 
-* :func:`suggest_attributes` reads only the HTTP verb and the marks of the
-  floors.
+* :func:`suggest_attributes` reads the HTTP verb, the import's rule for
+  delete names on the path, and the marks of the floors.
 * A whole import of a small API file leaves the attributes empty and the
   group not confirmed; a person confirms the group as suggested, and the
   rows then hold the nine attributes (the rule table reads them like those
@@ -55,6 +55,7 @@ from meho_backplane.operations.ingest.register_ingested import register_ingested
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.policy.fixed_rules import fixed_rule_of_operation
+from meho_backplane.policy.level import level_in_force
 from meho_backplane.settings import get_settings
 
 _PRODUCT = "itemfixture"
@@ -245,7 +246,7 @@ _NO_FLOORS = FloorMarks(credential=None, caller_address=False)
 
 @pytest.mark.parametrize("verb", ["GET", "get", "HEAD"])
 def test_suggestion_of_a_read_verb_is_read_with_every_flag_off(verb: str) -> None:
-    assert suggest_attributes(verb, _NO_FLOORS) == OperationFacts(
+    assert suggest_attributes(verb, _NO_FLOORS, path="/items") == OperationFacts(
         effect="read",
         credential=None,
         changes_rights=False,
@@ -260,7 +261,7 @@ def test_suggestion_of_a_read_verb_is_read_with_every_flag_off(verb: str) -> Non
 
 @pytest.mark.parametrize("verb", ["POST", "PUT", "PATCH"])
 def test_suggestion_of_a_write_verb_is_change(verb: str) -> None:
-    facts = suggest_attributes(verb, _NO_FLOORS)
+    facts = suggest_attributes(verb, _NO_FLOORS, path="/items")
     assert facts.effect == "change"
     assert facts.deletes is False
     assert facts.cannot_be_undone is False
@@ -268,7 +269,7 @@ def test_suggestion_of_a_write_verb_is_change(verb: str) -> None:
 
 
 def test_suggestion_of_delete_deletes_and_cannot_be_undone() -> None:
-    facts = suggest_attributes("DELETE", _NO_FLOORS)
+    facts = suggest_attributes("DELETE", _NO_FLOORS, path="/items/{id}")
     assert facts.effect == "change"
     assert facts.deletes is True
     assert facts.cannot_be_undone is True
@@ -276,11 +277,35 @@ def test_suggestion_of_delete_deletes_and_cannot_be_undone() -> None:
 
 
 def test_suggestion_takes_the_credential_class_and_address_mark_of_the_floors() -> None:
-    facts = suggest_attributes("GET", FloorMarks(credential="read", caller_address=True))
+    facts = suggest_attributes(
+        "GET", FloorMarks(credential="read", caller_address=True), path="/items"
+    )
     assert facts.effect == "read"
     assert facts.credential == "read"
     assert facts.caller_address is True
     assert lowest_level(facts).level == "dangerous"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/VirtualMachine/{moId}/Destroy_Task",
+        "/items/{id}/Delete",
+        "/clusters/{id}/VsanClusterRemoveShare",
+        "/hvc/links/{link}?action=delete",
+    ],
+)
+def test_suggestion_of_a_post_with_a_delete_name_deletes(path: str) -> None:
+    facts = suggest_attributes("POST", _NO_FLOORS, path=path)
+    assert facts.effect == "change"
+    assert facts.deletes is True
+    assert facts.cannot_be_undone is False
+    assert lowest_level(facts).level == "dangerous"
+
+
+@pytest.mark.parametrize("path", ["/items", "/items/{id}/Destroyer", "/deletedItems"])
+def test_suggestion_of_a_post_without_a_delete_name_does_not_delete(path: str) -> None:
+    assert suggest_attributes("POST", _NO_FLOORS, path=path).deletes is False
 
 
 # ---------------------------------------------------------------------------
@@ -311,6 +336,48 @@ async def test_import_then_confirm_as_suggested_stores_the_attributes(
     group = await _group()
     assert group.attributes_confirmed_by == "person-7327"
     assert group.attributes_confirmed_at is not None
+
+
+_DESTROY = "POST:/items/{id}/Destroy"
+_SEARCH = "POST:/items/search"
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_does_not_lower_any_level(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    spec = (
+        _spec()
+        + """
+  /items/{id}/Destroy:
+    post:
+      summary: Destroy an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Destroyed.}}
+  /items/search:
+    post:
+      summary: Search the items
+      responses: {"200": {description: The items found.}}
+"""
+    )
+    assign = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _DESTROY, _SEARCH), "items"))
+    await _import(embedding, spec, llm=[_PROPOSE, assign])
+    stored = {op_id: row.safety_level for op_id, row in (await _rows()).items()}
+    assert stored[_DESTROY] == "dangerous"
+
+    await _confirm()
+
+    rows = await _rows()
+    assert rows[_DESTROY].deletes is True
+    order = ["safe", "caution", "dangerous", "destructive"]
+    for op_id, row in rows.items():
+        assert row.safety_level == stored[op_id]
+        level = level_in_force(row, high_risk=False).level
+        assert order.index(level) >= order.index(stored[op_id]), (op_id, level, stored[op_id])
+    assert level_in_force(rows[_DESTROY], high_risk=False).level == "dangerous"
+    assert level_in_force(rows[_SEARCH], high_risk=False).level == stored[_SEARCH]
 
 
 @pytest.mark.asyncio
@@ -359,10 +426,12 @@ async def test_confirmed_rights_change_does_not_change_the_approval_decision(
 
     before = await decision()
     answers = {
-        op_id: DeclaredAttributes(
-            **dataclasses.asdict(suggest_attributes(op_id.split(":", 1)[0], _NO_FLOORS))
+        row.op_id: DeclaredAttributes(
+            **dataclasses.asdict(
+                suggest_attributes(row.method or "", _NO_FLOORS, path=row.path or "")
+            )
         )
-        for op_id in await _rows()
+        for row in (await _rows()).values()
     }
     answers[_LIST] = answers[_LIST].model_copy(update={"changes_rights": True})
     await ReviewService(_operator()).confirm_group_attributes(

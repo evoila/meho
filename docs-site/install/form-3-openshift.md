@@ -880,7 +880,8 @@ kubectl -n $NS get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 
 You should see `release "meho" uninstalled` (with your release name),
 then the two disks, the `$REL-core-*` Secrets, the ConfigMap
-`$REL-core-ca` and the objects of the setup Jobs deleted. The
+`$REL-core-ca` (when the install made the certificate) and the objects
+of the setup Jobs deleted. The
 Routes go with the Ingress. The last command shows only:
 
 - what Step 1 and Step 2 made: the installer's RoleBinding (and

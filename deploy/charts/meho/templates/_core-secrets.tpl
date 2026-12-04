@@ -45,7 +45,9 @@ reads it without rights on Secrets.
 {{/*
 The Job's plan as JSON: `make` lists the core Secrets to make when missing,
 `check` lists Secrets the operator named in values instead, with the keys
-MEHO reads from them. The `tls` entry names the CA ConfigMap too. A values key that is empty, or that holds the
+MEHO reads from them. The `tls` entry names the CA ConfigMap too. Without a
+`tls` entry, `remove_config_maps` names the CA ConfigMap, so the Job deletes
+the one an earlier release filled. A values key that is empty, or that holds the
 `<release>-core-<kind>` name itself, means "make it". A TLS Secret named in
 `ingress.tls.secretName` is never checked: cert-manager may create it after
 the install.
@@ -82,8 +84,10 @@ the install.
 {{- $want = append $want (dict "kind" "broadcast-auth" "named" .Values.broadcast.auth.existingSecret "valuesKey" "broadcast.auth.existingSecret" "keys" (list .Values.broadcast.auth.existingSecretPasswordKey)) -}}
 {{- end -}}
 {{- $tlsName := printf "%s-core-tls" $rel -}}
+{{- $makesTls := false -}}
 {{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName $tlsName)) -}}
 {{- $want = append $want (dict "kind" "tls" "host" .Values.ingress.host "caConfigMap" (include "meho.core.caConfigMap" $)) -}}
+{{- $makesTls = true -}}
 {{- end -}}
 {{- $make := list -}}
 {{- $check := list -}}
@@ -102,5 +106,10 @@ the install.
 {{- $make = append $make $entry -}}
 {{- end -}}
 {{- end -}}
-{{- dict "make" $make "check" $check | toJson -}}
+{{- $plan := dict "make" $make "check" $check -}}
+{{- if not $makesTls -}}
+{{- /* An earlier release may have made the TLS Secret and filled the CA ConfigMap. */ -}}
+{{- $_ := set $plan "remove_config_maps" (list (include "meho.core.caConfigMap" $)) -}}
+{{- end -}}
+{{- $plan | toJson -}}
 {{- end }}

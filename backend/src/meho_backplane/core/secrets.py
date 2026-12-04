@@ -25,9 +25,12 @@ Rules (docs/codebase/core-secrets.md):
 * For the made TLS Secret, the CA certificate also goes into a ConfigMap
   (``ca_config_map`` of the ``tls`` entry), so a person can read it without
   rights on Secrets. The chart makes the ConfigMap empty before this Job. On
-  every run the Job writes into it the one certificate of ``ca.crt`` that
-  signed ``tls.crt``, written again from the parsed certificate, so no other
-  PEM block ever reaches it. No such certificate stops the Job.
+  every run the Job writes into it the chain of CA certificates from
+  ``tls.crt`` up to a self-signed root of ``ca.crt``, each written again from
+  the parsed certificate, so no other PEM block ever reaches it. No such
+  chain stops the Job.
+* When the plan does not make the TLS Secret, the Job deletes the CA
+  ConfigMap an earlier run filled (``remove_config_maps``), so no old CA stays.
 
 Exit code ``0`` on success, ``1`` on any failure, with the reason on stderr as
 ``core_secrets_failed: <sentence>``.
@@ -170,6 +173,9 @@ class Plan(BaseModel):
 
     make: tuple[MakeEntry, ...] = ()
     check: tuple[CheckEntry, ...] = ()
+    # The CA ConfigMap when the plan does not make the TLS Secret: an earlier
+    # run may have filled it with the CA of a certificate no longer in use.
+    remove_config_maps: tuple[str, ...] = ()
 
 
 class SecretStore(Protocol):
@@ -200,6 +206,12 @@ class SecretStore(Protocol):
         """Set these keys of the existing ConfigMap.
 
         Any failure, also "not found", raises :class:`CoreSecretsError`.
+        """
+
+    async def delete_config_map(self, name: str) -> bool:
+        """Delete the ConfigMap: ``True`` if deleted, ``False`` if it did not exist.
+
+        Any other failure raises :class:`CoreSecretsError`.
         """
 
 
@@ -263,7 +275,7 @@ def _say(name: str, result: str, what: str = "secret") -> None:
 # The only keys of a TLS Secret the Job reads; ``tls.key`` is never read.
 _CA_KEYS = ("ca.crt", "tls.crt")
 _CA_FIX = (
-    "put the CA that signed the certificate into ca.crt, "
+    "put the CA certificates up to the root CA into ca.crt, "
     "or delete the Secret so the install makes a new one"
 )
 
@@ -290,28 +302,40 @@ def _issued(cert: x509.Certificate, issuer: x509.Certificate) -> bool:
     return True
 
 
-def issuing_ca(secret: str, values: Mapping[str, bytes]) -> str:
-    """Return the certificate of ``ca.crt`` that signed ``tls.crt``, as fresh PEM.
+def _self_signed(cert: x509.Certificate) -> bool:
+    return cert.issuer == cert.subject and _issued(cert, cert)
 
-    ``tls.crt`` may hold the server certificate and then its intermediate
-    CAs; the Job follows that chain by signatures. The check is always the
-    signature, never the name. The PEM is written again from the parsed
-    certificate, so a private key or any other block in ``ca.crt`` never
-    comes out.
+
+def issuing_ca(secret: str, values: Mapping[str, bytes]) -> str:
+    """Return the CA chain of ``tls.crt`` up to a self-signed root, as fresh PEM.
+
+    The chain starts at the server certificate (the first one of
+    ``tls.crt``). Each next link is the certificate that signed the last one,
+    taken from the rest of ``tls.crt`` (a customer's intermediate CAs) or
+    from ``ca.crt``. The check is always the signature, never the name. The
+    chain ends at a self-signed root, which must be in ``ca.crt``. Every
+    certificate of the chain above the server certificate comes out, nearest
+    first, so a client that needs the root (Node.js does) can check the
+    server. A certificate of ``ca.crt`` outside the chain does not. The PEM
+    is written again from the parsed certificates, so a private key or any
+    other block in ``ca.crt`` never comes out.
     """
-    chain = _certificates(secret, "tls.crt", values.get("tls.crt"))
-    path = [chain[0]]
-    for cert in chain[1:]:
-        if not _issued(path[-1], cert):
-            break
-        path.append(cert)
+    sent = _certificates(secret, "tls.crt", values.get("tls.crt"))
     cas = _certificates(secret, "ca.crt", values.get("ca.crt"))
-    for cert in path:
-        for ca in cas:
-            if _issued(cert, ca):
-                return ca.public_bytes(serialization.Encoding.PEM).decode("ascii")
-    raise CoreSecretsError(
-        f'Secret "{secret}" key "ca.crt" holds no certificate that signed its "tls.crt"; {_CA_FIX}.'
+    candidates = sent[1:] + cas
+    chain = [sent[0]]
+    while not _self_signed(chain[-1]):
+        issuer = next((ca for ca in candidates if ca not in chain and _issued(chain[-1], ca)), None)
+        if issuer is None:
+            break
+        chain.append(issuer)
+    if len(chain) < 2 or not _self_signed(chain[-1]) or chain[-1] not in cas:
+        raise CoreSecretsError(
+            f'Secret "{secret}" key "ca.crt" holds no chain from its "tls.crt" '
+            f"to a self-signed root CA; {_CA_FIX}."
+        )
+    return "".join(
+        cert.public_bytes(serialization.Encoding.PEM).decode("ascii") for cert in chain[1:]
     )
 
 
@@ -343,6 +367,13 @@ async def _write_cas(
             ca = await _stored_ca(store, entry.name)
         await store.write_config_map(entry.ca_config_map, {"ca.crt": ca})
         _say(entry.ca_config_map, "written", "configmap")
+
+
+async def _remove_config_maps(plan: Plan, store: SecretStore) -> None:
+    """Delete the CA ConfigMap of a TLS Secret the plan no longer makes."""
+    for name in plan.remove_config_maps:
+        removed = await store.delete_config_map(name)
+        _say(name, "removed" if removed else "absent", "configmap")
 
 
 async def reconcile(plan: Plan, store: SecretStore) -> None:
@@ -387,6 +418,7 @@ async def reconcile(plan: Plan, store: SecretStore) -> None:
             made[entry.name] = data
         _say(entry.name, "created" if created else "kept")
     await _write_cas(plan, store, made, kept_cas)
+    await _remove_config_maps(plan, store)
 
 
 def _describe(exc: ApiException) -> str:
@@ -472,6 +504,17 @@ class KubernetesSecretStore:
                     "so run the install or upgrade again with this chart."
                 ) from None
             raise CoreSecretsError(f'cannot write ConfigMap "{name}": {_describe(exc)}') from None
+
+    async def delete_config_map(self, name: str) -> bool:
+        try:
+            await self._api.delete_namespaced_config_map(
+                name, self._namespace, _request_timeout=_API_TIMEOUT_S
+            )
+        except ApiException as exc:
+            if exc.status == 404:
+                return False
+            raise CoreSecretsError(f'cannot delete ConfigMap "{name}": {_describe(exc)}') from None
+        return True
 
     async def put(self, name: str, data: Mapping[str, str]) -> None:
         """Create the Secret, or replace the values of these keys if it exists.

@@ -186,13 +186,14 @@ def test_role_grants_exactly_the_designed_rights() -> None:
 
     by_verbs = {tuple(rule["verbs"]): rule for rule in rules}
     # The vault-init Job's rights are on its own Role (#4044).
-    assert set(by_verbs) == {("create",), ("get", "patch"), ("get",)}
+    assert set(by_verbs) == {("create",), ("get", "patch"), ("get",), ("delete",)}
     for rule in rules:
         assert rule["apiGroups"] == [""]
-        assert rule["resources"] == ["secrets"]
+        assert rule["resources"] == (["configmaps"] if rule["verbs"] == ["delete"] else ["secrets"])
     assert "resourceNames" not in by_verbs[("create",)]
     assert by_verbs[("get", "patch")]["resourceNames"] == _CORE_NAMES
     assert by_verbs[("get",)]["resourceNames"] == ["my-handoff"]
+    assert by_verbs[("delete",)]["resourceNames"] == [f"{_RELEASE}-core-ca"]
     assert not any(
         kind in {"ClusterRole", "ClusterRoleBinding"} for kind in [d["kind"] for d in docs]
     )
@@ -205,9 +206,8 @@ def test_role_may_only_fill_the_one_ca_config_map_when_it_makes_the_tls() -> Non
         _render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls")
     )["Role"]["rules"]
 
-    assert all(rule["resources"] == ["secrets"] for rule in own_tls)
-    added = [rule for rule in made_tls if rule not in own_tls]
-    assert added == [
+    config_map_rules = [rule for rule in made_tls if "configmaps" in rule["resources"]]
+    assert config_map_rules == [
         {
             "apiGroups": [""],
             "resources": ["configmaps"],
@@ -215,10 +215,22 @@ def test_role_may_only_fill_the_one_ca_config_map_when_it_makes_the_tls() -> Non
             "resourceNames": [f"{_RELEASE}-core-ca"],
         },
     ]
-    assert not any(
-        "create" in rule["verbs"] for rule in made_tls if "configmaps" in rule["resources"]
-    )
-    assert [rule for rule in made_tls if rule in own_tls] == own_tls
+    secret_rules = [rule for rule in made_tls if rule not in config_map_rules]
+    assert secret_rules == [rule for rule in own_tls if "secrets" in rule["resources"]]
+
+
+def test_role_may_only_delete_the_one_ca_config_map_with_an_own_tls_secret() -> None:
+    """With the operator's TLS Secret, one rule: delete on the CA ConfigMap's name, no other."""
+    rules = _core_objects(_render(*_CORE_ON, "--is-upgrade"))["Role"]["rules"]
+
+    assert [rule for rule in rules if "configmaps" in rule["resources"]] == [
+        {
+            "apiGroups": [""],
+            "resources": ["configmaps"],
+            "verbs": ["delete"],
+            "resourceNames": [f"{_RELEASE}-core-ca"],
+        },
+    ]
 
 
 def _ca_config_maps(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -241,6 +253,21 @@ def test_chart_makes_the_ca_config_map_empty_before_the_secrets_job() -> None:
 
 def test_own_tls_secret_gives_no_ca_config_map() -> None:
     assert _ca_config_maps(_render(*_CORE_ON)) == []
+
+
+def test_upgrade_to_an_own_tls_secret_removes_the_old_ca_config_map() -> None:
+    """The install made the certificate; the upgrade names the operator's TLS Secret."""
+    made = _render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls")
+    assert [d["metadata"]["name"] for d in _ca_config_maps(made)] == [f"{_RELEASE}-core-ca"]
+    assert _plan(made).remove_config_maps == ()
+
+    upgrade = _render(*_CORE_ON, "--is-upgrade")
+    assert _ca_config_maps(upgrade) == []
+    plan = _plan(upgrade)
+    assert plan.remove_config_maps == (f"{_RELEASE}-core-ca",)
+    assert all(entry.kind != "tls" for entry in plan.make)
+    job = _core_objects(upgrade)["Job"]
+    assert "pre-upgrade" in job["metadata"]["annotations"]["helm.sh/hook"].split(",")
 
 
 def test_role_has_no_operator_rule_when_nothing_is_named() -> None:

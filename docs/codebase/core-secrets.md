@@ -93,7 +93,7 @@ pair with their own certificate by setting `ingress.tls.secretName`.
 
 | ConfigMap | Key | Made when | Not made when |
 |---|---|---|---|
-| `-core-ca` | `ca.crt` (PEM, the one certificate of `ca.crt` of `-core-tls` that signed its `tls.crt`) | the plan makes `-core-tls` | `ingress.tls.secretName` names the operator's own Secret, or the Ingress or TLS is off |
+| `-core-ca` | `ca.crt` (PEM, the CA certificates of `-core-tls` from its `tls.crt` up to the self-signed root in its `ca.crt`) | the plan makes `-core-tls` | `ingress.tls.secretName` names the operator's own Secret, or the Ingress or TLS is off. The Job then deletes a `-core-ca` that an earlier install or upgrade filled |
 
 The chart makes the ConfigMap, empty, as a hook at weight -40 on install and
 upgrade, before the Job. Kubernetes cannot limit `create` to a name, so the
@@ -103,21 +103,34 @@ ConfigMap (`ca_config_map`). On every run the Job:
 - reads only `ca.crt` and `tls.crt` of `-core-tls`: the certificate it just
   made, or the kept Secret. It never decodes another key, so a Secret that
   also holds a binary key works;
-- parses both as PEM certificates and picks the certificate of `ca.crt`
-  that signed `tls.crt`, by its signature, never by its name. When
-  `tls.crt` holds the server certificate and its intermediate CAs (as a
-  customer's certificate does), the Job follows that chain by signatures;
-- writes that certificate into the ConfigMap again from the parsed object
-  and replaces what was there. A private key or any other PEM block in
-  `ca.crt` never reaches the ConfigMap, the output or an error;
+- parses both as PEM certificates and builds the chain from the server
+  certificate (the first one of `tls.crt`) up to a self-signed root. Each
+  next link is the certificate that signed the last one, checked by its
+  signature, never by its name. It comes from the rest of `tls.crt` (the
+  intermediate CAs a customer's certificate carries) or from `ca.crt`. The
+  root must be in `ca.crt`;
+- writes every certificate of that chain above the server certificate into
+  the ConfigMap, nearest first and the root last, each again from the
+  parsed object, and replaces what was there. A client that needs the
+  self-signed root (Node.js does) can then check the server certificate. A
+  certificate of `ca.crt` outside the chain, a private key or any other PEM
+  block never reaches the ConfigMap, the output or an error;
 - stops with one sentence that names the Secret and the key, never a value,
-  when `ca.crt` holds no certificate or none that signed `tls.crt`. For a
-  kept Secret this happens before anything is created. The install or
-  upgrade then fails, so the ConfigMap never holds a CA that does not fit;
+  when `ca.crt` holds no certificate, or when no chain reaches a
+  self-signed root of `ca.crt`. For a kept Secret this happens before
+  anything is created. The install or upgrade then fails, so the ConfigMap
+  never holds a CA that does not fit;
 - stops with one sentence when the ConfigMap does not exist (the chart did
   not make it).
 
 The certificate the server sends does not change.
+
+When the plan does not make `-core-tls` (the operator's own TLS Secret, or
+the Ingress or TLS is off), the chart makes no `-core-ca`. The plan then
+names it in `remove_config_maps`, and the Job deletes it, after the
+Secrets. So when an upgrade moves a release from the made certificate to
+the operator's own Secret, the CA of the old certificate goes with that
+upgrade. A `-core-ca` that does not exist is fine (`absent` in the output).
 
 ## Use your own Secret
 
@@ -246,7 +259,8 @@ Rules of `reconcile`:
 3. **Make what is missing.** One `create` per missing core Secret. HTTP 409
    ("already exists") means kept. Any other create error stops the Job.
 4. **The CA ConfigMap.** The CA of a kept `-core-tls` is read and checked
-   in step 1. The ConfigMap is written last, after the Secrets.
+   in step 1. The ConfigMap is written last, after the Secrets. Without
+   `-core-tls` in the plan, the Job deletes the ConfigMap last instead.
 
 The Job uses `restartPolicy: Never` (the migration Job uses `OnFailure`):
 with `OnFailure`, Kubernetes removes the pod once `backoffLimit` is reached,
@@ -272,6 +286,8 @@ One namespaced Role, nothing cluster-wide:
 - Only when the plan makes `-core-tls`: `get`, `update` and `patch` only on
   the ConfigMap `<release>-core-ca`. No `create` on ConfigMaps: the chart
   makes this one.
+- Only when the plan does not make `-core-tls`: `delete` only on the
+  ConfigMap `<release>-core-ca`.
 - No `list`, no `watch`, no access to the chart's own ServiceAccount.
 
 The ServiceAccount mounts no token by default. Only the Job pods set

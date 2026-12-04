@@ -52,7 +52,12 @@ give it that CA. A certificate from a public CA needs nothing here.
         ```
 
     - Your own certificate: ask the team that made it for the file of
-      its CA (PEM format).
+      its CA (PEM format), with the root CA in it.
+
+    The file of the ConfigMap holds each CA certificate from the server
+    certificate up to the root CA, the root included. Node.js needs that
+    root: with an intermediate CA alone, it stops with
+    `UNABLE_TO_GET_ISSUER_CERT`.
 
     Copy the file to the machine where the shim runs, for example to
     `~/meho-ca.crt`. `kubectl` does not have to be on that machine.

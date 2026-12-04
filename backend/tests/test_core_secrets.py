@@ -132,6 +132,9 @@ class FakeStore:
             raise CoreSecretsError(f'ConfigMap "{name}" does not exist')
         self.config_maps[name].update(data)
 
+    async def delete_config_map(self, name: str) -> bool:
+        return self.config_maps.pop(name, None) is not None
+
 
 def _plan(**overrides: Any) -> Plan:
     return Plan.model_validate({**_FULL_PLAN, **overrides})
@@ -183,6 +186,9 @@ async def test_fresh_install_puts_the_ca_of_the_made_certificate_into_the_config
     leaf.verify_directly_issued_by(
         x509.load_pem_x509_certificate(store.config_maps["rel-core-ca"]["ca.crt"].encode())
     )
+    _strict_check_host(
+        tls["tls.crt"], store.config_maps["rel-core-ca"]["ca.crt"], "meho.example.org"
+    )
     assert "configmap rel-core-ca: written" in capfd.readouterr().out
 
 
@@ -221,7 +227,7 @@ async def test_kept_secret_whose_ca_did_not_sign_its_certificate_fails_the_job(
         await reconcile(_plan(), store)
 
     message = str(caught.value)
-    assert message.startswith('Secret "rel-core-tls" key "ca.crt" holds no certificate that signed')
+    assert message.startswith('Secret "rel-core-tls" key "ca.crt" holds no chain from its')
     assert "-----" not in message
     assert store.created == []
     assert store.config_maps == {"rel-core-ca": {}}
@@ -235,9 +241,10 @@ def _ca_chain() -> tuple[str, str, str]:
     now = datetime.now(UTC)
 
     def issue(
-        name: str, key: ec.EllipticCurvePrivateKey, signer: Any, issuer: str, ca: bool
+        name: str, key: ec.EllipticCurvePrivateKey, signer: ec.EllipticCurvePrivateKey, issuer: str
     ) -> x509.Certificate:
-        return (
+        ca = name != "meho.example.org"
+        builder = (
             x509.CertificateBuilder()
             .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
             .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer)]))
@@ -246,13 +253,40 @@ def _ca_chain() -> tuple[str, str, str]:
             .not_valid_before(now - timedelta(days=1))
             .not_valid_after(now + timedelta(days=30))
             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-            .sign(signer, hashes.SHA256())
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=not ca,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=ca,
+                    crl_sign=ca,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(
+                x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
+            )
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()),
+                critical=False,
+            )
         )
+        if not ca:
+            builder = builder.add_extension(
+                x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False
+            ).add_extension(
+                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+            )
+        return builder.sign(signer, hashes.SHA256())
 
     root_key, mid_key, leaf_key = (ec.generate_private_key(ec.SECP256R1()) for _ in range(3))
-    root = issue("Test Root", root_key, root_key, "Test Root", True)
-    mid = issue("Test Intermediate", mid_key, root_key, "Test Root", True)
-    leaf = issue("meho.example.org", leaf_key, mid_key, "Test Intermediate", False)
+    root = issue("Test Root", root_key, root_key, "Test Root")
+    mid = issue("Test Intermediate", mid_key, root_key, "Test Root")
+    leaf = issue("meho.example.org", leaf_key, mid_key, "Test Intermediate")
 
     def pem(cert: x509.Certificate) -> str:
         return cert.public_bytes(serialization.Encoding.PEM).decode("ascii")
@@ -260,15 +294,71 @@ def _ca_chain() -> tuple[str, str, str]:
     return pem(leaf), pem(mid), pem(root)
 
 
-async def test_customer_chain_in_tls_crt_publishes_the_root_of_ca_crt() -> None:
+def _strict_check(leaf_pem: str, published: str) -> None:
+    _strict_check_host(leaf_pem, published, "meho.example.org")
+
+
+def _strict_check_host(leaf_pem: str, published: str, host: str) -> None:
+    """Check the server certificate against the published file, as a TLS client does."""
+    from cryptography.x509.verification import PolicyBuilder, Store
+
+    published_certs = x509.load_pem_x509_certificates(published.encode())
+    roots = [cert for cert in published_certs if cert.issuer == cert.subject]
+    others = [cert for cert in published_certs if cert.issuer != cert.subject]
+    verifier = PolicyBuilder().store(Store(roots)).build_server_verifier(x509.DNSName(host))
+    verifier.verify(x509.load_pem_x509_certificate(leaf_pem.encode()), others)
+
+
+async def test_customer_chain_in_tls_crt_publishes_the_chain_up_to_the_root() -> None:
     """A customer's tls.crt holds the server certificate and its intermediate."""
     leaf, mid, root = _ca_chain()
-    tls = {"tls.crt": leaf + mid + root, "tls.key": "k", "ca.crt": root}
+    tls = {"tls.crt": leaf + mid, "tls.key": "k", "ca.crt": root}
     store = FakeStore(existing={"rel-core-tls": tls})
 
     await reconcile(_plan(), store)
 
-    assert store.config_maps["rel-core-ca"] == {"ca.crt": root}
+    assert store.config_maps["rel-core-ca"] == {"ca.crt": mid + root}
+    _strict_check(leaf, mid + root)
+
+
+async def test_root_and_intermediate_in_ca_crt_are_both_published() -> None:
+    leaf, mid, root = _ca_chain()
+    store = FakeStore(
+        existing={"rel-core-tls": {"tls.crt": leaf, "tls.key": "k", "ca.crt": root + mid}}
+    )
+
+    await reconcile(_plan(), store)
+
+    published = store.config_maps["rel-core-ca"]["ca.crt"]
+    assert published == mid + root
+    _strict_check(leaf, published)
+
+
+async def test_certificate_of_ca_crt_outside_the_chain_is_not_published() -> None:
+    leaf, mid, root = _ca_chain()
+    _, other_mid, other_root = _ca_chain()
+    ca = other_root + mid + other_mid + root
+    store = FakeStore(existing={"rel-core-tls": {"tls.crt": leaf, "tls.key": "k", "ca.crt": ca}})
+
+    await reconcile(_plan(), store)
+
+    published = store.config_maps["rel-core-ca"]["ca.crt"]
+    assert published == mid + root
+    assert other_mid not in published
+    assert other_root not in published
+
+
+async def test_ca_crt_without_the_root_fails_the_job() -> None:
+    leaf, mid, _ = _ca_chain()
+    store = FakeStore(existing={"rel-core-tls": {"tls.crt": leaf, "tls.key": "k", "ca.crt": mid}})
+
+    with pytest.raises(CoreSecretsError) as caught:
+        await reconcile(_plan(), store)
+
+    message = str(caught.value)
+    assert message.startswith('Secret "rel-core-tls" key "ca.crt" holds no chain from its')
+    assert "-----" not in message
+    assert store.config_maps == {"rel-core-ca": {}}
 
 
 async def test_intermediate_without_its_root_in_ca_crt_fails_the_job() -> None:
@@ -278,7 +368,7 @@ async def test_intermediate_without_its_root_in_ca_crt_fails_the_job() -> None:
         existing={"rel-core-tls": {"tls.crt": leaf + mid, "tls.key": "k", "ca.crt": other_root}}
     )
 
-    with pytest.raises(CoreSecretsError, match="holds no certificate that signed"):
+    with pytest.raises(CoreSecretsError, match="holds no chain from its"):
         await reconcile(_plan(), store)
 
 
@@ -362,6 +452,24 @@ async def test_tls_secret_made_at_the_same_time_gives_its_stored_ca() -> None:
     await reconcile(_plan(), store)
 
     assert store.config_maps["rel-core-ca"] == {"ca.crt": theirs["ca.crt"]}
+
+
+async def test_plan_without_the_tls_secret_removes_the_old_ca_config_map(
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """An upgrade to the operator's own TLS Secret: the CA of the old certificate goes."""
+    store = FakeStore()
+    await reconcile(_plan(), store)
+    assert store.config_maps["rel-core-ca"]["ca.crt"]
+    own_tls = [e for e in _FULL_PLAN["make"] if e["kind"] != "tls"]
+
+    await reconcile(_plan(make=own_tls, remove_config_maps=["rel-core-ca"]), store)
+
+    assert store.config_maps == {}
+    assert "configmap rel-core-ca: removed" in capfd.readouterr().out
+
+    await reconcile(_plan(make=own_tls, remove_config_maps=["rel-core-ca"]), store)
+    assert "configmap rel-core-ca: absent" in capfd.readouterr().out
 
 
 def test_only_the_tls_entry_may_name_a_ca_config_map() -> None:
@@ -677,6 +785,13 @@ class _FakeCoreV1:
             raise self._error(self.create_status)
         return body
 
+    async def delete_namespaced_config_map(self, name: str, namespace: str, **kwargs: Any) -> Any:
+        assert kwargs == {"_request_timeout": 30}
+        self.bodies.append(("delete", name, namespace))
+        if self.create_status is not None:
+            raise self._error(self.create_status)
+        return None
+
     async def patch_namespaced_config_map(
         self, name: str, namespace: str, body: Any, **kwargs: Any
     ) -> Any:
@@ -753,6 +868,16 @@ async def test_kubernetes_store_writes_the_config_map_and_names_a_missing_one() 
         await KubernetesSecretStore(_FakeCoreV1(create_status=403), "ns").write_config_map(
             "x", {"ca.crt": "p"}
         )
+
+
+async def test_kubernetes_store_deletes_the_config_map_and_maps_not_found() -> None:
+    api = _FakeCoreV1()
+    assert await KubernetesSecretStore(api, "ns").delete_config_map("rel-core-ca") is True
+    assert api.bodies == [("delete", "rel-core-ca", "ns")]
+    store = KubernetesSecretStore(_FakeCoreV1(create_status=404), "ns")
+    assert await store.delete_config_map("rel-core-ca") is False
+    with pytest.raises(CoreSecretsError, match=r'cannot delete ConfigMap "x": HTTP 403 Reason'):
+        await KubernetesSecretStore(_FakeCoreV1(create_status=403), "ns").delete_config_map("x")
 
 
 async def test_tls_secret_with_a_binary_key_gives_its_ca() -> None:

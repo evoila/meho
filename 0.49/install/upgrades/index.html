@@ -4533,6 +4533,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The answer of a failed secret read changed: it holds the kind of the error and a fixed message.</td>
+<td>None.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>A change (PUT, POST, PATCH, DELETE) that a connector of MEHO sends is sent at most twice: it follows only a 307 or 308 to the same path, and every other redirect after the change ends the call. This holds also for the typed writes of Argo CD, Proxmox and Harbor. A read and a connector login follow a redirect on the same origin. The Azure and Entra connectors follow no redirect at all. A connector package keeps the rule of a read for every request until it declares that it names its logins (<code>names_its_logins</code>), so the logins of released packages keep working. The audit row of a change that ends on a 301, 302 or 303 says that the outcome is uncertain, also when the answer names no address. Each trace entry names the address MEHO asked for, also after a followed redirect; for an operation that sends a secret, a path segment that holds a value of the call is replaced by <code>[redacted]</code>. The new switch <code>REDIRECT_ON_CHANGE_RESULT</code> (off by default) decides only the answer of such a redirect: off gives the generic <code>connector_error</code> answer, on says what the HTTP code means and tells the agent not to send the change again. See https://github.com/evoila/meho/blob/main/docs/codebase/mcp.md.</td>
 <td>None. Set <code>REDIRECT_ON_CHANGE_RESULT=true</code> to try the answer that says what the HTTP code means.</td>
 </tr>

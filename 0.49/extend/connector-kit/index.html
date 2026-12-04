@@ -3832,10 +3832,22 @@ operations you register, not <code>execute</code>.</p>
   as "could not reach the system". An error your <code>fingerprint</code> lets out
   gets a reason from its class; MEHO stores it as <code>reachable=False</code> only
   when the switch <code>TARGETS_PROBE_REASON</code> is on, else it answers the error
-  and keeps the stored result. An error
-  that leaves <code>kit.load_vault_secret_data</code> is MEHO's own: when your
-  <code>fingerprint</code> lets it out, MEHO keeps the stored result. When you catch
-  it and return your own result, MEHO stores your result.</li>
+  and keeps the stored result.</li>
+<li><strong>What <code>fingerprint</code> may catch.</strong> Catch only the errors of your call to
+  the system. An error that leaves <code>kit.load_vault_secret_data</code> is MEHO's
+  own: MEHO could not read the target's secret. Let it out of
+  <code>fingerprint</code>. The sample connector reads the secret once, before its
+  <code>try</code>, for this reason. MEHO then answers the error and keeps the stored
+  result. When you catch it anyway and return <code>reachable=False</code>, MEHO does
+  the same: it does not store your result, and it answers that it could
+  not read the secret. A result with <code>reachable=True</code> is stored as usual.
+  When a later read of the secret in the same <code>fingerprint</code> works (a
+  retry), the failed read no longer counts.</li>
+<li><strong>A failed sign-in at the system is the system's result.</strong> When your
+  <code>auth_headers</code> also signs in at the system (for example to get a
+  session ticket), a refused sign-in there is not a failed secret read.
+  Return it as <code>reachable=False</code> with <code>reason="auth_failed"</code>. MEHO stores
+  it.</li>
 <li><strong>Secrets.</strong> Read the target's secret with <code>kit.load_vault_secret_data</code>.
   It reads as the caller, so MEHO's rules for who may read what still
   hold. Never write a secret into an answer, an error text or a log line.</li>

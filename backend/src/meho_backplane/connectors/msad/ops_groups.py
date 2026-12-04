@@ -321,13 +321,11 @@ def _member_write_op(
     interrupts_service: bool,
 ) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""
-    undo_text = (
-        "Removing MEHO's own account from the group that lets it sign in cannot be undone by MEHO."
-        if cannot_be_undone
-        else "Recoverable (the inverse op restores the prior membership)."
+    # Only ``remove-member`` cannot be undone; ``add-member`` keeps its released texts.
+    undo_text = "It cannot be undone by MEHO." if cannot_be_undone else "Recoverable;"
+    description_undo_text = (
+        "" if cannot_be_undone else "Recoverable (the inverse op restores the prior membership). "
     )
-    # The description has a length limit; the longer sentence stays in when_to_use.
-    description_undo_text = "" if cannot_be_undone else f"{undo_text} "
     return MsadOp(
         op_id=op_id,
         handler_attr=handler_attr,

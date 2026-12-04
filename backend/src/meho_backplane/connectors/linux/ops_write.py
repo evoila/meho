@@ -20,9 +20,9 @@ Tier table:
   ``credential_write`` in the broadcast clamp and previews only at park time
   via its bespoke builder (never the content).
 * ``linux.service.control`` -- ``caution``, no approval (group ``service``).
-  One op with an ``action`` enum for a named unit. It runs immediately, not
-  parked, like the estate service.* ops. It declares ``cannot_be_undone``:
-  stopping the SSH service cuts MEHO's own way into the host.
+  One op with an ``action`` enum for a named unit. It declares
+  ``cannot_be_undone``: stopping the SSH service cuts MEHO's own way into the
+  host.
 * ``linux.script.run`` -- ``dangerous`` + approval (group ``exec``). The
   intentional arbitrary-code surface: upload an operator-declared script to a
   ``umask 077`` temp path and execute it (optionally under sudo), capturing
@@ -584,7 +584,7 @@ async def linux_service_control(
 ) -> dict[str, Any]:
     """Handler for ``linux.service.control`` -- start/stop/restart/... a unit.
 
-    ``caution`` tier (no approval): the service action runs immediately.
+    ``caution`` tier, no ``requires_approval``.
     Re-validates the action + unit name before any SSH, runs the
     ``systemctl`` verb under sudo, and reports the exit status.
     """
@@ -1460,10 +1460,8 @@ _SERVICE_CONTROL_OP = LinuxOp(
         "enable / disable) for a named unit, optionally preceded by a "
         "daemon-reload. The action is enum-validated and the unit name is "
         "charset-validated + quoted before any SSH. safety_level=caution, "
-        "requires_approval=false: the action runs immediately "
-        "(the estate service.* precedent), it does NOT park. Stopping the SSH "
-        "service cuts MEHO's own way into the host, and MEHO cannot start it "
-        "again. Returns {unit, action, daemon_reload, ok}."
+        "requires_approval=false. It cannot be undone by MEHO. Returns "
+        "{unit, action, daemon_reload, ok}."
     ),
     parameter_schema={
         "type": "object",
@@ -1505,10 +1503,8 @@ _SERVICE_CONTROL_OP = LinuxOp(
     llm_instructions={
         "when_to_use": (
             "Call to control a systemd unit -- restart a dead service, enable a "
-            "unit the first-boot run left disabled. It runs immediately "
-            "without an approval park (unlike the other write verbs). Stopping "
-            "the SSH service cuts MEHO's own way into the host, and MEHO cannot "
-            "start it again. " + SSH_TRANSPORT_NOTE
+            "unit the first-boot run left disabled. It cannot be undone by "
+            "MEHO. " + SSH_TRANSPORT_NOTE
         ),
         "parameter_hints": {
             "action": "One of start/stop/restart/reload/enable/disable.",

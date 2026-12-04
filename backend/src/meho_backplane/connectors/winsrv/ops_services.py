@@ -214,12 +214,9 @@ def _action_op(
     interrupts_service: bool,
 ) -> WinsrvOp:
     """Build one caution-tier service lifecycle op (start / stop / restart)."""
-    undo_text = (
-        "Stopping the SSH service cuts MEHO's own way into the host, and MEHO "
-        "cannot start it again."
-        if cannot_be_undone
-        else "Recoverable."
-    )
+    # Only ``stop`` cannot be undone; ``start`` and ``restart`` keep their released texts.
+    change = "a service-state change" if cannot_be_undone else "a recoverable service-state change"
+    undo_text = "It cannot be undone by MEHO." if cannot_be_undone else "Recoverable;"
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -227,8 +224,8 @@ def _action_op(
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            "service status. safety_level=caution (a service-state change; the "
-            "production-path gate is policy territory keyed on this value)."
+            f"service status. safety_level=caution ({change}; the production-path "
+            "gate is policy territory keyed on this value)."
         ),
         parameter_schema={
             "type": "object",

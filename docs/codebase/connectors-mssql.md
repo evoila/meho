@@ -112,7 +112,7 @@ trust-auth TDS path.
 ## Op surface (14 ops across four groups)
 
 Safety tier per op follows the Initiative #3259 satellite table — reads
-`safe`, a recoverable write `caution`, destructive / data-overwriting writes
+`safe`, a write `caution`, destructive / data-overwriting writes
 `dangerous` + `requires_approval` (satellite-excluded; a dispatch parks for a
 human decision).
 

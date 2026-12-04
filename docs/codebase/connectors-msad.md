@@ -66,7 +66,7 @@ parameter is the reference `password_ref` (`test_password_op_ids`).
 ## Op surface (35 ops across six groups)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads =
-`safe` (ride satellite runners); recoverable writes = `caution` (satellite-
+`safe` (ride satellite runners); writes = `caution` (satellite-
 executable only through the Stage-3 composed write gate, #2901); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).

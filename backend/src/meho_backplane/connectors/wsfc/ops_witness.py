@@ -223,7 +223,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
             "needs ``path``), or ``node_majority`` (``-NoWitness``). No cloud "
             "witness — its access key cannot ride the pwsh transport (a "
             "Vault-brokered flow is a follow-up). safety_level=caution — a "
-            "recoverable quorum reconfiguration."
+            "quorum reconfiguration."
         ),
         parameter_schema={
             "type": "object",
@@ -271,7 +271,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Reconfigure the quorum witness (disk / file-share / node "
-                "majority). Recoverable; safety_level=caution. Each call waits "
+                "majority). safety_level=caution. Each call waits "
                 "until a person approves it. No cloud "
                 "witness in this cut. " + SSH_TRANSPORT_NOTE
             ),

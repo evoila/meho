@@ -727,10 +727,8 @@ VAULT_KV_PATCH_PARAMETER_SCHEMA: dict[str, Any] = {
                 "Fields to merge onto the current version. Unlike "
                 "kv.put this is a partial — top-level keys present here are "
                 "added or overwritten; top-level keys absent here are kept "
-                "from the current version. A value that is an object "
-                "replaces the whole object, so keys inside it that are not "
-                "sent are removed. Values may not be null at any depth "
-                "(use kv.put or kv.delete to remove data on purpose). The "
+                "from the current version. Values may not be null at any "
+                "depth (use kv.put or kv.delete to remove data). The "
                 "secret must already exist."
             ),
         },
@@ -767,9 +765,8 @@ _VAULT_KV_PATCH_LLM_INSTRUCTIONS: dict[str, Any] = {
             "Required. The fields to merge. Only these keys are "
             "added/overwritten; every other key on the current version "
             "is carried forward unchanged. A nested object is replaced as "
-            "a whole, not merged key by key, so keys inside it that are not "
-            "sent are removed. Values must not be null at any depth. To "
-            "remove a field on purpose, use kv.put (full replace) or "
+            "a whole, not merged key by key. Values must not be null at any "
+            "depth. To remove a field, use kv.put (full replace) or "
             "kv.delete (version soft-delete)."
         ),
     },
@@ -958,9 +955,8 @@ VAULT_KV_DELETE_PARAMETER_SCHEMA: dict[str, Any] = {
             "items": {"type": "integer", "minimum": 1},
             "minItems": 1,
             "description": (
-                "Version numbers to soft-delete. Soft-delete is "
-                "reversible via Vault's undelete path; the underlying "
-                "data is retained until destroyed."
+                "Version numbers to soft-delete. Vault keeps the data "
+                "until it is destroyed; MEHO has no operation to undelete it."
             ),
         },
     },
@@ -983,10 +979,10 @@ _VAULT_KV_DELETE_RESPONSE_SCHEMA: dict[str, Any] = {
 _VAULT_KV_DELETE_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Soft-delete specific versions of a KV v2 secret. Mutating and "
-        "dangerous — but reversible: Vault marks the versions deleted "
-        "and stops returning them from reads while retaining the "
-        "underlying data (undeletable until destroyed). Use to retire "
-        "a leaked or stale version without losing recoverability."
+        "dangerous: Vault marks the versions deleted and stops returning "
+        "them from reads. Vault keeps the data until it is destroyed; MEHO "
+        "has no operation to undelete it. Use to retire a leaked or stale "
+        "version."
     ),
     "parameter_hints": {
         "mount": "Optional. KV v2 mount point; defaults to 'secret'.",
@@ -1580,8 +1576,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "secret at the KV v2 path via the operator's OIDC-forwarded "
             "JWT, writing the result as a new version. Mutating partial "
             "write — top-level keys absent from the request are kept (unlike "
-            "kv.put, which replaces wholesale), but a value that is an object "
-            "replaces the whole stored object. The secret must already "
+            "kv.put, which replaces wholesale). The secret must already "
             "exist. safety_level=caution; requires_approval=True routes "
             "humans to the approval queue (G11.7-T1 #1401). Failures "
             "land as a connector_error OperationResult with "
@@ -1633,10 +1628,10 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "summary": "Soft-delete specific versions of a KV v2 secret.",
         "description": (
             "Soft-deletes the named versions of a KV v2 secret via the "
-            "operator's OIDC-forwarded JWT. Reversible — Vault marks "
-            "the versions deleted and stops returning them from reads "
-            "while retaining the underlying data (undeletable until "
-            "destroyed). safety_level=dangerous; requires_approval=True "
+            "operator's OIDC-forwarded JWT. Vault marks the versions "
+            "deleted and stops returning them from reads. Vault keeps the "
+            "data; MEHO has no operation to undelete it. "
+            "safety_level=dangerous; requires_approval=True "
             "routes humans to the approval queue (G11.7-T1 #1401). "
             "Failures land as a connector_error OperationResult with "
             "extras.exception_class naming the failure class."
@@ -1662,8 +1657,8 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "description": (
             "Permanently removes the secret at the KV v2 path: every version "
             "and its metadata (DELETE /v1/<mount>/metadata/<path>). This "
-            "cannot be undone; use vault.kv.delete for a reversible soft "
-            "delete. Only the secret at this exact path is removed, not the "
+            "cannot be undone; use vault.kv.delete for a soft delete. Only "
+            "the secret at this exact path is removed, not the "
             "secrets below it. safety_level=destructive and "
             "requires_approval=True: a second person must approve every "
             "call, and the call needs the preview_hash of a prior "

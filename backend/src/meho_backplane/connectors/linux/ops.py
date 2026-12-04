@@ -570,9 +570,7 @@ LINUX_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "DNS, DHCP, NTP -- is actually active and enabled, not merely "
         "installed), and ``linux.service.control`` performs one "
         "action (start / stop / restart / reload / enable / disable). The "
-        "control verb is ``caution`` and runs immediately -- it does not park "
-        "for approval. Stopping the SSH service cuts MEHO's own way into the "
-        "host, and MEHO cannot start it again. " + SSH_TRANSPORT_NOTE
+        "control verb is ``caution``. It cannot be undone by MEHO. " + SSH_TRANSPORT_NOTE
     ),
     "exec": (
         "Use to run an operator-declared remediation script on the host: "

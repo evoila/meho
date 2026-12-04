@@ -954,8 +954,8 @@ and no audit.
 ## User writes (#3937)
 
 `pfsense.user.disable` and `pfsense.user.enable` turn ONE local user off or on
-again, for example a VPN user after an event ends. "Disable" can be undone;
-the account, its password, its groups and its certificates stay.
+again, for example a VPN user after an event ends. On "disable", the
+account, its password, its groups and its certificates stay.
 
 - **What runs on the firewall.** The same steps as the pfSense web page
   (checked against pfSense 2.7.2 `system_usermanager.php`): set or clear

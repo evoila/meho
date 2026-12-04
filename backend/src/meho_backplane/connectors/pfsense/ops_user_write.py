@@ -453,8 +453,8 @@ def _llm_instructions(disable: bool) -> dict[str, Any]:
         when = (
             "Turn OFF one pfSense local user, for example a VPN user whose event or "
             "contract has ended. pfSense then refuses this user's login. The account, "
-            "password, groups and certificates stay, so ``pfsense.user.enable`` can "
-            "turn it on again. Prefer this over deleting a user. VPN sessions that "
+            "password, groups and certificates stay. Prefer this over deleting a "
+            "user. VPN sessions that "
             "are already open are not closed by this op."
         )
     else:

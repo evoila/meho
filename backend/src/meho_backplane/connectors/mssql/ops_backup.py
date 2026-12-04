@@ -82,9 +82,8 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         description=(
             "Runs ``BACKUP DATABASE [<name>] TO DISK = <path> WITH INIT``. The "
             "database name is validated + bracket-escaped; the path binds as a "
-            "value. safety_level=caution — a write that cannot be undone (it "
-            "creates a backup file, and WITH INIT overwrites an older backup at "
-            "the same path, which is then lost), satellite-"
+            "value. safety_level=caution — a write that cannot be undone by MEHO "
+            "(creates a backup file; overwrites the named device via WITH INIT), satellite-"
             "executable only through the Stage-3 composed write gate."
         ),
         parameter_schema={

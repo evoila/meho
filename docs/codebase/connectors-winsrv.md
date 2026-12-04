@@ -38,7 +38,7 @@ Source: `backend/src/meho_backplane/connectors/winsrv/`.
 ## Op surface (26 ops across seven groups, plus one multi-step read)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
-= `safe` (ride satellite runners); recoverable writes = `caution` (satellite-
+= `safe` (ride satellite runners); writes = `caution` (satellite-
 executable only through the Stage-3 composed write gate, #2901); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).

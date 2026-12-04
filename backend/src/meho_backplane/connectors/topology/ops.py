@@ -156,8 +156,7 @@ _GROUP_WHEN_TO_USE = (
     "curated graph_edge between existing nodes, or revoke a curated edge. "
     "Use when cross-system structure "
     "auto-discovery cannot infer needs recording. Agent-principal calls "
-    "park as approval requests for a human operator to approve; human "
-    "tenant_admin calls execute immediately. Graph reads live on "
+    "park as approval requests for a human operator to approve. Graph reads live on "
     "query_topology, not here."
 )
 
@@ -399,8 +398,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "endpoints must already exist as `graph_node` rows in the "
             "tenant — seed them with `topology.create_node` first. "
             "Tenant-scoped automatically. Agent-principal calls park as "
-            "approval requests; human tenant_admin calls execute "
-            "immediately."
+            "approval requests."
         ),
         "parameter_schema": ANNOTATE_PARAMETER_SCHEMA,
         "response_schema": ANNOTATE_RESPONSE_SCHEMA,
@@ -438,8 +436,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "dns-record) so a subsequent `topology.annotate` can "
             "reference it. Idempotent on the `(tenant, kind, name)` "
             "triple. Tenant-scoped automatically. Agent-principal calls "
-            "park as approval requests; human tenant_admin calls execute "
-            "immediately."
+            "park as approval requests."
         ),
         "parameter_schema": CREATE_NODE_PARAMETER_SCHEMA,
         "response_schema": CREATE_NODE_RESPONSE_SCHEMA,
@@ -477,7 +474,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "(unannotate those first). Only `source='curated'`, "
             "target-unbound seeds are deletable. Tenant-scoped "
             "automatically. Agent-principal calls park as approval "
-            "requests; human tenant_admin calls execute immediately."
+            "requests."
         ),
         "parameter_schema": DELETE_NODE_PARAMETER_SCHEMA,
         "response_schema": DELETE_NODE_RESPONSE_SCHEMA,
@@ -517,8 +514,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "selector form), re-promoting any auto edge it had marked "
             "superseded. Refuses `source='auto'` edges — those resurrect "
             "on the next refresh. Tenant-scoped automatically. "
-            "Agent-principal calls park as approval requests; human "
-            "tenant_admin calls execute immediately."
+            "Agent-principal calls park as approval requests."
         ),
         "parameter_schema": UNANNOTATE_PARAMETER_SCHEMA,
         "response_schema": UNANNOTATE_RESPONSE_SCHEMA,
@@ -554,8 +550,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "read-shaped service call that never dispatches here. Each "
             "row is one `topology.annotate` (both endpoints must already "
             "exist). Tenant-scoped automatically. Agent-principal calls "
-            "park the whole batch as one approval request; human "
-            "tenant_admin calls execute immediately."
+            "park the whole batch as one approval request."
         ),
         "parameter_schema": BULK_IMPORT_PARAMETER_SCHEMA,
         "response_schema": BULK_IMPORT_RESPONSE_SCHEMA,

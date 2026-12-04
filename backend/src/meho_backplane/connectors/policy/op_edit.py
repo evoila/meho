@@ -618,7 +618,7 @@ async def register_policy_op_edit_operations(
             # can take away the wait for approval.
             "change",
             True,
-            True,
+            False,
             False,
             True,
             False,

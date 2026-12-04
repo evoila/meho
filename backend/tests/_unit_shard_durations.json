@@ -984,6 +984,7 @@
   "tests/test_operations_audit_principal_name.py": 0.32,
   "tests/test_operations_boot_stamp.py": 0.37,
   "tests/test_operations_branches_substitute_path.py": 0.51,
+  "tests/test_operations_can_be_undone.py": 8.0,
   "tests/test_operations_caller_gone.py": 0.58,
   "tests/test_operations_composite.py": 1.27,
   "tests/test_operations_composite_credential_steps_resume.py": 4.16,

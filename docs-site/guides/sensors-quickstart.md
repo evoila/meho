@@ -117,7 +117,10 @@ The other knobs:
 - `--for-seconds` is hold-time hysteresis: a failing state only
   counts toward the rollup after it has held that long (recovery is
   immediate). Our `120` means a single flapping pod won't page
-  anyone.
+  anyone. With a hold time, the dashboard page shows the new state when
+  the hold time ends, and the mail goes out with the next result of a
+  check of that dashboard. For a dashboard of daily checks, that can be
+  the next day. A hold time of 0 sends the mail with the result itself.
 
 Verify:
 
@@ -216,8 +219,9 @@ with these rules:
   counts a member as `critical` in two cases: its last confirmed result
   is `unknown` (after its hold time), or MEHO paused it after refused
   sign-ins (at once). A late member, a member that never ran, and a
-  member a person paused count as before. The stored state and the
-  mails change only when a member check posts a result.
+  member a person paused count as before. The page shows the state
+  each time it is read. The stored state and the mails change only when
+  a member check posts a result (see `--for-seconds` above).
 - Each member's contribution is capped at its `severity`.
 - A failing state inside its `for:` window contributes `ok` and shows
   as *pending* in the member breakdown.
@@ -253,8 +257,9 @@ Then watch the timeline unfold:
    reads green and the member shows **pending** — that's the
    hysteresis absorbing flaps.
 3. Once held past the window, `meho dashboard show` (and
-   `/ui/checks`) goes `degraded`. Escalate the break to three
-   off-phase pods and it crosses to `critical`.
+   `/ui/checks`) goes `degraded`. The mail for it goes out with the
+   next evaluation of a sensor of that dashboard. Escalate the break to
+   three off-phase pods and it crosses to `critical`.
 4. Fix the deployment. Recovery is immediate on the next evaluation —
    no hold-time on the way back to `ok`.
 

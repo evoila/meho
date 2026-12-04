@@ -203,8 +203,15 @@ In every other case a check counts as with the default:
 The stored state and the mails change only when a member check posts a
 result. Every `critical` that the setting causes starts with such a
 result (the `unknown` result, or the result that made MEHO pause the
-check), so the stored state and the mails match what the Dashboard
-shows. No timer is needed.
+check).
+
+With a hold time (`for_seconds`), the page and the mail can come at
+different times. The page works out the state each time someone reads
+it, so it can show the new state as soon as the hold time ends. The mail
+goes out with the next result of a check of that Dashboard. For a
+Dashboard of daily checks, that can be the next day. A hold time of 0
+sends the mail with the result itself. This is the same for every
+failing state, not only for this setting.
 
 With `degraded` the Dashboard works as before: `unknown` counts as
 `degraded`, and every paused check is left out.
@@ -366,6 +373,10 @@ Dashboard's overall state stays the same:
   `severity` cap and after its `for_seconds` hold (`rollup.evaluate_member`'s
   `effective_state`). A held member counts as `ok` until the hold ends; a
   `severity=degraded` member never counts as more than `degraded`.
+  When the hold ends, the page shows the new state at once. The mail
+  goes out with the next result of a check of that Dashboard (see
+  "A check without an answer" above). A hold of 0 sends the mail with the
+  result itself.
 - "Worse" means `ok`/`skip` → `degraded`/`critical`, or `degraded` →
   `critical` (`investigate._is_worsening`, the same rank the investigator
   uses). A member recovering while the Dashboard stays red is memoised

@@ -94,6 +94,20 @@ def test_a_plain_realm_name_passes(value: str) -> None:
     check_keycloak_managed_realm("keycloak", {"managed_realm": value, "admin_realm": value}, "kc")
 
 
+def _only_key_list_reads(route: Any) -> bool:
+    """Whether every call to the Keycloak host is the public key list read, with no login.
+
+    A registered Keycloak target is checked by its login keys
+    (``targets/keycloak_same_login.py``); nothing else may reach the host.
+    """
+    return all(
+        call.request.method == "GET"
+        and call.request.url.path.endswith("/protocol/openid-connect/certs")
+        and "authorization" not in call.request.headers
+        for call in route.calls
+    )
+
+
 def test_an_empty_admin_realm_means_the_default() -> None:
     check_keycloak_managed_realm("keycloak", {"managed_realm": "example", "admin_realm": ""}, "kc")
     check_keycloak_managed_realm(
@@ -147,7 +161,7 @@ def test_rest_create_and_update_refuse_a_realm_that_is_not_plain(
     assert good.status_code == 201
     assert updated.status_code == 422, updated.text
     assert names == ["kc-good"]
-    assert not keycloak.called
+    assert _only_key_list_reads(keycloak)
 
 
 def test_import_entry_with_a_realm_that_is_not_plain_is_refused(client: TestClient) -> None:

@@ -54,6 +54,20 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     yield TestClient(app)
 
 
+def _only_key_list_reads(route: Any) -> bool:
+    """Whether every call to the Keycloak host is the public key list read, with no login.
+
+    A registered Keycloak target is checked by its login keys
+    (``targets/keycloak_same_login.py``); nothing else may reach the host.
+    """
+    return all(
+        call.request.method == "GET"
+        and call.request.url.path.endswith("/protocol/openid-connect/certs")
+        and "authorization" not in call.request.headers
+        for call in route.calls
+    )
+
+
 def _file(extras: str) -> str:
     return f"""
 apiVersion: meho.evoila.com/v1
@@ -83,7 +97,7 @@ def _preview_and_apply(client: TestClient, content: str) -> tuple[Any, Any]:
         preview = client.post(url, params={"preview": "true"}, content=content, headers=headers)
         with settings_import_at_once(app):
             applied = client.post(url, content=content, headers=headers)
-    assert not keycloak.called
+    assert _only_key_list_reads(keycloak)
     return preview, applied
 
 

@@ -81,7 +81,9 @@
     When the requester asked for the hidden values of the answer, the detail
     list says so (``data-approval-reveal-secret``), on every status, and the
     consequence banner of a pending row says that approving lets the
-    requester see them once (``data-approval-gate-reveal-secret``).
+    requester see them once (``data-approval-gate-reveal-secret``). For the
+    person who asked, an approved row links to the console's value page
+    (``/ui/secret-values/{id}``, ``data-approval-secret-value-link``).
 
   Context:
     request               -- dict: id / op_id / connector_id / principal_sub /
@@ -455,6 +457,19 @@
           <dt class="shrink-0 text-subtle">Hidden values</dt>
           <dd class="text-right font-semibold text-error">Returned to the requester</dd>
         </div>
+        {#- The person who asked opens the value on the console's value page. -#}
+        {% if request.principal_sub == operator_sub and request.status == "approved" %}
+          <div class="flex justify-end">
+            <a
+              class="btn btn-primary btn-sm gap-1"
+              href="/ui/secret-values/{{ request.id }}"
+              data-approval-secret-value-link
+            >
+              {{ icon("key-round", class="size-4") }}
+              Show value
+            </a>
+          </div>
+        {% endif %}
       {% endif %}
       {#- Resolved subject of a path-variable op (#3353): the concrete entity
           (VM name + moid) recovered from the caller's identity params, so the

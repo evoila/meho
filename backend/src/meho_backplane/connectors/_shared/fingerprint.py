@@ -62,7 +62,9 @@ if TYPE_CHECKING:
     from meho_backplane.connectors.base import Connector
 
 __all__ = [
+    "SECRET_READ_CAUGHT_MESSAGE",
     "SECRET_READ_PATH_ERRORS",
+    "CaughtSecretReadError",
     "FingerprintFailureReason",
     "address_refusal",
     "failure_reason",
@@ -267,6 +269,25 @@ _NOT_THE_TARGETS_ERRORS: tuple[type[BaseException], ...] = (
     HTTPException,
 )
 
+#: The message of a failed read of the target's secret that the connector caught.
+SECRET_READ_CAUGHT_MESSAGE = "MEHO could not read the secret of the target from the secret store."
+
+
+class CaughtSecretReadError(Exception):
+    """MEHO's own read of the target's secret failed, and the connector caught the error.
+
+    It holds only the kind of the store's error (``kind``), its HTTP status
+    when the store raised an HTTP error (``status_code``), and the fixed
+    :data:`SECRET_READ_CAUGHT_MESSAGE`. It holds no text of the store's error
+    and no link to it, because that text can hold a secret.
+    """
+
+    def __init__(self, error: BaseException) -> None:
+        super().__init__(SECRET_READ_CAUGHT_MESSAGE)
+        self.kind = type(error).__name__
+        self.status_code = error.status_code if isinstance(error, HTTPException) else None
+
+
 #: The errors of catches that v0.49.0 did not have, during one
 #: :func:`fingerprint_or_unreachable` call (``released_as_error``).
 _released_as_errors: ContextVar[list[Exception] | None] = ContextVar(
@@ -297,11 +318,17 @@ async def fingerprint_or_unreachable(
     whatever its class, and the stored result stays. As a second line, every
     class of :data:`SECRET_READ_PATH_ERRORS` and an
     :class:`~fastapi.HTTPException` (an answer MEHO chose) are raised again
-    too. The caller answers them as v0.49.0 did. When a catch this change
-    added (``released_as_error``) turned such an error into a result, the
-    noted error is raised again unchanged as well, as v0.49.0 let it out. A
-    catch v0.49.0 already had, which returns the connector's own result, is
-    stored as in v0.49.0.
+    too. The caller answers them as v0.49.0 did. When the connector caught
+    such an error itself and returned ``reachable=False``, that result is
+    not stored: the target was not the one that failed, so its stored
+    result stays. A :class:`CaughtSecretReadError` is raised in its place,
+    with only the kind of the error and a fixed message, also for a catch
+    this change added (``released_as_error``). A missing secret and one the
+    store refuses are raised again unchanged: MEHO's own answer for them
+    holds no text of the store. A ``reachable=True`` result is returned as
+    usual: the system answered. A
+    failed read that a later read of the same probe repaired (a retry) does
+    not count: the result is then the target's.
     A cancel passes too (it is not an :class:`Exception`).
 
     A kind whose probe checks MEHO's own Vault connection
@@ -330,10 +357,13 @@ async def fingerprint_or_unreachable(
                 released.append(exc)
     finally:
         _released_as_errors.reset(token)
-    if secret_read_failures and released:
-        # A catch v0.49.0 did not have turned MEHO's own failed secret read
-        # into a result: v0.49.0 let that error out and kept the record.
-        raise secret_read_failures[0]
+    if secret_read_failures and not result.reachable:
+        # The connector caught MEHO's own failed secret read and made its own
+        # "not reachable" result: not a fact about the target.
+        error = secret_read_failures[0]
+        if isinstance(error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
+            raise error
+        raise CaughtSecretReadError(error)
     if target_errors is not None:
         target_errors.extend(released)
     return result

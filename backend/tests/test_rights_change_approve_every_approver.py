@@ -40,7 +40,7 @@ from sqlalchemy import select
 from meho_backplane.auth import tenant_admins
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog
+from meho_backplane.db.models import ApprovalRequest, AuditLog
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalError,
@@ -49,6 +49,7 @@ from meho_backplane.operations.approval_queue import (
     rights_change_note,
 )
 from meho_backplane.settings import get_settings
+from tests import _install_limits_helpers as h
 from tests.test_people_behind_approve import (
     _AGENT_CLIENT,
     _AGENT_SUB,
@@ -202,7 +203,7 @@ _KINDS = [
           {"grant": _grant(login_realm=True, user_id=None), "client_id": "meho-web-approve",
            "new_values": {"authenticationFlowBindingOverrides": {"browser": ""}}}, note=True),
     _Kind("policy-apply-tenant-admin-token", "policy.apply", _TENANT_ADMIN_TOKEN,
-          _TENANT_ADMIN_WEB, {"scope": "tenant"}),
+          _TENANT_ADMIN_WEB, {"scope": "tenant"}, {"scope": "tenant"}),
     _Kind("own-password-reset-other-realm-tenant-admin-token", "keycloak.user.reset_password",
           _TENANT_ADMIN_TOKEN, _TENANT_ADMIN_WEB, {"id": _ASKER, "password_secret_ref": _VAULT},
           {"grant": _grant(login_realm=False, user_id=_ASKER)}),
@@ -215,7 +216,10 @@ _KINDS = [
 async def _park(kind: _Kind) -> uuid.UUID:
     if kind.agent_with_admin_behind:
         await _register_agent()
-    effect = {"op_id": kind.op_id, "safety_level": "dangerous", "preview": kind.preview}
+    params, card = kind.params, kind.preview
+    if kind.op_id == "policy.apply":
+        params, card = await h.tenant_import(kind.asker.tenant_id)
+    effect = {"op_id": kind.op_id, "safety_level": "dangerous", "preview": card}
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -223,8 +227,8 @@ async def _park(kind: _Kind) -> uuid.UUID:
             connector_id="keycloak-admin-26.x",
             op_id=kind.op_id,
             target=None,
-            params=kind.params,
-            params_hash=compute_params_hash(kind.params),
+            params=params,
+            params_hash=compute_params_hash(params),
             proposed_effect=effect,
             rights_change=True,
         )
@@ -279,7 +283,9 @@ async def _outcome(kind: _Kind, request_id: uuid.UUID, approver: Operator) -> st
     """``approved``, or the class and text of the refusal."""
     try:
         async with get_sessionmaker()() as session:
-            await approve_request(session, request_id, operator=approver, params=kind.params)
+            stored = await session.get(ApprovalRequest, request_id)
+            assert stored is not None
+            await approve_request(session, request_id, operator=approver, params=stored.params)
             await session.commit()
     except ApprovalError as exc:
         return f"{type(exc).__name__}: {getattr(exc, 'reason_text', None) or exc}"
@@ -337,7 +343,12 @@ def _expected(kind: _Kind, approver: _Approver) -> str:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approver", _APPROVERS, ids=[a.name for a in _APPROVERS])
 @pytest.mark.parametrize("kind", _KINDS, ids=[k.name for k in _KINDS])
-async def test_who_may_approve(kind: _Kind, approver: _Approver, break_glass: Any) -> None:
+async def test_who_may_approve(
+    kind: _Kind, approver: _Approver, break_glass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if kind.op_id == "policy.apply":  # a true import: the import is on, and its file has a plan
+        monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+        get_settings.cache_clear()
     request_id = await _park(kind)
     if approver.break_glass:
         break_glass()

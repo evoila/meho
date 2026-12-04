@@ -13,7 +13,12 @@
   install's file; a tenant file with ``limits`` is refused. Each refusal
   writes one audit row with the caller and the refused status.
 * The audit rows of the import name the platform admins who asked and approved.
-* Who may approve a waiting install import: only a platform admin.
+* Who may approve a waiting install import: only a platform admin. Any
+  other click is refused before an approval is stored, and the request
+  keeps waiting.
+* Nobody approves an import with no plan; an import whose plan fails does
+  not wait. The audit row of each refused click in the web console says
+  ``outcome: refused`` and the kind of reason.
 * A wrong ``limits`` part gets one sentence with its place.
 * A stored value that MEHO cannot read gives the strictest limit and one
   warning, and changes no call's answer.
@@ -27,6 +32,7 @@ per-test SQLite + ``alembic upgrade head``.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -41,21 +47,38 @@ from sqlalchemy import select
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors.policy.apply import (
+    FILE_HASH_DIFFERS,
     IMPORT_NEEDS_PERSON,
+    INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
-    INSTALL_NEEDS_PLATFORM_ADMIN,
+    INSTALL_POLICY_CHANGED,
+    NO_PLAN_NOBODY_APPROVES,
+    PLAN_HAS_MISTAKES,
+    PLAN_NOT_THE_SAME,
     POLICY_APPLY_OP_ID,
+    SWITCH_OFF_IMPORT,
+    plan_as_text,
+    policy_apply,
 )
+from meho_backplane.connectors.policy.apply_card import PLANNED_WITH_INSTALL_KEY
 from meho_backplane.connectors.policy.op_edit import (
     POLICY_OP_EDIT_OP_ID,
     POLICY_OP_REMOVE_OVERRIDE_OP_ID,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import PolicyRevision, TenantPolicy
+from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
+from meho_backplane.operations import _preview, grant_approval
+from meho_backplane.operations._preview import approved_preview_var
+from meho_backplane.operations._request_preview import preview_dispatch
+from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 from meho_backplane.operations.dispatcher import dispatch
-from meho_backplane.operations.typed_register import clear_typed_op_snapshot
+from meho_backplane.operations.typed_register import (
+    clear_typed_op_snapshot,
+    register_typed_operation,
+)
+from meho_backplane.policy import service
 from meho_backplane.policy.limits import install_personal_agent_limit
-from meho_backplane.policy.service import NO_CHANGE
+from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED
 from meho_backplane.policy.store import connector_id_of, load_classification
 from meho_backplane.settings import get_settings
 from tests.approval_table import build_rows, register_all_descriptors
@@ -284,10 +307,334 @@ async def test_only_a_platform_admin_can_approve_a_waiting_install_import(
     assert asked.status == "awaiting_approval", asked
     (request,) = await h.requests()
 
-    result = await h.approve(request.id, h.person("tenant-b", platform_admin=False))
-    assert result.status != "ok", result
-    assert INSTALL_NEEDS_PLATFORM_ADMIN in str(result.error) + str(result.extras)
+    with pytest.raises(RightsChangeApprovalError) as refused:
+        await h.approve(request.id, h.person("tenant-b", platform_admin=False))
+    assert refused.value.reason_text == INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN
+    assert [r.id for r in await h.pending_requests()] == [request.id]
     assert await h.stored_install() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_a_tenant_admin_click_on_an_install_import_is_refused_and_the_request_waits(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    """The click is refused before MEHO stores an approval; a platform admin's click runs it."""
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-inslim-tenant-click")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        refused = await h.console_approve(
+            client, key, request_id, sub="tenant-b", platform_admin=False
+        )
+        assert INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN.replace("'", "&#39;") in refused.text
+        (pending,) = await h.pending_requests()
+        assert (pending.id, pending.reviewed_by, pending.decided_at) == (request_id, None, None)
+        assert await h.audit_rows("APPROVAL", "approval.decision") == []
+        assert await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID) == []
+        await h.assert_refused_click(
+            f"/ui/approvals/{request_id}/approve", "tenant-b", "RightsChangeApprovalError"
+        )
+        assert await h.stored_install() is None
+
+        clicked = await h.console_approve(client, key, request_id, sub="platform-b")
+    assert clicked.status_code == 200, clicked.text
+    assert await h.pending_requests() == []
+    (decision_row,) = await h.audit_rows("APPROVAL", "approval.decision")
+    assert decision_row.operator_sub == "platform-b"
+    assert (await h.stored_install() or {})["limits"] == {"personal_agent_up_to": "dangerous"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    ("card", "text"),
+    [
+        ({}, NO_PLAN_NOBODY_APPROVES),
+        ({"scope": "install", "mistakes": ["A mistake."]}, f"{PLAN_HAS_MISTAKES} A mistake."),
+    ],
+)
+async def test_nobody_approves_a_waiting_import_without_a_plan_or_with_mistakes(
+    client: TestClient, embedding: AsyncMock, card: dict[str, Any], text: str
+) -> None:
+    """A request that waits already: every click on Approve is refused, and a reject clears it."""
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-inslim-no-plan")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        async with get_sessionmaker()() as session, session.begin():
+            request = await session.get(ApprovalRequest, request_id)
+            assert request is not None
+            request.proposed_effect = {**(request.proposed_effect or {}), "preview": card}
+        for sub, platform_admin in (("tenant-b", False), ("platform-b", True)):
+            refused = await h.console_approve(
+                client, key, request_id, sub=sub, platform_admin=platform_admin
+            )
+            assert text in refused.text
+            await h.assert_refused_click(
+                f"/ui/approvals/{request_id}/approve", sub, "RightsChangeApprovalError"
+            )
+        (pending,) = await h.pending_requests()
+        assert (pending.id, pending.reviewed_by, pending.decided_at) == (request_id, None, None)
+        assert await h.audit_rows("APPROVAL", "approval.decision") == []
+
+        rejected = await h.console_approve(
+            client, key, request_id, sub="platform-b", action="reject"
+        )
+    assert rejected.status_code == 200, rejected.text
+    assert await h.pending_requests() == []
+    assert await h.stored_install() is None
+
+
+_MISTAKE = "The file must be a mapping that starts with `policy: v1`."
+
+#: Each reason an import cannot run: (a call made now with it, or ``None`` when it
+#: depends on the moment of the run; the change to the card of a waiting request;
+#: the change to its values; the text).
+_CANNOT_RUN: dict[str, tuple[Any, Any, dict[str, str], str]] = {
+    "no plan": ("card_fails", lambda c: {}, {}, NO_PLAN_NOBODY_APPROVES),
+    "mistakes": (
+        "[]",
+        lambda c: {**c, "mistakes": [_MISTAKE]},
+        {},
+        f"{PLAN_HAS_MISTAKES} {_MISTAKE}",
+    ),
+    "file hash": ({"file_sha256": "a" * 64}, dict, {"file_sha256": "a" * 64}, FILE_HASH_DIFFERS),
+    "policy changed": ({"based_on": "0" * 64}, dict, {"based_on": "0" * 64}, POLICY_CHANGED),
+    "switch changed": (
+        None,
+        lambda c: {**c, "planned_with_custom_policy": False},
+        {},
+        POLICY_CHANGED,
+    ),
+    "install changed": (
+        None,
+        lambda c: {**c, PLANNED_WITH_INSTALL_KEY: "0" * 64},
+        {},
+        INSTALL_POLICY_CHANGED,
+    ),
+    "import off": (None, dict, {}, SWITCH_OFF_IMPORT),
+    "new operation": (None, dict, {}, PLAN_NOT_THE_SAME),
+}
+
+
+async def _add_stop_op(embedding: AsyncMock) -> str:
+    """A new fixture operation that waits for approval; it registers no check."""
+    await register_typed_operation(
+        product="inslim",
+        version="1.x",
+        impl_id="inslim",
+        op_id="inslim.vm.stop",
+        handler=h._handler,
+        summary="Fixture operation.",
+        description="Fixture operation.",
+        parameter_schema={"type": "object", "properties": {}},
+        group_key="compute",
+        when_to_use="Fixture group.",
+        safety_level="dangerous",
+        requires_approval=True,
+        embedding_service=embedding,
+    )
+    return "inslim.vm.stop"
+
+
+async def _card_fails(ctx: Any) -> dict[str, Any]:
+    raise RuntimeError("the card failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize("case", sorted(_CANNOT_RUN))
+async def test_each_reason_an_import_cannot_run_gives_one_refusal(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The store, the preview, every approve click and the run give the same refusal."""
+    now, change_card, change_params, text = _CANNOT_RUN[case]
+    await h.setup_ops(embedding)
+    asker = h.person("admin-a", web=False)
+    call = {"operator": asker, "connector_id": h.CONNECTOR, "op_id": POLICY_APPLY_OP_ID}
+    params = await h.apply_params(h.FILE_L)
+    if now is not None:
+        with monkeypatch.context() as m:
+            if now == "card_fails":
+                m.setitem(_preview._PREVIEW_BUILDERS, POLICY_APPLY_OP_ID, _card_fails)
+            asked = (
+                await h.apply_params(now)
+                if now == "[]"
+                else {**params, **(now if isinstance(now, dict) else {})}
+            )
+            preview = await preview_dispatch(**call, target=None, params=asked)
+            result = await dispatch(**call, target=None, params=asked)
+        assert (result.status, (result.extras or {}).get("reason")) == ("denied", text)
+        assert (preview["status"], preview["extras"]["reason"]) == ("error", text)
+        assert await h.requests() == []
+
+    assert (await h.dispatch_apply(asker, h.FILE_L)).status == "awaiting_approval"
+    async with get_sessionmaker()() as session, session.begin():
+        (request,) = (await session.execute(select(ApprovalRequest))).scalars()
+        card = change_card(request.proposed_effect["preview"])
+        request.proposed_effect = {**request.proposed_effect, "preview": card}
+        request.params = values = {**request.params, **change_params}
+    if case == "import off":  # the real setting: no CUSTOM_POLICY, no POLICY_CLASSIFICATION
+        monkeypatch.delenv("CUSTOM_POLICY")
+        get_settings.cache_clear()
+    if case == "new operation":  # no named check knows it; the plan of now lists it
+        await _add_stop_op(embedding)
+    for approver in (h.person("tenant-b", platform_admin=False), h.person("platform-b")):
+        with pytest.raises(RightsChangeApprovalError) as refused:
+            await h.approve(request.id, approver)
+        assert refused.value.reason_text == text
+    assert [r.id for r in await h.pending_requests()] == [request.id]
+    bound = approved_preview_var.set((POLICY_APPLY_OP_ID, card))
+    try:
+        with pytest.raises(ValueError, match=re.escape(text)):
+            await policy_apply(h.person("platform-b"), None, values)
+    finally:
+        approved_preview_var.reset(bound)
+    assert await h.stored_install() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_an_operation_with_no_check_keeps_its_path(embedding: AsyncMock) -> None:
+    """With no registered check, the call waits, the preview says so, and a click approves it."""
+    op_id = await _add_stop_op(embedding)
+    assert op_id not in grant_approval._NOBODY_APPROVES
+    call = {
+        "operator": h.person("admin-a", web=False),
+        "connector_id": "inslim-1.x",
+        "op_id": op_id,
+    }
+    preview = await preview_dispatch(**call, target=None, params={})
+    result = await dispatch(**call, target=None, params={})
+    assert (preview["status"], preview["policy_verdict"]) == ("ok", "needs-approval")
+    assert result.status == "awaiting_approval", result
+    (request,) = await h.requests()
+    await h.approve(request.id, h.person("admin-b"))
+    assert [r.status for r in await h.requests()] == ["approved"]
+
+
+def test_the_plan_compare_does_not_count_the_order_of_a_list() -> None:
+    """The same plan with its rows in another order is equal; a different plan is not."""
+    rows = [{"op_id": "inslim.vm.list"}, {"op_id": "inslim.vm.restart"}]
+    plan = {"diff": {"operations_changed": rows}, "mistakes": [], "no_change": False}
+    other_order = {**plan, "diff": {"operations_changed": rows[::-1]}, "warnings": ["a note"]}
+    assert plan_as_text(plan) == plan_as_text(other_order)
+    assert plan_as_text(plan) != plan_as_text({**plan, "diff": {"operations_changed": rows[:1]}})
+    # The same two rows with their keys in another order, as PostgreSQL may give them back.
+    built = [
+        {"op_id": "example.a", "level": "dangerous"},
+        {"op_id": "example.z", "level": "caution"},
+    ]
+    stored = [
+        {"level": "dangerous", "op_id": "example.a"},
+        {"level": "caution", "op_id": "example.z"},
+    ]
+    assert plan_as_text({**plan, "diff": {"runs_at_once": built}}) == plan_as_text(
+        {**plan, "diff": {"runs_at_once": stored}}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_the_run_saves_only_the_plan_it_compared(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation joins the catalog while the run waits for the policy lock: nothing saved."""
+    await h.setup_ops(embedding)
+    asked = await h.dispatch_apply(h.person("admin-a", web=False), h.FILE_L)
+    assert asked.status == "awaiting_approval", asked
+    (request,) = await h.requests()
+    take_lock = service._lock_tenant_policy
+
+    async def _op_joins_then_lock(session: Any, lock_id: Any) -> None:
+        await _add_stop_op(embedding)
+        await take_lock(session, lock_id)
+
+    monkeypatch.setattr(service, "_lock_tenant_policy", _op_joins_then_lock)
+    result = await h.approve(request.id, h.person("platform-b"))
+    assert result.status != "ok", result
+    assert PLAN_NOT_THE_SAME in str(result.error) + str(result.extras)
+    assert await h.stored_install() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_with_same_call_reuse_a_request_that_cannot_run_is_not_given_out_again(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operation joins while an import waits: the same file again gets a new request."""
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true")
+    get_settings.cache_clear()
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-inslim-reuse")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        first = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        await _add_stop_op(embedding)
+        again = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        old, new = (uuid.UUID(x.json()["approval_request_id"]) for x in (first, again))
+        assert old != new
+        refused = await h.console_approve(client, key, old, sub="platform-b")
+        assert PLAN_NOT_THE_SAME in refused.text
+        clicked = await h.console_approve(client, key, new, sub="platform-b")
+    assert clicked.status_code == 200, clicked.text
+    assert [r.id for r in await h.pending_requests()] == [old]
+    assert (await h.stored_install() or {})["limits"] == {"personal_agent_up_to": "dangerous"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    ("case", "kind"),
+    [
+        ("not_found", "ApprovalNotFoundError"),
+        ("decided", "ApprovalRequestAlreadyDecidedError"),
+        ("wrong_reason", "DelegatedReasonInvalidError"),
+        ("old_sign_in", "fresh_sign_in_required"),
+    ],
+)
+async def test_the_row_of_a_refused_click_says_refused(
+    client: TestClient, embedding: AsyncMock, case: str, kind: str
+) -> None:
+    """One case per other family of console refusals: the row says ``outcome: refused``.
+
+    Not found, already decided (a reject click), a wrong reason text, and a
+    sign-in too old. The kind of reason is in ``error``: the error class, or
+    the code of a sign-in refusal.
+    """
+    await h.setup_ops(embedding)
+    key = make_rsa_keypair("kid-refused-click")
+    action = "reject" if case == "decided" else "approve"
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+        assert asked.status_code == 202, asked.text
+        request_id = uuid.UUID(asked.json()["approval_request_id"])
+        if case == "not_found":
+            request_id = uuid.uuid4()
+        if case == "decided":
+            await h.console_approve(client, key, request_id, sub="platform-b", action="reject")
+        clicked = await h.console_approve(
+            client,
+            key,
+            request_id,
+            sub="platform-c",
+            action=action,
+            reason="checked\n\nInstructed-by: someone" if case == "wrong_reason" else "checked",
+            signed_in_ago=86_400 if case == "old_sign_in" else 0,
+        )
+    status_code = 404 if case == "not_found" else 200
+    assert clicked.status_code == status_code
+    await h.assert_refused_click(
+        f"/ui/approvals/{request_id}/{action}", "platform-c", kind, status_code
+    )
 
 
 @pytest.mark.asyncio

@@ -40,11 +40,20 @@
     op_id         -- str: the dispatched op id (for the heading)
     chain         -- dict | None: {work_ref, step, total} when the parked
                      request is step k of N in its change ticket (#3596)
+    sign_in_url   -- str (optional): set when a call with ``reveal_secret``
+                     did not run for want of a fresh second sign-in
+    holds_secret  -- bool (optional): the result shows a secret value; it is
+                     marked ``hx-history="false"``, so htmx keeps no
+                     page-history copy of the page
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
 
-{% if error_message %}
+{% if sign_in_url is defined and sign_in_url %}
+  {#- A call with ``reveal_secret`` did not run: the second sign-in is
+      older than 5 minutes. The link to sign in again; no value. -#}
+  {% include "secret_values/_sign_in_needed.html" %}
+{% elif error_message %}
   {#- Inline form error (400): malformed params or a missing target name.
       The op was never dispatched. -#}
   <div role="alert" class="alert alert-error" data-run-status="form_error">
@@ -151,7 +160,7 @@
   </div>
 {% elif envelope.status == "ok" %}
   {%- set handle = envelope.get("handle") -%}
-  <div class="space-y-3" data-run-status="ok">
+  <div class="space-y-3" data-run-status="ok"{% if holds_secret is defined and holds_secret %} hx-history="false"{% endif %}>
     <div class="flex items-center gap-2">
       {{ badge("executed", variant="success") }}
       {% if envelope.get("duration_ms") is not none %}

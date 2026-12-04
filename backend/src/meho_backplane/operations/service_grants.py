@@ -454,15 +454,21 @@ def descriptor_credential_waits(descriptor: EndpointDescriptor) -> bool:
     return credential_call_waits(descriptor.op_id, getattr(descriptor, "op_class", None))
 
 
-def per_call_approval_grant_reason(op_id: str) -> str | None:
+def per_call_approval_grant_reason(
+    op_id: str, descriptor: EndpointDescriptor | None = None
+) -> str | None:
     """Return why a grant cannot cover *op_id*, or ``None`` when it can.
 
     A connector marks an operation with
     :func:`~meho_backplane.op_classes.declare_per_call_approval` when a
     person approves each of its calls. Grant create refuses it and
-    :func:`consult_and_record_grant` never lets a grant row clear it.
+    :func:`consult_and_record_grant` never lets a grant row clear it. A
+    mark for one connector counts for the connector of *descriptor*; with
+    no descriptor, a mark of any connector counts.
     """
-    if not needs_per_call_approval(op_id):
+    if not needs_per_call_approval(
+        op_id, getattr(descriptor, "product", None), getattr(descriptor, "impl_id", None)
+    ):
         return None
     return f"A standing grant cannot cover {op_id}: a person approves each call."
 
@@ -526,7 +532,7 @@ def never_covered_reason(descriptor: EndpointDescriptor) -> tuple[NeverCoveredKi
     patterns = get_settings().service_grant_delete_shaped_patterns
     checks: tuple[tuple[NeverCoveredKind, str | None], ...] = (
         ("credential", descriptor_credential_reason(descriptor)),
-        ("per_call_approval", per_call_approval_grant_reason(op_id)),
+        ("per_call_approval", per_call_approval_grant_reason(op_id, descriptor)),
         ("caller_address", caller_address_grant_reason(descriptor)),
         ("always_wait", always_wait_grant_reason(descriptor)),
         ("delete_shaped", delete_grant_reason(op_id, patterns, descriptor)),
@@ -566,7 +572,7 @@ def _sandbox_delete_exception(
     if params is not None and params_make_credential_call(op_id, params):
         return False
     if (
-        per_call_approval_grant_reason(op_id)
+        per_call_approval_grant_reason(op_id, descriptor)
         or caller_address_grant_reason(descriptor)
         or always_wait_grant_reason(descriptor)
     ):
@@ -957,7 +963,10 @@ class ServicePrincipalGrantService:
             payload.op_id, None, None
         ):
             raise GrantValidationError(credential_reason)
-        per_call_reason = per_call_approval_grant_reason(payload.op_id)
+        descriptor = await _resolve_descriptor_for_classification(
+            tenant_id, payload.connector_id, payload.op_id
+        )
+        per_call_reason = per_call_approval_grant_reason(payload.op_id, descriptor)
         if per_call_reason is not None:
             raise GrantValidationError(per_call_reason)
         floor_denial = role_floor_denial(payload.op_id, creator_role)
@@ -969,9 +978,6 @@ class ServicePrincipalGrantService:
             )
         _validate_expires_at(payload.expires_at)
 
-        descriptor = await _resolve_descriptor_for_classification(
-            tenant_id, payload.connector_id, payload.op_id
-        )
         stored_op_class = getattr(descriptor, "op_class", None)
         sandbox_delete = _sandbox_delete_exception(payload.op_id, stored_op_class, descriptor)
         address_reason = (

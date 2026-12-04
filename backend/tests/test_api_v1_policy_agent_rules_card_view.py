@@ -262,12 +262,12 @@ async def test_with_the_switch_off_a_card_shows_no_switch_on_part_and_a_click_st
     for part in ("runs_at_once", "planned_with_custom_policy", "tenant_rule:helper"):
         assert part not in page.text
     assert clicked.status_code == 200, clicked.text
-    (run_row,) = [
+    assert [
         row
         for row in await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID)
         if row.operator_sub == "tenant-admin-b"
-    ]
-    assert POLICY_CHANGED in str(run_row.payload)
+    ] == []
+    assert POLICY_CHANGED in clicked.text
     assert await a.stored_tenant() is None
     (request,) = await h.requests()
     assert request.proposed_effect["preview"] == stored

@@ -52,6 +52,7 @@ from fastapi import HTTPException
 
 from meho_backplane.api.v1.targets import probe_and_store_fingerprint, resolve_route_target
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.connectors.targets.ops import (
     _GROUP_KEY,
@@ -270,6 +271,7 @@ async def probe_policy_refusal(operator: Operator, row: Any) -> str | None:
     return await secondary_target_refusal(operator, _PROBE_ON_TARGET, row)
 
 
+@logs_without_store_text  # the whole probe: no log line holds store text
 async def targets_probe(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Detect one target's product and version and store it on the row.
 

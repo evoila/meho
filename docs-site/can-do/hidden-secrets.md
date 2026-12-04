@@ -44,7 +44,13 @@ More rules:
     - **REST, for every operation:** `POST /api/v1/approvals/<id>/reveal`.
     - **Command line, for a Vault secret read (`vault.kv.read`):**
       `meho secret read --approval <id> --field <name>`.
-    - **Console, for a Vault secret read:** "Show value" in the Vault view.
+    - **Console, for every operation:** the value page,
+      `/ui/secret-values/<id>`. The Vault view and the approval page link
+      to it. The console shows the value only when you signed in again
+      in the last 5 minutes; otherwise it shows a link to sign in again.
+      One sign-in covers every value you open in those 5 minutes. Each
+      shown value writes an audit row that says it was shown in the web
+      console.
     - **MCP (an AI tool such as Claude Code):** call `call_operation`
       again with the same `connector_id` and `op_id`, and
       `approval_request_id: <id>`. Send nothing else. This needs the

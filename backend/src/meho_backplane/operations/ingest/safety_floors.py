@@ -9,7 +9,12 @@ Four sources raise the parsed safety of an ingested operation:
   sees the full answer schema of the operation, with the shared schemas it
   uses, and it may set the op class of the operation (``op_class``): one of
   ``credential_read``, ``credential_write``, ``credential_mint`` or ``write``.
-  MEHO stores the class on the row, so every process applies it;
+  MEHO stores the class on the row, so every process applies it. A class
+  the package declared for this connector's operation
+  (:func:`~meho_backplane.op_classes.declared_connector_op_class`) is set
+  after the floor, unless the floor already set a secret class. When both
+  set a secret class and the two differ, an ingest that stores the class
+  stops; a read of a stored row takes the row's stored class;
 * the per-spec ``safety_overlay`` declared on the catalog row; and
 * the op class of the operation: a read whose answer holds credentials
   (``credential_read``, see :mod:`meho_backplane.operations.credential_read`)
@@ -31,10 +36,15 @@ catalog row and no overlay list: a marker on the operation is enough.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from meho_backplane.broadcast.events import resolve_op_class
-from meho_backplane.op_classes import CREDENTIAL_CHANGE_OP_CLASSES
+from meho_backplane.op_classes import (
+    CONNECTOR_OP_CLASSES,
+    CREDENTIAL_CHANGE_OP_CLASSES,
+    CREDENTIAL_OP_CLASSES,
+    declared_connector_op_class,
+)
 from meho_backplane.operations.caller_address import (
     has_caller_address,
     raise_for_caller_address,
@@ -48,11 +58,15 @@ from meho_backplane.operations.ingest.exceptions import InvalidOpClassError
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
 from meho_backplane.operations.switch_registration import check_switch_names
 
+if TYPE_CHECKING:
+    from meho_backplane.db.models import EndpointDescriptor
+
 __all__ = [
     "FLOOR_OP_CLASSES",
     "apply_safety_floor",
     "has_safety_floor",
     "register_ingest_safety_floor",
+    "secret_classes_that_differ",
 ]
 
 IngestSafetyFloor = Callable[[str, EndpointDescriptorProto], EndpointDescriptorProto]
@@ -62,10 +76,7 @@ _FLOORS: dict[tuple[str, str], IngestSafetyFloor] = {}
 #: an operation reads the class stored on the row first
 #: (:mod:`meho_backplane.operations.op_class_of`), so MEHO has a rule for each
 #: of them on every call.
-FLOOR_OP_CLASSES: Final[frozenset[str]] = CREDENTIAL_CHANGE_OP_CLASSES | {
-    "credential_read",
-    "write",
-}
+FLOOR_OP_CLASSES: Final[frozenset[str]] = CONNECTOR_OP_CLASSES
 
 _SAFETY_RANK: dict[SafetyLevel, int] = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
 
@@ -164,6 +175,60 @@ def _check_op_class(proto: EndpointDescriptorProto) -> None:
         )
 
 
+def _two_secret_classes(floor_class: str | None, declared: str | None) -> bool:
+    return (
+        floor_class in CREDENTIAL_OP_CLASSES
+        and declared in CREDENTIAL_OP_CLASSES
+        and floor_class != declared
+    )
+
+
+def secret_classes_that_differ(
+    *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
+) -> tuple[str, str] | None:
+    """The connector floor's and the package's secret classes of *proto*, when they differ.
+
+    An ingest of such an operation stops (:func:`apply_safety_floor`).
+    ``None`` when the two agree or at most one of them is a secret class.
+    """
+    floor = _FLOORS.get((product, impl_id))
+    floor_class = (floor(version, proto) if floor is not None else proto).op_class
+    declared = declared_connector_op_class(product, impl_id, proto.op_id)
+    if floor_class is None or declared is None or not _two_secret_classes(floor_class, declared):
+        return None
+    return floor_class, declared
+
+
+def _apply_declared_class(
+    *,
+    product: str,
+    impl_id: str,
+    proto: EndpointDescriptorProto,
+    stored_row: EndpointDescriptor | None,
+) -> EndpointDescriptorProto:
+    """Set the class a package declared for this connector's operation.
+
+    A secret class the floor set stays: a declared class never replaces it.
+    When the floor and the package set two different secret classes, an
+    ingest that stores the class stops with :class:`InvalidOpClassError`:
+    one operation has one secret class. A read of a stored row
+    (*stored_row*) never stops: it takes the row's stored class.
+    """
+    declared = declared_connector_op_class(product, impl_id, proto.op_id)
+    if _two_secret_classes(proto.op_class, declared):
+        if stored_row is not None:
+            return proto.model_copy(update={"op_class": stored_row.op_class})
+        raise InvalidOpClassError(
+            f"operation {proto.op_id!r} of connector {product}/{impl_id}: the connector's "
+            f"safety floor sets the secret class {proto.op_class!r}, and the package marks "
+            f"the operation {declared!r}. One operation can have only one secret class. "
+            "Change the floor or the mark so that they agree."
+        )
+    if declared is None or declared == proto.op_class or proto.op_class in CREDENTIAL_OP_CLASSES:
+        return proto
+    return proto.model_copy(update={"op_class": declared})
+
+
 def has_safety_floor(
     *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
 ) -> bool:
@@ -173,13 +238,28 @@ def has_safety_floor(
 
 
 def apply_safety_floor(
-    *, product: str, version: str, impl_id: str, proto: EndpointDescriptorProto
+    *,
+    product: str,
+    version: str,
+    impl_id: str,
+    proto: EndpointDescriptorProto,
+    stored_row: EndpointDescriptor | None = None,
 ) -> EndpointDescriptorProto:
-    """Apply the connector floor, the catalog overlay, then the three marker floors, to *proto*."""
-    check_switch_names(proto.parameter_schema, op_id=proto.op_id)
+    """Apply the connector floor, the catalog overlay, then the three marker floors, to *proto*.
+
+    An ingest that stores the class passes no *stored_row*: two different
+    secret classes from the floor and the package stop it. A read of a
+    stored row passes the row and never stops: the row's stored class
+    counts, and the switch check of the schema is left to the caller.
+    """
+    if stored_row is None:
+        check_switch_names(proto.parameter_schema, op_id=proto.op_id)
     floor = _FLOORS.get((product, impl_id))
     floored = floor(version, proto) if floor is not None else proto
     _check_op_class(floored)
+    floored = _apply_declared_class(
+        product=product, impl_id=impl_id, proto=floored, stored_row=stored_row
+    )
     overlaid = _apply_catalog_overlay(product=product, version=version, proto=floored)
     return _apply_caller_address_floor(
         _apply_credential_change_floor(_apply_credential_read_floor(overlaid))

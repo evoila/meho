@@ -842,6 +842,12 @@ module): it sends one request on the pooled client inside `login_request`, so a
 package never calls the private `_http_client`. The docs page for package authors explains it ("Logins and redirects"), and
 `tests/test_connector_kit_login_request.py` checks it with a made-up package.
 
+The kit also has `OperatorTokenRequiredError` (kit 1.14), from
+`connectors/_shared/vault_creds.py`. A package raises it when a call needs a
+person's sign-in to read the target's secret and has none, for any secret
+store. It is a subclass of `VaultCredentialsReadError`. The scheduled topology
+run counts it as a skipped target, not a failure (see `topology.md`).
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

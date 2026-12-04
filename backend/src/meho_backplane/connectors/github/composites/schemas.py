@@ -17,8 +17,8 @@ Same conventions as the other composite schema modules
   the register-time enum value for the issue body's "read" label --
   / ``requires_approval=False``). #2081 adds the four board + sub-issue
   composites (``project_view`` read; ``project_item_add`` /
-  ``project_item_set_field`` / ``sub_issue_add`` writes) and reuses this
-  module's pattern.
+  ``project_item_set_field`` writes) and reuses this module's pattern.
+  The sub-issue schemas are in :mod:`.schemas_sub_issues`.
 """
 
 from __future__ import annotations
@@ -38,8 +38,6 @@ __all__ = [
     "REPO_CREATE_RESPONSE_SCHEMA",
     "REPO_VIEW_PARAMETER_SCHEMA",
     "REPO_VIEW_RESPONSE_SCHEMA",
-    "SUB_ISSUE_ADD_PARAMETER_SCHEMA",
-    "SUB_ISSUE_ADD_RESPONSE_SCHEMA",
 ]
 
 
@@ -429,89 +427,6 @@ PROJECT_ITEM_SET_FIELD_RESPONSE_SCHEMA: dict[str, Any] = {
         },
     },
     "description": "The board item updated by updateProjectV2ItemFieldValue.",
-}
-
-
-# ===========================================================================
-# gh.composite.sub_issue_add (sub-issue linkage REST write, #2081)
-# ===========================================================================
-
-
-SUB_ISSUE_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["owner", "repo", "issue_number", "sub_issue_number"],
-    "properties": {
-        "owner": {
-            "type": "string",
-            "minLength": 1,
-            "description": (
-                "The repository owner (user or org login). Must match the target's repository."
-            ),
-        },
-        "repo": {
-            "type": "string",
-            "minLength": 1,
-            "description": (
-                "The repository name, without the owner. Must match the target's repository."
-            ),
-        },
-        "issue_number": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "The parent issue's number (the ``#N`` the sub-issue is linked under).",
-        },
-        "sub_issue_number": {
-            "type": "integer",
-            "minimum": 1,
-            "description": (
-                "The number of the issue to link under the parent. It must be an issue "
-                "(not a pull request) of the same repository. MEHO reads its database id."
-            ),
-        },
-        "replace_parent": {
-            "type": "boolean",
-            "description": (
-                "When ``true``, move a sub-issue that already has a different parent "
-                "under this one. Omit to use GitHub's default (reject if already parented)."
-            ),
-        },
-    },
-    "description": (
-        "Parameters for gh.composite.sub_issue_add. Wraps "
-        "POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues."
-    ),
-}
-
-
-SUB_ISSUE_ADD_RESPONSE_SCHEMA: dict[str, Any] = {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "required": ["parent", "parent_number", "sub_issue_number", "sub_issue_id", "status"],
-    "properties": {
-        "parent": {
-            "description": (
-                "The parent issue payload GitHub returns (201). Surfaced verbatim so "
-                "the caller can read the updated ``sub_issues_summary`` count."
-            ),
-        },
-        "parent_number": {"type": "integer", "description": "Echo of the parent issue number."},
-        "sub_issue_number": {
-            "type": "integer",
-            "description": "Echo of the linked sub-issue number.",
-        },
-        "sub_issue_id": {
-            "type": "integer",
-            "description": "The linked sub-issue's database id, as MEHO read it.",
-        },
-        "status": {
-            "type": "string",
-            "enum": ["linked"],
-            "description": "Always ``linked`` on success.",
-        },
-    },
-    "description": "The parent issue after the sub-issue was linked.",
 }
 
 

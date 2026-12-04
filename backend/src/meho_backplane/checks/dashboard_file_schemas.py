@@ -17,7 +17,7 @@ own site (``target_map``).
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -151,6 +151,22 @@ class DashboardFile(BaseModel):
     def placeholders(self) -> list[str]:
         """Every target placeholder the Sensors use, sorted."""
         return sorted({s.target for s in self.sensors if s.target is not None})
+
+    def to_json(self) -> dict[str, Any]:
+        """The file as the export writes it.
+
+        A Sensor's ``failed_call_state`` is left out when it is ``unknown``
+        (the default), so the file still imports on a site whose importer
+        does not know the field. The import reads a missing field as
+        ``unknown``.
+        """
+        plain = {
+            index
+            for index, sensor in enumerate(self.sensors)
+            if sensor.failed_call_state == SensorFailedCallState.UNKNOWN
+        }
+        exclude: dict[str, Any] = {"sensors": {i: {"failed_call_state"} for i in plain}}
+        return self.model_dump(mode="json", exclude=exclude)
 
 
 class DashboardImportRequest(BaseModel):

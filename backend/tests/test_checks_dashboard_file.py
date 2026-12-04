@@ -26,6 +26,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
+import jsonschema
 import pytest
 import respx
 from fastapi.testclient import TestClient
@@ -33,6 +34,7 @@ from sqlalchemy import func, select, update
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.checks.dashboard_file_schemas import DashboardFile
 from meho_backplane.connectors import (
     Connector,
     FingerprintResult,
@@ -302,12 +304,39 @@ async def test_export_holds_settings_and_placeholders(client: TestClient, key: A
     assert by_name["items-b"]["target"] == "site-a-two"
     assert by_name["items-c"]["target"] is None
     assert by_name["items-b"]["cron_expr"] == "*/5 * * * *"
-    assert by_name["items-a"]["failed_call_state"] == "unknown"
+    # The default is left out; a chosen value is in the file.
+    assert "failed_call_state" not in by_name["items-a"]
+    assert "failed_call_state" not in by_name["items-b"]
     assert by_name["items-c"]["failed_call_state"] == "critical"
     # No ids, no state and no mail address in the file.
     text = str(exported)
     assert "ops@example.com" not in text
     assert "last_state" not in text and "'id'" not in text
+
+
+def _released_file_schema() -> dict[str, Any]:
+    """The file schema of release 0.49.0: today's, without ``failed_call_state``.
+
+    That release refuses every Sensor field it does not know.
+    """
+    schema = DashboardFile.model_json_schema()
+    sensor = schema["$defs"]["DashboardFileSensor"]
+    assert sensor["additionalProperties"] is False
+    del sensor["properties"]["failed_call_state"]
+    return schema
+
+
+@pytest.mark.asyncio
+async def test_default_export_passes_the_released_schema(client: TestClient, key: Any) -> None:
+    exported = await _setup(client, key)
+    released = _released_file_schema()
+    # Only items-c chose a failed_call_state. Without it, the file is the
+    # export of a Dashboard whose Sensors all keep the default.
+    defaults = {**exported, "sensors": [s for s in exported["sensors"] if s["name"] != "items-c"]}
+    jsonschema.validate(defaults, released)
+    # The released schema does refuse the field, so the check is real.
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(exported, released)
 
 
 @pytest.mark.asyncio
@@ -385,6 +414,9 @@ async def test_export_from_a_import_into_b_gives_equal_sensors(
     assert in_b["items-a"].target == {"name": "site-b-one"}
     assert in_b["items-b"].target == {"name": "site-b-two"}
     assert in_b["items-c"].target is None
+    # A chosen failed_call_state survives export and import; the default too.
+    assert in_b["items-c"].failed_call_state == "critical"
+    assert in_b["items-a"].failed_call_state == "unknown"
 
     # Exporting from B gives the same file, with B's target names.
     again = client.get(_EXPORT, params={"name": "estate"}, headers=headers_b).json()

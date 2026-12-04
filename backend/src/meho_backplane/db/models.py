@@ -7646,7 +7646,7 @@ class ApprovalRequest(Base):
 
     * ``reveal_secret`` -- Boolean NOT NULL DEFAULT ``false``. The requester
       asked for the hidden values of the answer (``reveal_secret: true``;
-      an agent is refused before the call waits). It is not a parameter of
+      only a call from a console value page gives the values). It is not a parameter of
       the operation: it is not in ``params``, not in the encrypted payload
       of a credential write, and not part of ``params_hash``. Every
       approved run reads it here, also the re-run of a failed credential

@@ -519,7 +519,7 @@ Two kinds of rows carry a keyed hash of a call's params:
     reveal runs when the person who asked fetches it" below). A flag sent
     again with the params of a run comes off before the hash check and
     does not change the stored choice (see
-    [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
+    [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-only-in-the-web-console)).
   - Every approval surface shows the choice, so the approver knows that
     approving lets the requester see the secret values once. REST
     (`ApprovalRequestView.reveal_secret`) and MCP (`meho_approvals_list` /
@@ -533,10 +533,11 @@ Two kinds of rows carry a keyed hash of a call's params:
     (`cli/internal/cmd/approvals/reveal.go`). Tests:
     `tests/test_approval_surfaces_reveal_secret.py`,
     `cli/internal/cmd/approvals/reveal_test.go`.
-  - A service principal's `reveal_secret: true` always waits for a
-    person's approval, also on a call the policy gate would run at once
-    (`dispatcher._reveal_waits_for_approval`). So the request reaches
-    these surfaces before any value is returned.
+  - Only a call in the web console makes such a request. A call with
+    `reveal_secret: true` from a token (command line, REST, MCP, an agent
+    or a service login) does not run and makes no request: it gets a link
+    to the console (see "A token call with `reveal_secret` gets a link to
+    the web console" below).
 - **Audit rows** (`payload.params_hash` on dispatch, MCP and hosted-agent
   tool rows, and `operation_run.params_hash`) store the hash, not the params.
   They use the same keyed hash, but each secret-named value (`password`,
@@ -2899,6 +2900,65 @@ the requester.
 the credential-write re-run tests in `tests/test_secret_values_hidden.py`
 and `tests/migrations/test_migration_0131_add_approval_request_reveal_secret.py`.
 
+## A token call with `reveal_secret` gets a link to the web console
+
+MEHO shows secret values only in the web console. The check is in the
+one dispatch path that the command line, REST and MCP share
+(`operations/dispatcher.py`, `_reveal_in_console_only`; the texts and the
+link are in `operations/reveal_in_console.py`).
+
+- **Which calls.** Every call with `reveal_secret: true` that does not
+  carry the mark `console_value_page`, or whose caller is not a person
+  signed in to the console with no agent acting for them
+  (`reveal_in_console.gets_console_link`). Only the Operations page, the
+  Vault page and the value page pass the mark. It is an argument of the
+  one call (`dispatch`, `call_operation`, `preview_operation`), never a
+  field of the caller or a context variable, so a copied or delegated
+  caller and a step of a multi-step operation never have it. So a
+  person's token, an agent login, a hosted agent run started from the
+  console and its approval waiter, and a service login get the link, on
+  the command line, REST and MCP. An approval does not change this.
+- **Where.** Right after the operation lookup, before every other check.
+  Only a blocked person, a stopping pod and the target name lookup answer
+  before it. The preview asks the same function at the same place. It
+  answers `status: "error"` with the same `error` and `extras` (the form
+  of a preview refused before it would wait), which the REST preview model
+  and the MCP output schema accept.
+- **What happens.** The call does not run and MEHO makes no approval
+  request, also at a level that would run at once. The policy gate is
+  not asked. `_protect_secret_values` never builds the `"revealed"` view
+  for a token call.
+- **The answer.** `status: "denied"`, so the HTTP status (200) and the
+  exit code of `meho operation call` (1) are the ones of every refused
+  call. `error` is one fixed sentence and the link: "MEHO shows secret
+  values only in the web console. A person opens this link, runs the
+  read there and sees the value: <link>". For programs:
+  `extras.reveal: "console_only"`, `extras.console_link: <link>` and
+  `extras.reason_code: "reveal_console_only"`.
+- **The link.** It opens the console's Operations page with the
+  connector, the operation and the target of the call filled in
+  (`/ui/operations?connector_id=...&op=...&target=...`,
+  `operations_page_path`). It holds no parameter value. It starts with
+  `BACKPLANE_URL` when that is set; without it, the link is the path
+  alone. In the console the person runs the read, signs in again when
+  the sign-in is too old, waits for an approval when the level asks for
+  one, and sees the value.
+- **Audit.** Each such call writes one `policy_decision` row with
+  `result_status: "denied"`, `payload.reveal_secret: true` and the reason
+  code. It holds no value.
+- **No `no-store`.** The answer holds no value, so it keeps the usual
+  headers.
+- **A call without `reveal_secret`** answers as before: the same fields,
+  each secret value replaced by the placeholder, no link and no sentence.
+
+Tests: `tests/test_reveal_in_console_only.py` (REST and MCP),
+`tests/test_reveal_console_value_page.py` (hosted agent runs, the token
+fetch of an approved request, every check after the link, the preview),
+`tests/cross/test_console_value_page_mark_source.py` (only the three pages set
+the mark),
+`tests/test_secret_values_hidden.py` (every kind of login, both levels,
+the link), `cli/internal/cmd/operation/call_reveal_link_test.go`.
+
 ## An approved secret reveal runs when the person who asked fetches it
 
 Every request with `reveal_secret: true` that waits for a second
@@ -2937,15 +2997,23 @@ for the person who asked, not a run. The code is in
   /api/v1/approvals/{id}/reveal` has class `credential_read`, never a
   plain `read`: its answer holds a secret value, and the run may change
   something.
-- **The person who asked fetches the value.** `POST
-  /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
+- **The person who asked fetches the value on the value page.** The
   console's value page (`POST /ui/secret-values/{id}`, see the next
-  point), `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
-  `call_operation` with `approval_request_id` on MCP
+  point) calls `fetch_approved_reveal(..., console_value_page=True)`. It
+  runs the operation through
+  `resume_dispatch_after_approval(..., requester_fetch=True,
+  console_value_page=True)` and gives the value only in that one answer.
+  `POST /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`)
+  and, with `MCP_REVEAL_FETCH` on, `call_operation` with
+  `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
-  call `fetch_approved_reveal`. It runs the
-  operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
-  and gives the value only in that one answer.
+  carry no mark, and neither does any other caller outside the console.
+  The state of the request is answered first, read only:
+  not approved yet, `already_used`, `window_passed`. A fetch that would
+  get the value is refused with `console_only` (REST: `409
+  reveal_console_only`), the fixed sentence and the link to the value
+  page. Nothing runs and nothing is used up. The try writes its one
+  `approval.reveal` row.
 - **The value page of the web console.** `/ui/secret-values/{id}`
   (`ui/routes/secret_values/`) shows the value of an approved request
   with `reveal_secret`, for every operation. It is the console's one
@@ -3006,16 +3074,16 @@ for the person who asked, not a run. The code is in
   refused fetch, a run that was refused (for example the target changed)
   or ended with an error, the stored run result
   (`GET /api/v1/approvals/{id}/result`), the request view, and the same
-  call without `reveal_secret`. A person's `reveal_secret: true` on a
-  plain read runs at once, with no approval, and says no-store too.
+  call without `reveal_secret`. A token call with `reveal_secret: true`
+  holds no value either: it gets the link to the console.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
   `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
   `tests/test_mcp_reveal_fetch.py`.
 - **A reveal call cannot run in the background.** `reveal_secret: true`
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad
-  input (reason `reveal_secret_with_async`) on MCP `call_operation`. The
-  call runs at once, or through an approval.
+  input (reason `reveal_secret_with_async`) on MCP `call_operation`. In
+  the web console the call runs at once, or through an approval.
 - **Once, and only for a short time.** The fetch must win the one-resumer
   claim, so a second fetch is refused (`reveal_already_used`). It must
   come within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS` (default 900, 15
@@ -3048,12 +3116,8 @@ for the person who asked, not a run. The code is in
     send is refused with `already_used`; another login gets
     `not_request_owner`; another tenant and an unknown id get
     `approval_request_not_found`. A request stored with `reveal_secret` is
-    refused with `is_a_reveal`; nothing is used up. Its text names only the
-    ways that give the answer of this operation: `POST
-    /api/v1/approvals/{id}/reveal` for every operation, MCP
-    `call_operation` with `approval_request_id` while `MCP_REVEAL_FETCH`
-    is on, and `meho secret read --approval` and the console button only
-    for `vault.kv.read`.
+    refused with `is_a_reveal`; nothing is used up. Its text names the
+    value page in the web console, the one way that gives the answer.
   - **Size limit.** The answer of the run goes through the response size
     limit of every `call_operation` answer
     (`RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`), on REST and on MCP. Over

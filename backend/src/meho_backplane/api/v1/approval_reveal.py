@@ -22,7 +22,10 @@ HTTP status codes:
 * 404 -- no such request in the caller's tenant.
 * 409 -- the fetch is refused and nothing ran: the request is not a reveal,
   is not approved, was already fetched, its time passed, or its stored params
-  no longer match. ``detail`` is ``reveal_<code>: <message>``.
+  no longer match. ``detail`` is ``reveal_<code>: <message>``. A fetch here
+  of an approved reveal gets ``reveal_console_only``: the fixed sentence and
+  the link to the value page in the web console, where the person who asked
+  sees the value. Nothing is used up.
 
 The 403, 404 and 409 answers carry no value, so they keep the usual headers.
 """
@@ -75,7 +78,11 @@ async def reveal_approved_request(
     response: Response,
     operator: Operator = Depends(verify_jwt_and_bind),
 ) -> ApprovalRevealResult:
-    """Run an approved secret reveal once and return the value to the person who asked."""
+    """Fetch an approved secret reveal: 409 ``reveal_console_only`` with the console link.
+
+    The person who asked sees the value on the value page in the web console.
+    Nothing is used up.
+    """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.reveal",
         # The answer holds a secret value, and the run may change something.

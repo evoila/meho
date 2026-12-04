@@ -1222,7 +1222,7 @@ versions:
 
 A status the CLI does not know in an `OperationResult` gets the same
 treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`,
-`meho operation call`, and `meho secret read`) says the backplane is
+and `meho operation call`) says the backplane is
 probably newer than the CLI, that the operation may have run or be
 waiting for approval, and points at `meho status`. The exit code stays
 `4` (`unexpected_response`) because the CLI cannot tell whether the

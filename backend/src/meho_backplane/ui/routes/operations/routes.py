@@ -185,7 +185,6 @@ import json
 import uuid
 from functools import partial
 from typing import Any, Final
-from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
@@ -213,6 +212,7 @@ from meho_backplane.operations.operation_run_service import (
     get_operation_run_service,
     run_result_visible_to,
 )
+from meho_backplane.operations.reveal_in_console import operations_page_path
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
@@ -690,18 +690,6 @@ async def _render_results(
     return get_templates().TemplateResponse(request, "operations/_results.html", context)
 
 
-def operations_page_path(connector_id: str, op_id: str, target: str | None = None) -> str:
-    """The Operations page address that opens the run window of *op_id*.
-
-    It names the connector, the operation and the target. It never holds a
-    parameter value: the person types the params in the run window.
-    """
-    query = {"connector_id": connector_id, "op": op_id}
-    if target:
-        query["target"] = target
-    return f"/ui/operations?{urlencode(query)}"
-
-
 async def _open_run(
     operator: Operator, connector_id: str, op_id: str, target: str
 ) -> dict[str, str] | None:
@@ -840,7 +828,7 @@ async def _render_preview(
         "target": _form_target(target),
         "params": parsed_params,
     }
-    envelope = await preview_operation(operator, arguments)
+    envelope = await preview_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures now ride the envelope (``target_required``
     # / ``no_target``) instead of raising. Render them as the drawer's inline
     # form error rather than a preview result, preserving the pre-#136 UX; every
@@ -1087,7 +1075,7 @@ async def _render_call_result(
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
-        envelope = await call_operation(operator, arguments)
+        envelope = await call_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures ride the envelope (``target_required`` /
     # ``no_target``) instead of raising; render them as the inline form error,
     # preserving the pre-#136 UX. Every other envelope status renders normally.

@@ -247,7 +247,7 @@ async def _try_show(
         return _page(request, session, "secret_values/_value.html", context)
     try:
         with answer_scope() as mark:
-            result = await fetch_approved_reveal(operator, request_id)
+            result = await fetch_approved_reveal(operator, request_id, console_value_page=True)
     except (ApprovalNotFoundError, ResultAccessForbiddenError) as exc:
         attempt.reason = "not_found"
         raise _not_found() from exc

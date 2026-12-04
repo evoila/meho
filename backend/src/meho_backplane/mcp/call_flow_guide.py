@@ -7,10 +7,9 @@ When a session starts, MEHO sends the MCP ``initialize.instructions``
 text. With the ``MCP_CALL_FLOW_GUIDE`` switch on, that text starts with
 this guide. It explains once, in order, how to find and call an
 operation: connectors and targets, groups, search and the exact
-contract, preview, the call, result handles, and approval. An approved
-call with ``reveal_secret: true`` does not run by itself; the approval
-step says how the person who asked gets the value, by the
-``MCP_REVEAL_FETCH`` switch.
+contract, preview, the call, result handles, and approval. The call
+step says that a call with ``reveal_secret: true`` does not run: it gets
+a link to the web console, where a person sees the value.
 
 The switch is off by default. With it off, the session-start text does
 not change.
@@ -46,7 +45,7 @@ CALL_FLOW_BLOCK_END: Final[str] = "<<END_CALL_FLOW>>"
 #: The tool without which the guide is left out.
 _CALL_TOOL: Final[str] = "call_operation"
 
-#: The approval step. :func:`call_flow_guide` adds the reveal note to it.
+#: The approval step.
 _APPROVAL_STEP: Final[str] = (
     "Some calls wait for a person's approval. Then `status` is "
     "`awaiting_approval`: nothing has run yet. Tell the user and give "
@@ -82,7 +81,10 @@ CALL_FLOW_STEPS: Final[tuple[tuple[frozenset[str], str], ...]] = (
         frozenset({_CALL_TOOL}),
         "`call_operation` takes `connector_id`, `op_id`, `target` and "
         "`params`. Use only the parameters of the contract. If the answer "
-        "says `invalid_params`, fix `params` before you call again.",
+        "says `invalid_params`, fix `params` before you call again. A call "
+        "with `reveal_secret: true` does not run: it gets a link to the web "
+        "console, where a person sees the value. A call with "
+        "`reveal_secret: true` never returns a value here.",
     ),
     (
         frozenset({"result_query"}),
@@ -93,38 +95,16 @@ CALL_FLOW_STEPS: Final[tuple[tuple[frozenset[str], str], ...]] = (
     (frozenset({_CALL_TOOL}), _APPROVAL_STEP),
 )
 
-#: Added to the approval step: an approved ``reveal_secret`` call does not
-#: run by itself. With ``MCP_REVEAL_FETCH`` on, the person who asked gets the
-#: value with one more ``call_operation``; with it off, outside MCP.
-_REVEAL_WITH_FETCH: Final[str] = (
-    " A `reveal_secret: true` call differs: approval runs nothing. Then "
-    "call `call_operation` again with only `connector_id`, `op_id` and "
-    "`approval_request_id` to get the value."
-)
-_REVEAL_WITHOUT_FETCH: Final[str] = (
-    " A `reveal_secret: true` call differs: approval runs nothing. The "
-    "person who asked gets the value in the MEHO console or command line."
-)
 
-
-def call_flow_guide(tool_names: Collection[str], *, reveal_fetch: bool = False) -> str:
+def call_flow_guide(tool_names: Collection[str]) -> str:
     """Return the guide for a session that sees *tool_names*.
-
-    *reveal_fetch* is the ``MCP_REVEAL_FETCH`` switch. It picks how the
-    approval step says to get the value of an approved ``reveal_secret``
-    call.
 
     Returns ``""`` when ``call_operation`` is not in *tool_names*, so the
     band join in ``_session_instructions`` drops it cleanly.
     """
     if _CALL_TOOL not in tool_names:
         return ""
-    reveal_note = _REVEAL_WITH_FETCH if reveal_fetch else _REVEAL_WITHOUT_FETCH
-    steps = [
-        text + reveal_note if text == _APPROVAL_STEP else text
-        for tools, text in CALL_FLOW_STEPS
-        if tools <= set(tool_names)
-    ]
+    steps = [text for tools, text in CALL_FLOW_STEPS if tools <= set(tool_names)]
     lines = [
         CALL_FLOW_BLOCK_START,
         "## How to find and call an operation",

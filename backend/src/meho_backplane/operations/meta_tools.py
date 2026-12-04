@@ -1893,6 +1893,7 @@ async def _call_operation_impl(
     *,
     approved: bool,
     resolved_target: Any = None,
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve target + dispatch; shared body for the approved/unapproved entries.
 
@@ -1990,6 +1991,7 @@ async def _call_operation_impl(
                 # #3486: retry key for a parked call, a MEHO dispatch control
                 # like ``preview_hash`` -- never part of ``params``.
                 idempotency_key=arguments.get("idempotency_key"),
+                console_value_page=console_value_page,
             )
     finally:
         if work_ref_token is not None:
@@ -2014,6 +2016,8 @@ async def _call_operation_impl(
 async def call_operation(
     operator: Operator,
     arguments: dict[str, Any],
+    *,
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Invoke :func:`~meho_backplane.operations.dispatch` for ``op_id``.
 
@@ -2038,8 +2042,11 @@ async def call_operation(
     ``target_required``, a supplied-but-unresolvable name → ``no_target``
     (see :func:`_resolve_target_or_error`). So the meta-tool never raises
     for operator-input faults and the MCP transport keeps a uniform shape.
+    *console_value_page*: the mark of a console value page (:mod:`.reveal_in_console`).
     """
-    return await _call_operation_impl(operator, arguments, approved=False)
+    return await _call_operation_impl(
+        operator, arguments, approved=False, console_value_page=console_value_page
+    )
 
 
 async def call_operation_with_approval(
@@ -2089,6 +2096,8 @@ async def call_operation_with_approval(
 async def preview_operation(
     operator: Operator,
     arguments: dict[str, Any],
+    *,
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 
@@ -2144,6 +2153,7 @@ async def preview_operation(
         op_id=op_id,
         target=resolved_target,
         params=params,
+        console_value_page=console_value_page,
     )
     _log.info(
         "preview_operation",

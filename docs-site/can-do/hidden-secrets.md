@@ -26,10 +26,18 @@ More rules:
 
 - MEHO also finds secrets in free text, for example private key blocks
   and labels such as `DB_PASSWORD=`.
-- A person or a service principal can ask for the real value with
-  `reveal_secret: true`. An agent is refused. When the operation reads a
-  secret, such as a Vault secret read, the request waits until a second
-  person approves it. For every request with `reveal_secret` that waits
+- MEHO shows a real value only in the web console. A call with
+  `reveal_secret: true` on the command line, REST or MCP does not run,
+  from a person, an agent or a service login. It gets one sentence and a
+  link to the console's Operations page, with the connector, the
+  operation and the target filled in. The link holds no parameter value.
+  For programs, the answer has `extras.reveal: "console_only"` and
+  `extras.console_link`. A call without `reveal_secret` answers as
+  before.
+- In the console, a person asks for the real value with
+  `reveal_secret: true`. When the operation reads a secret, such as a
+  Vault secret read, the request waits until a second person approves
+  it. For every request with `reveal_secret` that waits
   for approval, approving does not run the operation. The person who
   asked then runs it. When the operation reads an existing secret, the
   answer has the value. This works once, and only for 15 minutes after
@@ -37,13 +45,16 @@ More rules:
   person who approved does not see the value, and MEHO does not store it.
   No browser or proxy keeps the answer with the value: it says
   `Cache-Control: no-store`. The same is true when a person sees the
-  values at once, on a read that needs no approval.
+  values at once in the console, on a read that needs no approval.
 - A call with `reveal_secret: true` cannot run in the background. With
-  `async: true` it is refused. It runs at once, or through an approval.
+  `async: true` it is refused.
 - How the person who asked gets the value:
-    - **REST, for every operation:** `POST /api/v1/approvals/<id>/reveal`.
-    - **Command line, for a Vault secret read (`vault.kv.read`):**
-      `meho secret read --approval <id> --field <name>`.
+    - **REST, the command line and MCP do not give it.**
+      `POST /api/v1/approvals/<id>/reveal` and, with the switch
+      `MCP_REVEAL_FETCH` on, `call_operation` with
+      `approval_request_id: <id>` answer with one sentence and the link
+      to the value page. Every caller outside the console gets that
+      sentence and link. Nothing runs, and the approval stays usable.
     - **Console, for every operation:** the value page,
       `/ui/secret-values/<id>`. The Vault view and the approval page link
       to it. The console shows the value only when you signed in again
@@ -51,12 +62,7 @@ More rules:
       One sign-in covers every value you open in those 5 minutes. Each
       shown value writes an audit row that says it was shown in the web
       console.
-    - **MCP (an AI tool such as Claude Code):** call `call_operation`
-      again with the same `connector_id` and `op_id`, and
-      `approval_request_id: <id>`. Send nothing else. This needs the
-      switch `MCP_REVEAL_FETCH`, which is off by default. With it off, a
-      person who works through MCP uses the command line or the console.
-    - A second try is refused, and it shows no value.
+    - A second try on the value page is refused, and it shows no value.
 - A built-in operation that makes a new credential stores it (in Vault,
   or for `vault.token.create_and_store` also in a Kubernetes Secret) and
   answers with the place, never the value. The answer of every operation

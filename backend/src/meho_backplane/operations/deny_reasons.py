@@ -24,8 +24,9 @@ text.
 * ``read_scope_denied`` — a service login's read scope does not cover the
   target.
 * ``connector_not_allowed`` — the agent may not use this connector.
-* ``agent_reveal_refused`` — an agent asked for hidden values; only a
-  person or a service login may get them.
+* ``reveal_console_only`` — a call that does not come from the web
+  console asked for hidden values with ``reveal_secret``. MEHO shows them
+  only in the web console, so the answer is a link to it.
 * ``policy_denied`` — any other refusal.
 
 The codes and texts hold no secret: they name operations, grant patterns,
@@ -39,12 +40,12 @@ from typing import Final
 __all__ = [
     "AGENT_GRANT_DENIED",
     "AGENT_NO_GRANT",
-    "AGENT_REVEAL_REFUSED",
     "AGENT_STEPS_NOT_DECLARED",
     "CONNECTOR_NOT_ALLOWED",
     "INSUFFICIENT_ROLE",
     "POLICY_DENIED",
     "READ_SCOPE_DENIED",
+    "REVEAL_CONSOLE_ONLY",
     "ROLE_INSUFFICIENT",
     "deny_reason_code",
     "is_agent_no_grant",
@@ -57,7 +58,7 @@ ROLE_INSUFFICIENT: Final[str] = "role_insufficient"
 INSUFFICIENT_ROLE: Final[str] = "insufficient_role"
 READ_SCOPE_DENIED: Final[str] = "read_scope_denied"
 CONNECTOR_NOT_ALLOWED: Final[str] = "connector_not_allowed"
-AGENT_REVEAL_REFUSED: Final[str] = "agent_reveal_refused"
+REVEAL_CONSOLE_ONLY: Final[str] = "reveal_console_only"
 POLICY_DENIED: Final[str] = "policy_denied"
 
 #: The agent grant resolver (``auth/permissions.py``) starts its text with

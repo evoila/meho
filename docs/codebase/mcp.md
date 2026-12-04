@@ -2275,11 +2275,15 @@ call_operation(connector_id, op_id, run_approved_request)
 
 ## Getting an approved secret value on MCP (`MCP_REVEAL_FETCH`, off by default)
 
-A call with `reveal_secret: true` on a secret read waits for a second
-person's approval, and the approval runs nothing. The person who asked
-then fetches the value once, within 15 minutes of the approval
+A call with `reveal_secret: true` on MCP does not run: it gets a link to
+the web console
+([approvals.md](approvals.md#a-token-call-with-reveal_secret-gets-a-link-to-the-web-console)).
+A request with `reveal_secret` that a person made in the web console
+waits for a second person's approval, and the approval runs nothing. The
+person who asked then sees the value once on the console's value page,
+within 15 minutes of the approval
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
-On MCP that person calls:
+On MCP that person can call:
 
 ```
 call_operation(connector_id, op_id, approval_request_id)
@@ -2296,20 +2300,16 @@ call_operation(connector_id, op_id, approval_request_id)
   (`reveal_agent_refused`). These checks run before the fetch, so a
   refused call does not use up the one-time permission.
 - The rest is `fetch_approved_reveal`: the same person and tenant
-  (`not_request_owner`, `approval_request_not_found`), once
-  (`reveal_already_used`), within the time limit (`reveal_window_passed`).
+  (`not_request_owner`, `approval_request_not_found`). The fetch carries
+  no mark of the console's value page, so it is refused with
+  `reveal_console_only`: the fixed sentence and the link to the value
+  page. Nothing runs and nothing is used up; the person sees the value
+  on that page.
 - A refused fetch answers `status: "denied"` (`isError: true`) with
   `extras.error_code` and `extras.approval_request_id`. Nothing ran.
-- When the answer holds the value, it is marked
-  (`no_store.mark_answer_holds_secret`; also for an operation that makes
-  a new credential), and the `/mcp` route sends it
-  with `Cache-Control: no-store` and `Pragma: no-cache`
-  (`no_store.answer_scope`). A run that was refused or ended with an
-  error holds no value and keeps the usual headers.
-- With the switch off, a person who works through MCP gets the value with
-  `POST /api/v1/approvals/{id}/reveal`, for every operation. For
-  `vault.kv.read` the command line (`meho secret read --approval <id>
-  --field <name>`) and the console ("Show value") give it too.
+- The answer holds no value, so it keeps the usual headers.
+- With the switch on or off, the person who asked sees the value on the
+  value page in the web console (`/ui/secret-values/{id}`).
 - Tests: `tests/test_mcp_reveal_fetch.py`.
 
 ## Reading the state of your own approval request (`MCP_OWN_REQUEST_STATUS`, off by default)
@@ -2671,21 +2671,19 @@ once, in order, how to find and call an operation:
 3. search, then the exact contract (`search_operations` with `query`,
    then with `op_id`);
 4. preview before a change (`preview_operation`);
-5. the call (`call_operation`);
+5. the call (`call_operation`). A call with `reveal_secret: true` does
+   not run: it gets a link to the web console, where a person sees the
+   value;
 6. large results come back as a handle, read with `result_query`;
 7. a call that waits for a person's approval: `status` is
-   `awaiting_approval`, nothing has run, do not call again. A call with
-   `reveal_secret: true` is different: the approval runs nothing. With
-   `MCP_REVEAL_FETCH` on, the guide says to call `call_operation` again
-   with `approval_request_id` to get the value. With it off, the guide
-   says the person who asked gets the value in the console or on the
-   command line.
+   `awaiting_approval`, nothing has run, do not call again.
 
 - **Off (default):** the session-start text does not change.
 - **On:** the guide comes first, before the other bands. The full guide
-  is about 235 words, 434 tokens by the same estimate the
-  `mcp_preamble_receipt` log uses (`estimate_tokens`), and 446 tokens with
-  `MCP_REVEAL_FETCH` on. A test keeps both at 450 or less.
+  is about 240 words, 440 tokens by the same estimate the
+  `mcp_preamble_receipt` log uses (`estimate_tokens`). The
+  `MCP_REVEAL_FETCH` switch does not change it. A test keeps it at 450 or
+  less.
 - The text is the same for every client. It names only tools the
   session can see (`all_tools_for`, the filter `tools/list` uses). A step
   whose tool is not on the list is left out, and the steps are numbered

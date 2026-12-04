@@ -128,6 +128,10 @@ from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
+from meho_backplane.operations.reveal_in_console import (
+    gets_console_link,
+    result_reveal_in_console,
+)
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.stamp import take_rule
@@ -367,6 +371,7 @@ async def _resolve_descriptor(
     connector_id: str,
     op_id: str,
     target: Any,
+    link_first: bool = False,
 ) -> tuple[EndpointDescriptor, str] | dict[str, Any]:
     """Run dispatch Step 2 + the catalog choice; return the descriptor or an error.
 
@@ -422,6 +427,15 @@ async def _resolve_descriptor(
             "error": miss.error,
             "extras": dict(miss.extras),
         }
+    if link_first:
+        # A reveal that gets the console link gets it here, right after the
+        # lookup, as the call does (:func:`gets_console_link`).
+        link = result_reveal_in_console(
+            op_id=op_id, connector_id=connector_id, target=target, duration_ms=0.0
+        )
+        return _refused_envelope(
+            link, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
+        )
 
     # Imported lazily: the dispatcher imports this module at load time.
     from meho_backplane.operations.dispatcher import descriptor_requires_target
@@ -971,6 +985,7 @@ async def preview_dispatch(
     op_id: str,
     target: Any,
     params: dict[str, Any],
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the would-be request (or a synthetic preview), redacted.
 
@@ -1012,19 +1027,22 @@ async def preview_dispatch(
     Never raises for operator-input faults — they ride the ``error`` envelope,
     mirroring the dispatcher's never-raises contract.
     """
+    # ``reveal_secret`` is a dispatch control, not an op param: the
+    # dispatcher strips it before the schema check and the hash, and a call
+    # that asks for the hidden values of a secret read gets the floor.
+    params, reveal_secret = split_reveal_secret(params)
     resolved = await _resolve_descriptor(
         operator=operator,
         connector_id=connector_id,
         op_id=op_id,
         target=target,
+        link_first=gets_console_link(
+            operator, reveal_secret=reveal_secret, console_value_page=console_value_page
+        ),
     )
     if isinstance(resolved, dict):
         return resolved  # the op or the target did not resolve (see _resolve_descriptor)
     descriptor, connector_id = resolved
-    # ``reveal_secret`` is a dispatch control, not an op param: the
-    # dispatcher strips it before the schema check and the hash, and a call
-    # that asks for the hidden values of a secret read gets the floor.
-    params, reveal_secret = split_reveal_secret(params)
     raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
     # A param that makes the call wait does not open the preview: whether
     # the agent sees one follows the op and PREVIEW_TYPED_WRITES alone.

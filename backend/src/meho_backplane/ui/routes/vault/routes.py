@@ -567,7 +567,10 @@ async def _dispatch(
         "target": target.strip() or None,
         "params": params,
     }
-    envelope = await call_operation(operator, arguments)
+    if reveal_secret:
+        envelope = await call_operation(operator, arguments, console_value_page=True)
+    else:
+        envelope = await call_operation(operator, arguments)
     # Log ONLY non-secret fields. NEVER log ``envelope["result"]`` -- for
     # ``vault.kv.read`` that is the secret material the redaction invariant
     # keeps off logs/audit/telemetry.

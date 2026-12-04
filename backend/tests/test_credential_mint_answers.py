@@ -204,17 +204,18 @@ def test_the_list_holds_the_operations_of_every_kind() -> None:
 async def test_a_direct_call_answers_without_the_new_secret(
     op_id: str, reveal: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Also a person's ``reveal_secret: true`` gets no value of a new credential."""
+    """A person's ``reveal_secret: true`` on the value page gets no new credential."""
     secret = f"made-up-{secrets.token_hex(16)}"
     calls = await _register_stand_in(op_id, secret, monkeypatch)
 
     result = await dispatch(
-        operator=_operator("requester"),
+        operator=_operator("requester").model_copy(update={"web_session": True}),
         connector_id=_CONNECTOR_ID,
         op_id=op_id,
         target=None,
         params={"reveal_secret": True} if reveal else {},
         _approved=True,
+        console_value_page=reveal,
     )
 
     assert calls == ["call"]

@@ -886,11 +886,11 @@ register_mcp_tool(
                     "description": (
                         "The operation's parameters. Unknown fields are "
                         "refused. Secret-named fields are hidden by default, "
-                        "and a secret read hides every value. "
-                        "`reveal_secret: true` returns the values to a "
-                        "person (audited). A service login's call, and a "
-                        "reveal on a secret read, waits for a person's "
-                        "approval first; an agent is refused."
+                        "and a secret read hides every value. A call with "
+                        "`reveal_secret: true` does not run: it gets a link "
+                        "to the web console, where a person sees the value. "
+                        "A call with `reveal_secret: true` never returns a "
+                        "value here."
                     ),
                 },
                 "work_ref": {

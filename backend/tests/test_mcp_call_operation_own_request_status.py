@@ -58,6 +58,7 @@ from meho_backplane.operations.approval_queue import create_pending_request
 from meho_backplane.operations.composite import composite_dispatch_var, enforce_subop_policy
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
+from meho_backplane.operations.reveal_in_console import value_page_link
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 from tests._reveal_fetch_helpers import (
@@ -582,18 +583,21 @@ async def vault_read(client: TestClient) -> AsyncIterator[None]:
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_an_approved_secret_reveal_still_runs_the_fetch_when_that_switch_is_on(
+async def test_an_approved_secret_reveal_still_goes_to_the_fetch_when_that_switch_is_on(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The fetch answers with the link to the value page, not with the request state."""
     _switch(monkeypatch, status=True, reveal=True)
     request_id = await approved_reveal(_REQUESTER)
 
     response = _call(client, request_id, connector_id=REVEAL_CONNECTOR, op_id=REVEAL_OP)
 
     answer = _answer(response)
-    assert answer["status"] == "ok"
-    assert answer["result"]["data"]["password"] == SECRET_VALUE
-    assert response.headers["cache-control"] == "no-store"
+    assert answer["status"] == "denied"
+    assert answer["extras"]["error_code"] == "reveal_console_only"
+    assert value_page_link(request_id) in answer["error"]
+    assert SECRET_VALUE not in response.text
+    assert response.headers.get("cache-control") != "no-store"
 
 
 @pytest.mark.usefixtures("vault_read")

@@ -822,7 +822,7 @@ crash) are caught and converted to a structured `connector_error`
 preserved — a redactor failure must not leak raw payloads through a
 500 with no audit record.
 
-### Secret-named fields in every answer, `reveal_secret` for people and service principals
+### Secret-named fields in every answer, `reveal_secret` only in the web console
 
 The Tier-1 engine matches only **labelled** secret shapes inside string
 leaves (`password=…`, `Bearer …`); a structured `{"password": "<value>"}`
@@ -928,24 +928,28 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   in its answer stays hidden.
 - **`reveal_secret: true`.** `dispatch()` strips this reserved control
   flag **before** hashing / schema validation / handler forwarding (the op
-  schemas are `additionalProperties: false`). With the flag, a person or a
-  service principal gets the redacted answer with the hidden fields put
-  back as the connector returned them (`reveal_hidden_values`: every field
-  the default view hides, so a PEM private key comes back whole; the
-  redaction of the other fields stays). It works on every operation. An
-  agent principal, or a person's hosted agent run (an RFC 8693 actor is
-  bound), is refused before the policy gate: `status="denied"`, a
-  synchronous `POLICY_DECISION` audit row, and no value. A service
-  principal's call waits for a person's approval, also when the policy
-  gate would run it at once (`dispatcher._reveal_waits_for_approval` turns
-  the `auto-execute` verdict into `needs-approval`); a person's call keeps
-  the verdict of the gate. On a credential read that hides its values by
-  default (`vault.kv.read`) the flag also raises the call to at least
-  `caution` with approval (`operations/credential_read.py`), so a
-  person's reveal waits for a second person too. The people's call
-  sites are the `/ui` Vault console (`ui/routes/vault/routes.py`,
-  reveal-on-click) and CLI `meho secret read`
-  (`cli/internal/cmd/secret/read.go`).
+  schemas are `additionalProperties: false`). With the flag, a person in
+  the web console (`Operator.web_session`) gets the redacted answer with
+  the hidden fields put back as the connector returned them
+  (`reveal_hidden_values`: every field the default view hides, so a PEM
+  private key comes back whole; the redaction of the other fields stays).
+  It works on every operation. Every other call with the flag (a person's
+  token, an agent, a person's hosted agent run, a service login, on the
+  command line, REST or MCP) does not run and makes no approval request:
+  it gets `status="denied"`, one fixed sentence and a link to the
+  console's Operations page (`extras.reveal: "console_only"`,
+  `extras.console_link`), a synchronous `POLICY_DECISION` audit row, and
+  no value
+  ([approvals.md](approvals.md#a-token-call-with-reveal_secret-gets-a-link-to-the-web-console)).
+  `_protect_secret_values` builds the revealed view only for a console
+  call, or for the run after an approval of a request the console made.
+  On a credential read that hides its values by default
+  (`vault.kv.read`) the flag also raises the call to at least `caution`
+  with approval (`operations/credential_read.py`), so a person's reveal
+  in the console waits for a second person too. The people's call sites
+  are the `/ui` Vault console (`ui/routes/vault/routes.py`,
+  reveal-on-click), the console's Operations page and its value page
+  (`ui/routes/secret_values/`).
   A call that waits for approval keeps the choice: `create_pending_request`
   stores it in its own column, `approval_request.reveal_secret` (migration
   `0131`), not with the params and not in the encrypted payload of a
@@ -1601,8 +1605,7 @@ audit_log row (raw_payload, redaction_manifest, payload.redaction_policy_id)
 ```
 
 A value the redaction hid is stored as a fingerprint (see "Secret-named
-fields in every answer, `reveal_secret` for people and service
-principals"), so the replay cannot fire on it again. Recorded manifest entries
+fields in every answer, `reveal_secret` only in the web console"), so the replay cannot fire on it again. Recorded manifest entries
 whose path holds a fingerprint (`_secret_values.fingerprinted_paths`) are
 left out of the comparison.
 

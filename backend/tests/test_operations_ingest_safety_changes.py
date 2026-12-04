@@ -48,6 +48,7 @@ from meho_backplane.db.models import Sensor, SensorCadenceKind, Tenant
 from meho_backplane.operations.ingest import (
     EndpointDescriptorProto,
     IngestionResult,
+    register_ingested,
     register_ingested_operations,
 )
 from meho_backplane.settings import get_settings
@@ -320,6 +321,77 @@ async def test_global_ingest_lists_every_tenants_sensors(
         (sensor_a, "a-pets-watch", tenant_a),
         (sensor_b, "b-pets-watch", tenant_b),
     ]
+
+
+@pytest.mark.asyncio
+async def test_sensor_lookup_in_batches_gives_the_result_of_one_query(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More changed operations than one batch holds: the same answer as one query."""
+    monkeypatch.setattr(register_ingested, "_SENSOR_BATCH", 2)
+    op_ids = [f"GET:/pets{i}" for i in range(5)]
+    await _register([_proto(op_id) for op_id in op_ids], stub_embedding_service)
+    tenant_a, first = await _seed_sensor(name="a-watch", op_id=op_ids[0])
+    _, second = await _seed_sensor(name="b-watch", op_id=op_ids[0], tenant_id=tenant_a)
+    _, third = await _seed_sensor(name="c-watch", op_id=op_ids[3], tenant_id=tenant_a)
+    _, fourth = await _seed_sensor(name="d-watch", op_id=op_ids[4], tenant_id=tenant_a)
+
+    result = await _register(
+        [_proto(op_id, safety_level="caution") for op_id in op_ids], stub_embedding_service
+    )
+
+    assert [
+        (c.op_id, [(s.id, s.name) for s in c.affected_sensors]) for c in result.safety_changes
+    ] == [
+        (op_ids[0], [(first, "a-watch"), (second, "b-watch")]),
+        (op_ids[1], []),
+        (op_ids[2], []),
+        (op_ids[3], [(third, "c-watch")]),
+        (op_ids[4], [(fourth, "d-watch")]),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_operation_changed_twice_in_one_import_lists_its_sensor_once_per_change(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two level changes of one operation in two batches: each lists its sensor once."""
+    monkeypatch.setattr(register_ingested, "_SENSOR_BATCH", 2)
+    others = ["GET:/b", "GET:/c"]
+    await _register([_proto(op_id) for op_id in ["GET:/a", *others]], stub_embedding_service)
+    _, sensor = await _seed_sensor(name="a-watch", op_id="GET:/a")
+
+    with structlog.testing.capture_logs() as logs:
+        result = await register_ingested.register_ingested_specs(
+            [
+                ("petstore.yaml", [_proto("GET:/a", safety_level="caution")]),
+                ("petstore.yaml", [_proto(op_id, safety_level="caution") for op_id in others]),
+                ("petstore.yaml", [_proto("GET:/a", safety_level="dangerous")]),
+            ],
+            product=_CONNECTOR["product"],
+            version=_CONNECTOR["version"],
+            impl_id=_CONNECTOR["impl_id"],
+            base_url=None,
+            tenant_id=None,
+            embedding_service=stub_embedding_service,
+            register_shim=True,
+            operator=None,
+        )
+
+    assert [
+        (c.op_id, c.old_safety_level, c.new_safety_level, [s.id for s in c.affected_sensors])
+        for c in result.safety_changes
+    ] == [
+        ("GET:/a", "safe", "caution", [sensor]),
+        ("GET:/b", "safe", "caution", []),
+        ("GET:/c", "safe", "caution", []),
+        ("GET:/a", "caution", "dangerous", [sensor]),
+    ]
+    assert [
+        (e["op_id"], e["affected_sensor_count"])
+        for e in logs
+        if e["event"] == "ingest_safety_class_changed"
+    ] == [("GET:/a", 1), ("GET:/b", 0), ("GET:/c", 0), ("GET:/a", 1)]
 
 
 # ---------------------------------------------------------------------------

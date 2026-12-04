@@ -252,12 +252,7 @@ NOT_REACHED: Final[Mapping[str, str]] = {
 
 #: (read, connector, operation it calls that is declared a change) -> why the read
 #: stays a read.
-CHANGE_CHILDREN: Final[Mapping[tuple[str, str, str], str]] = {
-    ("proxmox.migration.inventory", "proxmox-api-8.x", "proxmox.api.get"): (
-        "proxmox.api.get is declared a read by pull request #7676 (Task #7348); "
-        "follow-up Task #7698"
-    ),
-}
+CHANGE_CHILDREN: Final[Mapping[tuple[str, str, str], str]] = {}
 
 #: Registered connectors out of reach of an HTTP recorder, and why. Their
 #: reads are counted, not run.

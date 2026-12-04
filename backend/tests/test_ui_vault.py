@@ -681,10 +681,10 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
         assert shown.headers["cache-control"] == "no-store"
         assert shown.headers["pragma"] == "no-cache"
         assert 'hx-history="false"' in shown.text
-        shown_rows = [row for row in _secret_value_rows() if row["outcome"] == "shown"]
-        assert len(shown_rows) == 1
-        assert shown_rows[0]["approval_request_id"] == request_id
-        assert shown_rows[0]["fields"] == ["data.password"]
+        released = [row for row in _secret_value_rows() if row["outcome"] == "released"]
+        assert len(released) == 1
+        assert released[0]["approval_request_id"] == request_id
+        assert "fields" not in released[0]
 
         again = _show_value(client, request_id)
         assert again.status_code == 200, again.text
@@ -805,7 +805,126 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert rows[0]["op_id"] == "vault.kv.read"
 
 
-#: The slow steps after the stored ``shown`` row: a correction row follows it.
+#: A made-up value, built at run time so no scanner reads it as a credential.
+_ODD_VALUE = "made-up-" + "value-7752"
+
+#: Results with no plain secret field, and whether the page has a place for
+#: the value. The row follows the mark of the dispatcher, not the shape of
+#: the result, so each gives the same row.
+_ODD_RESULTS: dict[str, tuple[Any, bool]] = {
+    "data-null": ({"data": None, "version": 2}, False),
+    "data-empty": ({"data": {}, "version": 2}, False),
+    "top-level-list": ([{"password": _ODD_VALUE}], False),
+    "key-with-a-dot": ({"data": {"db.password": _ODD_VALUE}, "version": 2}, True),
+}
+
+
+def _read_marked(monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any]) -> Any:
+    """Read once; the dispatcher stand-in marks the answer. Return the response."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+
+    async def _revealing_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        mark_answer_holds_secret()
+        return envelope
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock:
+        return client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+
+
+@pytest.mark.parametrize(("result", "on_page"), list(_ODD_RESULTS.values()), ids=list(_ODD_RESULTS))
+def test_vault_ui_read_with_an_odd_result_writes_the_same_released_row(
+    monkeypatch: pytest.MonkeyPatch, result: Any, on_page: bool
+) -> None:
+    """A marked answer gives one ``released`` row, whatever shape its result has.
+
+    The page renders each shape. A result with no data fields, or one that
+    is not an object, shows the "no data fields" view.
+    """
+    envelope = {"status": "ok", "op_id": "vault.kv.read", "result": result}
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert (_ODD_VALUE in response.text) is on_page
+    assert ('data-vault-secret="empty"' in response.text) is not on_page
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+    assert "fields" not in rows[0]
+    assert rows[0]["op_id"] == "vault.kv.read"
+    assert _ODD_VALUE not in str(rows)
+
+
+def test_vault_ui_marked_read_that_ended_with_an_error_writes_a_released_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row follows the mark: a marked answer of a failed read is ``released`` too."""
+    envelope = {
+        "status": "error",
+        "op_id": "vault.kv.read",
+        "result": None,
+        "error": {"code": "upstream_error", "message": "the store answered 500"},
+    }
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+
+
+@pytest.mark.parametrize("status", ["error", "denied"])
+def test_vault_ui_error_view_of_a_marked_read_has_no_history(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The error view of a marked answer says ``hx-history="false"``, as the good view does."""
+    envelope = {"status": status, "op_id": "vault.kv.read", "error": "the store failed"}
+    response = _read_marked(monkeypatch, envelope)
+    assert response.status_code == 200, response.text
+    assert f'data-vault-error="{status}"' in response.text
+    assert 'hx-history="false"' in response.text
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_vault_ui_error_view_of_an_unmarked_read_keeps_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error answer without the mark keeps the usual view and headers."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+
+    async def _failed_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"status": "error", "op_id": "vault.kv.read", "error": "the store failed"}
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _failed_read)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=200,
+    )
+    with mock:
+        response = client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert 'data-vault-error="error"' in response.text
+    assert 'hx-history="false"' not in response.text
+    assert _secret_value_rows() == []
+
+
+#: The slow steps after the stored ``released`` row: a correction row follows it.
 _AFTER_WRITE = ("audit-commit", "request-audit-write")
 
 

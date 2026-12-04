@@ -63,14 +63,17 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import origin_for_log
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.base import Connector, ShimKind, shim_kind
-from meho_backplane.connectors.registry import register_connector_v2
+from meho_backplane.connectors.registry import product_impl_id_round_trips, register_connector_v2
 from meho_backplane.connectors.schemas import (
     FingerprintResult,
     OperationResult,
     ProbeResult,
 )
 from meho_backplane.connectors.target_form import credential_ways_from_auth
-from meho_backplane.operations.ingest.exceptions import UncoveredVersionLabel
+from meho_backplane.operations.ingest.exceptions import (
+    ProductImplIdMismatch,
+    UncoveredVersionLabel,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.profile import ExecutionProfile
@@ -78,6 +81,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "GenericRestConnector",
+    "check_product_round_trips",
     "check_version_covered_by_registered_class",
     "derive_supported_version_range",
     "ensure_connector_class_registered",
@@ -750,6 +754,25 @@ def _warn_no_covering_class(*, product: str, version: str, impl_id: str) -> None
         product=product,
         version=version,
         impl_id=impl_id,
+    )
+
+
+def check_product_round_trips(*, product: str, version: str, impl_id: str) -> None:
+    """Raise :class:`ProductImplIdMismatch` when *product* does not round-trip its connector_id.
+
+    Every ingest runs this before its first write, so a mismatch stores
+    nothing. The parse rule is the one the registry checks at registration
+    (:func:`~meho_backplane.connectors.registry.product_impl_id_round_trips`).
+    """
+    if product_impl_id_round_trips(product=product, version=version, impl_id=impl_id):
+        return
+    from meho_backplane.operations._lookup import parse_connector_id
+
+    raise ProductImplIdMismatch(
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        derived_product=parse_connector_id(f"{impl_id}-{version}")[0],
     )
 
 

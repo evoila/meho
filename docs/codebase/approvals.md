@@ -2972,10 +2972,10 @@ for the person who asked, not a run. The code is in
   on the session row, checked with `has_fresh_sign_in(...,
   max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
   the `POST` that shows the value, not when the page opens: once ahead of
-  the read, once more in the same act as the `shown` audit row, and last
+  the read, once more in the same act as the `released` audit row, and last
   in the audit middleware, as the very last step before the answer is
   sent.
-  The answer holds the value only when the stored row says `shown`. A
+  The answer holds the value only when the stored row says `released`. A
   sign-in that got too old after the row was stored adds a second row for
   the same try, `sign_in_too_old_after_write`, and shows nothing.
   One fresh
@@ -2989,9 +2989,9 @@ for the person who asked, not a run. The code is in
   class `security_event`). Its payload says `shown_in: "web_console"`,
   with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,
   `connector_id`, the target, `approval_request_id` (`null` for a direct
-  run) and `fields`: the names of the fields shown, never a value.
-  `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
-  value was shown; the list of reasons is in [`ui.md`](ui.md). On the
+  run). It never holds a value or a field name.
+  `outcome` is `released`, `refused` or `failed`. `released` means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it.
+  `reason` says why no value was released; the list of reasons is in [`ui.md`](ui.md). On the
   value page each try writes exactly one row, after the outcome is known
   (plus that one correction row).
   The fetch and the run keep their own rows. Tests:

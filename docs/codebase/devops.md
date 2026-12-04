@@ -2539,6 +2539,31 @@ middleware on purpose:
 - `_app_with_middleware` in `tests/test_work_ref_rule.py` wraps a bare app for
   the header refusal tests, and the file reads no audit row.
 
+### The embedding model in a unit run (#7718)
+
+Every test that starts the app loads the embedding model
+(`_preload_embedding_model` in `main.py`). Each test worker keeps the model
+in its own folder (`_shared_model_cache_dir` in `backend/tests/conftest.py`),
+so the workers never write into one folder at the same time.
+
+In CI the step "Embedding-model drift guard" fills `.fastembed-cache` before
+pytest starts. The pytest steps of the unit shards and the coverage shards
+set `MEHO_TEST_MODEL_CACHE_SEED` to that folder. Each worker then starts with
+a copy of it (about 65 MB), and fastembed loads the model from disk with no
+network call. Before this, each worker downloaded the model from HuggingFace
+in the setup of its first app test. On busy runners that download took 3 to
+6 minutes, and the test ran past its 180 second limit.
+
+When `MEHO_TEST_MODEL_CACHE_SEED` is set but the folder is missing or empty,
+the tests fail with a clear message, so the slow download cannot come back
+without a sign. On your own machine leave it unset (each worker downloads
+the model once), or fill a folder once and point it there:
+
+```bash
+MEHO_WARM_CACHE_DIR=/tmp/meho-model uv run python -m meho_backplane.retrieval.warm
+MEHO_TEST_MODEL_CACHE_SEED=/tmp/meho-model uv run pytest tests/test_mcp_tools_topology.py
+```
+
 ### Sharded integration lane (#5384)
 
 The integration tests ran as one serial job. By October 2026 its pytest

@@ -250,7 +250,8 @@ class VaultConnector(Connector):
                 reason=f"unreachable: {type(exc).__name__}",
                 probed_at=datetime.now(UTC),
             )
-        except hvac.exceptions.VaultError as exc:
+        except (hvac.exceptions.VaultError, _auth_vault.VaultClientError) as exc:
+            # A VaultClientError here is a redirect that was not followed.
             return ProbeResult(
                 ok=False,
                 reason=f"vault_error: {type(exc).__name__}",

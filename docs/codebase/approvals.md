@@ -1788,14 +1788,16 @@ approval, the request keeps waiting as it was, and a platform admin can
 still approve it.
 
 **Nobody, when the change cannot run.** An operation can register a check
-of its approval card with `register_nobody_approves`. When the check gives
-a reason, `check_rights_change_approval` refuses every approver, also a
-platform admin. `policy.apply` uses it for a request without a plan: its
-run refuses it, so every click on Approve is refused ("This import has no
-plan, so it cannot run. ..."). A click on Reject clears the request. An
-import whose plan MEHO cannot build does not start to wait: the check
-before the wait answers with an error (`refused_before_approval`) and
-stores nothing.
+of its approval card with `register_nobody_approves`. MEHO runs it twice on
+the same card: in the dispatcher, after the card is built and before the
+request is stored, and at every approve click. When the check gives a
+reason, the call does not wait (`refused_before_approval`, nothing is
+stored), and `check_rights_change_approval` refuses every approver of a
+request that waits already, also a platform admin. A click on Reject still
+clears it. `policy.apply` uses it: a card with no plan ("This import has no
+plan, so it cannot run, ...") or a plan with mistakes ("The policy file has
+mistakes, ... The mistakes: <the planner's text>"). Its run refuses both.
+The plan is built once, for the card.
 
 **The audit row of a refused click in the web console.** The console
 answers a refused click on Approve or Reject with a page, often with HTTP

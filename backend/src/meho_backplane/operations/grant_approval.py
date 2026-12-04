@@ -136,6 +136,7 @@ __all__ = [
     "is_rights_change",
     "is_rights_change_op",
     "may_make_alone",
+    "nobody_approves_reason",
     "platform_admin_reason",
     "register_grant_op",
     "register_harmless_keys_rule",
@@ -317,9 +318,17 @@ _NOBODY_APPROVES: dict[str, Callable[[dict[str, Any]], str | None]] = {}
 def register_nobody_approves(op_id: str, check: Callable[[dict[str, Any]], str | None]) -> None:
     """Record *check*: why nobody approves a request of *op_id*, because it cannot run.
 
+    The dispatcher refuses such a call before it waits, and
     :func:`check_rights_change_approval` refuses every approver, also a platform admin.
     """
     _NOBODY_APPROVES[op_id] = check
+
+
+def nobody_approves_reason(op_id: str, proposed_effect: dict[str, Any] | None) -> str | None:
+    """Why nobody approves a request of *op_id* with this card, or ``None``."""
+    check = _NOBODY_APPROVES.get(op_id)
+    card = (proposed_effect or {}).get("preview")
+    return None if check is None else check(card if isinstance(card, dict) else {})
 
 
 def _card_check(
@@ -452,7 +461,7 @@ def check_rights_change_approval(operator: Operator, request: ApprovalRequest) -
         return
     from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 
-    cannot_run = _card_check(_NOBODY_APPROVES, request)
+    cannot_run = nobody_approves_reason(request.op_id, request.proposed_effect)
     needs_platform_admin = (
         None if operator.platform_admin else _card_check(_PLATFORM_ADMIN_APPROVES, request)
     )

@@ -92,7 +92,6 @@ __all__ = [
     "install_import_approver_refusal",
     "no_plan_approve_refusal",
     "policy_apply",
-    "policy_apply_park_refusal",
     "policy_apply_requester_refusal",
     "record_policy_apply_requester",
     "register_policy_apply_operation",
@@ -122,17 +121,15 @@ INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN: Final[str] = (
     "admin to approve it."
 )
 
-#: Why a click on Approve was refused for every person: the request has no
-#: plan of the import, so the import cannot run.
+#: Why nobody approves an import and it does not wait: its card holds no plan.
 NO_PLAN_NOBODY_APPROVES: Final[str] = (
-    "This import has no plan, so it cannot run. Nobody can approve it, and MEHO "
-    "stored no approval. Send the import again. You can reject this request to clear it."
+    "This import has no plan, so it cannot run, and nobody can approve it. Send the import again."
 )
 
-#: Why an import does not start to wait: MEHO cannot build its plan.
-PLAN_FAILED: Final[str] = (
-    "MEHO could not build the plan of this import, so the import does not wait for "
-    "approval. Check the file with `meho policy import` and send the import again."
+#: Why nobody approves an import and it does not wait: its plan has mistakes.
+PLAN_HAS_MISTAKES: Final[str] = (
+    "The policy file has mistakes, so the import cannot run, and nobody can approve "
+    "it. Fix the file and send the import again. The mistakes:"
 )
 
 #: Why an import was refused: an agent, a service login or a hosted agent run asked.
@@ -272,23 +269,15 @@ def install_import_approver_refusal(card: dict[str, Any]) -> str | None:
 
 
 def no_plan_approve_refusal(card: dict[str, Any]) -> str | None:
-    """Why nobody approves the request of *card*: it holds no plan, so the run refuses it."""
-    return None if "scope" in card else NO_PLAN_NOBODY_APPROVES
+    """Why nobody approves the request of *card*: no plan, or a plan with mistakes.
 
-
-async def policy_apply_park_refusal(ctx: PreviewContext) -> str | None:
-    """Why the import does not wait: MEHO cannot build its plan (``register_park_check``).
-
-    The plan needs the values of the call. A check without them (``meho policy
-    explain``) gets ``None``.
+    The run refuses both. The dispatcher checks the card before the import
+    waits, and every approve click checks it again (``register_nobody_approves``).
     """
-    if not set(PARAMETER_SCHEMA["required"]) <= ctx.params.keys():
-        return None
-    try:
-        await build_policy_apply_preview(ctx)
-    except Exception:
-        return PLAN_FAILED
-    return None
+    if "scope" not in card:
+        return NO_PLAN_NOBODY_APPROVES
+    mistakes = card.get("mistakes")
+    return f"{PLAN_HAS_MISTAKES} {' '.join(map(str, mistakes))}" if mistakes else None
 
 
 async def record_policy_apply_requester(ctx: PreviewContext) -> dict[str, Any]:

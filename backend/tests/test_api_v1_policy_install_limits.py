@@ -45,13 +45,12 @@ from sqlalchemy import select
 
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import PrincipalKind
-from meho_backplane.connectors.policy import apply as apply_module
 from meho_backplane.connectors.policy.apply import (
     IMPORT_NEEDS_PERSON,
     INSTALL_APPROVE_NEEDS_PLATFORM_ADMIN,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
     NO_PLAN_NOBODY_APPROVES,
-    PLAN_FAILED,
+    PLAN_HAS_MISTAKES,
     POLICY_APPLY_OP_ID,
 )
 from meho_backplane.connectors.policy.op_edit import (
@@ -59,7 +58,7 @@ from meho_backplane.connectors.policy.op_edit import (
     POLICY_OP_REMOVE_OVERRIDE_OP_ID,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import PolicyRevision, TenantPolicy
+from meho_backplane.db.models import ApprovalRequest, PolicyRevision, TenantPolicy
 from meho_backplane.operations import _preview
 from meho_backplane.operations.approval_queue import RightsChangeApprovalError
 from meho_backplane.operations.dispatcher import dispatch
@@ -337,27 +336,33 @@ async def test_a_tenant_admin_click_on_an_install_import_is_refused_and_the_requ
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_nobody_approves_an_import_without_a_plan(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("card", "text"),
+    [
+        ({}, NO_PLAN_NOBODY_APPROVES),
+        ({"scope": "install", "mistakes": ["A mistake."]}, f"{PLAN_HAS_MISTAKES} A mistake."),
+    ],
+)
+async def test_nobody_approves_a_waiting_import_without_a_plan_or_with_mistakes(
+    client: TestClient, embedding: AsyncMock, card: dict[str, Any], text: str
 ) -> None:
-    """The request holds no plan: every click on Approve is refused, and a reject clears it."""
+    """A request that waits already: every click on Approve is refused, and a reject clears it."""
     await h.setup_ops(embedding)
-
-    async def _plan_fails(ctx: Any) -> dict[str, Any]:
-        raise RuntimeError("the plan failed")
-
-    monkeypatch.setitem(_preview._PREVIEW_BUILDERS, POLICY_APPLY_OP_ID, _plan_fails)
     key = make_rsa_keypair("kid-inslim-no-plan")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
         assert asked.status_code == 202, asked.text
         request_id = uuid.UUID(asked.json()["approval_request_id"])
+        async with get_sessionmaker()() as session, session.begin():
+            request = await session.get(ApprovalRequest, request_id)
+            assert request is not None
+            request.proposed_effect = {**(request.proposed_effect or {}), "preview": card}
         for sub, platform_admin in (("tenant-b", False), ("platform-b", True)):
             refused = await h.console_approve(
                 client, key, request_id, sub=sub, platform_admin=platform_admin
             )
-            assert NO_PLAN_NOBODY_APPROVES in refused.text
+            assert text in refused.text
             await h.assert_refused_click(
                 f"/ui/approvals/{request_id}/approve", sub, "RightsChangeApprovalError"
             )
@@ -375,18 +380,31 @@ async def test_nobody_approves_an_import_without_a_plan(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_an_import_whose_plan_fails_does_not_wait(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+async def test_an_import_whose_card_fails_does_not_wait(
+    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await h.setup_ops(embedding)
 
-    async def _plan_fails(*args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("the plan failed")
+    async def _card_fails(ctx: Any) -> dict[str, Any]:
+        raise RuntimeError("the card failed")
 
-    monkeypatch.setattr(apply_module, "build_plan", _plan_fails)
-    result = await h.dispatch_apply(h.person("admin-a", web=False), h.FILE_L)
+    monkeypatch.setitem(_preview._PREVIEW_BUILDERS, POLICY_APPLY_OP_ID, _card_fails)
+    key = make_rsa_keypair("kid-inslim-card-fails")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        asked = h.post(client, "import", h.token(key, sub="platform-a"), h.FILE_L, scope="install")
+    assert asked.status_code != 202, asked.text
+    assert NO_PLAN_NOBODY_APPROVES in asked.text
+    assert await h.requests() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+async def test_an_invalid_file_does_not_wait(embedding: AsyncMock) -> None:
+    await h.setup_ops(embedding)
+    result = await h.dispatch_apply(h.person("admin-a", web=False), "[]")
     assert result.status == "denied", result
-    assert PLAN_FAILED in str(result.error) + str(result.extras)
+    assert f"{PLAN_HAS_MISTAKES} The file must be a mapping" in str(result.error)
     assert await h.requests() == []
 
 

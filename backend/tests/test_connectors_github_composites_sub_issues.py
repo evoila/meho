@@ -428,13 +428,16 @@ class _ParentReads(_RecordingConnector):
         _http_error(503),
         json.JSONDecodeError("Expecting value", "<html>", 0),
         httpx.ReadTimeout("timed out"),
+        {"message": "temporarily unavailable"},
+        {"repository_url": "https://api.github.com/repos/acme/old", "id": 111},
+        [{"number": 50}],
     ],
-    ids=["503", "broken_body", "time_out"],
+    ids=["503", "broken_body", "time_out", "no_parent", "no_number", "list"],
 )
 async def test_sub_issue_add_keeps_githubs_422_when_the_second_read_fails(
-    second_read: Exception,
+    second_read: object,
 ) -> None:
-    """422 from the write, then a failed or unreadable second parent read: the caller gets 422."""
+    """422 from the write, then a second read that names no parent: the caller gets 422."""
     connector = _ParentReads(_http_error(404), second_read)
     with pytest.raises(httpx.HTTPStatusError) as caught:
         await _link(connector)
@@ -675,3 +678,13 @@ async def test_dispatch_refuses_a_spaced_key_before_any_call_to_github(
     assert str(result.error).startswith("invalid_params")
     assert _CountingStub.get_calls == []
     assert _CountingStub.post_calls == []
+
+
+@pytest.mark.asyncio
+async def test_sub_issue_add_first_read_that_names_no_parent_lets_github_decide() -> None:
+    """A first read with no parent name and number refuses nothing; the write goes to GitHub."""
+    connector = _ParentReads({"message": "temporarily unavailable"})
+    connector._response = {"number": 100}
+    result = await _link(connector)
+    assert result["status"] == "linked"
+    assert len(connector.post_calls) == 1

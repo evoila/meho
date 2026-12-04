@@ -159,7 +159,7 @@ async def sub_issue_add_composite(
     repo, issue_number, sub_issue_number, sub_issue_id = await _read_child(
         operator, target, params, connector
     )
-    parent = await current_parent(repo, str(sub_issue_number))
+    parent = _parent_of(await current_parent(repo, str(sub_issue_number)))
     if parent is not None:
         raise _has_parent(repo, issue_number, sub_issue_number, parent, "already has")
     try:
@@ -172,7 +172,7 @@ async def sub_issue_add_composite(
             # The second read can only add the parent's name: any failed or
             # unreadable answer gives GitHub's own 422. MEHO's own refusals pass.
             try:
-                parent = await current_parent(repo, str(sub_issue_number))
+                parent = _parent_of(await current_parent(repo, str(sub_issue_number)))
             except (SsrfBlockedError, ResponseTooLargeError):
                 raise
             except Exception:
@@ -184,10 +184,17 @@ async def sub_issue_add_composite(
         ) from exc
 
 
+def _parent_of(found: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*found* when it names a parent: a repository name and an issue number above 0."""
+    repository, number = (found or {}).get("repository"), (found or {}).get("number")
+    named = isinstance(repository, str) and repository and type(number) is int and number > 0
+    return found if named else None
+
+
 def _has_parent(
     repo: GitRepo, issue_number: int, sub_issue_number: int, parent: dict[str, Any], has: str
 ) -> SubIssueHasParentError:
-    where = f"{parent.get('repository') or 'an unknown repository'}#{parent.get('number')}"
+    where = f"{parent['repository']}#{parent['number']}"
     return SubIssueHasParentError(
         f"#{sub_issue_number} in {repo.owner}/{repo.repo} {has} the parent "
         f"{where}. Nothing was changed. To move it under #{issue_number}, "

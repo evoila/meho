@@ -15,14 +15,21 @@ from __future__ import annotations
 
 from typing import Final
 
-__all__ = ["LEVEL_MOVE_OPS", "preview_needs_switch", "register_preview_needs_switch"]
+__all__ = [
+    "LEVEL_MOVE_OPS",
+    "code_mark_opens_preview",
+    "preview_needs_switch",
+    "register_preview_needs_switch",
+]
 
 _OPS: set[str] = set()
 
-#: The ops that got ``requires_approval`` when their level moved up to the
-#: rule table (issue #7301). While the switch is off, their agent preview
-#: stays ``unavailable``, as it was before the move. The call still waits
-#: for a person.
+#: The ops that got ``requires_approval`` in their code when their level
+#: moved up to the rule table (issue #7301). While the switch is off, that
+#: mark opens no agent preview, as before the move
+#: (:func:`code_mark_opens_preview`). An approval that the policy gives
+#: (``CUSTOM_POLICY`` on) opens it, as before. The call still waits for a
+#: person.
 LEVEL_MOVE_OPS: Final[frozenset[str]] = frozenset(
     {
         "bind9.config.reload",
@@ -54,4 +61,9 @@ def register_preview_needs_switch(op_id: str) -> None:
 
 def preview_needs_switch(op_id: str) -> bool:
     """True when the agent preview of *op_id* needs ``PREVIEW_TYPED_WRITES`` on."""
-    return op_id in _OPS or op_id in LEVEL_MOVE_OPS
+    return op_id in _OPS
+
+
+def code_mark_opens_preview(op_id: str) -> bool:
+    """False when the code's approval mark of *op_id* opens no preview while the switch is off."""
+    return op_id not in LEVEL_MOVE_OPS

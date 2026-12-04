@@ -7,8 +7,10 @@
   password.
 * A call with ``reveal_secret`` is refused with ``invalid_params``.
 * It registers as a ``safe`` read.
-* An answer of Vault that does not have the KV v2 shape is an error: never
-  a key list, never an empty read. Only a deleted version gives no keys.
+* The answer is built only from an allow-list with checked types. Anything
+  else in Vault's answer is an error for the whole call: never a partly
+  filled answer, never an empty read. Only a deleted or destroyed version
+  gives no keys.
 """
 
 from __future__ import annotations
@@ -128,36 +130,102 @@ def test_the_answer_holds_key_names_and_metadata_but_no_value() -> None:
     assert "sk-" not in text
 
 
-def test_a_deleted_version_gives_no_keys() -> None:
-    payload = {
-        "data": {
-            "data": None,
-            "metadata": {"version": 5, "deletion_time": "2026-12-02T10:00:00Z", "destroyed": False},
-        }
-    }
-    answer = ops_kv_read_hidden.hidden_answer(payload)
-    assert answer["keys"] == []
-    assert answer["version"] == 5
+#: A value that must never reach an answer or an error.
+_MARKER = "marker-" + "7749"
+
+_GOOD_METADATA: dict[str, Any] = {
+    "version": 2,
+    "created_time": "2026-12-01T10:00:00Z",
+    "deletion_time": "",
+    "destroyed": False,
+}
+
+#: Malformed forms of every part: null, a list, a nested object, a wrong type.
+_BAD_FORMS: list[Any] = [None, [_MARKER], {"inner": _MARKER}, 7749]
+
+
+#: For each metadata field, values of a wrong type.
+_WRONG_TYPES: dict[str, list[Any]] = {
+    "version": ["7749", True, 2.5],
+    "created_time": [7749, False],
+    "deletion_time": [7749, True],
+    "destroyed": [0, "false", _MARKER],
+}
+
+
+def _payload(**parts: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {"data": {"user": _MARKER}, "metadata": dict(_GOOD_METADATA)}
+    for name, value in parts.items():
+        if name in _GOOD_METADATA:
+            data["metadata"][name] = value
+        else:
+            data[name] = value
+    return {"data": data}
+
+
+def _bad_cases() -> list[Any]:
+    cases: list[Any] = [pytest.param(form, id=f"payload-{i}") for i, form in enumerate(_BAD_FORMS)]
+    cases += [pytest.param({"data": form}, id=f"data-{i}") for i, form in enumerate(_BAD_FORMS)]
+    cases += [
+        pytest.param(_payload(metadata=form), id=f"metadata-{i}")
+        for i, form in enumerate(_BAD_FORMS)
+    ]
+    # data.data is a map; its values are never read, so only a map with a
+    # key that is no text is a bad map.
+    cases += [
+        pytest.param(_payload(data=form), id=f"data.data-{i}")
+        for i, form in enumerate(_BAD_FORMS)
+        if not isinstance(form, dict) and form is not None
+    ]
+    # A missing data.data is accepted only for a version marked as deleted.
+    cases.append(pytest.param(_payload(data=None), id="data.data-null-not-deleted"))
+    cases.append(pytest.param({"data": {"metadata": dict(_GOOD_METADATA)}}, id="data.data-gone"))
+    cases.append(pytest.param(_payload(data={7749: _MARKER}), id="data.data-key-no-text"))
+    for field in _GOOD_METADATA:
+        forms = [None, [_MARKER], {"inner": _MARKER}, *_WRONG_TYPES[field]]
+        cases += [
+            pytest.param(_payload(**{field: form}), id=f"{field}-{i}")
+            for i, form in enumerate(forms)
+        ]
+        cases += [
+            pytest.param(_payload(data=None, **{field: form}), id=f"{field}-{i}-on-deleted")
+            for i, form in enumerate(forms)
+        ]
+        missing = _payload()
+        del missing["data"]["metadata"][field]
+        cases.append(pytest.param(missing, id=f"{field}-missing"))
+    return cases
+
+
+@pytest.mark.parametrize("payload", _bad_cases())
+def test_an_answer_of_another_shape_is_an_error_for_the_whole_call(payload: Any) -> None:
+    with pytest.raises(ops_kv_read_hidden.VaultKvAnswerShapeError) as caught:
+        ops_kv_read_hidden.hidden_answer(payload)
+    assert _MARKER not in str(caught.value)
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("deleted", "keys"),
     [
-        pytest.param({}, id="no-data"),
-        pytest.param({"data": ["password"]}, id="data-not-a-map"),
-        pytest.param({"data": {"data": {"k": "v"}}}, id="no-metadata"),
-        pytest.param({"data": {"data": [_PASSWORD], "metadata": {"version": 1}}}, id="data-a-list"),
-        pytest.param({"data": {"metadata": {"version": 1}}}, id="data-missing-not-deleted"),
-        pytest.param(
-            {"data": {"data": None, "metadata": {"version": 1, "deletion_time": ""}}},
-            id="data-null-not-deleted",
-        ),
+        ({"deletion_time": "2026-12-02T10:00:00Z"}, []),
+        ({"destroyed": True}, []),
     ],
 )
-def test_an_answer_of_another_shape_is_an_error(payload: Any) -> None:
-    with pytest.raises(ops_kv_read_hidden.VaultKvAnswerShapeError) as caught:
-        ops_kv_read_hidden.hidden_answer(payload)
-    assert _PASSWORD not in str(caught.value)
+def test_only_a_deleted_or_destroyed_version_may_have_no_data(
+    deleted: dict[str, Any], keys: list[str]
+) -> None:
+    answer = ops_kv_read_hidden.hidden_answer(_payload(data=None, **deleted))
+    assert answer == {**_GOOD_METADATA, **deleted, "keys": keys}
+
+
+def test_the_answer_holds_only_the_allow_list() -> None:
+    payload = _payload()
+    payload["data"]["metadata"]["custom_metadata"] = {"note": _MARKER}
+    payload["data"]["extra"] = _MARKER
+    payload["extra"] = _MARKER
+    answer = ops_kv_read_hidden.hidden_answer(payload)
+    assert answer == {**_GOOD_METADATA, "keys": ["user"]}
+    assert _MARKER not in json.dumps(answer)
 
 
 @pytest.mark.usefixtures("vault")

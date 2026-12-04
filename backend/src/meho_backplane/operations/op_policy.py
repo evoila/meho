@@ -152,6 +152,7 @@ __all__ = [
     "apply_policy_edit",
     "apply_step_policy",
     "approval_classification",
+    "approval_without_code_mark",
     "effective_policy",
     "effective_policy_map",
     "has_plain_mark",
@@ -593,6 +594,19 @@ def _with_floors(row: EndpointDescriptor, policy: EffectivePolicy) -> EffectiveP
     if is_rights_change_op(row.op_id) or _target_rights_waits(row):
         requires_approval = True
     return replace(policy, safety_level=safety_level, requires_approval=requires_approval)
+
+
+def approval_without_code_mark(row: EndpointDescriptor) -> bool:
+    """Whether *row* waits for a reason other than the approval mark in its code.
+
+    The reasons are the floors of :func:`_with_floors` (a credential call, a
+    caller-address parameter, a change of rights), a classification that
+    makes it always wait (``row.policy_always_wait``), and the
+    ``destructive`` level.
+    """
+    waits = bool(getattr(row, "policy_always_wait", False)) or row.safety_level == "destructive"
+    base = EffectivePolicy(safety_level=row.safety_level, requires_approval=waits)
+    return _with_floors(row, base).requires_approval
 
 
 def _target_rights_waits(row: EndpointDescriptor) -> bool:

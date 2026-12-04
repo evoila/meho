@@ -53,13 +53,16 @@ __all__ = [
 
 READ_HIDDEN_OP_ID: Final[str] = "vault.kv.read_hidden"
 
-#: The metadata fields of a KV v2 version that the answer keeps.
-_METADATA_FIELDS: Final[tuple[str, ...]] = (
-    "version",
-    "created_time",
-    "deletion_time",
-    "destroyed",
-)
+#: The metadata fields the answer keeps, each with the one type it may have.
+#: Nothing else of Vault's answer is copied into the answer.
+_METADATA_TYPES: Final[dict[str, type]] = {
+    "version": int,
+    "created_time": str,
+    "deletion_time": str,
+    "destroyed": bool,
+}
+_METADATA_FIELDS: Final[tuple[str, ...]] = tuple(_METADATA_TYPES)
+_TYPE_WORDS: Final[dict[type, str]] = {int: "whole number", str: "text", bool: "true or false"}
 
 READ_HIDDEN_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -120,38 +123,51 @@ class VaultKvAnswerShapeError(Exception):
     """
 
 
-def _deleted(metadata: dict[str, Any]) -> bool:
-    """True when *metadata* says the version was deleted or destroyed."""
-    return bool(metadata.get("deletion_time")) or metadata.get("destroyed") is True
+def _map(value: Any, name: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise VaultKvAnswerShapeError(f"the Vault answer has no {name!r} map")
+    return value
+
+
+def _metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The four metadata fields, each checked for its one type."""
+    checked: dict[str, Any] = {}
+    for field, kind in _METADATA_TYPES.items():
+        value = metadata.get(field)
+        # ``bool`` is an ``int`` in Python; a version is a whole number only.
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise VaultKvAnswerShapeError(
+                f"the Vault answer has no {_TYPE_WORDS[kind]} at 'data.metadata.{field}'"
+            )
+        checked[field] = value
+    return checked
+
+
+def _key_names(secret_data: Any, metadata: dict[str, Any]) -> list[str]:
+    """The sorted key names of *secret_data*; none for a deleted or destroyed version."""
+    if secret_data is None and (metadata["deletion_time"] or metadata["destroyed"]):
+        return []
+    secret = _map(secret_data, "data.data")
+    if not all(isinstance(key, str) for key in secret):
+        raise VaultKvAnswerShapeError("the Vault answer has a key at 'data.data' that is no text")
+    return sorted(secret)
 
 
 def hidden_answer(payload: Any) -> dict[str, Any]:
     """The key names and metadata of a ``read_secret_version`` *payload*, without a value.
 
-    The answer must have the KV v2 shape: ``data`` is a map with a
-    ``metadata`` map, and ``data.data`` is a map of the secret's keys. Only a
+    The answer is built only from an allow-list, each part checked for its
+    type: the key names of ``data.data`` (a map with text keys), and the
+    ``version`` (a whole number), ``created_time`` and ``deletion_time``
+    (text) and ``destroyed`` (true or false) of ``data.metadata``. Only a
     version that the metadata marks as deleted or destroyed may have no
-    ``data.data`` (``null``); it gives ``keys: []``. Any other shape raises
-    :class:`VaultKvAnswerShapeError`.
+    ``data.data`` (``null``); it gives ``keys: []``. Anything else raises
+    :class:`VaultKvAnswerShapeError` for the whole call; the error names the
+    part, never a value.
     """
-    data = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(data, dict):
-        raise VaultKvAnswerShapeError("the Vault answer has no 'data' map")
-    metadata = data.get("metadata")
-    if not isinstance(metadata, dict):
-        raise VaultKvAnswerShapeError("the Vault answer has no 'data.metadata' map")
-    secret_data = data.get("data")
-    if secret_data is None and _deleted(metadata):
-        secret_data = {}
-    if not isinstance(secret_data, dict):
-        raise VaultKvAnswerShapeError(
-            "the Vault answer has no 'data.data' map, and its metadata does not "
-            "mark the version as deleted"
-        )
-    answer: dict[str, Any] = {"keys": sorted(str(key) for key in secret_data)}
-    for field in _METADATA_FIELDS:
-        answer[field] = metadata.get(field)
-    return answer
+    data = _map(payload.get("data") if isinstance(payload, dict) else None, "data")
+    metadata = _metadata(_map(data.get("metadata"), "data.metadata"))
+    return {"keys": _key_names(data.get("data"), metadata), **metadata}
 
 
 async def vault_kv_read_hidden(

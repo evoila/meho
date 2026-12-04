@@ -9,18 +9,36 @@
 # `scripts/ci/pr-smoke.sh`, and tears the namespace down regardless of
 # smoke outcome.
 #
+# # Turned off (no pull request starts it)
+#
+# Since 2 December 2026 GitHub did not start this workflow at all: every
+# run ended with "startup_failure", so every pull request showed one failed
+# check. The smoke job never ran before either, because the cluster it
+# needs is not ready. So the workflow is off: its only trigger is
+# `workflow_dispatch`, and a run started by hand is skipped.
+#
+# To turn it on, do all of these:
+#   1. The cluster sign-in and RBAC are ready
+#      (`docs/cross-repo/ci-cluster-coordination.md`).
+#   2. The GitHub environment `rke2-ci` exists, with required reviewers.
+#   3. The secrets are set: `RKE2_CA_CERT` (with the variable
+#      `RKE2_API_SERVER`) and the secret `RKE2_OIDC_AUDIENCE`, or the
+#      kubeconfig secret `RDC_KUBECONFIG`.
+#   4. The repository variable `RKE2_SMOKE_ENABLED` is `true`.
+#   5. A pull request puts the `pull_request_target` trigger back (the
+#      comment at `on:` below has it).
+# `docs/codebase/devops.md` ("Per-PR ephemeral cluster smoke") says the same.
+#
 # # Cross-repo dependency (BLOCKING for green runs)
 #
 # Cluster auth + RBAC for `meho-ci-*` namespaces is provisioned on the
 # consumer side, not in this repo. The contract — auth options (OIDC trust
 # preferred, kubeconfig fallback), RBAC verb set, namespace-pattern scoping,
 # verification commands — lives in
-# `docs/cross-repo/ci-cluster-coordination.md`. Until the consumer side
-# has finished that setup, this workflow is SKIPPED at job level by the
-# "auth available" gate below. That is the desired behaviour: the workflow
-# is shipped now so the CI plumbing is ready, but it does not fail PRs
-# while the consumer-side auth is still being provisioned. Once auth
-# lands, the gate flips on automatically (no workflow edit required).
+# `docs/cross-repo/ci-cluster-coordination.md`. When the trigger is on,
+# the job is still SKIPPED by the job-level gate below until the variable
+# `RKE2_SMOKE_ENABLED` is `true`, so it does not fail PRs while the
+# consumer-side auth is still being provisioned.
 #
 # # Why pull_request_target
 #
@@ -78,14 +96,19 @@
 name: pr-smoke
 
 on:
-  # pull_request_target: workflow file is loaded from `main`, not from the
-  # PR head ref. Required for OIDC + repo secrets on PRs while remaining
-  # safe against fork-PR token theft (the workflow body the runner
-  # executes is the main-branch version, not whatever the PR author
-  # pushed). See header comment for the full rationale.
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened]
+  # OFF FOR NOW: no pull request starts this workflow (see "Turned off" in
+  # the header). Started by hand, the job is skipped: the event has no pull
+  # request, so the job-level `if:` below is false.
+  #
+  # To turn it on, replace `workflow_dispatch:` with this trigger. The
+  # workflow file is then loaded from `main`, not from the PR head ref.
+  # That is needed for OIDC + repo secrets on PRs while staying safe
+  # against fork-PR token theft (see the header comment):
+  #
+  #   pull_request_target:
+  #     branches: [main]
+  #     types: [opened, synchronize, reopened]
+  workflow_dispatch:
 
 permissions:
   contents: read         # checkout

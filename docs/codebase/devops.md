@@ -4249,7 +4249,7 @@ their isolation posture:
 | `ci.yml` | yes (build/test/lint) | fork guard on every job that can use an own pool (skip on fork PR). Six jobs run on a fork PR (#4835): `changes`, `python-lint`, `go-lint-test`, `cli-api-snapshot-freshness`, `helm-lint-template` and the fan-in `python-unit-lane`. They use hosted runners on a pull request and read no secret. The fan-in says in its step summary that the unit shards did not run. `CONTRIBUTING.md`, "Pull requests from forks", has the maintainer steps |
 | `image.yml` | yes (Docker build) | fork guard (skip on fork PR) on the `build` job, which runs on GitHub-hosted `ubuntu-latest` for pull requests and on `meho-runners-ci` only for `main` and tag pushes |
 | `chart.yml` | yes (helm template) | fork guard on the `validate` job, which runs on GitHub-hosted `ubuntu-latest`; publish/verify jobs are `push`-only |
-| `pr-smoke.yml` | yes (`pull_request_target`) | fork guard + `environment: rke2-ci` + PR-head-SHA checkout + isolated `pr-smoke` cache scope |
+| `pr-smoke.yml` | yes (`pull_request_target`), but turned off for now: only `workflow_dispatch` (see "Turned off for now") | fork guard + `environment: rke2-ci` + PR-head-SHA checkout + isolated `pr-smoke` cache scope |
 | `migration-compat.yml` | yes (runs `check_migration_compat.py`) | **route**: fork PR → disposable GitHub-hosted runner |
 | `migration-heads.yml` | yes (runs `check_migration_heads.py`) | **hosted runner** for every event, also the merge queue (#6350); the `recheck-open-prs` job is `push`-only, runs on `ubuntu-latest` from a checkout of `main`, and only reads PR migration files (never runs PR code) |
 | `dependency-license-check.yml` | yes (`pip install -e ./backend` runs the build backend) | **route**, all 3 jobs (#6325); the jobs are skipped in the merge queue (#6350) |
@@ -4436,11 +4436,42 @@ MEHO.X's failure mode — every code path that ships through G2.0–G2.6
 closes the real-target feedback loop on a real Kubernetes API before
 merge, not against mocks.
 
+### Turned off for now
+
+The smoke test is off. No pull request starts it, so no pull request
+shows a `pr-smoke` check.
+
+- **Why.** The smoke job never ran: the cluster sign-in and the GitHub
+  environment `rke2-ci` are not ready, so every run was skipped. Since
+  2 December 2026, GitHub did not start the workflow at all. Every run
+  ended with "startup_failure", and every pull request showed one
+  failed check that meant nothing.
+- **How it is off.** The only trigger is `workflow_dispatch` (start by
+  hand). A run started by hand is skipped: the event has no pull
+  request, so the job-level gate below is false.
+- **What turns it on.** All of these:
+  1. The cluster sign-in and RBAC are ready
+     ([`docs/cross-repo/ci-cluster-coordination.md`](../cross-repo/ci-cluster-coordination.md)).
+  2. The GitHub environment `rke2-ci` exists, with required reviewers
+     (see "`pull_request_target` environment approval" above).
+  3. The sign-in values are set: the secret `RKE2_CA_CERT`, the variable
+     `RKE2_API_SERVER` and the secret `RKE2_OIDC_AUDIENCE` (Option A), or
+     the kubeconfig secret `RDC_KUBECONFIG` (Option B). The audience is
+     read as a secret, like the other internal names (see "Internal
+     names come from repository secrets").
+  4. The repository variable `RKE2_SMOKE_ENABLED` is `true`.
+  5. A pull request puts the `pull_request_target` trigger below back in
+     place of `workflow_dispatch`. The comment at `on:` in the workflow
+     has the exact lines. `test_ci_pr_smoke_off.py` then needs the same
+     change.
+
+The rest of this section describes the workflow as it runs when it is on.
+
 ### Trigger and concurrency
 
 | Property | Value |
 | --- | --- |
-| Event | `pull_request_target` against `main` (`opened`, `synchronize`, `reopened`) |
+| Event (when on) | `pull_request_target` against `main` (`opened`, `synchronize`, `reopened`); today only `workflow_dispatch` |
 | Runner | `meho-runners-ci` (self-hosted) |
 | Concurrency group | `pr-smoke-${{ github.event.pull_request.number }}` with `cancel-in-progress: true` |
 | Permissions | `contents: read`, `packages: write`, `id-token: write`, `pull-requests: write` |
@@ -4475,10 +4506,8 @@ consumer's own repo, not in this repo — see
 for the full contract (Section 1: auth options; Section 2: RBAC verb
 set; Verification: end-to-end check).
 
-The workflow ships now and **fails-skip** (skipped at job level, not
-red) while the consumer side is still being provisioned. Once auth
-lands, the gate flips on automatically — no workflow edit required.
-The gate is:
+When the trigger is on, the job is **skipped** at job level (not red)
+while the consumer side is still being provisioned. The gate is:
 
 ```yaml
 if: |

@@ -44,6 +44,10 @@ Error mapping:
   raises one of :class:`requests.exceptions.ConnectionError` /
   :class:`requests.exceptions.Timeout` — surfaced as
   :class:`VaultUnreachableError`.
+* The Vault client follows no redirect. A 3xx answer ends the call with
+  :class:`VaultRedirectError`, and no request goes to the address of the
+  redirect. The server log (event ``vault_redirect_not_followed``) names
+  the status and the host of the redirect.
 * Anything else hvac raises (:class:`hvac.exceptions.VaultError`
   subclasses for 400/404/429/500/501/502/503) is wrapped in the
   generic :class:`VaultClientError` so callers don't have to import
@@ -62,11 +66,12 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
 import hvac
 import hvac.exceptions
+import requests
 import requests.exceptions
 import structlog
 
@@ -74,11 +79,14 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.auth.send_check import checked_requests_adapter, to_thread_checked
 from meho_backplane.auth.store_errors import (
+    STORE_REDIRECT_TEXT,
     log_holds_store_text,
     store_request_id,
     store_status,
     store_text_for_log,
 )
+from meho_backplane.connectors._shared.log_host import host_for_log
+from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.health import ProbeResult
 from meho_backplane.settings import Settings, get_settings
 
@@ -87,9 +95,11 @@ _log = structlog.get_logger(__name__)
 __all__ = [
     "VaultClientError",
     "VaultNotConfiguredError",
+    "VaultRedirectError",
     "VaultRoleDeniedError",
     "VaultUnreachableError",
     "plain_login_mount",
+    "session_without_redirects",
     "vault_client_for_operator",
     "vault_readiness_probe",
 ]
@@ -145,6 +155,47 @@ class VaultRoleDeniedError(VaultClientError):
     """
 
 
+class VaultRedirectError(ConnectorOwnMessage, VaultClientError):
+    """Vault answered with a redirect, and MEHO did not follow it.
+
+    The message is the fixed sentence :data:`STORE_REDIRECT_TEXT`. It names
+    no address, so the answer shows it also for an operation that sends a
+    secret (:class:`~meho_backplane.connectors.base.ConnectorOwnMessage`).
+    The status is in ``store_status``.
+    """
+
+    message_in_summary = True
+
+
+def _end_at_redirect(response: requests.Response, *args: Any, **kwargs: Any) -> None:
+    """End the call at a 3xx answer: log the status and host, then raise.
+
+    It runs as a response hook of the client's session, before ``requests``
+    would build the next request, so no request goes to the redirect address.
+    """
+    status = response.status_code
+    if not 300 <= status < 400:
+        return
+    location = response.headers.get("Location")
+    _log.warning(
+        "vault_redirect_not_followed",
+        store_status=status,
+        redirect_host=host_for_log(urljoin(response.url, location)) if location else None,
+    )
+    response.close()
+    raise VaultRedirectError(STORE_REDIRECT_TEXT, kind="redirect", store_status=status)
+
+
+def session_without_redirects() -> requests.Session:
+    """Return a session for a Vault client: a 3xx answer raises :class:`VaultRedirectError`.
+
+    Pass it to :class:`hvac.Client` with ``allow_redirects=False``.
+    """
+    session = requests.Session()
+    session.hooks["response"].append(_end_at_redirect)
+    return session
+
+
 class VaultNotConfiguredError(VaultClientError):
     """``VAULT_ADDR`` is unset but a Vault operation was attempted.
 
@@ -185,6 +236,8 @@ def _build_client(settings: Settings, *, token: str | None = None) -> hvac.Clien
         namespace=settings.vault_namespace,
         timeout=settings.vault_timeout_seconds,
         token=token,
+        allow_redirects=False,
+        session=session_without_redirects(),
     )
     # Each request of the client passes the block check of the running call
     # (:mod:`meho_backplane.auth.send_check`).

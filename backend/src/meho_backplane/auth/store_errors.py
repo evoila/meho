@@ -33,6 +33,7 @@ __all__ = [
     "HEADER_ERROR_UNSURE_TEXT",
     "STORE_ADDRESS_MARK",
     "STORE_FAILED_TEXT",
+    "STORE_REDIRECT_TEXT",
     "STORE_REFUSED_TEXT",
     "has_store_detail",
     "hide_store_address",
@@ -53,6 +54,11 @@ STORE_ADDRESS_MARK: Final = "<secret store>"
 
 #: What an answer says when the store refuses a request.
 STORE_REFUSED_TEXT: Final = "The secret store refused the request."
+
+#: What an answer says when the store answers with a redirect.
+STORE_REDIRECT_TEXT: Final = (
+    "The secret store answered with a redirect. MEHO does not follow a redirect."
+)
 
 #: What an answer says for any other failure of the store.
 STORE_FAILED_TEXT: Final = "The secret store returned an error."

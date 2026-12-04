@@ -71,7 +71,11 @@ import hvac.exceptions
 import requests.exceptions
 import structlog
 
-from meho_backplane.auth.vault import vault_client_for_operator
+from meho_backplane.auth.vault import (
+    VaultClientError,
+    session_without_redirects,
+    vault_client_for_operator,
+)
 from meho_backplane.connectors._shared.credential_backend import (
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
@@ -285,6 +289,8 @@ def _build_unwrap_client(wrapping_token: str) -> hvac.Client:
         namespace=namespace,
         timeout=_unwrap_timeout(),
         token=wrapping_token,
+        allow_redirects=False,
+        session=session_without_redirects(),
     )
 
 
@@ -337,7 +343,11 @@ class WrappedCredentialBackend:
         client = _build_unwrap_client(secret_ref)
         try:
             response = await asyncio.to_thread(client.sys.unwrap)
-        except (hvac.exceptions.VaultError, requests.exceptions.RequestException) as exc:
+        except (
+            hvac.exceptions.VaultError,
+            requests.exceptions.RequestException,
+            VaultClientError,
+        ) as exc:
             raise WrappedCredentialError(
                 f"unwrap failed for target {target_name!r}: the single-use wrapped "
                 "credential is expired, already consumed, or invalid, or Vault was "

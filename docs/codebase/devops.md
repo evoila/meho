@@ -4456,14 +4456,14 @@ shows a `pr-smoke` check.
      (see "`pull_request_target` environment approval" above).
   3. The sign-in values are set: the secret `RKE2_CA_CERT`, the variable
      `RKE2_API_SERVER` and the secret `RKE2_OIDC_AUDIENCE` (Option A), or
-     the kubeconfig secret `RDC_KUBECONFIG` (Option B). The audience is
+     the smoke cluster's kubeconfig secret (Option B). The audience is
      read as a secret, like the other internal names (see "Internal
      names come from repository secrets").
   4. The repository variable `RKE2_SMOKE_ENABLED` is `true`.
   5. A pull request puts the `pull_request_target` trigger below back in
      place of `workflow_dispatch`. The comment at `on:` in the workflow
-     has the exact lines. `test_ci_pr_smoke_off.py` then needs the same
-     change.
+     has the exact lines. `test_ci_pr_smoke_off.py` and the `pr-smoke.yml`
+     case in `test_ci_fork_runner_isolation.py` then need the same change.
 
 The rest of this section describes the workflow as it runs when it is on.
 

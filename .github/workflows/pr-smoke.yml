@@ -23,7 +23,7 @@
 #   2. The GitHub environment `rke2-ci` exists, with required reviewers.
 #   3. The secrets are set: `RKE2_CA_CERT` (with the variable
 #      `RKE2_API_SERVER`) and the secret `RKE2_OIDC_AUDIENCE`, or the
-#      kubeconfig secret `RDC_KUBECONFIG`.
+#      smoke cluster's kubeconfig secret.
 #   4. The repository variable `RKE2_SMOKE_ENABLED` is `true`.
 #   5. A pull request puts the `pull_request_target` trigger back (the
 #      comment at `on:` below has it).

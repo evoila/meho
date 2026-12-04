@@ -42,10 +42,10 @@ the state is not in the list, it sends no ``Set-ClusterQuorum`` and answers
 ``{"refused": ...}``. When one of the two lookups of that check fails, the
 script catches the error and also sends no ``Set-ClusterQuorum``.
 
-Every stop before the write raises :exc:`WitnessChangeRefusedError`: a refused
-or failed read, and a refused or failed last check. Its message is one fixed
-sentence that says MEHO changed nothing, with a short reason code. A failure
-after the change was sent keeps its own message.
+Every stop before the write raises :exc:`WitnessChangeRefusedError`: a missing
+or unknown argument, a refused or failed read, and a refused or failed last
+check. Its message is one fixed sentence that says MEHO changed nothing, with a
+short reason code. A failure after the change was sent keeps its own message.
 
 No cloud witness (deliberate)
 -----------------------------
@@ -145,6 +145,9 @@ REASON_WITNESS_KIND_MISSING = "witness-kind-missing"
 REASON_STATE_NOT_ALLOWED = "state-not-allowed"
 REASON_LAST_CHECK = "last-check-refused"
 REASON_LAST_CHECK_FAILED = "last-check-failed"
+REASON_WITNESS_TYPE_UNKNOWN = "witness-type-unknown"
+REASON_RESOURCE_MISSING = "resource-missing"
+REASON_PATH_MISSING = "path-missing"
 
 
 class WitnessChangeRefusedError(ValueError, ConnectorOwnMessage):
@@ -264,25 +267,25 @@ async def wsfc_witness_get(
 
 
 def _witness_clause(params: dict[str, Any]) -> str:
-    """Return the validated ``Set-ClusterQuorum`` witness clause from *params*."""
+    """Return the validated ``Set-ClusterQuorum`` witness clause from *params*.
+
+    A missing or unknown argument raises :exc:`WitnessChangeRefusedError`
+    before the first request.
+    """
     witness_type = params.get("witness_type")
     if witness_type not in _WITNESS_TYPES:
-        raise ValueError(
-            f"witness_type must be one of {sorted(_WITNESS_TYPES)}; got {witness_type!r}"
-        )
+        raise WitnessChangeRefusedError(REASON_WITNESS_TYPE_UNKNOWN)
     if witness_type == "node_majority":
         return "-NoWitness"
     if witness_type == "disk":
-        resource = params.get("resource")
-        if not isinstance(resource, str) or not resource.strip():
-            raise ValueError(
-                "witness_type='disk' requires a non-empty 'resource' (disk resource name)"
-            )
+        resource = _non_empty_text(params.get("resource"))
+        if resource is None:
+            raise WitnessChangeRefusedError(REASON_RESOURCE_MISSING)
         return f"-DiskWitness {ps_single_quote(resource)}"
     # file_share
-    path = params.get("path")
-    if not isinstance(path, str) or not path.strip():
-        raise ValueError("witness_type='file_share' requires a non-empty 'path' (UNC share path)")
+    path = _non_empty_text(params.get("path"))
+    if path is None:
+        raise WitnessChangeRefusedError(REASON_PATH_MISSING)
     return f"-FileShareWitness {ps_single_quote(path)}"
 
 

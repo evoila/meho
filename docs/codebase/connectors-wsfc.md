@@ -251,6 +251,8 @@ Every stop before the write raises `WitnessChangeRefusedError` with one fixed
 sentence: "MEHO changed nothing: wsfc.witness.set stopped before it sent a
 change to the quorum witness (reason: `<code>`)." The codes:
 
+- `witness-type-unknown`, `resource-missing`, `path-missing`: an argument is
+  missing or wrong. No request is sent.
 - `read-failed`, `read-empty`, `quorum-mode-missing`, `witness-missing`,
   `witness-kind-missing`, `state-not-allowed`: the first read.
 - `last-check-refused`, `last-check-failed`: the last check in the change

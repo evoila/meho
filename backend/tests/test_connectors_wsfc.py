@@ -855,19 +855,32 @@ def test_witness_set_declares_that_it_can_be_undone() -> None:
 
 
 @pytest.mark.parametrize(
-    "params",
+    ("params", "code"),
     [
-        {"witness_type": "cloud"},  # cloud witness excluded (secret can't ride the transport)
-        {"witness_type": "disk"},  # missing resource
-        {"witness_type": "file_share"},  # missing path
+        # cloud witness excluded (secret can't ride the transport)
+        pytest.param({"witness_type": "cloud"}, "witness-type-unknown", id="cloud"),
+        pytest.param({"witness_type": "disk"}, "resource-missing", id="disk-without-resource"),
+        pytest.param(
+            {"witness_type": "disk", "resource": " "}, "resource-missing", id="disk-blank"
+        ),
+        pytest.param({"witness_type": "file_share"}, "path-missing", id="file-share-without-path"),
+        pytest.param(
+            {"witness_type": "file_share", "path": ""}, "path-missing", id="file-share-empty"
+        ),
     ],
 )
-async def test_witness_set_rejects_bad_params(params: dict[str, Any]) -> None:
+async def test_witness_set_rejects_bad_params(params: dict[str, Any], code: str) -> None:
     connector = WsfcConnector()
     run_mock = _run("{}")
-    with patch.object(connector, "_run_command", run_mock), pytest.raises(ValueError):
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(WitnessChangeRefusedError) as raised,
+    ):
         await wsfc_witness_set(connector, _TARGET, params)
     run_mock.assert_not_awaited()
+    error, message = _caller_text(raised.value)
+    assert message == _nothing_changed(code)
+    assert error is not None and error.endswith(_nothing_changed(code))
 
 
 def test_no_write_op_exposes_a_secret_value_field() -> None:

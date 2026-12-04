@@ -489,11 +489,7 @@ def test_pfsense_ops_safety_levels_and_approval() -> None:
             assert op.safety_level == "dangerous", f"{op.op_id} should be dangerous"
             assert op.requires_approval, f"{op.op_id} user write must require approval"
             continue
-        if op.op_id in {
-            "pfsense.diag.ping",
-            "pfsense.openvpn.csc.sync",
-            "pfsense.route.static.add",
-        }:
+        if op.op_id in _WAIT_AT_DANGEROUS:
             # Their declared facts give ``dangerous``: the ping goes to an
             # address the caller gives, the VPN override sync changes rights,
             # and a static route add cannot be undone.

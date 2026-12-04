@@ -14,6 +14,9 @@ when asked.
   ``version``, ``created_time``, ``deletion_time`` and ``destroyed``. The
   values are dropped inside MEHO. ``custom_metadata`` is left out: it is
   free text that a person may have filled with anything.
+* The answer of Vault must have the KV v2 shape. An answer of another shape
+  is an error, never a key list and never an empty read
+  (:func:`hidden_answer`).
 * A call with ``reveal_secret`` is refused with ``invalid_params``
   (:func:`~meho_backplane.operations._secret_values.register_reveal_refused`).
 * The op id is on ``broadcast.events._CREDENTIAL_READ_OPS``, so the flight
@@ -43,6 +46,7 @@ __all__ = [
     "READ_HIDDEN_OP_ID",
     "READ_HIDDEN_PARAMETER_SCHEMA",
     "READ_HIDDEN_RESPONSE_SCHEMA",
+    "VaultKvAnswerShapeError",
     "register_vault_kv_read_hidden_operation",
     "vault_kv_read_hidden",
 ]
@@ -108,11 +112,42 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
 }
 
 
-def hidden_answer(payload: dict[str, Any]) -> dict[str, Any]:
-    """The key names and metadata of a ``read_secret_version`` *payload*, without a value."""
-    data = payload["data"]
-    secret_data = data.get("data") or {}
-    metadata = data.get("metadata") or {}
+class VaultKvAnswerShapeError(Exception):
+    """Vault's answer to a KV v2 read does not have the KV v2 shape.
+
+    MEHO then answers with an error and builds no key list from it: an
+    answer of another shape could carry a value where a key name belongs.
+    """
+
+
+def _deleted(metadata: dict[str, Any]) -> bool:
+    """True when *metadata* says the version was deleted or destroyed."""
+    return bool(metadata.get("deletion_time")) or metadata.get("destroyed") is True
+
+
+def hidden_answer(payload: Any) -> dict[str, Any]:
+    """The key names and metadata of a ``read_secret_version`` *payload*, without a value.
+
+    The answer must have the KV v2 shape: ``data`` is a map with a
+    ``metadata`` map, and ``data.data`` is a map of the secret's keys. Only a
+    version that the metadata marks as deleted or destroyed may have no
+    ``data.data`` (``null``); it gives ``keys: []``. Any other shape raises
+    :class:`VaultKvAnswerShapeError`.
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        raise VaultKvAnswerShapeError("the Vault answer has no 'data' map")
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict):
+        raise VaultKvAnswerShapeError("the Vault answer has no 'data.metadata' map")
+    secret_data = data.get("data")
+    if secret_data is None and _deleted(metadata):
+        secret_data = {}
+    if not isinstance(secret_data, dict):
+        raise VaultKvAnswerShapeError(
+            "the Vault answer has no 'data.data' map, and its metadata does not "
+            "mark the version as deleted"
+        )
     answer: dict[str, Any] = {"keys": sorted(str(key) for key in secret_data)}
     for field in _METADATA_FIELDS:
         answer[field] = metadata.get(field)
@@ -146,7 +181,11 @@ async def register_vault_kv_read_hidden_operation(
     when_to_use: str,
     embedding_service: EmbeddingService | None = None,
 ) -> None:
-    """Upsert ``vault.kv.read_hidden`` into the ``kv`` group."""
+    """Upsert ``vault.kv.read_hidden`` into the ``kv`` group.
+
+    It also marks the op as one that refuses ``reveal_secret``.
+    """
+    register_reveal_refused(READ_HIDDEN_OP_ID)
     await register_typed_operation(
         product="vault",
         version="1.x",
@@ -175,6 +214,3 @@ async def register_vault_kv_read_hidden_operation(
         requires_approval=False,
         llm_instructions=_LLM_INSTRUCTIONS,
     )
-
-
-register_reveal_refused(READ_HIDDEN_OP_ID)

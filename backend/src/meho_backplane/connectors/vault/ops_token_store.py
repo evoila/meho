@@ -538,7 +538,7 @@ TOKEN_STORE_OP_SPECS: tuple[dict[str, Any], ...] = (
             "Makes an orphan token (POST auth/token/create/<role_name>) and writes it "
             "to a Vault KV path or one key of an existing Kubernetes Secret. The token "
             "is never returned: the result has the accessor, expiry, policies and "
-            "where it was stored. Needs approval."
+            "where it was stored. Dangerous; needs approval."
         ),
         "parameter_schema": VAULT_TOKEN_CREATE_AND_STORE_PARAMETER_SCHEMA,
         "response_schema": VAULT_TOKEN_CREATE_AND_STORE_RESPONSE_SCHEMA,

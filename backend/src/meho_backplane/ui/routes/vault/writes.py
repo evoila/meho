@@ -271,7 +271,7 @@ def build_vault_writes_router() -> APIRouter:
         mount: str = _DEFAULT_MOUNT,
         path: str = "",
     ) -> HTMLResponse:
-        """Render the ``vault.kv.put`` confirm modal (dangerous / requires approval).
+        """Render the ``vault.kv.put`` confirm modal (requires approval).
 
         Mints + re-sets the ``meho_csrf`` cookie so the confirm button's OWN
         ``hx-headers`` echo lines up after the HTMX swap rotated it. Put is

@@ -795,8 +795,8 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
         get_settings.cache_clear()
     table = Path(__file__).parent / "snapshots" / "approval_table.json"
     expected = json.loads(table.read_text(encoding="utf-8"))
-    # With the switch on, an operation that is hard to undo has a delete sign;
-    # the snapshot is made with the switch off.
+    # The table has a column for each state of the switch. With it on, an
+    # operation that is hard to undo has a delete sign.
     hard_to_undo = {
         (d.op_id, connector_id_of(d))
         for d in descriptors
@@ -804,8 +804,8 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
     }
     assert hard_to_undo
     for row in expected:
-        if (row["op_id"], row["connector_id"]) in hard_to_undo and row["never_covered"] is None:
-            row["never_covered"] = "delete_shaped"
+        if (row["op_id"], row["connector_id"]) in hard_to_undo:
+            assert row["never_covered_custom_policy"] is not None, row["op_id"]
     # The risk level / approval edit operations exist only with the switch on.
     only_with_switch = {POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID}
     assert {row["op_id"] for row in rows} >= only_with_switch

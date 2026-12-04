@@ -213,15 +213,30 @@ def _action_op(
     safety_level: Literal["caution", "dangerous", "destructive"],
     requires_approval: bool = False,
 ) -> WinsrvOp:
-    """Build one service lifecycle op (start / stop / restart)."""
+    """Build one service lifecycle op (start / stop / restart).
+
+    A ``caution`` op keeps the texts that name its level. An op at a higher
+    level gets the same texts without the level.
+    """
+    caution = safety_level == "caution"
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
-        summary=f"{verb.capitalize()} a Windows service via ``{cmdlet}``.",
+        summary=(
+            f"{verb.capitalize()} a Windows service via ``{cmdlet}`` (caution)."
+            if caution
+            else f"{verb.capitalize()} a Windows service via ``{cmdlet}``."
+        ),
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            "service status."
+            + (
+                "service status. safety_level=caution (a recoverable service-state "
+                "change; the production-path gate is policy territory keyed on this "
+                "value)."
+                if caution
+                else "service status."
+            )
         ),
         parameter_schema={
             "type": "object",
@@ -243,7 +258,9 @@ def _action_op(
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
-                "``MSSQLSERVER`` after a config change). " + SSH_TRANSPORT_NOTE
+                "``MSSQLSERVER`` after a config change). "
+                + ("Recoverable; safety_level=caution. " if caution else "")
+                + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"name": "Required. The service short name."},
             "output_shape": "{'name', 'action', 'status', 'op_class': 'write'}.",

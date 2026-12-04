@@ -24,7 +24,7 @@ Approval:
   It registers at ``safety_level="dangerous"`` with
   ``requires_approval=True`` until it has a preview with a blast-radius
   statement (``operations/level_exceptions.py``). A call waits until a
-  person approves it,
+  person approves it, unless a standing grant or a run approval covers it,
   in the durable :class:`~meho_backplane.db.models.ApprovalRequest` queue
   (:func:`~meho_backplane.operations._validate.policy_gate`).
 * The REST graph writes in :mod:`meho_backplane.api.v1.topology` do not
@@ -142,8 +142,8 @@ _GROUP_WHEN_TO_USE = (
     "probes cannot derive, delete a manually-seeded graph_node, assert a "
     "curated graph_edge between existing nodes, or revoke a curated edge. "
     "Use when cross-system structure "
-    "auto-discovery cannot infer needs recording. Every call waits until "
-    "a person approves it. Graph reads live on "
+    "auto-discovery cannot infer needs recording. A call waits for "
+    "approval unless a grant covers it. Graph reads live on "
     "query_topology, not here."
 )
 
@@ -383,8 +383,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "Idempotent on the `(from_name, kind, to_name)` triple. Both "
             "endpoints must already exist as `graph_node` rows in the "
             "tenant — seed them with `topology.create_node` first. "
-            "Tenant-scoped automatically. Every call waits until a person "
-            "approves it."
+            "Tenant-scoped automatically. It waits for approval unless a "
+            "grant covers it."
         ),
         "parameter_schema": ANNOTATE_PARAMETER_SCHEMA,
         "response_schema": ANNOTATE_RESPONSE_SCHEMA,
@@ -421,8 +421,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "(vault-role, keycloak-realm, principal, novel kinds like "
             "dns-record) so a subsequent `topology.annotate` can "
             "reference it. Idempotent on the `(tenant, kind, name)` "
-            "triple. Tenant-scoped automatically. Every call waits until "
-            "a person approves it."
+            "triple. Tenant-scoped automatically. It waits for approval "
+            "unless a grant covers it."
         ),
         "parameter_schema": CREATE_NODE_PARAMETER_SCHEMA,
         "response_schema": CREATE_NODE_RESPONSE_SCHEMA,
@@ -459,7 +459,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "on the next refresh) and nodes that still have live edges "
             "(unannotate those first). Only `source='curated'`, "
             "target-unbound seeds are deletable. Tenant-scoped "
-            "automatically. Every call waits until a person approves it."
+            "automatically. It waits for approval unless a grant covers it."
         ),
         "parameter_schema": DELETE_NODE_PARAMETER_SCHEMA,
         "response_schema": DELETE_NODE_RESPONSE_SCHEMA,
@@ -498,8 +498,8 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "full `(from_name, kind, to_name)` triple (exactly one "
             "selector form), re-promoting any auto edge it had marked "
             "superseded. Refuses `source='auto'` edges — those resurrect "
-            "on the next refresh. Tenant-scoped automatically. Every call "
-            "waits until a person approves it."
+            "on the next refresh. Tenant-scoped automatically. It waits "
+            "for approval unless a grant covers it."
         ),
         "parameter_schema": UNANNOTATE_PARAMETER_SCHEMA,
         "response_schema": UNANNOTATE_RESPONSE_SCHEMA,
@@ -535,7 +535,7 @@ _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
             "read-shaped service call that never dispatches here. Each "
             "row is one `topology.annotate` (both endpoints must already "
             "exist). Tenant-scoped automatically. The whole batch waits "
-            "as one approval request until a person approves it."
+            "as one approval request unless a grant covers it."
         ),
         "parameter_schema": BULK_IMPORT_PARAMETER_SCHEMA,
         "response_schema": BULK_IMPORT_RESPONSE_SCHEMA,
@@ -577,8 +577,8 @@ async def register_topology_graph_operations(
     ``embedding_service`` kwarg is the test seam every connector
     registrar carries.
 
-    Every write is ``dangerous`` and waits for a person's approval (see
-    the module docstring).
+    Every write is ``dangerous`` and waits for a person's approval, unless a
+    standing grant or a run approval covers it (see the module docstring).
     """
     for spec in _OPERATION_SPECS:
         await register_typed_operation(

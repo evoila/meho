@@ -7,6 +7,8 @@
   password.
 * A call with ``reveal_secret`` is refused with ``invalid_params``.
 * It registers as a ``safe`` read.
+* An answer of Vault that does not have the KV v2 shape is an error: never
+  a key list, never an empty read. Only a deleted version gives no keys.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
+from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.connectors.vault import ops_kv_read_hidden
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
@@ -94,13 +97,10 @@ class _VaultConnector(Connector):
     version = "1.x"
     impl_id = "vault"
 
-    async def fingerprint(self, target: Any, operator: Any = None) -> Any:  # type: ignore[override]
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
         raise NotImplementedError
 
-    async def probe(self, target: Any) -> Any:  # type: ignore[override]
-        raise NotImplementedError
-
-    async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> Any:  # type: ignore[override]
+    async def probe(self, target: Any) -> ProbeResult:
         raise NotImplementedError
 
 
@@ -128,6 +128,38 @@ def test_the_answer_holds_key_names_and_metadata_but_no_value() -> None:
     assert "sk-" not in text
 
 
+def test_a_deleted_version_gives_no_keys() -> None:
+    payload = {
+        "data": {
+            "data": None,
+            "metadata": {"version": 5, "deletion_time": "2026-12-02T10:00:00Z", "destroyed": False},
+        }
+    }
+    answer = ops_kv_read_hidden.hidden_answer(payload)
+    assert answer["keys"] == []
+    assert answer["version"] == 5
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({}, id="no-data"),
+        pytest.param({"data": ["password"]}, id="data-not-a-map"),
+        pytest.param({"data": {"data": {"k": "v"}}}, id="no-metadata"),
+        pytest.param({"data": {"data": [_PASSWORD], "metadata": {"version": 1}}}, id="data-a-list"),
+        pytest.param({"data": {"metadata": {"version": 1}}}, id="data-missing-not-deleted"),
+        pytest.param(
+            {"data": {"data": None, "metadata": {"version": 1, "deletion_time": ""}}},
+            id="data-null-not-deleted",
+        ),
+    ],
+)
+def test_an_answer_of_another_shape_is_an_error(payload: Any) -> None:
+    with pytest.raises(ops_kv_read_hidden.VaultKvAnswerShapeError) as caught:
+        ops_kv_read_hidden.hidden_answer(payload)
+    assert _PASSWORD not in str(caught.value)
+
+
 @pytest.mark.usefixtures("vault")
 async def test_a_call_returns_no_value() -> None:
     await _register()
@@ -142,6 +174,35 @@ async def test_a_call_returns_no_value() -> None:
     text = result.model_dump_json()
     assert _PASSWORD not in text
     assert "password" in text
+
+
+async def test_a_call_on_an_answer_of_another_shape_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {"data": {"data": [_PASSWORD], "metadata": {"version": 1}}}
+    client = SimpleNamespace(
+        secrets=SimpleNamespace(
+            kv=SimpleNamespace(v2=SimpleNamespace(read_secret_version=lambda **_: payload))
+        )
+    )
+
+    @asynccontextmanager
+    async def _client(operator: Operator, target: Any) -> AsyncIterator[Any]:
+        yield client
+
+    monkeypatch.setattr(ops_kv_read_hidden, "vault_client_for_target", _client)
+    monkeypatch.setattr(ops_kv_read_hidden, "enforce_tenant_scope", lambda *a, **k: None)
+    await _register()
+    result = await dispatch(
+        operator=_operator(),
+        connector_id="vault-1.x",
+        op_id="vault.kv.read_hidden",
+        target=None,
+        params={"path": "app/db"},
+    )
+    assert result.status == "error"
+    assert result.result is None
+    assert _PASSWORD not in result.model_dump_json()
 
 
 @pytest.mark.usefixtures("vault")

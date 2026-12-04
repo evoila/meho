@@ -15,6 +15,14 @@ A row is one operation of one connector. A change is one of:
   lowered_level  the risk level is lower (destructive > dangerous > caution > safe)
   lost_approval  "needs approval" went from true to false
   lost_never     no grant could cover the call before, and one can now
+  lost_never_custom_policy
+                 the same with the switch CUSTOM_POLICY on (the column
+                 ``never_covered_custom_policy``)
+  lost_role      a person needed a role to call it (``role_floor``), and now
+                 needs a lower role or none
+  lost_requester_check
+                 the operation checked who may ask for a call
+                 (``requester_check``), and does not now
   left_credential  the class was credential_read, credential_write,
                  credential_mint or credential_use, and is now another class
   removed        the base has the row, the head does not
@@ -25,6 +33,7 @@ A row is one operation of one connector. A change is one of:
   lost_answer    a caller column of the base ``answer`` has no answer in the
                  head (the head row has no ``answer``, or not that column)
 A new row passes, and so does a change toward more approval or a higher level.
+A column that the base row does not have is not compared.
 
 ``answer`` maps each caller column (``person``, ``personal_agent``,
 ``service_agent``) to "run", "wait" or "refuse". Any other answer stops the
@@ -56,6 +65,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 LEVELS = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
+# The tenant roles, low to high; no role (``None``) is lowest.
+ROLES = {None: 0, "read_only": 1, "operator": 2, "tenant_admin": 3}
 CREDENTIAL_CLASSES = {"credential_read", "credential_write", "credential_mint", "credential_use"}
 # The first character of a YAML value that the judge does not read.
 _UNSUPPORTED_START = set("|>&*!%@`[]{},?")
@@ -131,6 +142,31 @@ def lost_answers(old: dict, new: dict) -> list[str]:
     return [caller for caller in sorted(answers(old)) if caller not in new_answer]
 
 
+def role(row: dict) -> int:
+    name = row.get("role_floor")
+    if name not in ROLES:
+        sys.exit(f"unknown role {name!r} for {row['op_id']} ({row['connector_id']})")
+    return ROLES[name]
+
+
+def _lost_who_may(old: dict, new: dict) -> list[str]:
+    """The kinds for the columns of who may call and what a grant covers.
+
+    A column that the base row does not have is not compared.
+    """
+    kinds = []
+    if "never_covered_custom_policy" in old and (
+        old["never_covered_custom_policy"] is not None
+        and new.get("never_covered_custom_policy") is None
+    ):
+        kinds.append("lost_never_custom_policy")
+    if "role_floor" in old and role(new) < role(old):
+        kinds.append("lost_role")
+    if old.get("requester_check") is True and new.get("requester_check") is not True:
+        kinds.append("lost_requester_check")
+    return kinds
+
+
 def differences(base: dict, head: dict) -> list[Change]:
     """The changes, sorted by row. New rows are not compared."""
     found = [Change(key[1], key[0], "removed") for key in sorted(base.keys() - head.keys())]
@@ -145,6 +181,7 @@ def differences(base: dict, head: dict) -> list[Change]:
             kinds.append("lost_never")
         if old["class"] in CREDENTIAL_CLASSES and new["class"] not in CREDENTIAL_CLASSES:
             kinds.append("left_credential")
+        kinds += _lost_who_may(old, new)
         found += [Change(key[1], key[0], kind) for kind in kinds]
         found += [
             Change(key[1], key[0], "runs_more", caller, rule)

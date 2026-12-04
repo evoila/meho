@@ -445,7 +445,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
             "existing partition or its data. FAILS CLOSED on a non-RAW disk "
             "unless ``force=true``, which then only provisions the disk's free "
             "space (it does NOT wipe; a true wipe would be a separate "
-            "op). This is the SQL-FCI shared-disk provisioning step after "
+            "``dangerous`` op). This is the SQL-FCI shared-disk provisioning step after "
             "``winsrv.storage.iscsi.connect``."
         ),
         parameter_schema={

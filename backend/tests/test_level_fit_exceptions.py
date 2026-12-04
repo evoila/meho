@@ -15,11 +15,13 @@ from collections.abc import Iterator
 import pytest
 
 from meho_backplane.db.models import EndpointDescriptor
+from meho_backplane.operations._request_preview import _is_previewable
 from meho_backplane.operations.attribute_rules import LEVELS, facts_of, lowest_level
 from meho_backplane.operations.level_exceptions import (
     MOVES_WITH_SWITCH,
     NO_BLAST_RADIUS_PREVIEW_YET,
 )
+from meho_backplane.operations.preview_needs_switch import LEVEL_MOVE_OPS
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.settings import get_settings
 from tests.approval_table import register_all_descriptors
@@ -67,3 +69,21 @@ async def test_no_built_in_operation_is_below_the_table_but_the_listed_ones() ->
     for op_id in NO_BLAST_RADIUS_PREVIEW_YET:
         assert below[op_id] == ("dangerous", "destructive"), op_id
         assert rows[op_id].requires_approval, op_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom_policy", ["false", "true"])
+async def test_the_level_move_opens_no_agent_preview_while_the_switch_is_off(
+    monkeypatch: pytest.MonkeyPatch, custom_policy: str
+) -> None:
+    rows = _built_in(await register_all_descriptors())
+    assert set(rows) >= LEVEL_MOVE_OPS
+    for switch, previewable in (("false", False), ("true", True)):
+        monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+        monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
+        get_settings.cache_clear()
+        for op_id in sorted(LEVEL_MOVE_OPS):
+            row = rows[op_id]
+            assert row.requires_approval, op_id
+            assert row.safety_level != "destructive", op_id
+            assert _is_previewable(row) is previewable, (op_id, switch)

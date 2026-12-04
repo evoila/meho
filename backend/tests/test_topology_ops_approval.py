@@ -76,6 +76,7 @@ from meho_backplane.main import app
 from meho_backplane.mcp.tools.topology import _annotate_handler
 from meho_backplane.mcp.tools.topology_bulk_import import _bulk_import_handler
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_agent_a_known_person
 
@@ -378,6 +379,34 @@ async def test_create_node_park_approve_execute_with_novel_kind(
     nodes = await _fetch_nodes("dns-record")
     assert len(nodes) == 1
     assert nodes[0].name == "api.example.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("switch", "unavailable"), [("false", True), ("true", False)])
+async def test_an_agent_preview_of_create_node_opens_only_with_the_switch(
+    _registered_topology_ops: None,
+    _seeded_tenant: None,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    unavailable: bool,
+) -> None:
+    """With ``PREVIEW_TYPED_WRITES`` off the agent preview stays ``unavailable``, as released.
+
+    The approval mark that the level move gave ``topology.create_node`` does
+    not open the preview: the op is in ``preview_needs_switch.LEVEL_MOVE_OPS``.
+    """
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+    get_settings.cache_clear()
+    agent = _make_operator("agent:proposer", principal_kind=PrincipalKind.AGENT)
+    answer = await preview_dispatch(
+        operator=agent,
+        connector_id=TOPOLOGY_GRAPH_CONNECTOR_ID,
+        op_id=TOPOLOGY_CREATE_NODE_OP_ID,
+        target=None,
+        params={"kind": "dns-record", "name": "api.example.com"},
+    )
+    assert (answer["status"] == "unavailable") is unavailable, answer
+    assert await _fetch_nodes("dns-record") == []
 
 
 @pytest.mark.asyncio

@@ -7,7 +7,8 @@
   One that keeps the check registers.
 * A connector package operation is never left out by these checks: a missing
   fact gives the strictest level, a level below the table moves up, and a
-  level above the table stays; each with a warning.
+  level above the table stays; each with a warning. The older mark checks
+  read the level the package declared, so a raise never leaves it out.
 * ``level_reason`` is one line of text.
 
 The fake handler lives in this test module, so it counts as a package
@@ -30,8 +31,12 @@ from structlog.testing import capture_logs
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations import _left_out, level_fit
-from meho_backplane.operations.typed_register import register_typed_operation
+from meho_backplane.operations.typed_register import (
+    register_composite_operation,
+    register_typed_operation,
+)
 from meho_backplane.settings import get_settings
+from tests.fixtures.composites.handlers import composite_dispatch_child_handler
 
 pytestmark = pytest.mark.real_level_fit
 
@@ -75,23 +80,28 @@ async def widget_handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True}
 
 
-async def _register(session: AsyncSession, **fields: Any) -> EndpointDescriptor | None:
+async def _register(
+    session: AsyncSession, kind: str = "typed", **fields: Any
+) -> EndpointDescriptor | None:
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
-    await register_typed_operation(
-        product=_PRODUCT,
-        version=_VERSION,
-        impl_id=_IMPL,
-        op_id=_OP,
-        summary="Work on a widget.",
-        description="Works on one widget of a made-up product.",
-        parameter_schema={"type": "object", "properties": {}},
-        when_to_use=None,
-        handler=widget_handler,
-        session=session,
-        embedding_service=embedding,
+    common: dict[str, Any] = {
+        "product": _PRODUCT,
+        "version": _VERSION,
+        "impl_id": _IMPL,
+        "op_id": _OP,
+        "summary": "Work on a widget.",
+        "description": "Works on one widget of a made-up product.",
+        "parameter_schema": {"type": "object", "properties": {}},
+        "when_to_use": None,
+        "session": session,
+        "embedding_service": embedding,
         **fields,
-    )
+    }
+    if kind == "typed":
+        await register_typed_operation(handler=widget_handler, **common)
+    else:
+        await register_composite_operation(handler=composite_dispatch_child_handler, **common)
     await session.commit()
     session.expire_all()
     return (
@@ -256,3 +266,41 @@ async def test_a_built_in_operation_off_the_list_below_destructive_is_left_out(
             is None
         )
     assert "(rule cannot_be_undone)" in _events(logs, "operation_left_out")[0]["reason"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_raise_by_the_table_never_makes_a_mark_check_leave_a_package_operation_out(
+    session: AsyncSession, kind: str
+) -> None:
+    """The mark checks read the level the package declared, as before the table."""
+    with capture_logs() as logs:
+        row = await _register(
+            session, kind, safety_level="caution", requires_approval=True, hard_to_undo="stops"
+        )
+    assert not _events(logs, "operation_left_out")
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == ("destructive", True)
+    assert [w["op_id"] for w in _events(logs, "operation_level_set_by_table")] == [_OP]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["typed", "multi-step"])
+async def test_a_package_delete_without_an_undo_answer_is_left_out_as_before(
+    session: AsyncSession, kind: str
+) -> None:
+    """The same declaration gives the same result as before the table: left out."""
+    fields = {k: v for k, v in _CHANGE.items() if k != "cannot_be_undone"}
+    with capture_logs() as logs:
+        row = await _register(
+            session,
+            kind,
+            safety_level="caution",
+            requires_approval=True,
+            **{**fields, "deletes": True},
+        )
+    assert row is None
+    left_out = _events(logs, "operation_left_out")
+    assert [(e["op_id"], e["reason"]) for e in left_out] == [
+        (_OP, "a delete must answer cannot_be_undone with True or False")
+    ]

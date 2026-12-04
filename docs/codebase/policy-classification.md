@@ -646,6 +646,17 @@ package) is never left out by these checks:
   `destructive` also sets `requires_approval=True`;
 - each fault gives one `operation_level_set_by_table` warning.
 
+The older mark checks (`hard_to_undo` or `changes_rights` on a `safe`
+level, a delete with no `cannot_be_undone` answer) run on every operation,
+as before. They read what the operation declares, not the level the table
+gives. So the same declaration gives the same result as before, and a raise
+by the table never leaves an operation out.
+
+An operation that got `requires_approval=True` from the move up is in
+`operations/preview_needs_switch.py` (`LEVEL_MOVE_OPS`). While the switch
+`PREVIEW_TYPED_WRITES` is off (the default), its agent preview stays
+`unavailable`, as before the move. The call still waits for approval.
+
 A level **above** the table registers as it is, with one
 `operation_level_above_table` warning. The optional keyword `level_reason`
 (one line of text, on both register functions and in the connector kit from

@@ -134,7 +134,7 @@ _SPECS: tuple[_Spec, ...] = (
         s.DISABLE_GUIDANCE,
         _WRITE_TAGS,
         "dangerous",
-        None,
+        "deletes",
         False,
         "change",
         True,
@@ -210,8 +210,10 @@ _SPECS: tuple[_Spec, ...] = (
     ),
 )
 
+# Every change of a Space needs the tenant_admin role from a person, at any
+# risk level. The role hangs on what the operation does, never on its level.
 for _spec in _SPECS:
-    if _spec[8] == "caution":
+    if _spec[11] == "change":
         register_role_floor(_spec[0], TenantRole.TENANT_ADMIN)
 
 register_preview_builder(import_op.IMPORT_OP_ID, import_op.build_import_preview)

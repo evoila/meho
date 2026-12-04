@@ -76,7 +76,7 @@ covers it (`operations/caller_address.py`).
 | `wsfc.resources.list` | safe | no | `Get-ClusterResource` |
 | `wsfc.resources.dependency-report` | safe | no | `Get-ClusterResourceDependency` |
 | `wsfc.witness.get` | safe | no | `Get-ClusterQuorum` + `Get-ClusterResource` |
-| `wsfc.witness.set` | caution | **yes** | `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
+| `wsfc.witness.set` | caution | **yes** | `Get-ClusterQuorum` + `Get-ClusterResource` first, then `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
 
 The three `dangerous` ops (`nodes.evict`, `groups.offline`, `groups.online`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human
@@ -218,6 +218,26 @@ out of scope for this cut (`witness_type` is `disk` / `file_share` /
 same pattern by which winsrv's `iscsi.connect` defers CHAP. A unit test
 (`test_no_write_op_exposes_a_secret_value_field`) pins this at the schema level:
 no op declares a `password` / `secret` / `access_key` parameter.
+
+### `witness.set` replaces only a witness MEHO can set again
+
+`wsfc.witness.set` declares that it can be undone (`cannot_be_undone=False`):
+the old witness can be put back with the same operation. To keep that true,
+the handler sends two requests. First it reads the current witness (the
+`witness.get` script). Then it sends `Set-ClusterQuorum`, but only when the
+cluster has no witness, or a witness of type `Physical Disk` (disk witness) or
+`File Share Witness`. In every other case MEHO stops with
+`WitnessChangeRefusedError` and sends no change:
+
+- the current witness is a cloud witness (type `Cloud Witness`), which MEHO
+  cannot set;
+- the type is one MEHO does not know, or the read does not give it;
+- the read fails, or its answer does not name the witness.
+
+The change script checks the witness type again right before
+`Set-ClusterQuorum`, in case the witness changed after the read. When it is not
+a disk or file-share witness, the script stops with an error and changes
+nothing. To replace a cloud witness, change it outside MEHO.
 
 ## `fingerprint(target)` / `probe(target)`
 
@@ -423,7 +443,8 @@ safety-tier + group-coverage invariants, every op group's script construction,
 the injection-safety escape on every parameterized script (node / group name,
 target node, disk resource, file-share path, `Test-Cluster` include —
 single-quote doubling), the raised `Test-Cluster` timeout, the witness
-`witness_type` validation (incl. cloud-witness rejection), the secret-hygiene
+`witness_type` validation (incl. cloud-witness rejection), the stop before a
+witness MEHO cannot set again (each case counts the requests sent), the secret-hygiene
 invariant (no secret-value parameter on any op), the `about` fingerprint mapping,
 and the probe reason matrix (incl. `failover_module_absent` / `not_cluster_member`).
 The connector is also covered by the registry-driven flight-recorder conformance

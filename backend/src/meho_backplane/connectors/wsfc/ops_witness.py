@@ -20,6 +20,20 @@ transport.
   so ``path`` carries the caller-address marker and every call waits for a
   person's approval (:mod:`meho_backplane.operations.caller_address`).
 
+Only a witness MEHO can set again is replaced
+---------------------------------------------
+
+``wsfc.witness.set`` declares that it can be undone: MEHO can put back a disk
+witness, a file-share witness or no witness with the same operation. MEHO
+cannot set a cloud witness (next part), so it never replaces one. Before the
+change, the handler reads the current witness with the ``wsfc.witness.get``
+script. It sends the change only when the cluster has no witness, or a witness
+of a type in :data:`_WITNESS_TYPES_MEHO_CAN_SET`. In every other case it stops
+and changes nothing: a cloud witness, a type MEHO does not know, a read that
+fails, and a read that does not say which witness is set. The change script
+checks the witness again right before ``Set-ClusterQuorum`` (in case it
+changed after the read) and stops with an error when it is not such a witness.
+
 No cloud witness (deliberate)
 -----------------------------
 
@@ -52,6 +66,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
+from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.wsfc.ops import SSH_TRANSPORT_NOTE, WsfcOp
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 
@@ -61,6 +76,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "WITNESS_OPS",
+    "WitnessChangeRefusedError",
     "wsfc_witness_get",
     "wsfc_witness_set",
 ]
@@ -86,6 +102,56 @@ _WITNESS_GET_SCRIPT: str = (
 #: ``node_majority`` is a bare switch. Cloud witness is intentionally absent
 #: (its access key cannot ride the transport — see the module docstring).
 _WITNESS_TYPES: frozenset[str] = frozenset({"node_majority", "disk", "file_share"})
+
+#: The cluster resource types (``Get-ClusterResource``'s ``ResourceType``, in
+#: lower case) of a witness that ``wsfc.witness.set`` can set again: a disk
+#: witness and a file-share witness. A ``Cloud Witness`` is not in the set.
+_WITNESS_TYPES_MEHO_CAN_SET: frozenset[str] = frozenset({"physical disk", "file share witness"})
+
+
+#: The same check inside the change script, right before ``Set-ClusterQuorum``:
+#: a witness that changed after the read stops the script (exit not 0), so no
+#: change is sent. ``-notcontains`` compares without regard to case.
+_RECHECK_SCRIPT: str = (
+    "$cq = Get-ClusterQuorum; "
+    "if ($cq.QuorumResource) { "
+    '$cr = Get-ClusterResource -Name "$($cq.QuorumResource)"; '
+    "if (@('Physical Disk', 'File Share Witness') -notcontains \"$($cr.ResourceType)\") "
+    "{ throw 'The current quorum witness cannot be set again by MEHO.' } }; "
+)
+
+
+class WitnessChangeRefusedError(ValueError, ConnectorOwnMessage):
+    """``wsfc.witness.set`` stops before the change; nothing was sent."""
+
+    message_in_summary = True
+
+
+def _check_current_witness_can_be_set_again(current: Any) -> None:
+    """Raise unless the witness read by *current* can be put back by MEHO.
+
+    *current* is the parsed answer of :data:`_WITNESS_GET_SCRIPT`. Fails
+    closed: an answer that does not name the witness and its type stops the
+    change just like a cloud witness does.
+    """
+    if not isinstance(current, dict) or "witness_resource" not in current:
+        raise WitnessChangeRefusedError(
+            "MEHO changed nothing: the read of the current quorum witness did "
+            "not say which witness is set."
+        )
+    if current["witness_resource"] is None:
+        return  # no witness now (node majority): -NoWitness puts it back
+    witness_type = current.get("witness_type")
+    if not isinstance(witness_type, str) or not witness_type.strip():
+        raise WitnessChangeRefusedError(
+            "MEHO changed nothing: the read of the current quorum witness did not say its type."
+        )
+    if witness_type.strip().lower() not in _WITNESS_TYPES_MEHO_CAN_SET:
+        raise WitnessChangeRefusedError(
+            "MEHO changed nothing: the current quorum witness is not a disk or "
+            "file-share witness (for example a cloud witness). MEHO cannot set "
+            "it again, so it does not replace it."
+        )
 
 
 async def wsfc_witness_get(
@@ -141,10 +207,17 @@ async def wsfc_witness_set(
     ``file_share`` (needs ``path``), or ``node_majority`` (no witness). Reads
     back the resulting quorum model. No cloud witness (see the module
     docstring).
+
+    Two requests: first the read of the current witness, then the change.
+    The change is sent only when the current witness can be set again;
+    else :exc:`WitnessChangeRefusedError` (see the module docstring).
     """
     clause = _witness_clause(params)
+    current = await pwsh_run(connector, target, _WITNESS_GET_SCRIPT, operator=operator)
+    _check_current_witness_can_be_set_again(current)
     script = (
         "$ErrorActionPreference = 'Stop'; "
+        f"{_RECHECK_SCRIPT}"
         f"Set-ClusterQuorum {clause} | Out-Null; "
         "$q = Get-ClusterQuorum; "
         "ConvertTo-Json -Compress -InputObject @{ ok = $true; "
@@ -222,8 +295,12 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
             "``resource``), ``file_share`` (``-FileShareWitness <UNC path>``, "
             "needs ``path``), or ``node_majority`` (``-NoWitness``). No cloud "
             "witness — its access key cannot ride the pwsh transport (a "
-            "Vault-brokered flow is a follow-up). safety_level=caution — a "
-            "quorum reconfiguration."
+            "Vault-brokered flow is a follow-up). Before the change MEHO reads "
+            "the current witness. It changes nothing when the current witness "
+            "is not a disk or file-share witness (for example a cloud "
+            "witness, which MEHO cannot set again), or when that read fails. "
+            "So the old witness can always be put back with this operation. "
+            "safety_level=caution — a quorum reconfiguration."
         ),
         parameter_schema={
             "type": "object",
@@ -264,7 +341,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         requires_approval=True,
         effect="change",
         deletes=True,
-        cannot_be_undone=True,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
@@ -273,7 +350,9 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
                 "Reconfigure the quorum witness (disk / file-share / node "
                 "majority). safety_level=caution. Each call waits "
                 "until a person approves it. No cloud "
-                "witness in this cut. " + SSH_TRANSPORT_NOTE
+                "witness in this cut. It changes nothing when the current "
+                "witness is a cloud witness or of an unknown type: then "
+                "change the witness outside MEHO. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "witness_type": "Required. disk / file_share / node_majority.",

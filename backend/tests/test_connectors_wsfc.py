@@ -30,6 +30,7 @@ import asyncssh
 import pytest
 
 import meho_backplane.connectors.wsfc  # noqa: F401 -- registers connector at import
+from meho_backplane.connectors._shared.pwsh import PwshRunError
 from meho_backplane.connectors.registry import product_impl_id_round_trips
 from meho_backplane.connectors.wsfc import WSFC_OPS, WsfcConnector
 from meho_backplane.connectors.wsfc.ops import WSFC_WHEN_TO_USE_BY_GROUP
@@ -57,7 +58,11 @@ from meho_backplane.connectors.wsfc.ops_resources import (
     wsfc_resource_dependency_report,
     wsfc_resource_list,
 )
-from meho_backplane.connectors.wsfc.ops_witness import wsfc_witness_get, wsfc_witness_set
+from meho_backplane.connectors.wsfc.ops_witness import (
+    WitnessChangeRefusedError,
+    wsfc_witness_get,
+    wsfc_witness_set,
+)
 from meho_backplane.settings import get_settings
 
 
@@ -487,9 +492,43 @@ async def test_witness_get_resolves_resource_state() -> None:
     assert result["online"] is True
 
 
+#: Answers of the witness read that ``wsfc.witness.set`` sends first.
+_NO_WITNESS = '{"cluster":"c1","quorum_type":"NodeMajority","witness_resource":null}'
+_DISK_WITNESS = (
+    '{"cluster":"c1","quorum_type":"NodeAndDiskMajority","witness_resource":"Disk",'
+    '"witness_type":"Physical Disk","witness_state":"Online","online":true}'
+)
+_FILE_SHARE_WITNESS = (
+    '{"cluster":"c1","quorum_type":"NodeAndFileShareMajority","witness_resource":"FSW",'
+    '"witness_type":"File Share Witness","witness_state":"Online","online":true}'
+)
+_CLOUD_WITNESS = (
+    '{"cluster":"c1","quorum_type":"NodeAndCloudMajority","witness_resource":"Cloud Witness",'
+    '"witness_type":"Cloud Witness","witness_state":"Online","online":true}'
+)
+
+
+def _run_read_then_set(current: str, set_answer: str) -> AsyncMock:
+    """Answer the witness read with *current*, then the change with *set_answer*."""
+    return AsyncMock(
+        side_effect=[_completed_process(stdout=current), _completed_process(stdout=set_answer)]
+    )
+
+
+def _scripts_sent(run_mock: AsyncMock) -> list[str]:
+    """Decode the script of every request the mock received, in order."""
+    scripts = []
+    for call in run_mock.await_args_list:
+        encoded = call.args[1].rsplit(" ", 1)[1]
+        scripts.append(base64.b64decode(encoded).decode("utf-16-le"))
+    return scripts
+
+
 async def test_witness_set_disk_escapes_resource() -> None:
     connector = WsfcConnector()
-    run_mock = _run('{"ok":true,"quorum_type":"NodeAndDiskMajority","quorum_resource":"Disk"}')
+    run_mock = _run_read_then_set(
+        _NO_WITNESS, '{"ok":true,"quorum_type":"NodeAndDiskMajority","quorum_resource":"Disk"}'
+    )
     with patch.object(connector, "_run_command", run_mock):
         result = await wsfc_witness_set(
             connector, _TARGET, {"witness_type": "disk", "resource": "Cluster Disk 'W'"}
@@ -507,7 +546,10 @@ async def test_witness_set_disk_escapes_resource() -> None:
 
 async def test_witness_set_file_share_escapes_path() -> None:
     connector = WsfcConnector()
-    run_mock = _run('{"ok":true,"quorum_type":"NodeAndFileShareMajority","quorum_resource":"FSW"}')
+    run_mock = _run_read_then_set(
+        _DISK_WITNESS,
+        '{"ok":true,"quorum_type":"NodeAndFileShareMajority","quorum_resource":"FSW"}',
+    )
     with patch.object(connector, "_run_command", run_mock):
         await wsfc_witness_set(
             connector, _TARGET, {"witness_type": "file_share", "path": "\\\\fs\\w'x"}
@@ -517,10 +559,92 @@ async def test_witness_set_file_share_escapes_path() -> None:
 
 async def test_witness_set_node_majority_uses_no_witness() -> None:
     connector = WsfcConnector()
-    run_mock = _run('{"ok":true,"quorum_type":"NodeMajority","quorum_resource":null}')
+    run_mock = _run_read_then_set(
+        _FILE_SHARE_WITNESS, '{"ok":true,"quorum_type":"NodeMajority","quorum_resource":null}'
+    )
     with patch.object(connector, "_run_command", run_mock):
         await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
     assert "Set-ClusterQuorum -NoWitness" in _script_from_call(run_mock)
+
+
+async def test_witness_set_reads_the_current_witness_before_the_change() -> None:
+    connector = WsfcConnector()
+    run_mock = _run_read_then_set(
+        _DISK_WITNESS, '{"ok":true,"quorum_type":"NodeMajority","quorum_resource":null}'
+    )
+    with patch.object(connector, "_run_command", run_mock):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    read, change = _scripts_sent(run_mock)
+    assert "Get-ClusterResource -Name $wname" in read
+    assert "Set-ClusterQuorum" not in read
+    assert "Set-ClusterQuorum -NoWitness" in change
+    # The change script checks the witness again before the change.
+    recheck = "@('Physical Disk', 'File Share Witness') -notcontains"
+    assert recheck in change
+    assert change.index(recheck) < change.index("throw") < change.index("Set-ClusterQuorum")
+
+
+@pytest.mark.parametrize(
+    "current",
+    [
+        pytest.param(_CLOUD_WITNESS, id="cloud-witness"),
+        pytest.param(
+            '{"witness_resource":"Cloud Witness","witness_type":"cloud witness"}',
+            id="cloud-witness-lower-case",
+        ),
+        pytest.param('{"witness_resource":"W","witness_type":"Other Type"}', id="unknown-type"),
+        pytest.param('{"witness_resource":"W","witness_type":null}', id="type-not-read"),
+        pytest.param('{"witness_resource":"W","witness_type":" "}', id="type-empty"),
+        pytest.param('{"witness_resource":"W"}', id="type-missing"),
+        pytest.param('{"cluster":"c1","quorum_type":"NodeMajority"}', id="resource-missing"),
+        pytest.param("{}", id="empty-object"),
+        pytest.param("[]", id="not-an-object"),
+        pytest.param("null", id="json-null"),
+    ],
+)
+async def test_witness_set_changes_nothing_when_the_current_witness_cannot_be_set_again(
+    current: str,
+) -> None:
+    connector = WsfcConnector()
+    run_mock = _run_read_then_set(current, '{"ok":true}')
+    with (
+        patch.object(connector, "_run_command", run_mock),
+        pytest.raises(WitnessChangeRefusedError),
+    ):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert run_mock.await_count == 1
+    assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
+
+
+@pytest.mark.parametrize(
+    "read_answer",
+    [
+        pytest.param(_completed_process(stdout="", exit_status=1), id="read-fails"),
+        pytest.param(_completed_process(stdout=""), id="read-gives-nothing"),
+        pytest.param(_completed_process(stdout="not json"), id="read-not-json"),
+    ],
+)
+async def test_witness_set_changes_nothing_when_the_read_fails(read_answer: Any) -> None:
+    connector = WsfcConnector()
+    run_mock = AsyncMock(side_effect=[read_answer, _completed_process(stdout='{"ok":true}')])
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(PwshRunError):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert run_mock.await_count == 1
+    assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
+
+
+async def test_witness_set_changes_nothing_when_the_read_raises() -> None:
+    connector = WsfcConnector()
+    run_mock = AsyncMock(side_effect=[OSError("connection lost"), _completed_process("{}")])
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(OSError):
+        await wsfc_witness_set(connector, _TARGET, {"witness_type": "node_majority"})
+    assert run_mock.await_count == 1
+    assert "Set-ClusterQuorum" not in _scripts_sent(run_mock)[0]
+
+
+def test_witness_set_declares_that_it_can_be_undone() -> None:
+    op = next(op for op in WSFC_OPS if op.op_id == "wsfc.witness.set")
+    assert op.cannot_be_undone is False
 
 
 @pytest.mark.parametrize(

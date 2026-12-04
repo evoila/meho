@@ -348,8 +348,12 @@ async def import_named_refusal(
         now = await stored_policy_sha256(session, scope, tenant_id if scope == "tenant" else None)
         if params.get("based_on") != now:
             return POLICY_CHANGED
-        install = card.get(PLANNED_WITH_INSTALL_KEY)
-        if custom_policy and install and install != await install_limits_sha256(session):
+        # The key decides, not its value: an empty hash differs from the install's.
+        if (
+            custom_policy
+            and PLANNED_WITH_INSTALL_KEY in card
+            and card[PLANNED_WITH_INSTALL_KEY] != await install_limits_sha256(session)
+        ):
             return INSTALL_POLICY_CHANGED
     return None
 

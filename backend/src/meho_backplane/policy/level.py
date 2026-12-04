@@ -16,6 +16,15 @@ The order:
    lower it. An empty ``changes_rights`` of such a row counts as not
    declared. A stored level that is not one of the four counts as
    ``destructive``, for every row.
+
+   The stored level is a floor. An imported operation whose stored level is
+   below ``destructive``, whose facts raise it to ``destructive``, and that
+   has no preview (*has_preview* false), is ``dangerous`` instead
+   (``imported_no_preview``), and every call of it waits for a person
+   (:attr:`LevelInForce.always_waits`). MEHO refuses a ``destructive`` call
+   with no preview, so the call would never run. With a preview it stays
+   ``destructive``. A row stored as ``destructive`` stays ``destructive``,
+   with or without a preview.
 2. Each raise of the install and of the tenant. A raise never lowers. An
    override that turns approval off changes nothing.
 3. For a multi-step operation, the level in force of each declared step,
@@ -79,10 +88,15 @@ class Step:
 
 @dataclass(frozen=True)
 class LevelInForce:
-    """The level in force, and the short ids of the rules that set it."""
+    """The level in force, and the short ids of the rules that set it.
+
+    *always_waits* is true when every call waits for a person, also when a
+    cell or a cover would let it run (``imported_no_preview``).
+    """
 
     level: SafetyLevel
     reasons: tuple[str, ...]
+    always_waits: bool = False
 
 
 def _known(level: str | None) -> SafetyLevel | None:
@@ -121,6 +135,7 @@ def level_in_force(
     high_risk: bool,
     overrides: Sequence[Override] = (),
     steps: Mapping[str, Step | None] | None = None,
+    has_preview: bool = True,
 ) -> LevelInForce:
     """The level in force of *row*, with its overrides and its declared steps.
 
@@ -128,10 +143,18 @@ def level_in_force(
     default: every caller must say it. *overrides* are the stored overrides
     that reach the row (``tenant_id`` ``None`` is the install's). *steps*
     maps each declared step's op id to its row in the tenant, or to ``None``
-    when the tenant has no row for it.
+    when the tenant has no row for it. *has_preview* is false when *row* has
+    no preview that gives a blast-radius statement; it counts only for an
+    imported row whose stored level is below ``destructive``, and a step
+    keeps its own level.
     """
     level, reason = _code_level(row)
     reasons = [reason]
+    always_waits = False
+    raised_by_facts = reason == "imported_by_table" and row.safety_level != "destructive"
+    if level == "destructive" and raised_by_facts and not has_preview:
+        level, always_waits = "dangerous", True
+        reasons.append("imported_no_preview")
     for override in overrides:
         raised = override.safety_level
         if raised is None:
@@ -162,4 +185,4 @@ def level_in_force(
     if raised_by is not None and level != "destructive":
         level = "destructive"
         reasons.append(raised_by)
-    return LevelInForce(level, tuple(reasons))
+    return LevelInForce(level, tuple(reasons), always_waits)

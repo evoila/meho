@@ -482,6 +482,7 @@ async def _apply_attributes(
     ctx: UpsertContext,
     *,
     same_shape: bool,
+    before: dict[str, object],
 ) -> tuple[list[AnswerChange], str | None]:
     """Keep, declare or clear the nine attributes of an imported row.
 
@@ -493,16 +494,17 @@ async def _apply_attributes(
     group is confirmed again only when the overlay names every imported
     operation of it (:func:`refresh_group_marks`).
 
-    Returns each stored answer of the row that the import changed, by the
-    overlay or by clearing a changed row, and who held the group's mark that
-    this step cleared (``None`` when it cleared none). The caller writes them
-    into the audit row of a group a person confirmed
-    (:func:`clear_marks_of_changed_answers`).
+    *before* holds the answers of the row before the import changed it
+    (:func:`stored_answers`). Returns each answer of the row that the import
+    changed: by the overlay, by clearing a changed row, or by a new credential
+    class or caller-address mark from the connector's code. It also returns
+    who held the group's mark that this step cleared (``None`` when it
+    cleared none). The caller writes them into the audit row of a group a
+    person confirmed (:func:`clear_marks_of_changed_answers`).
     """
     cleared_by = None
     if not same_shape and row.group_id is not None:
         cleared_by = await unconfirm_group(session, row.group_id)
-    before = stored_answers(row)
     if not apply_overlay(row, ctx.overlay) and not same_shape:
         clear_attributes(row)
     return answer_changes(row, before), cleared_by
@@ -543,6 +545,8 @@ async def upsert_one_operation(
         # clash raises (see the helper for the normalization rationale).
         _check_cross_source_collision(existing, ctx)
 
+        # The answers the person saw, before any update below changes them.
+        before = stored_answers(existing)
         safety_change = _capture_safety_change(existing, ctx)
         same_shape = _same_shape(existing, ctx)
 
@@ -561,7 +565,7 @@ async def upsert_one_operation(
             action = "updated"
         group_id = existing.group_id
         answer_changes, cleared_by = await _apply_attributes(
-            session, existing, ctx, same_shape=same_shape
+            session, existing, ctx, same_shape=same_shape, before=before
         )
         await session.flush()
         cleared_mark = None

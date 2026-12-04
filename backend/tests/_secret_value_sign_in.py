@@ -88,13 +88,18 @@ def time_passes_during(
     return passed
 
 
-def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str = "flush") -> None:
-    """The audit middleware's *step* (``flush`` or ``commit``) takes *seconds*.
+def sign_in_load_takes(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """The audit middleware's load of the sign-in proof takes *seconds*: before the decision."""
+    time_passes_during(monkeypatch, audit, "approval_operator", seconds)
 
-    The middleware flushes the request's own row, decides, and commits both
-    rows. The seconds pass for the sign-in check, once, from the first such
-    step on: a slow ``flush`` passes before the decision, a slow ``commit``
-    after it.
+
+def audit_write_takes(
+    monkeypatch: pytest.MonkeyPatch, seconds: float, step: str = "commit"
+) -> None:
+    """The audit middleware's *step* (``commit``) takes *seconds*: after the decision.
+
+    The middleware decides, then inserts both rows and commits them. The
+    seconds pass for the sign-in check, once, from the first such step on.
     """
     passed = {"seconds": 0.0}
     monkeypatch.setattr(
@@ -124,11 +129,15 @@ def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str
     monkeypatch.setattr(request_audit, "get_sessionmaker", _slow_maker)
 
 
-async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+async def write_one_shown_row(
+    monkeypatch: pytest.MonkeyPatch, *, check_fails: bool = False
+) -> list[dict[str, Any]]:
     """Run one try that shows a value through the audit middleware; return the stored rows.
 
-    Each row is ``{"path": ..., **payload}``: the request's own row and the
-    ``shown`` row, written in one commit. Loading the sign-in reads the
+    Each row is ``{"path": ..., "status_code": ..., **payload}``: the
+    request's own row and the ``shown`` row, written in one commit. With
+    *check_fails* the last check raises: the answer is the fixed 500, and
+    the try's row says ``error``. Loading the sign-in reads the
     database, as the real load does; the check itself passes.
     """
 
@@ -138,7 +147,13 @@ async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
         return object()
 
     monkeypatch.setattr(audit, "approval_operator", _load_sign_in)
-    monkeypatch.setattr(audit, "is_fresh_secret_sign_in", lambda operator, proof: True)
+
+    def _check(operator: Any, proof: Any) -> bool:
+        if check_fails:
+            raise RuntimeError("the last check failed")
+        return True
+
+    monkeypatch.setattr(audit, "is_fresh_secret_sign_in", _check)
     operator = Operator(
         sub="requester-7616",
         raw_jwt="fixture-jwt-not-real",
@@ -170,7 +185,8 @@ async def write_one_shown_row(monkeypatch: pytest.MonkeyPatch) -> list[dict[str,
         await request_audit.AuditMiddleware(_route)(scope, _receive, _send)
     finally:
         structlog.contextvars.clear_contextvars()
-    assert [m.get("body") for m in sent if m["type"] == "http.response.body"] == [b"the answer"]
+    bodies = [m.get("body") for m in sent if m["type"] == "http.response.body"]
+    assert bodies == ([b'{"detail": "audit_write_failed"}'] if check_fails else [b"the answer"])
     async with get_sessionmaker()() as db:
-        stored = await db.execute(select(AuditLog.path, AuditLog.payload))
-        return [{"path": path, **payload} for path, payload in stored.all()]
+        stored = await db.execute(select(AuditLog.path, AuditLog.status_code, AuditLog.payload))
+        return [{"path": p, "status_code": c, **payload} for p, c, payload in stored.all()]

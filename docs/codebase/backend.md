@@ -670,8 +670,11 @@ this stage it exposes:
   A route that may show a secret value leaves a last step for the
   answer (`answer_deadline.py`; each request starts with its own empty
   one). The last point in the audit middleware is `_finalize`: the step
-  decides right before the commit and its row commits in the same commit
-  as the request's own row (after the cutover it is the only row). Then
+  decides first, in one guarded block (`_decide`; an error there gives the
+  step's `error` row and the fail-closed 500). Then both rows are built
+  with their final status and committed together, right after the
+  decision (after the cutover the step's row is the only row); no row is
+  changed after it is written. Then
   the answer goes out with no more checks: the route's answer, or the
   stand-in that the step chose. On failure it
   discards them and emits a fresh 500

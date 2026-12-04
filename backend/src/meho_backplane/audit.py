@@ -551,8 +551,12 @@ async def _write_audit_row(
     bound for this request (:mod:`meho_backplane.auth.client_identity`) is
     added to *payload*. A request without a checked login has none.
 
-    A last *step* commits its row in the same commit (:func:`_commit_rows`).
+    A last *step* decides first (:func:`_decide`), so the row is built once
+    with its final status; both rows commit together.
     """
+    settled = None
+    if step is not None:
+        settled, status_code = await _decide(step, status_code, failed=failed)
     row = _build_audit_row(
         audit_id=audit_id,
         event_class=event_class,
@@ -566,38 +570,31 @@ async def _write_audit_row(
         duration_ms=duration_ms,
         payload=payload,
     )
-    return await _commit_rows(row, step, status_code=status_code, failed=failed)
-
-
-async def _commit_rows(
-    row: AuditLog | None, step: LastStep | None, *, status_code: int, failed: bool = False
-) -> Settled | None:
-    """Commit the request's own *row* and the row of the last *step* in one commit.
-
-    The step decides once, after the flush and right before the commit. A
-    failed commit stores neither row. When the step's check itself fails,
-    its row says ``error`` and the answer is the fail-closed 500.
-    """
-    if step is not None:
-        await step.prepare()
-    async with get_sessionmaker()() as session:
-        if row is not None:
-            session.add(row)
-            await session.flush()
-        settled = None
-        if step is not None:
-            try:
-                settled = step.settle(status_code, failed=failed)
-            except Exception:
-                structlog.get_logger().exception("audit_last_step_failed")
-                settled = replace(
-                    step.settle(500, failed=True), instead=_AUDIT_FAILURE_MESSAGES, no_store=False
-                )
-                if row is not None:
-                    row.status_code = 500
-            session.add(settled.row)
-        await session.commit()
+    await _commit_rows(row, None if settled is None else settled.row)
     return settled
+
+
+async def _decide(step: LastStep, status_code: int, *, failed: bool) -> tuple[Settled, int]:
+    """The step's one decision, in one guarded block, before any row is built.
+
+    Returns the decision and the final status of the request's row. Any
+    error in the block (loading the sign-in proof, the check, the row)
+    gives the step's ``error`` row and the fail-closed 500 with no value.
+    """
+    try:
+        await step.prepare()
+        return step.settle(status_code, failed=failed), status_code
+    except Exception:
+        structlog.get_logger().exception("audit_last_step_failed")
+        settled = step.settle(500, failed=True)
+        return replace(settled, instead=_AUDIT_FAILURE_MESSAGES, no_store=False), 500
+
+
+async def _commit_rows(*rows: AuditLog | None) -> None:
+    """Insert *rows* and commit them together; a failed commit stores none."""
+    async with get_sessionmaker()() as session:
+        session.add_all([row for row in rows if row is not None])
+        await session.commit()
 
 
 async def _resolve_request_payload(
@@ -1351,12 +1348,12 @@ class AuditMiddleware:
         # ``_handle_http`` (#1657 / #3804); ``_write_audit_row`` reads it.
         # The last point in the audit middleware: the step decides right
         # before the commit; after it the answer goes out with no more checks.
+        settled: Settled | None = None
         try:
-            if event_class is None:
-                settled = await _commit_rows(
-                    None, step, status_code=status_code, failed=handler_exc is not None
-                )
-            else:
+            if event_class is None and step is not None:
+                settled, _status = await _decide(step, status_code, failed=handler_exc is not None)
+                await _commit_rows(settled.row)
+            elif event_class is not None:
                 settled = await _write_audit_row(
                     audit_id=audit_id,
                     event_class=event_class,

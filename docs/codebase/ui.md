@@ -1278,8 +1278,9 @@ The web console is the one place where MEHO shows a secret value.
   never a value. The "Show value" button sends `POST` to the same address
   (CSRF-checked), which runs the request once through
   `fetch_approved_reveal` and swaps the value into `#secret-value-region`.
-  A Vault read shows the Vault view; any other operation shows its answer
-  as JSON. The Vault view's "Show value" link and the approval page (for
+  A Vault read shows the Vault view; any other operation shows its fields
+  as JSON. The page gets only the fields of the one walk (see **Audit**
+  below), never the raw result. The Vault view's "Show value" link and the approval page (for
   the person who asked, once the request is approved) open this page.
 - **The fresh sign-in.** MEHO checks, at the moment it decides to send the
   value, that the person's second sign-in is at most 300 seconds old
@@ -1292,16 +1293,20 @@ The web console is the one place where MEHO shows a secret value.
   that is already too old uses up no value. The last check runs in one
   place: the audit middleware (`_finalize` in `audit.py`), the last point
   in the audit middleware, through the last step of the answer
-  (`answer_deadline.py`). MEHO loads the sign-in first. Then it flushes
-  the request's own audit row, checks the sign-in (a clock compare that
-  opens no database session), adds the try's row, and commits both rows
-  in one commit. MEHO decides once, right before it commits the row. The
+  (`answer_deadline.py`). In one guarded block (`_decide`) MEHO loads the
+  sign-in proof and checks the sign-in (a clock compare that opens no
+  database session). Only then does it build the request's own audit row
+  and the try's row, each with its final status, and insert and commit
+  both in one commit. No audit row is changed after it is written. MEHO
+  decides once, right before it commits the row. The
   row is true for the moment of that decision, and the value goes out
   right after the commit, with no more checks. When the sign-in is too old
   at that moment, the one row says `refused` /
   `sign_in_too_old_during_read`, and the page's "sign in again" answer
-  goes out in place of the value. When the check itself fails, the one
-  row says `failed` / `error`, and MEHO answers `500` with no value. When
+  goes out in place of the value. When any step of the guarded block
+  fails (loading the proof, the check, the stand-in page), the one row
+  says `failed` / `error`, the request's row says `500`, and MEHO answers
+  `500` with no value. When
   the commit fails, neither row is stored and MEHO answers `500` with no
   value. Each request starts with
   its own empty last step, and the middleware clears it when the request
@@ -1356,9 +1361,11 @@ The web console is the one place where MEHO shows a secret value.
   says `shown` only when the run ended `ok`, MEHO marked the answer as
   holding a value, and at least one hidden field has a value; so a `shown`
   row always names at least one field. One walk of the result
-  (`shown_field_names`) finds the fields, the way the page shows the
-  result: a field with the value `null`, or with only `null` inside,
-  holds no value, and a key with a dot in it is one field. For the Vault read only the fields of the secret
+  (`shown_fields`) finds each field that holds a hidden value, with its
+  value. The page gets only these fields (`page_result`) and the row names
+  exactly them, so the page shows nothing that the row does not name.
+  `null` is no value and is not shown, also inside a part; an empty text
+  is a value and is shown. A key with a dot in it is one field. For the Vault read only the fields of the secret
   (`data.<key>`) count: a deleted version answers `data: null`, and its
   row says `failed` / `no_value` with no field. A row lists `fields` only when it
   says `shown`. A field that the connector

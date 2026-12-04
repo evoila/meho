@@ -66,9 +66,9 @@ from tests._reveal_fetch_helpers import (
     register_vault_read,
 )
 from tests._secret_value_sign_in import (
-    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    sign_in_load_takes,
     time_passes_during,
     write_one_shown_row,
 )
@@ -539,11 +539,11 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     assert SECRET_VALUE not in _all_visible_payloads()
 
 
-@pytest.mark.parametrize("slow", ["read", "audit-write"])
+@pytest.mark.parametrize("slow", ["read", "sign-in-load"])
 def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the read or the audit write, before the decision: nothing is shown.
+    """The limit passes during the read or the sign-in load, before the decision: nothing is shown.
 
     The page shows the link to sign in again and says that the approval was
     used. The one row says refused.
@@ -553,8 +553,8 @@ def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
     if slow == "read":
         time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
     else:
-        # The request's own row, flushed by the audit middleware before it decides.
-        audit_write_takes(monkeypatch, 20, "flush")
+        # The audit middleware loads the sign-in proof before it decides.
+        sign_in_load_takes(monkeypatch, 20)
 
     answer = console.show(request_id)
 

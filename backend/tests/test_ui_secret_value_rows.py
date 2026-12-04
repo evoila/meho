@@ -22,6 +22,7 @@ import asyncio
 import uuid
 import warnings
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -30,13 +31,15 @@ import respx
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.engine import Engine
 
 from meho_backplane import audit as request_audit
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, Tenant
 from meho_backplane.db.models import Target as TargetORM
@@ -52,6 +55,7 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.operations import routes as operations_routes
 from meho_backplane.ui.routes.secret_values import audit as secret_value_audit
+from meho_backplane.ui.routes.secret_values import routes as page_routes
 from meho_backplane.ui.routes.secret_values.audit import REASONS
 from meho_backplane.ui.routes.vault import routes as vault_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
@@ -69,6 +73,7 @@ from tests._secret_value_sign_in import (
     audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    sign_in_load_takes,
     time_passes_during,
 )
 
@@ -420,18 +425,21 @@ def test_a_shown_value_through_the_production_app(
 
 
 @pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
-@pytest.mark.parametrize("slow", ["request-row-flush", "commit"])
+@pytest.mark.parametrize("slow", ["sign-in-load", "commit"])
 def test_the_last_step_decides_once_right_before_the_commit(
     monkeypatch: pytest.MonkeyPatch, page: str, slow: str
 ) -> None:
     """One decision, right before the commit; one row that is true for that moment.
 
-    The request's own row is slow before the decision: the sign-in is too
-    old by then, so the stand-in goes out and the one row says so. The
+    The sign-in load is slow before the decision: the sign-in is too old by
+    then, so the stand-in goes out and the one row says so. The
     commit is slow after the decision: the value goes out, and the one row
     says ``shown``.
     """
-    audit_write_takes(monkeypatch, 20, "flush" if slow == "request-row-flush" else "commit")
+    if slow == "commit":
+        audit_write_takes(monkeypatch, 20, "commit")
+    else:
+        sign_in_load_takes(monkeypatch, 20)
 
     answer = _ask_through_the_production_app(monkeypatch, page, 290)
 
@@ -490,21 +498,38 @@ def test_a_failed_commit_sends_no_value_and_leaves_no_shown_row(
     assert _rows() == []
 
 
+def _step_raises(monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    """Make one step of the last decision raise."""
+
+    def _raise(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"{step} failed")
+
+    async def _raise_async(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError(f"{step} failed")
+
+    if step == "sign-in-load":
+        monkeypatch.setattr(secret_value_audit, "approval_operator", _raise_async)
+    elif step == "sign-in-check":
+        monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _raise)
+    else:
+        # The sign-in is too old at the decision, and building the stand-in page fails.
+        monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", lambda o, p: False)
+        monkeypatch.setattr(secret_value_audit.SecretValueTry, "_stand_in", _raise)
+
+
 @pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
-def test_a_failing_last_check_writes_one_error_row_and_sends_no_value(
-    monkeypatch: pytest.MonkeyPatch, page: str
+@pytest.mark.parametrize("step", ["sign-in-load", "sign-in-check", "stand-in-page"])
+def test_an_error_in_the_last_decision_writes_one_error_row_and_sends_no_value(
+    monkeypatch: pytest.MonkeyPatch, page: str, step: str
 ) -> None:
-    """The last sign-in check raises: the fixed 500 with no value, and one ``failed`` row.
+    """Each step of the one guarded decision raises in turn: the fixed 500, one ``error`` row.
 
-    Only a failed database write leaves no row.
+    The request's own row is stored too, written once with status 500. Only a
+    failed database write leaves no row.
     """
+    _step_raises(monkeypatch, step)
 
-    def _check(operator: Any, proof: Any) -> bool:
-        raise RuntimeError("the last check failed")
-
-    monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _check)
-
-    with production_logging():
+    with production_logging(), _audit_log_updates() as updates:
         answer = _ask_through_the_production_app(monkeypatch, page, 0)
 
     assert answer.status_code == 500
@@ -513,47 +538,165 @@ def test_a_failing_last_check_writes_one_error_row_and_sends_no_value(
     assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
         ("failed", "error", [])
     ]
+    assert _statuses_of_path(answer.request.url.path) == [500]
+    assert updates == []
+
+
+class _Updates(list[str]):
+    """The ``UPDATE`` and ``DELETE`` statements sent to ``audit_log``."""
+
+
+@contextmanager
+def _audit_log_updates() -> Iterator[_Updates]:
+    updates = _Updates()
+
+    def _seen(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        head = " ".join(statement.split()[:3]).upper()
+        if head.startswith(("UPDATE AUDIT_LOG", "DELETE FROM AUDIT_LOG")):
+            updates.append(head)
+
+    event.listen(Engine, "before_cursor_execute", _seen)
+    try:
+        yield updates
+    finally:
+        event.remove(Engine, "before_cursor_execute", _seen)
+
+
+def _statuses_of_path(path: str) -> list[int]:
+    """The status codes of the audit rows with *path*: the request's own row."""
+
+    async def _do() -> list[int]:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(select(AuditLog.status_code).where(AuditLog.path == path))
+            return list(rows.scalars())
+
+    return asyncio.run(_do())
+
+
+#: Paths of a try, each with what the test changes first.
+_PATHS = ["shown", "too-old-at-the-decision", "check-fails", "no-connector", "commit-fails"]
+
+
+@pytest.mark.parametrize("retired", [False, True])
+@pytest.mark.parametrize("path", _PATHS)
+def test_no_path_of_a_try_changes_an_audit_row(
+    monkeypatch: pytest.MonkeyPatch, path: str, retired: bool
+) -> None:
+    """Each audit row is written once, with its final status: no ``UPDATE`` on ``audit_log``.
+
+    With ``AUDIT_WRAPPER_ROWS_RETIRED`` on and off.
+    """
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+        monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
+        get_settings.cache_clear()
+    if path == "too-old-at-the-decision":
+        monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", lambda o, p: False)
+    if path == "check-fails":
+        _step_raises(monkeypatch, "sign-in-check")
+    if path == "no-connector":
+        _no_vault_connector(monkeypatch)
+    if path == "commit-fails":
+        _commit_fails(monkeypatch)
+
+    with production_logging(), _audit_log_updates() as updates:
+        answer = _ask_through_the_production_app(monkeypatch, "vault", 0)
+
+    assert updates == []
+    assert (SECRET_VALUE in answer.text) is (path == "shown")
+    assert len(_rows()) == (0 if path == "commit-fails" else 1)
 
 
 _DOT_VALUE = "made-up-" + "dot-7700"
 _LIST_VALUE = "made-up-" + "list-7700"
+_LABEL_VALUE = "made-up-" + "label-7700"
 
-#: Odd results: the op, the result, and the fields the page shows with a value.
-_ODD_RESULTS: list[tuple[str, str, dict[str, Any], list[str]]] = [
+#: Odd results: the pages, the op, the result, the fields of the row, and
+#: words of the result that the page must not hold (keys and values).
+_ODD_RESULTS: list[tuple[str, tuple[str, ...], str, dict[str, Any], list[str], list[str]]] = [
     (
         "key-with-a-dot-and-a-nested-null",
+        ("operations",),
         "app.config.read",
-        {"db.password": _DOT_VALUE, "db": {"password": None}},
-        ["db.password"],
+        {"pw.secret-7700": _DOT_VALUE, "nest-7700": {"password": None}},
+        ["pw.secret-7700"],
+        ["nest-7700"],
     ),
-    ("only-a-nested-null", "app.config.read", {"db": {"password": None}}, []),
     (
-        "a-list",
+        "a-list-and-a-plain-field",
+        ("operations",),
         "app.config.read",
-        {"items": [{"token": _LIST_VALUE}, {"token": None}]},
-        ["items.0.token"],
+        {"items-7700": [{"token": _LIST_VALUE}, {"token": None}], "plain-7700": "seen-7700"},
+        ["items-7700.0.token"],
+        ["plain-7700", "seen-7700"],
     ),
-    ("an-empty-text", "app.config.read", {"password": ""}, ["password"]),
+    ("an-empty-text", ("operations",), "app.config.read", {"password": ""}, ["password"], []),
+    (
+        "vault-hidden-object-with-only-null",
+        ("vault", "secret-values", "operations"),
+        READ_OP,
+        {"data": {"labels-7700": {"private-label-7700": None}}, "version": 1},
+        [],
+        ["labels-7700", "private-label-7700"],
+    ),
+    (
+        "vault-object-with-a-null-part",
+        ("vault", "secret-values", "operations"),
+        READ_OP,
+        {"data": {"labels-7700": {"keep-7700": _LABEL_VALUE, "drop-7700": None}}, "version": 1},
+        ["data.labels-7700"],
+        ["drop-7700"],
+    ),
     (
         "vault-key-with-a-dot",
+        ("vault", "secret-values", "operations"),
         READ_OP,
-        {"data": {"db.password": _DOT_VALUE, "db": {"password": None}}, "version": 1},
-        ["data.db.password"],
+        {"data": {"db.password-7700": _DOT_VALUE, "nest-7700": {"password": None}}, "version": 1},
+        ["data.db.password-7700"],
+        ["nest-7700"],
     ),
 ]
 
+_ODD_CASES = [
+    pytest.param(page, op_id, result, fields, unseen, id=f"{name}-{page}")
+    for name, pages, op_id, result, fields, unseen in _ODD_RESULTS
+    for page in pages
+]
 
-@pytest.mark.parametrize(
-    ("case", "op_id", "result", "fields"), _ODD_RESULTS, ids=[c[0] for c in _ODD_RESULTS]
-)
-def test_the_row_names_exactly_the_fields_the_page_shows(
+
+def _ask_with_result(
+    monkeypatch: pytest.MonkeyPatch, page: str, op_id: str, result: dict[str, Any]
+) -> Any:
+    """Send one try on *page* whose run answers *result*, marked as holding a value."""
+    answer_of_run = {**_answer("ok", result), "op_id": op_id}
+    if page == "secret-values":
+
+        async def _fetch(*args: Any, **kwargs: Any) -> OperationResult:
+            mark_answer_holds_secret()
+            return OperationResult(status="ok", op_id=op_id, result=result, duration_ms=1.0)
+
+        monkeypatch.setattr(page_routes, "fetch_approved_reveal", _fetch)
+        return _ask_through_the_production_app(monkeypatch, page, 0)
+    module = vault_routes if page == "vault" else operations_routes
+    monkeypatch.setattr(module, "call_operation", _marked(answer_of_run))
+    console = _production_console(0)
+    return console.vault_read() if page == "vault" else console.operations_call(op_id=op_id)
+
+
+@pytest.mark.parametrize(("page", "op_id", "result", "fields", "unseen"), _ODD_CASES)
+def test_the_page_shows_only_what_the_one_walk_returns(
     monkeypatch: pytest.MonkeyPatch,
-    case: str,
+    page: str,
     op_id: str,
     result: dict[str, Any],
     fields: list[str],
+    unseen: list[str],
 ) -> None:
-    """One walk of the result gives the fields of the row; the last check runs for each value."""
+    """The page gets only the walk's fields; the row names exactly them.
+
+    No key and no value outside the walk's list reaches the page, and the
+    last sign-in check runs once whenever a value is shown.
+    """
     checks: list[bool] = []
     check = secret_value_audit.is_fresh_secret_sign_in
 
@@ -562,20 +705,20 @@ def test_the_row_names_exactly_the_fields_the_page_shows(
         return checks[-1]
 
     monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _counted)
-    answer_of_run = {**_answer("ok", result), "op_id": op_id}
-    monkeypatch.setattr(operations_routes, "call_operation", _marked(answer_of_run))
 
-    answer = _production_console(0).operations_call(op_id=op_id)
+    answer = _ask_with_result(monkeypatch, page, op_id, result)
 
     assert answer.status_code == 200, answer.text
     rows = _rows()
     assert [row["fields"] for row in rows] == [fields]
     assert rows[0]["outcome"] == ("shown" if fields else "failed")
     assert checks == ([True] if fields else [])
-    for value in (_DOT_VALUE, _LIST_VALUE):
-        if value in str(result):
-            assert value in answer.text
-    assert secret_value_audit.shown_field_names(op_id, result) == fields
+    for word in unseen:
+        assert word not in answer.text
+    shown = secret_value_audit.shown_fields(op_id, result)
+    assert list(shown) == fields
+    for value in (_DOT_VALUE, _LIST_VALUE, _LABEL_VALUE):
+        assert (value in answer.text) is (value in str(shown))
 
 
 @pytest.mark.parametrize("page", ["vault", "operations"])

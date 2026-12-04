@@ -95,9 +95,9 @@ from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._secret_value_sign_in import (
-    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    sign_in_load_takes,
     time_passes_during,
 )
 
@@ -1198,11 +1198,11 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert value not in str(rows)
 
 
-@pytest.mark.parametrize("slow", ["run", "audit-write"])
+@pytest.mark.parametrize("slow", ["run", "sign-in-load"])
 def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_during_the_run(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the run or the audit write, before the decision: no value."""
+    """The limit passes during the run or the sign-in load, before the decision: no value."""
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
@@ -1214,8 +1214,8 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     if slow == "run":
         time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
     else:
-        # The request's own row, flushed by the audit middleware before it decides.
-        audit_write_takes(monkeypatch, 20, "flush")
+        # The audit middleware loads the sign-in proof before it decides.
+        sign_in_load_takes(monkeypatch, 20)
     client, mock, csrf = _client_with_role_and_csrf(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,

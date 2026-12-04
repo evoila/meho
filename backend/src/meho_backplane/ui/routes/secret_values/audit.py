@@ -61,8 +61,10 @@ __all__ = [
     "SecretValueTry",
     "current_secret_value_try",
     "open_secret_value_try",
+    "page_result",
     "run_reason",
     "shown_field_names",
+    "shown_fields",
 ]
 
 #: The path of the row.
@@ -153,15 +155,14 @@ class SecretValueTry:
     stand_in: Callable[[], Response] | None = None
     _proof: Operator | None = None
 
-    def ran(self, op_id: str, status: str, answer: Any, *, holds_secret: bool) -> None:
+    def ran(self, status: str, shown: dict[str, Any]) -> None:
         """Record the end of the run: ``shown`` only when a value is in the answer.
 
-        A value is in the answer when the run ended ``ok``, MEHO marked the
-        answer as holding a value (*holds_secret*,
-        :class:`~meho_backplane.no_store.AnswerMark`), and at least one hidden
-        field has a value.
+        *shown* is what the page got (:func:`shown_fields`, empty when MEHO
+        did not mark the answer as holding a value). A value is in the answer
+        when the run ended ``ok`` and *shown* has at least one field.
         """
-        self.fields = shown_field_names(op_id, answer) if holds_secret else []
+        self.fields = list(shown)
         self.reason = run_reason(status, self.fields)
 
     async def prepare(self) -> None:
@@ -252,43 +253,57 @@ def current_secret_value_try() -> SecretValueTry:
     return step
 
 
-def shown_field_names(op_id: str, answer: Any) -> list[str]:
-    """The dotted names of the fields of *answer* that hold a secret value.
+def shown_fields(op_id: str, answer: Any) -> dict[str, Any]:
+    """The one walk: each field of *answer* that holds a secret value, with its value.
 
     These are the fields the default answer of *op_id* hides
     (:func:`~meho_backplane.operations._secret_values.hide_secret_values`),
     in the spelling of the redaction manifest (``data.password``,
     ``items.0.token``), and the top-level fields with a value that only the
     caller gets (``register_caller_only_fields``, for example the one-time
-    ``handoff_token``). One walk of the answer finds them: a field counts
-    when the page shows a value there, so ``null`` and a part with only
-    ``null`` in it count as no value. The names are joined with dots only
-    for the row. For the Vault read only the fields of the secret
+    ``handoff_token``). The page gets only this (:func:`page_result`), and
+    the row names its keys. ``null`` is no value and is not shown, also
+    inside a part; an empty text is a value. The names are joined with dots
+    only for the row. For the Vault read only the fields of the secret
     (``data.<key>``) count: a deleted version answers ``data: null`` and
-    shows no field. The values are not kept.
+    shows no field.
     """
     if answer is None:
-        return []
+        return {}
     found = _value_fields(answer, hide_secret_values(op_id, answer, raw=answer), ())
     if op_id == _VAULT_KV_READ:
-        found = [path for path in found if len(path) > 1 and path[0] == "data"]
-    paths = {".".join(path) for path in found}
-    marked = without_caller_only_fields(op_id, answer)
-    caller_only = (
-        [k for k, v in answer.items() if v is not None and marked[k] is CALLER_ONLY_VALUE_MARK]
-        if isinstance(answer, dict)
-        else []
-    )
-    return sorted({*paths, *caller_only})
+        found = [(path, value) for path, value in found if len(path) > 1 and path[0] == "data"]
+    fields = {".".join(path): value for path, value in found}
+    if isinstance(answer, dict):
+        marked = without_caller_only_fields(op_id, answer)
+        for key, value in answer.items():
+            if value is not None and marked[key] is CALLER_ONLY_VALUE_MARK:
+                fields[key] = value
+    return dict(sorted(fields.items()))
+
+
+def shown_field_names(op_id: str, answer: Any) -> list[str]:
+    """The names of :func:`shown_fields`, for the row."""
+    return list(shown_fields(op_id, answer))
+
+
+def page_result(op_id: str, shown: dict[str, Any]) -> dict[str, Any]:
+    """The result a page gets: only the fields of :func:`shown_fields`.
+
+    The Vault view reads them under ``data``, by the key of the secret.
+    """
+    if op_id == _VAULT_KV_READ:
+        return {"data": {name.removeprefix("data."): value for name, value in shown.items()}}
+    return dict(shown)
 
 
 _NOT_SHOWN: Final = object()
 
 
-def _value_fields(raw: Any, shown: Any, path: tuple[str, ...]) -> list[tuple[str, ...]]:
-    """The key paths where *shown* (the default answer) hides a value of *raw*.
+def _value_fields(raw: Any, shown: Any, path: tuple[str, ...]) -> list[tuple[tuple[str, ...], Any]]:
+    """The key paths where *shown* (the default answer) hides a value of *raw*, with the value.
 
-    *raw* and *shown* are walked side by side, as the page shows *raw*.
+    *raw* and *shown* are walked side by side. A value keeps no ``null`` part.
     """
     if isinstance(raw, Mapping) and isinstance(shown, Mapping):
         return [
@@ -304,13 +319,17 @@ def _value_fields(raw: Any, shown: Any, path: tuple[str, ...]) -> list[tuple[str
         ]
     if shown is not _NOT_SHOWN and type(raw) is type(shown) and raw == shown:
         return []
-    return [path] if _holds_value(raw) else []
+    value = _without_null(raw)
+    return [] if value is _NOT_SHOWN else [(path, value)]
 
 
-def _holds_value(node: Any) -> bool:
-    """Whether *node* shows a value: it is not ``null`` and not only ``null`` inside."""
+def _without_null(node: Any) -> Any:
+    """*node* with every ``null`` part left out, or ``_NOT_SHOWN`` when nothing is left."""
     if isinstance(node, Mapping):
-        return any(_holds_value(value) for value in node.values())
+        kept = {key: _without_null(value) for key, value in node.items()}
+        kept = {key: value for key, value in kept.items() if value is not _NOT_SHOWN}
+        return kept or _NOT_SHOWN
     if isinstance(node, list):
-        return any(_holds_value(item) for item in node)
-    return node is not None
+        items = [item for item in map(_without_null, node) if item is not _NOT_SHOWN]
+        return items or _NOT_SHOWN
+    return _NOT_SHOWN if node is None else node

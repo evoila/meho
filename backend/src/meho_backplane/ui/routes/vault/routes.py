@@ -160,6 +160,8 @@ from meho_backplane.ui.routes.secret_values.audit import (
     SecretValueTry,
     current_secret_value_try,
     open_secret_value_try,
+    page_result,
+    shown_fields,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -510,18 +512,16 @@ async def _try_read(
             context["path"],
             reveal_secret=True,
         )
+    # The page gets only the fields of the one walk, never the raw result.
+    shown = shown_fields(_OP_READ, envelope.get("result")) if mark.holds_secret else {}
+    page = {**envelope, "result": page_result(_OP_READ, shown)}
     response = get_templates().TemplateResponse(
-        request, "vault/_secret.html", {**context, "envelope": envelope}
+        request, "vault/_secret.html", {**context, "envelope": page}
     )
     if mark.holds_secret:
         set_no_store(response)
     # Last, once the answer is built: a step that fails before keeps ``error``.
-    attempt.ran(
-        _OP_READ,
-        str(envelope.get("status")),
-        envelope.get("result"),
-        holds_secret=mark.holds_secret,
-    )
+    attempt.ran(str(envelope.get("status")), shown)
     return response
 
 

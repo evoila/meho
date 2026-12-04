@@ -92,9 +92,9 @@ from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
 from tests._secret_value_sign_in import (
-    audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    sign_in_load_takes,
     time_passes_during,
 )
 from tests._vault_fakes import install_fake_client
@@ -804,11 +804,11 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert rows[0]["op_id"] == "vault.kv.read"
 
 
-@pytest.mark.parametrize("slow", ["read", "audit-write"])
+@pytest.mark.parametrize("slow", ["read", "sign-in-load"])
 def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_read(
     monkeypatch: pytest.MonkeyPatch, slow: str
 ) -> None:
-    """The limit passes during the read or the audit write, before the decision: no value."""
+    """The limit passes during the read or the sign-in load, before the decision: no value."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
 
@@ -824,8 +824,8 @@ def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_re
     if slow == "read":
         time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
     else:
-        # The request's own row, flushed by the audit middleware before it decides.
-        audit_write_takes(monkeypatch, 20, "flush")
+        # The audit middleware loads the sign-in proof before it decides.
+        sign_in_load_takes(monkeypatch, 20)
     client, mock = _client_with_role(
         tenant_id=_TENANT_A,
         operator_sub=_OP_OPERATOR,

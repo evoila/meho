@@ -241,6 +241,8 @@ from meho_backplane.ui.routes.secret_values.audit import (
     SecretValueTry,
     current_secret_value_try,
     open_secret_value_try,
+    page_result,
+    shown_fields,
 )
 from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
@@ -1141,16 +1143,17 @@ async def _try_reveal_call(
     # ``no_target``) instead of raising; render them as the inline form error.
     # A target of another tenant is a ``no_target`` too: same answer, same row.
     resolution_error = _target_resolution_error_message(envelope)
+    # The page gets only the fields of the one walk, never the raw result.
+    shown = shown_fields(op_id, envelope.get("result")) if mark.holds_secret else {}
     if resolution_error is not None:
         response = _render_call_form_error(request, connector_id, op_id, resolution_error)
     else:
+        page = {**envelope, "result": page_result(op_id, shown)}
         response = await _render_reveal_result(
-            request, operator, arguments, envelope, holds_secret=mark.holds_secret
+            request, operator, arguments, page, holds_secret=mark.holds_secret
         )
     # Last, once the answer is built: a step that fails before keeps ``error``.
-    attempt.ran(
-        op_id, str(envelope.get("status")), envelope.get("result"), holds_secret=mark.holds_secret
-    )
+    attempt.ran(str(envelope.get("status")), shown)
     return response
 
 

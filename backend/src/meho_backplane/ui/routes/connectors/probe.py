@@ -85,6 +85,7 @@ from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.db.engine import get_session
 from meho_backplane.operations._errors_target_secret import target_secret_error_detail
 from meho_backplane.targets.resolver import resolve_target
+from meho_backplane.targets.secret_field_map import check_secret_field_map_sources
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.connectors.detail import _project_target
@@ -121,6 +122,54 @@ def _render_alert(
     )
 
 
+def _field_map_alert(
+    request: Request, *, target_name: str, exc: HTTPException
+) -> HTMLResponse | None:
+    """The 422 alert for a field map that names a field the secret lacks.
+
+    ``None`` for any other HTTP error: the caller raises it unchanged.
+    """
+    detail = exc.detail
+    if not isinstance(detail, dict) or detail.get("kind") != "secret_field_map_source_missing":
+        return None
+    return _render_alert(
+        request,
+        target_name=target_name,
+        title="The target's field map points to a missing field",
+        message=str(
+            detail.get("message")
+            or "The secret has no field that the target's field map points to."
+        ),
+        status_code=422,
+    )
+
+
+def _fingerprint_card(
+    request: Request, *, target: Any, session_ctx: UISessionContext
+) -> HTMLResponse:
+    """The refreshed fingerprint card, with a new CSRF token in its cookie."""
+    csrf_token = mint_csrf_token(str(session_ctx.session_id))
+    context = {
+        "target": _project_target(target),
+        "is_tenant_admin": True,
+        "csrf_token": csrf_token,
+    }
+    response = get_templates().TemplateResponse(
+        request,
+        "connectors/_fingerprint_card.html",
+        context,
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=True,
+        samesite="strict",
+        path="/ui",
+    )
+    return response
+
+
 class TargetProbeFailedError(RuntimeError):
     """The console re-probe failed on an error of the target.
 
@@ -146,12 +195,19 @@ async def _probe(
     A failed read of the target's secret leaves as the fixed-message error,
     with no link to the store's error, also after a retry in the connector.
     An HTTP error of the store keeps its status; no other error gives one.
+    The field map check of the shared probe runs first: a mapped source
+    field that the secret lacks raises its 422 here.
     """
     failed: Exception | None = None
     failed_reads: list[SecretReadFailure] = []
     try:
         return await fingerprint_or_unreachable(
-            connector, target, operator, target_errors=target_errors, failed_reads=failed_reads
+            connector,
+            target,
+            operator,
+            target_errors=target_errors,
+            failed_reads=failed_reads,
+            check_first=lambda: check_secret_field_map_sources(target, operator),
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
@@ -234,6 +290,11 @@ async def _do_probe(
             message=str(detail["message"]),
             status_code=422,
         )
+    except HTTPException as http_exc:
+        alert = _field_map_alert(request, target_name=target.name, exc=http_exc)
+        if alert is None:
+            raise
+        return alert
     # ``model_dump(mode='json')`` produces a JSONB-safe dict; plain
     # ``model_dump()`` would leak Python-native types into the JSON
     # column. Mirror the REST route's write shape exactly.
@@ -247,26 +308,7 @@ async def _do_probe(
         tenant_id=str(session_ctx.tenant_id),
         operator_sub=operator.sub,
     )
-    csrf_token = mint_csrf_token(str(session_ctx.session_id))
-    context = {
-        "target": _project_target(target),
-        "is_tenant_admin": True,
-        "csrf_token": csrf_token,
-    }
-    response = get_templates().TemplateResponse(
-        request,
-        "connectors/_fingerprint_card.html",
-        context,
-    )
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-    return response
+    return _fingerprint_card(request, target=target, session_ctx=session_ctx)
 
 
 def build_probe_router() -> APIRouter:

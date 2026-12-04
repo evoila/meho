@@ -2060,6 +2060,61 @@ def test_reprobe_caught_secret_read_logs_no_store_text(monkeypatch: pytest.Monke
     assert not hits, [hit[:40] for hit in hits]
 
 
+class _StoreWithoutLogin:
+    """A made-up secret store whose secret has no field named ``login``."""
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        return {"user": "made-up-user", "password": "made-up-password"}
+
+
+def test_reprobe_field_map_to_a_missing_field_answers_422_and_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A field map that names a field the secret lacks: a 422 alert, the stored result stays."""
+    monkeypatch.setitem(
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _StoreWithoutLogin()
+    )
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FakeConnector)
+    stored = {
+        "vendor": "FakeVendor",
+        "product": "fakeprod",
+        "version": "0.9",
+        "build": "old-build",
+        "reachable": True,
+        "probed_at": "2026-05-25T10:00:00+00:00",
+        "probe_method": "test",
+    }
+    _seed_target(tenant_id=_TENANT_A, name="map-missing", product="fakeprod", fingerprint=stored)
+
+    async def _set_secret_and_map() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == "map-missing"))
+            ).scalar_one()
+            target.secret_ref = "made-up:tenants/x/map-missing"
+            target.secret_field_map = {"username": "login"}
+
+    asyncio.run(_set_secret_and_map())
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        response = client.post("/ui/connectors/map-missing/probe", headers=_csrf_headers(csrf))
+    finally:
+        mock.stop()
+    assert response.status_code == 422, response.text
+    body = response.text
+    assert "field map points to a missing field" in body
+    assert "login" in body
+    assert "made-up-password" not in body
+    # The alert replaces the card, so it keeps the button to try again.
+    assert 'hx-post="/ui/connectors/map-missing/probe"' in body
+    assert _stored_fingerprint("map-missing") == stored
+
+
 class _RetryStore:
     """A made-up store: each first read fails with a store 500, each retry times out."""
 

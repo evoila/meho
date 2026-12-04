@@ -3735,8 +3735,9 @@ Certificates, or accept the warning when Firefox shows it.</p>
 <span class="w">  </span><span class="nv">TARBALL</span><span class="o">=</span><span class="s2">"meho_</span><span class="si">${</span><span class="nv">TAG</span><span class="p">#v</span><span class="si">}</span><span class="s2">_</span><span class="si">${</span><span class="nv">OS</span><span class="si">}</span><span class="s2">_</span><span class="si">${</span><span class="nv">ARCH</span><span class="si">}</span><span class="s2">.tar.gz"</span>
 <span class="w">  </span><span class="k">if</span><span class="w"> </span>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://github.com/evoila/meho/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">/</span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">    </span><span class="o">&amp;&amp;</span><span class="w"> </span>curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"https://github.com/evoila/meho/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">/SHA256SUMS"</span><span class="p">;</span><span class="w"> </span><span class="k">then</span>
-<span class="w">    </span>grep<span class="w"> </span><span class="s2">" </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">\$"</span><span class="w"> </span>SHA256SUMS<span class="w"> </span>&gt;<span class="w"> </span>meho.sha256
-<span class="w">    </span><span class="k">if</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span><span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">    </span><span class="k">if</span><span class="w"> </span>!<span class="w"> </span>grep<span class="w"> </span><span class="s2">" </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">\$"</span><span class="w"> </span>SHA256SUMS<span class="w"> </span>&gt;<span class="w"> </span>meho.sha256<span class="p">;</span><span class="w"> </span><span class="k">then</span>
+<span class="w">      </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The checksum file does not list </span><span class="si">${</span><span class="nv">TARBALL</span><span class="si">}</span><span class="s2">. Do not install this file."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
+<span class="w">    </span><span class="k">elif</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span><span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="p">;</span><span class="w"> </span><span class="k">then</span>
 <span class="w">      </span>tar<span class="w"> </span>xzf<span class="w"> </span><span class="s2">"</span><span class="nv">$TARBALL</span><span class="s2">"</span><span class="w"> </span>meho
 <span class="w">      </span>sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span>meho<span class="w"> </span>/usr/local/bin/meho
 <span class="w">      </span>meho<span class="w"> </span>--version
@@ -3753,7 +3754,9 @@ type, the block prints that there is no build, and installs nothing.</p>
 <p>The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your
 laptop can reach <code>github.com</code>, then run the block again. If the
-checksum does not match, download the file again.</p>
+checksum file does not list the downloaded file, or the checksum does
+not match, the block says so and installs nothing. Then download the
+file again.</p>
 <h2 id="step-8-log-in">Step 8: Log in<a class="headerlink" href="#step-8-log-in" title="Permanent link">&para;</a></h2>
 <p>The install made a first login, <code>admin</code>, with a temporary password.
 Show the password:</p>
@@ -3837,8 +3840,18 @@ and remove the old one.</p>
   that Docker has too little memory or CPU. A pod in <code>ImagePullBackOff</code>
   means the laptop cannot download an image. Fix it and run the same
   install command again.</li>
-<li><strong><code>curl</code> says "Could not resolve host".</strong> The message names the host.
-  For <code>meho.localhost</code>, the hosts line of Step 3 is missing. For
+<li><strong><code>curl</code> says "Could not resolve host" or "Failed to connect".</strong> The
+  message names the host. For <code>meho.localhost</code>, the hosts line of Step 3
+  may be missing: an older <code>curl</code> says "Could not resolve host", a newer
+  one says "Failed to connect". "Failed to connect" also comes when the
+  cluster is not running. Do both checks, in this order. First, run
+  <code>grep meho.localhost /etc/hosts</code>. No output: do Step 3. Then, in every
+  case, run <code>docker ps -a --filter name=meho-control-plane</code>. Its
+  <code>STATUS</code> says <code>Up ...</code> when the cluster runs, and <code>Exited ...</code> when
+  it is stopped. No container in the list means that the cluster is
+  gone. For a cluster that is not running, this page has one tested way
+  back: <a href="#remove-everything">Remove everything</a>, then start Step 1
+  again. This erases your local install. For
   <code>api.github.com</code> (Step 4) or <code>github.com</code> (Step 7), your laptop cannot
   reach GitHub. Check the network and run the step again.</li>
 <li><strong><code>meho login</code> stops with a certificate error.</strong> The file <code>meho-ca.crt</code>

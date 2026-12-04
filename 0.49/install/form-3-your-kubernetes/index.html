@@ -4029,7 +4029,8 @@ Do not turn on the emergency switch for this.</p>
    <code>helm list -n meho</code> and read it from the <code>CHART</code> column (for example
    <code>meho-chart-1.2.3</code> is version <code>1.2.3</code>):</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--reuse-values<span class="w"> </span>--set<span class="w"> </span>coreKeycloak.ingress.exposeAdmin<span class="o">=</span><span class="nb">true</span>
 </code></pre></div>
 </li>
@@ -4047,7 +4048,8 @@ Do not turn on the emergency switch for this.</p>
 <li>
 <p>Set the route back when you are done:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--reuse-values<span class="w"> </span>--set<span class="w"> </span>coreKeycloak.ingress.exposeAdmin<span class="o">=</span><span class="nb">false</span>
 </code></pre></div>
 </li>
@@ -4063,7 +4065,8 @@ options, so the chart stays at the version you run:</p>
   order.</li>
 </ul>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>upgrade<span class="w"> </span>--install<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--version<span class="w"> </span>&lt;chart-version&gt;<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--namespace<span class="w"> </span>meho<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>values.yaml
 </code></pre></div>
 <p><strong>You now have a running MEHO and a logged-in operator.</strong> Go on with

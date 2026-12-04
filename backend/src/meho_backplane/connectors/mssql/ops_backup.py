@@ -78,12 +78,12 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
     MssqlOp(
         op_id="mssql.backup.database",
         handler_attr="backup_database",
-        summary="Back up a database to a disk device (caution).",
+        summary="Back up a database to a disk device.",
         description=(
             "Runs ``BACKUP DATABASE [<name>] TO DISK = <path> WITH INIT``. The "
             "database name is validated + bracket-escaped; the path binds as a "
-            "value. safety_level=caution — a recoverable write (creates a backup "
-            "file; overwrites the named device via WITH INIT), satellite-"
+            "value. It creates a backup file and overwrites the named device "
+            "via WITH INIT. Satellite-"
             "executable only through the Stage-3 composed write gate."
         ),
         parameter_schema={
@@ -95,7 +95,7 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         response_schema=_write_response_schema("path"),
         group_key="backup",
         tags=("write", "backup", "mssql"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -108,8 +108,7 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
             "when_to_use": (
                 "Back up a database to a disk device the SQL Server service "
                 "account can write. It overwrites an older backup at the same "
-                "path: that older backup is gone. "
-                "Recoverable; safety_level=caution. " + TDS_TRANSPORT_NOTE
+                "path: that older backup is gone. " + TDS_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "database": "Required. The database to back up.",
@@ -146,7 +145,7 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         response_schema=_write_response_schema("path", "replace"),
         group_key="backup",
         tags=("write", "restore", "mssql"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,

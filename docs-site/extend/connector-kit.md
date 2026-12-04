@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.14**.
+The kit version this page describes: **1.15**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -381,7 +381,7 @@ The inputs of `register_typed_operation`:
     when it does not.
 
   Both are optional: leave one out (`None`) and it is "not declared".
-  MEHO stores both on the operation. No rule of MEHO reads them yet.
+  MEHO stores both on the operation.
 - **Four more yes/no facts** (kit 1.10 or higher). Each is `True`,
   `False`, or left out (`None`, "not declared"). MEHO refuses any other
   value.
@@ -400,7 +400,19 @@ The inputs of `register_typed_operation`:
   An operation with `deletes=True` must also set `cannot_be_undone` to
   `True` or `False`. Without it, MEHO leaves the operation out at
   registration, and the log line names it. MEHO stores all four on the
-  operation. No rule of MEHO reads them yet.
+  operation.
+- **The level comes from the facts.** MEHO turns the facts into the
+  lowest risk level the operation may have. A pack operation without its
+  attributes registers at the strictest level: a fact you leave out counts
+  as the strictest case, so the operation registers as `destructive`, and
+  every call of it waits for a person. A level below what the facts give
+  moves up to it. Each of these writes a warning
+  `operation_level_set_by_table` that names the operation and the reason.
+  Declare all six facts (`effect`, `deletes`, `cannot_be_undone`,
+  `runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) to keep
+  the level you chose. A level above what the facts give stays, with the
+  warning `operation_level_above_table`. The optional `level_reason`
+  (kit 1.15 or higher, one line of text) says why; the warning shows it.
 - **Texts for agents:** `summary`, `description`, `group_key`,
   `when_to_use` and `llm_instructions`. An agent picks your operation
   from these texts, so write them with care.

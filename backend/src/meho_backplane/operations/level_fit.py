@@ -18,6 +18,9 @@ function that reads a stored row), and the rule table gives the lowest level
   leaves out counts as the strictest case, and one warning names each fault.
 * A level **above** the table registers as it is, with a warning. The
   optional ``level_reason`` says why.
+* A built-in operation named in
+  :mod:`~meho_backplane.operations.level_exceptions` may stay below the
+  table for now (:func:`below_table_allowed`).
 
 See ``docs/codebase/policy-classification.md``, "Registration checks the
 level".
@@ -38,6 +41,10 @@ from meho_backplane.operations.attribute_rules import (
     facts_of,
     lowest_level,
 )
+from meho_backplane.operations.level_exceptions import (
+    MOVES_WITH_SWITCH,
+    NO_BLAST_RADIUS_PREVIEW_YET,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -45,6 +52,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DECLARED_FACTS",
     "Fit",
+    "below_table_allowed",
     "fit_to_table",
     "hard_to_undo_disagreement",
     "is_built_in",
@@ -79,6 +87,7 @@ _NOT_ON_A_READ: Final[tuple[str, ...]] = (
 class Fit(NamedTuple):
     """The level and approval mark an operation registers with, and the table's answer."""
 
+    op_id: str
     level: str
     requires_approval: bool
     table: Decision
@@ -88,6 +97,23 @@ class Fit(NamedTuple):
 def is_built_in(handler_ref: str) -> bool:
     """Whether *handler_ref* is MEHO's own code: in the core package and in no connector package."""
     return handler_ref.startswith(_CORE_PREFIX) and connector_package_of(handler_ref) is None
+
+
+def below_table_allowed(fit: Fit) -> bool:
+    """Whether a built-in *fit* may stay below the table, by the lists of :mod:`level_exceptions`.
+
+    An operation of ``NO_BLAST_RADIUS_PREVIEW_YET`` may only be ``dangerous``
+    with ``requires_approval=True`` where the table gives ``destructive``.
+    An operation of ``MOVES_WITH_SWITCH`` keeps its level.
+    """
+    if fit.op_id in MOVES_WITH_SWITCH:
+        return True
+    return (
+        fit.op_id in NO_BLAST_RADIUS_PREVIEW_YET
+        and fit.table.level == "destructive"
+        and fit.level == "dangerous"
+        and fit.requires_approval
+    )
 
 
 def validate_level_reason(op_id: str, level_reason: str | None) -> None:
@@ -175,7 +201,7 @@ def fit_to_table(
             level_reason=level_reason,
         )
     if built_in:
-        return Fit(level, requires_approval, table, built_in=True)
+        return Fit(op_id, level, requires_approval, table, built_in=True)
     faults = [f"leaves out {name}" for name in missing_facts(declared)]
     faults += [f"a read says yes to {name}" for name in read_says_yes(facts)]
     if (disagreement := hard_to_undo_disagreement(hard_to_undo, facts)) is not None:
@@ -193,4 +219,4 @@ def fit_to_table(
             rule=table.rule,
             reason="; ".join(faults),
         )
-    return Fit(level, requires_approval, table, built_in=False)
+    return Fit(op_id, level, requires_approval, table, built_in=False)

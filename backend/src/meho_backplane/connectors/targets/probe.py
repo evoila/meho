@@ -364,7 +364,7 @@ async def register_targets_probe_operation(
             else TARGETS_PROBE_RESPONSE_SCHEMA
         ),
         tags=["targets", "registry", "fingerprint"],
-        safety_level="caution",
+        safety_level="safe",
         requires_approval=False,
         llm_instructions=_LLM_INSTRUCTIONS_WITH_REASON if probe_reason_on() else _LLM_INSTRUCTIONS,
         embedding_service=embedding_service,

@@ -423,7 +423,7 @@ async def register_targets_registry_operations(
         parameter_schema=TARGETS_REMOVE_PARAMETER_SCHEMA,
         response_schema=TARGETS_REMOVE_RESPONSE_SCHEMA,
         tags=["targets", "write", "registry", "delete"],
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="deletes",
         changes_rights=True,

@@ -176,7 +176,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
             "``shutdown`` (default — graceful guest shutdown, ``-Force`` so it "
             "proceeds non-interactively), ``turnoff`` (hard power-off, "
             "``-TurnOff`` — can lose unsaved data), or ``save`` (suspend, "
-            "``-Save``). safety_level=caution — recoverable. Stop the source VM "
+            "``-Save``). Recoverable. Stop the source VM "
             "as the final cutover step once the target is validated."
         ),
         parameter_schema={
@@ -206,7 +206,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
         group_key="power",
         tags=("write", "power", "stop"),
         safety_level="dangerous",
-        requires_approval=False,
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=False,
@@ -216,7 +216,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Stop a Hyper-V VM — graceful shutdown (default), hard turn-off, "
-                "or save/suspend. Recoverable; safety_level=caution. The final "
+                "or save/suspend. Recoverable. The final "
                 "source-side cutover verb. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {

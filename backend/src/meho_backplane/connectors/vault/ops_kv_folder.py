@@ -548,7 +548,7 @@ async def register_vault_kv_folder_operations(
         parameter_schema=vault_kv_folder_delete_parameter_schema(_registration_max_keys()),
         response_schema=_RESPONSE_SCHEMA,
         tags=["write", "destructive", "reversible"],
-        safety_level="destructive",
+        safety_level="dangerous",
         hard_to_undo="deletes",
         requires_approval=True,
         llm_instructions=_LLM_INSTRUCTIONS,

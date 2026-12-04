@@ -178,6 +178,7 @@ from meho_backplane.operations.embed import (
 )
 from meho_backplane.operations.level_fit import (
     Fit,
+    below_table_allowed,
     fit_to_table,
     hard_to_undo_disagreement,
     missing_facts,
@@ -1210,6 +1211,8 @@ def _built_in_level_below_table(marks: _Marks) -> str | None:
     if fit is None or not fit.built_in:
         return None
     if LEVELS.index(fit.level) >= LEVELS.index(fit.table.level):
+        return None
+    if below_table_allowed(fit):
         return None
     return (
         f"safety_level {fit.level!r} is below the level of the rule table: "

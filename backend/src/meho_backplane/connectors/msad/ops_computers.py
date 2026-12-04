@@ -321,12 +321,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.join-prestage",
         handler_attr="msad_computer_join_prestage",
-        summary="Prestage an AD computer account via ``New-ADComputer`` (caution).",
+        summary="Prestage an AD computer account via ``New-ADComputer``.",
         description=(
             "Runs ``New-ADComputer -Name <name>`` with optional sAMAccountName "
             "/ DNS host name / OU path, creating a computer account so a "
             "machine can join the domain against it. Recoverable (via "
-            "``unjoin`` / ``delete``). safety_level=caution."
+            "``unjoin`` / ``delete``)."
         ),
         parameter_schema={
             "type": "object",
@@ -372,7 +372,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Prestage a computer account so a machine can join the domain "
-                "into a chosen OU. Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "into a chosen OU. Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The computer account name.",
@@ -387,13 +387,11 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.unjoin",
         handler_attr="msad_computer_unjoin",
-        summary="Disable an AD computer account via ``Disable-ADAccount`` (caution, recoverable).",
+        summary="Disable an AD computer account via ``Disable-ADAccount``.",
         description=(
             "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
             "no longer authenticate to the domain, but the account object is "
-            "retained (re-enable to restore trust). Recoverable; the "
-            "destructive object removal is ``msad.computer.delete``. "
-            "safety_level=caution."
+            "retained. The object removal is ``msad.computer.delete``."
         ),
         parameter_schema={
             "type": "object",
@@ -404,7 +402,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         response_schema=_ACTION_RESPONSE_SCHEMA,
         group_key="computers",
         tags=("write", "computer", "unjoin"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,
@@ -416,9 +414,8 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Disable a computer account so the machine leaves the domain's "
-                "trust while the object is retained (recoverable). For "
-                "irreversible removal use ``msad.computer.delete``. "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "trust while the object is retained. For removal of the "
+                "object use ``msad.computer.delete``. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"identity": "Required. The computer identity."},
             "output_shape": "{'identity', 'action': 'unjoin', 'op_class': 'write'}.",
@@ -443,7 +440,7 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         response_schema=_ACTION_RESPONSE_SCHEMA,
         group_key="computers",
         tags=("write", "computer", "delete"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,

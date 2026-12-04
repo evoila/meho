@@ -162,14 +162,14 @@ def _mount_token(mock: respx.MockRouter) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_logout_registers_caution_and_approval_gated(kc: KeycloakConnector) -> None:
+async def test_logout_registers_dangerous_and_approval_gated(kc: KeycloakConnector) -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(
                 select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
             )
         ).scalar_one()
-    assert row.safety_level == "caution"
+    assert row.safety_level == "dangerous"
     assert row.requires_approval is True
     (op,) = [op for op in WRITE_OPS if op.op_id == _OP_ID]
     assert op.group_key == "user_write"

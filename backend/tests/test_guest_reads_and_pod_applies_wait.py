@@ -389,12 +389,13 @@ async def test_a_proxmox_read_inside_a_guest_waits_for_every_login(path: str) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operator", _LOGINS, ids=_LOGIN_IDS)
-async def test_a_plain_proxmox_read_still_runs_at_once(operator: Operator) -> None:
+async def test_a_plain_proxmox_read_waits_by_its_declared_facts(operator: Operator) -> None:
+    # The facts of proxmox.api.get say a call can change and cannot be undone.
     rows = await _register_all()
     verdict, reason = await _verdict(
         operator, _row(rows, "proxmox.api.get"), {"path": "cluster/resources"}
     )
-    assert verdict is PermissionVerdict.AUTO_EXECUTE, reason
+    assert verdict is not PermissionVerdict.AUTO_EXECUTE, reason
 
 
 @pytest.mark.asyncio

@@ -20,9 +20,11 @@ same ``path`` value.
 
 Approval:
 
-* Each write declares that it cannot be undone (``cannot_be_undone=True``),
-  so the rule table gives ``safety_level="destructive"`` with
-  ``requires_approval=True``. Every call waits until a person approves it,
+* Each write declares that it cannot be undone (``cannot_be_undone=True``).
+  It registers at ``safety_level="dangerous"`` with
+  ``requires_approval=True`` until it has a preview with a blast-radius
+  statement (``operations/level_exceptions.py``). A call waits until a
+  person approves it,
   in the durable :class:`~meho_backplane.db.models.ApprovalRequest` queue
   (:func:`~meho_backplane.operations._validate.policy_gate`).
 * The REST graph writes in :mod:`meho_backplane.api.v1.topology` do not
@@ -575,7 +577,7 @@ async def register_topology_graph_operations(
     ``embedding_service`` kwarg is the test seam every connector
     registrar carries.
 
-    Every write is ``destructive`` and waits for a person's approval (see
+    Every write is ``dangerous`` and waits for a person's approval (see
     the module docstring).
     """
     for spec in _OPERATION_SPECS:
@@ -585,7 +587,7 @@ async def register_topology_graph_operations(
             impl_id="topology-graph",
             group_key=_GROUP_KEY,
             when_to_use=_GROUP_WHEN_TO_USE,
-            safety_level="destructive",
+            safety_level="dangerous",
             requires_approval=True,
             embedding_service=embedding_service,
             **spec,

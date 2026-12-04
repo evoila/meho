@@ -516,7 +516,7 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         },
         group_key="users",
         tags=("write", "user", "password", "credential"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,

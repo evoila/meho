@@ -484,7 +484,7 @@ async def register_vault_kv_generate_operation(
         parameter_schema=GENERATE_PARAMETER_SCHEMA,
         response_schema=GENERATE_RESPONSE_SCHEMA,
         tags=["write", "secret-write"],
-        safety_level="destructive",
+        safety_level="dangerous",
         hard_to_undo="overwrites",
         requires_approval=True,
         llm_instructions=_LLM_INSTRUCTIONS,

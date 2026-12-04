@@ -1412,7 +1412,7 @@ _FILE_WRITE_OP = LinuxOp(
     },
     group_key="file",
     tags=("write", "config", "linux"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,
@@ -1452,14 +1452,12 @@ _FILE_WRITE_OP = LinuxOp(
 _SERVICE_CONTROL_OP = LinuxOp(
     op_id="linux.service.control",
     handler_attr="service_control",
-    summary="Start/stop/restart/reload/enable/disable a systemd unit (recoverable).",
+    summary="Start/stop/restart/reload/enable/disable a systemd unit.",
     description=(
-        "Runs one recoverable systemd action (start / stop / restart / reload / "
+        "Runs one systemd action (start / stop / restart / reload / "
         "enable / disable) for a named unit, optionally preceded by a "
         "daemon-reload. The action is enum-validated and the unit name is "
-        "charset-validated + quoted before any SSH. safety_level=caution, "
-        "requires_approval=false: a recoverable service action runs immediately "
-        "(the estate service.* precedent), it does NOT park. Returns {unit, "
+        "charset-validated + quoted before any SSH. Returns {unit, "
         "action, daemon_reload, ok}."
     ),
     parameter_schema={
@@ -1497,7 +1495,7 @@ _SERVICE_CONTROL_OP = LinuxOp(
     },
     group_key="service",
     tags=("write", "service", "linux"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     llm_instructions={
         "when_to_use": (
@@ -1649,7 +1647,7 @@ _SCRIPT_RUN_OP = LinuxOp(
     },
     group_key="exec",
     tags=("write", "exec", "linux"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="deletes",
     changes_rights=True,
@@ -1741,7 +1739,7 @@ _SYSCTL_WRITE_OP = LinuxOp(
     },
     group_key="system",
     tags=("write", "sysctl", "linux"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     changes_rights=True,
     llm_instructions={
@@ -1824,7 +1822,7 @@ _FIREWALL_LOAD_OP = LinuxOp(
     },
     group_key="firewall",
     tags=("write", "firewall", "linux"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,

@@ -307,7 +307,7 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         response_schema=SUB_ISSUE_ADD_RESPONSE_SCHEMA,
         group_key="issues",
         tags=["composite", "write", "issues", "sub_issue"],
-        safety_level="caution",
+        safety_level="safe",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -331,10 +331,7 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         response_schema=SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
         group_key="issues",
         tags=["composite", "write", "issues", "sub_issue"],
-        # The level stays what a move with sub_issue_add was until now. The
-        # registration step that moves every level up to the rule table makes
-        # it destructive.
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         # The move removes the link to the old parent. That parent can be in

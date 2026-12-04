@@ -118,10 +118,10 @@ EXPECTED_WRITE_OP_IDS: tuple[str, ...] = (
 #: create are ``dangerous`` too: they change what goes into the login token.
 EXPECTED_SAFETY: dict[str, str] = {
     "keycloak.realm.create": "dangerous",
-    "keycloak.realm.update": "caution",
+    "keycloak.realm.update": "dangerous",
     "keycloak.client.create": "dangerous",
     "keycloak.client.update": "dangerous",
-    "keycloak.client_scope.create": "caution",
+    "keycloak.client_scope.create": "dangerous",
     "keycloak.protocol_mapper.create": "dangerous",
     "keycloak.user.create": "dangerous",
     "keycloak.user.reset_password": "dangerous",
@@ -133,14 +133,14 @@ EXPECTED_SAFETY: dict[str, str] = {
     "keycloak.user.delete": "destructive",
     "keycloak.group.delete": "destructive",
     "keycloak.client.delete": "destructive",
-    "keycloak.user.logout": "caution",
+    "keycloak.user.logout": "dangerous",
     "keycloak.realm.delete": "destructive",
     "keycloak.user.disable": "dangerous",
     "keycloak.user.enable": "dangerous",
     "keycloak.client_scope.protocol_mapper.update": "dangerous",
     "keycloak.role_mapping.client.assign": "dangerous",
     "keycloak.role_mapping.client.remove": "dangerous",
-    "keycloak.user.update": "caution",
+    "keycloak.user.update": "dangerous",
     "keycloak.user.credential.delete": "dangerous",
 }
 

@@ -340,8 +340,10 @@ async def test_decide_by_an_operator_is_refused_and_writes_nothing(
     response = _decide(request_id, decider_sub="operator:decider", role=TenantRole.OPERATOR)
 
     assert response.status_code == 403, response.text
-    assert response.json()["detail"].startswith("role_floor_required: ")
-    assert "tenant_admin" in response.json()["detail"]
+    # The role floor and the rule for a dangerous change both refuse an operator.
+    assert response.json()["detail"].startswith(
+        ("role_floor_required: ", "approval_group_required: ")
+    )
     (row,) = await _fetch_approval_rows()
     assert row.status == ApprovalRequestStatus.PENDING.value
     assert row.reviewed_by is None
@@ -385,12 +387,19 @@ async def test_unannotate_park_approve_execute(
 ) -> None:
     """park→approve→execute for ``topology.unannotate``.
 
-    A human tenant_admin asserts the curated edge immediately in the web
-    interface, the agent's revocation parks, the approval removes the edge.
+    A human tenant_admin's approved call asserts the curated edge, the
+    agent's revocation parks, the approval removes the edge.
     """
     await _seed_edge_endpoints()
     human = _make_operator("operator:asserter", web_session=True)
-    asserted = await _dispatch_topology(human, TOPOLOGY_ANNOTATE_OP_ID, _ANNOTATE_PARAMS)
+    asserted = await dispatch(
+        operator=human,
+        connector_id=TOPOLOGY_GRAPH_CONNECTOR_ID,
+        op_id=TOPOLOGY_ANNOTATE_OP_ID,
+        target=None,
+        params=_ANNOTATE_PARAMS,
+        _approved=True,
+    )
     assert asserted.status == "ok", asserted.error
     assert len(await _fetch_edges()) == 1
 
@@ -449,22 +458,22 @@ async def test_service_login_annotate_without_grant_waits_for_approval(
 
 
 @pytest.mark.asyncio
-async def test_human_web_dispatch_executes_immediately_no_approval_row(
+async def test_human_web_dispatch_waits_for_approval(
     _registered_topology_ops: None,
     _seeded_tenant: None,
 ) -> None:
-    """In the web interface the dispatch auto-executes: edge written, no approval row."""
+    """Also in the web interface the dispatch waits: no edge yet, one approval row.
+
+    The facts of ``topology.annotate`` say it cannot be undone.
+    """
     await _seed_edge_endpoints()
     human = _make_operator("operator:human", web_session=True)
 
     result = await _dispatch_topology(human, TOPOLOGY_ANNOTATE_OP_ID, _ANNOTATE_PARAMS)
 
-    assert result.status == "ok", result.error
-    assert isinstance(result.result, dict)
-    assert result.result["kind"] == "depends-on"
-    assert result.result["source"] == "curated"
-    assert len(await _fetch_edges()) == 1
-    assert await _fetch_approval_rows() == []
+    assert result.status == "awaiting_approval", result.error
+    assert await _fetch_edges() == []
+    assert len(await _fetch_approval_rows()) == 1
 
 
 @pytest.mark.asyncio
@@ -587,21 +596,19 @@ async def test_bulk_import_decide_executes_parked_batch_atomically(
 
 
 @pytest.mark.asyncio
-async def test_bulk_import_human_apply_immediate_no_approval_row(
+async def test_bulk_import_human_apply_waits_for_approval(
     _registered_topology_ops: None,
     _seeded_tenant: None,
 ) -> None:
-    """A person in the web interface applies at once: edge written, zero approval rows."""
+    """A person's apply in the web interface waits: no edge yet, one approval row."""
     await _seed_edge_endpoints()
     human = _make_operator("operator:human", web_session=True)
 
     applied = await _bulk_import_handler(human, {"dry_run": False, "rows": list(_BULK_ROWS)})
 
-    assert applied["dry_run"] is False
-    assert applied["created"] == 1
-    assert uuid.UUID(applied["rows"][0]["edge_id"])
-    assert len(await _fetch_edges()) == 1
-    assert await _fetch_approval_rows() == []
+    assert applied["status"] == "awaiting_approval"
+    assert await _fetch_edges() == []
+    assert len(await _fetch_approval_rows()) == 1
 
 
 # ---------------------------------------------------------------------------

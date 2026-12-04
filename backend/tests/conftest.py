@@ -461,6 +461,36 @@ def _default_retrieval_model_cache_dir(
 
 
 @pytest.fixture(autouse=True)
+def _test_fakes_keep_their_level(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fake operation whose handler is in this test package keeps the level the test sets.
+
+    Registration treats a handler outside MEHO's own package like a connector
+    package's: it moves the level up to the rule table
+    (:mod:`meho_backplane.operations.level_fit`). A test fake stands in for an
+    operation at a level the test chose, so it keeps that level here. The real
+    fitting runs for every MEHO operation; ``tests/test_level_fit.py`` checks it
+    for fakes too, with the marker ``real_level_fit``.
+    """
+    if request.node.get_closest_marker("real_level_fit"):
+        return
+    from meho_backplane.operations import typed_register
+    from meho_backplane.operations.attribute_rules import lowest_level
+    from meho_backplane.operations.level_fit import Fit, fit_to_table
+
+    def _fit(**kwargs: Any) -> Fit:
+        if not kwargs["handler_ref"].startswith("tests."):
+            return fit_to_table(**kwargs)
+        table = lowest_level(kwargs["facts"])
+        return Fit(
+            kwargs["op_id"], kwargs["level"], kwargs["requires_approval"], table, built_in=False
+        )
+
+    monkeypatch.setattr(typed_register, "fit_to_table", _fit)
+
+
+@pytest.fixture(autouse=True)
 def _reset_checks_watchdog_state() -> Iterator[None]:
     """Clear the #2763 watchdog's per-process state around every test.
 
@@ -1633,6 +1663,28 @@ def person_token_writes_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from meho_backplane.operations import _validate
 
     monkeypatch.setattr(_validate, "_person_park_reason", lambda _operator, _descriptor: None)
+
+
+@pytest.fixture
+def marked_writes_run_at_once(
+    monkeypatch: pytest.MonkeyPatch, person_token_writes_run_at_once: None
+) -> None:
+    """Also let a person's op with the approval mark run at once, unless it is ``destructive``.
+
+    For a suite that checks the shape of an executed write whose operation
+    waits for approval because its declared facts moved its level up. The
+    wait itself is pinned in the approval table snapshot and the policy tests.
+    """
+    from meho_backplane.operations import _validate
+
+    real = _validate._non_agent_park_reason
+
+    def _reason(operator: Any, descriptor: Any, **kwargs: Any) -> str | None:
+        if descriptor.safety_level == "destructive":
+            return real(operator, descriptor, **kwargs)
+        return None
+
+    monkeypatch.setattr(_validate, "_non_agent_park_reason", _reason)
 
 
 @pytest.fixture(autouse=True)

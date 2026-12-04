@@ -352,13 +352,13 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.storage.iscsi.connect",
         handler_attr="winsrv_iscsi_connect",
-        summary="Connect the initiator to an iSCSI target via ``Connect-IscsiTarget`` (caution).",
+        summary="Connect the initiator to an iSCSI target via ``Connect-IscsiTarget``.",
         description=(
             "Runs ``Connect-IscsiTarget -NodeAddress <iqn>`` (optionally "
             "``-TargetPortalAddress`` / ``-TargetPortalPortNumber`` / "
             "``-IsPersistent``). No CHAP (the secret can't ride the pwsh "
-            "transport — connect against a trusted fabric). safety_level="
-            "caution — this is the SQL-FCI shared-disk attach step."
+            "transport — connect against a trusted fabric). This is the SQL-FCI "
+            "shared-disk attach step."
         ),
         parameter_schema={
             "type": "object",
@@ -417,7 +417,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Attach an iSCSI target to a Windows Server host (e.g. a SQL "
-                "FCI shared disk). Recoverable; safety_level=caution. Each call "
+                "FCI shared disk). Recoverable. Each call "
                 "waits until a person approves it. No CHAP "
                 "in this cut. " + SSH_TRANSPORT_NOTE
             ),
@@ -435,7 +435,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
     WinsrvOp(
         op_id="winsrv.storage.disk.format",
         handler_attr="winsrv_disk_format",
-        summary="Initialize + partition + format a raw disk (caution; RAW-guarded).",
+        summary="Initialize + partition + format a raw disk (RAW-guarded).",
         description=(
             "Provisions disk ``disk_number`` into a volume: initializes it "
             "GPT (only when RAW), creates a ``-UseMaximumSize`` partition from "
@@ -445,8 +445,8 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
             "existing partition or its data. FAILS CLOSED on a non-RAW disk "
             "unless ``force=true``, which then only provisions the disk's free "
             "space (it does NOT wipe; a true wipe would be a separate "
-            "``dangerous`` op). safety_level=caution — the SQL-FCI shared-disk "
-            "provisioning step after ``winsrv.storage.iscsi.connect``."
+            "op). This is the SQL-FCI shared-disk provisioning step after "
+            "``winsrv.storage.iscsi.connect``."
         ),
         parameter_schema={
             "type": "object",
@@ -498,7 +498,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         },
         group_key="storage",
         tags=("write", "storage", "disk", "format"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -512,8 +512,7 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
                 "``winsrv.storage.iscsi.connect``) into a formatted volume. Non-destructive "
                 "— only unallocated space becomes the new volume; existing "
                 "partitions/data are untouched. Refuses a non-RAW disk unless "
-                "force=true (which still only uses free space). "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "force=true (which still only uses free space). " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "disk_number": "Required. The Get-Disk Number.",

@@ -358,7 +358,7 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "overwrites",
         "changes_rights": True,
         "tags": ["write", "credential-write", "auth", "identity"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "llm_instructions": VAULT_AUTH_USERPASS_WRITE_LLM_INSTRUCTIONS,
     },
     {
@@ -387,7 +387,7 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "overwrites",
         "changes_rights": True,
         "tags": ["write", "credential-write", "auth", "identity"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "llm_instructions": VAULT_AUTH_USERPASS_UPDATE_PASSWORD_LLM_INSTRUCTIONS,
     },
     {
@@ -413,7 +413,7 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "deletes",
         "changes_rights": True,
         "tags": ["write", "destructive", "auth", "identity"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "llm_instructions": VAULT_AUTH_USERPASS_DELETE_LLM_INSTRUCTIONS,
     },
     {
@@ -465,7 +465,7 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "deletes",
         "changes_rights": True,
         "tags": ["write", "destructive", "auth", "identity"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "llm_instructions": VAULT_AUTH_APPROLE_DELETE_LLM_INSTRUCTIONS,
     },
     {

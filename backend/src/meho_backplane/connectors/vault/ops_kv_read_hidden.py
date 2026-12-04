@@ -3,9 +3,10 @@
 
 """``vault.kv.read_hidden``: the key names and metadata of one KV v2 secret, never a value.
 
-``vault.kv.read`` can return the values of a secret, so it is ``dangerous``.
-Most callers only need to know which keys a secret has and which version is
-current. This op answers that and never returns a value, so it is ``safe``.
+``vault.kv.read`` can return the values of a secret when a person asks for
+them. Most callers only need to know which keys a secret has and which
+version is current. This op answers that and never returns a value, not even
+when asked.
 
 * It reads the entry with the caller's own Vault login and the same tenant
   guard as ``vault.kv.read``.
@@ -40,6 +41,7 @@ from meho_backplane.retrieval.embedding import EmbeddingService
 
 __all__ = [
     "READ_HIDDEN_OP_ID",
+    "READ_HIDDEN_PARAMETER_SCHEMA",
     "READ_HIDDEN_RESPONSE_SCHEMA",
     "register_vault_kv_read_hidden_operation",
     "vault_kv_read_hidden",
@@ -72,7 +74,22 @@ READ_HIDDEN_RESPONSE_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+#: The parameters of ``vault.kv.read``, with examples of a call.
+READ_HIDDEN_PARAMETER_SCHEMA: dict[str, Any] = {
+    **VAULT_KV_READ_PARAMETER_SCHEMA,
+    "examples": [
+        {"path": "labs/<name>/login"},
+        {"mount": "secret", "path": "apps/<name>/db"},
+    ],
+}
+
 _LLM_INSTRUCTIONS: dict[str, Any] = {
+    "when_to_call": (
+        "You need to know which keys a secret has, or whether it exists, and not its values."
+    ),
+    "next_step": (
+        "Pass the path and a key name as a reference to the operation that uses the secret."
+    ),
     "when_to_use": (
         "Find out which keys one KV v2 secret has, and which version is current. "
         "Never returns a value. Use this instead of vault.kv.read when you do not "
@@ -87,6 +104,7 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
         "'deletion_time': <str|null>, 'destroyed': <bool|null>}. A deleted latest "
         "version gives keys: []."
     ),
+    "result_scalars": {"keys": list(_METADATA_FIELDS)},
 }
 
 
@@ -107,7 +125,7 @@ async def vault_kv_read_hidden(
     """Read one KV v2 secret and return its key names and metadata only.
 
     Op-id: ``vault.kv.read_hidden``. *params* are already checked against
-    :data:`~meho_backplane.connectors.vault.ops.VAULT_KV_READ_PARAMETER_SCHEMA`.
+    :data:`READ_HIDDEN_PARAMETER_SCHEMA`.
     Errors raise like :func:`~meho_backplane.connectors.vault.ops.vault_kv_read`.
     """
     mount, path = _extract_mount_and_path(READ_HIDDEN_OP_ID, params)
@@ -150,7 +168,7 @@ async def register_vault_kv_read_hidden_operation(
             "returns only its key names and version metadata. Never returns a "
             "value, and refuses reveal_secret. Read-only."
         ),
-        parameter_schema=VAULT_KV_READ_PARAMETER_SCHEMA,
+        parameter_schema=READ_HIDDEN_PARAMETER_SCHEMA,
         response_schema=READ_HIDDEN_RESPONSE_SCHEMA,
         tags=["read-only", "metadata"],
         safety_level="safe",

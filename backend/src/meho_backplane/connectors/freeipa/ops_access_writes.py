@@ -644,7 +644,7 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         # No "password" tag: MEHO would then treat the op as one that sends a
         # secret, and hide FreeIPA's error text from the caller.
         tags=("pwpolicy", "policy"),
-        safety_level="destructive",
+        safety_level="dangerous",
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

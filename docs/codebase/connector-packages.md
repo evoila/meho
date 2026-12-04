@@ -848,6 +848,13 @@ person's sign-in to read the target's secret and has none, for any secret
 store. It is a subclass of `VaultCredentialsReadError`. The scheduled topology
 run counts it as a skipped target, not a failure (see `topology.md`).
 
+`register_typed_operation` in the kit takes the optional `level_reason`
+(kit 1.15): one line that says why a level is above the rule table. A pack
+operation without its attributes registers at the strictest level
+(`destructive`), and a level below the table moves up to it, each with a
+warning. A pack operation is never left out by these checks
+(`policy-classification.md`, "Registration checks the level").
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

@@ -375,18 +375,15 @@ async def _register_harbor_robot_create(embedding_service: EmbeddingService | No
             "place, a fingerprint and the length, never the secret. "
             "Classified credential_mint: the broadcast collapses to aggregate-only. "
             "Non-idempotent — never auto-retried by the HttpConnector "
-            "tenacity decorator. safety_level=caution. "
-            "requires_approval=True: minting a robot credential is privilege "
-            "issuance, so it is four-eyes-gated (a second operator must approve) "
-            "for every principal kind — the non-agent policy gate keys on "
-            "requires_approval, not safety_level (#147)."
+            "tenacity decorator. Minting a robot credential gives rights, so "
+            "a second person must approve every call."
         ),
         parameter_schema=_HARBOR_ROBOT_CREATE_PARAMETER_SCHEMA,
         response_schema=_HARBOR_ROBOT_CREATE_RESPONSE_SCHEMA,
         group_key="robot",
         when_to_use=_HARBOR_ROBOT_WHEN_TO_USE,
         tags=["write", "credential-mint"],
-        safety_level="destructive",
+        safety_level="dangerous",
         # Four-eyes on privilege issuance (#147). ``harbor.robot.create`` mints
         # a fresh robot credential in its response — a credential_mint op. The
         # non-agent policy gate (``_non_agent_verdict``) keys the verdict solely

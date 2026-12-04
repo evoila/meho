@@ -34,10 +34,11 @@ from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.credential_read import has_credential_read_floor
-from meho_backplane.operations.ingest.schemas import SafetyLevel
 
+# Types only: the ingest package imports much of MEHO, and registration imports this module.
 if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.operations.ingest.schemas import SafetyLevel
 
 __all__ = ["RULES", "Decision", "OperationFacts", "Rule", "facts_of", "lowest_level"]
 

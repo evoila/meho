@@ -323,12 +323,11 @@ def _member_write_op(
     return MsadOp(
         op_id=op_id,
         handler_attr=handler_attr,
-        summary=f"{verb.replace('-', ' ').capitalize()} an AD group via ``{cmdlet}`` (caution).",
+        summary=f"{verb.replace('-', ' ').capitalize()} an AD group via ``{cmdlet}``.",
         description=(
             f"Runs ``{cmdlet} -Identity <group> -Members @(...) -Confirm:$false`` "
-            "on the domain controller. Recoverable (the inverse op restores the "
-            "prior membership). safety_level=caution, requires_approval=True: "
-            "a person must approve each call first, also in the web interface."
+            "on the domain controller. A person must approve each call first, "
+            "also in the web interface."
         ),
         parameter_schema={
             "type": "object",
@@ -351,8 +350,7 @@ def _member_write_op(
         llm_instructions={
             "when_to_use": (
                 f"{verb.replace('-', ' ').capitalize()} of an AD group (e.g. "
-                "grant a service account into a role group). Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "grant a service account into a role group). " + SSH_TRANSPORT_NOTE
             ),
             "preconditions": (
                 "A person must approve the call. The call waits for that approval and then runs."
@@ -619,7 +617,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
-        safety_level="destructive",
+        safety_level="dangerous",
     ),
     MsadOp(
         op_id="msad.group.delete",
@@ -649,7 +647,7 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         },
         group_key="groups",
         tags=("write", "group", "delete"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,

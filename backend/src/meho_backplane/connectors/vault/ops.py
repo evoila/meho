@@ -297,10 +297,8 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Read a single KV v2 secret from HashiCorp Vault. Use when the "
         "operator's question names a specific secret path and needs the "
-        "values of that secret. To get only the key names and the version, "
-        "use vault.kv.read_hidden: it never returns a value and needs no "
-        "approval. The default answer of this op holds the key names and "
-        "hides every value; only a person can pass "
+        "key names or the version of that secret. The default answer holds "
+        "the key names and hides every value; only a person can pass "
         "reveal_secret: true to see the values. Read-only — never "
         "mutates the secret store. Operator identity is forwarded to "
         "Vault via OIDC, so every read shows up in Vault's audit log "
@@ -1502,7 +1500,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "parameter_schema": VAULT_KV_READ_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_READ_RESPONSE_SCHEMA,
         "tags": ["read-only", "secret-read"],
-        "safety_level": "dangerous",
+        "safety_level": "safe",
         "requires_approval": False,
         "llm_instructions": _VAULT_KV_READ_LLM_INSTRUCTIONS,
     },
@@ -1548,9 +1546,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "path via the operator's OIDC-forwarded JWT. Mutating — KV "
             "v2 keeps version history; the write replaces the latest "
             "version wholesale (no merge). Optional Check-And-Set guard "
-            "('cas'). safety_level=caution; the production-path "
-            "approval gate routes humans to the approval queue "
-            "(G11.7-T1 #1401). Failures land as a connector_error "
+            "('cas'). Failures land as a connector_error "
             "OperationResult with extras.exception_class naming the "
             "failure class."
         ),
@@ -1558,7 +1554,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PUT_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PUT_LLM_INSTRUCTIONS,
     },
@@ -1578,16 +1574,14 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "JWT, writing the result as a new version. Mutating partial "
             "write — keys absent from the request are preserved (unlike "
             "kv.put, which replaces wholesale). The secret must already "
-            "exist. safety_level=caution; requires_approval=True routes "
-            "humans to the approval queue (G11.7-T1 #1401). Failures "
-            "land as a connector_error OperationResult with "
+            "exist. Failures land as a connector_error OperationResult with "
             "extras.exception_class naming the failure class."
         ),
         "parameter_schema": VAULT_KV_PATCH_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_PATCH_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PATCH_LLM_INSTRUCTIONS,
     },
@@ -1641,7 +1635,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_DELETE_RESPONSE_SCHEMA,
         "hard_to_undo": "deletes",
         "tags": ["write", "destructive", "reversible"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_DELETE_LLM_INSTRUCTIONS,
     },

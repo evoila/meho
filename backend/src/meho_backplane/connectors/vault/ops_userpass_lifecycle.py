@@ -217,7 +217,7 @@ _WHEN_TO_USE = (
 _LIFECYCLE_OP_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": "vault.auth.userpass.disable",
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "effect": "change",
         "deletes": True,
         "cannot_be_undone": True,

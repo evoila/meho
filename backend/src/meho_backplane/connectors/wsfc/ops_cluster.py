@@ -402,10 +402,10 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.cluster.test",
         handler_attr="wsfc_cluster_test",
-        summary="Run cluster validation via ``Test-Cluster`` (caution; LONG-running).",
+        summary="Run cluster validation via ``Test-Cluster`` (LONG-running).",
         description=(
             "Runs ``Test-Cluster`` against the current cluster and returns the "
-            "generated report path. safety_level=caution — this is a real "
+            "generated report path. This is a real "
             "validation RUN, and it is LONG-running (minutes): the handler "
             "raises the transport timeout to 15 minutes. On a running cluster "
             "the disruptive storage tests (which need the disks offline) are "
@@ -459,7 +459,7 @@ CLUSTER_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Run cluster validation (e.g. before adding a node or after a "
-                "config change). LONG-running (minutes); safety_level=caution. "
+                "config change). LONG-running (minutes). "
                 "Scope with ``include`` to shorten it. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {

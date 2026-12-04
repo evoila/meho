@@ -93,7 +93,7 @@ _RIGHTS = tuple(sorted(RIGHTS_CHANGE_OPS))
 #: The changes of rights with no approval card facts: neither one login or
 #: group (``GRANT_OPS``) nor a write that can give platform admin rights.
 _RIGHTS_NOT_GRANT = tuple(op for op in _RIGHTS if op not in grant_approval._GRANT_OPS)
-#: A ``caution`` write that is not a change of rights: outside the login
+#: A ``dangerous`` write that is not a change of rights: outside the login
 #: realm a grant or a run approval covers it, so the tests show that the
 #: wait comes from the mark and not from a grant that does not match. The
 #: calls here name no target, which counts as the login realm, so the tests
@@ -532,7 +532,8 @@ async def test_an_older_override_with_approval_off_does_not_let_the_call_run() -
 
     waits = {op_id: await _gate(person, op_id) for op_id in _RIGHTS}
     assert waits == dict.fromkeys(_RIGHTS, PermissionVerdict.NEEDS_APPROVAL)
-    assert await _gate(person, _CONTROL) is PermissionVerdict.AUTO_EXECUTE
+    # The control is ``dangerous`` by its declared facts: a person's call waits by its level.
+    assert await _gate(person, _CONTROL) is PermissionVerdict.NEEDS_APPROVAL
 
 
 def test_every_registered_change_of_rights_keeps_approval() -> None:

@@ -274,7 +274,7 @@ TOKEN_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "stops",
         "changes_rights": True,
         "tags": ["write", "destructive", "token", "identity"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS,
     },

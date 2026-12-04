@@ -349,7 +349,7 @@ def _delete_spec(op_id: str, handler: Any, summary: str, description: str) -> di
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "requires_approval": True,
     }
 

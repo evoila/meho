@@ -424,7 +424,7 @@ _UPDATE_KEYS_OP = GcloudOp(
     },
     group_key=GROUP_WORKLOAD_IDENTITY,
     tags=(*_TAGS, "update", "workload-identity"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,

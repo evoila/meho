@@ -517,12 +517,12 @@ USER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.user.create",
         handler_attr="msad_user_create",
-        summary="Create an AD user via ``New-ADUser`` (disabled, no password) (caution).",
+        summary="Create an AD user via ``New-ADUser`` (disabled, no password).",
         description=(
             "Runs ``New-ADUser -Name <name> -SamAccountName <sam>`` with optional "
             "UPN / display name / given / surname / OU path / description / email. "
             "Created WITHOUT a password, so it is **disabled** until a password is "
-            "set out of band (see the connector doc). safety_level=caution."
+            "set out of band (see the connector doc)."
         ),
         parameter_schema={
             "type": "object",
@@ -565,8 +565,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Create an AD user account (created disabled + passwordless — set "
-                "the password out of band, then enable). Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "the password out of band, then enable). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The account name / CN.",
@@ -639,7 +638,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         "msad_user_disable",
         "disable",
         "Disable-ADAccount",
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
         effect="change",
@@ -654,7 +653,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         "msad_user_delete",
         "delete",
         "Remove-ADUser",
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="deletes",
         changes_rights=True,

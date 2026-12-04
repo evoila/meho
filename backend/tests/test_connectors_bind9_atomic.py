@@ -2135,10 +2135,11 @@ class TestRecordViewHandling:
 class TestBind9OpsRegistration:
     """The write ops carry the load-bearing safety metadata."""
 
-    def test_record_add_is_caution(self) -> None:
+    def test_record_add_waits_for_approval(self) -> None:
+        # Its facts give destructive; it has no blast-radius preview yet (level_exceptions).
         op = next(o for o in BIND9_OPS if o.op_id == "bind9.record.add")
-        assert op.safety_level == "caution"
-        assert op.requires_approval is False
+        assert op.safety_level == "dangerous"
+        assert op.requires_approval is True
 
     def test_record_remove_is_destructive_requires_approval(self) -> None:
         """#3247 operator ruling — the whole-name clear rides the governed tier.

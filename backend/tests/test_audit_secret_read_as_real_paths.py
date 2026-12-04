@@ -137,6 +137,12 @@ async def _register_approved_op(embedding: AsyncMock) -> None:
         requires_approval=True,
         when_to_use=None,
         embedding_service=embedding,
+        effect="read",
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
     )
 
 

@@ -155,8 +155,12 @@ def test_op_surface_ids_and_safety_tiers() -> None:
     safe = {k for k, v in by_id.items() if v.safety_level == "safe"}
     caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
     dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
-    # Reverting or deleting a checkpoint is the only destructive surface.
-    assert dangerous == {"hyperv.checkpoints.revert", "hyperv.checkpoints.delete"}
+    # Reverting or deleting a checkpoint, and stopping a VM (it stops service).
+    assert dangerous == {
+        "hyperv.checkpoints.revert",
+        "hyperv.checkpoints.delete",
+        "hyperv.power.stop",
+    }
     # Every dangerous op requires approval; nothing else does.
     assert {k for k, v in by_id.items() if v.requires_approval} == dangerous
     # Recoverable writes are caution (the migration-seed + cutover verbs).
@@ -164,7 +168,6 @@ def test_op_surface_ids_and_safety_tiers() -> None:
         "hyperv.checkpoints.create",
         "hyperv.export.vm",
         "hyperv.power.start",
-        "hyperv.power.stop",
     }
     # The whole assessment surface (host / vms / disks / checkpoint-list) is safe.
     assert {

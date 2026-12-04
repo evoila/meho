@@ -1266,8 +1266,8 @@ def test_kv_op_ids_classify_per_decision_3(op_id: str, expected_class: str) -> N
 #: ``safety_level`` posture. Read ops are excluded — they state
 #: ``requires_approval=False`` themselves.
 _KV_APPROVAL_CONTRACT = {
-    "vault.kv.put": "caution",
-    "vault.kv.patch": "caution",
+    "vault.kv.put": "dangerous",
+    "vault.kv.patch": "dangerous",
     "vault.kv.delete": "dangerous",
     "vault.kv.metadata.delete": "destructive",
 }

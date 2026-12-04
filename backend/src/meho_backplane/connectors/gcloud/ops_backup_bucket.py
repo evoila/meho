@@ -288,7 +288,7 @@ _BUCKET_UPDATE_OP = GcloudOp(
     },
     group_key=GROUP_STORAGE,
     tags=(*_TAGS, "update"),
-    safety_level="destructive",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="deletes",
     effect="change",

@@ -300,7 +300,7 @@ async def register_secret_broker_operations(
         parameter_schema=SECRET_MOVE_PARAMETER_SCHEMA,
         response_schema=_SECRET_MOVE_RESPONSE_SCHEMA,
         tags=["secret-broker", "write", "change-class"],
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="overwrites",
         changes_rights=True,

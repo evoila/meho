@@ -63,7 +63,7 @@ from ._targets_helpers import _insert_target, _settings_env  # noqa: F401
 _TARGET_OPS = (TARGETS_UPDATE_OP_ID, TARGETS_REMOVE_OP_ID)
 
 #: The risk level each operation has in its code, before and after this change.
-_CODE_LEVEL = {TARGETS_UPDATE_OP_ID: "caution", TARGETS_REMOVE_OP_ID: "dangerous"}
+_CODE_LEVEL = {TARGETS_UPDATE_OP_ID: "dangerous", TARGETS_REMOVE_OP_ID: "dangerous"}
 
 #: An admin let every agent call run up to the highest outer limit.
 _ALL_RUN = PolicyCells("run", "run", "run", "run")

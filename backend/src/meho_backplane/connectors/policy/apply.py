@@ -517,7 +517,7 @@ async def register_policy_apply_operation(
         parameter_schema=PARAMETER_SCHEMA,
         response_schema=RESPONSE_SCHEMA,
         tags=["policy", "write", "rights"],
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         hard_to_undo="overwrites",
         changes_rights=True,

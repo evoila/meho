@@ -154,8 +154,10 @@ def test_op_set_and_write_approval() -> None:
     read_ids = {op.op_id for op in PROXMOX_READ_OPS}
     assert read_ids == {"proxmox.about", "proxmox.api.get", "proxmox.task.status"}
     for op in PROXMOX_READ_OPS:
-        assert op.safety_level == "safe"
-        assert op.requires_approval is False
+        # proxmox.api.get declares that a call can change and cannot be undone.
+        waits = op.op_id == "proxmox.api.get"
+        assert op.safety_level == ("dangerous" if waits else "safe")
+        assert op.requires_approval is waits
 
     assert {op.op_id for op in PROXMOX_WRITE_OPS} == {"proxmox.api.write"}
     write = PROXMOX_WRITE_OPS[0]

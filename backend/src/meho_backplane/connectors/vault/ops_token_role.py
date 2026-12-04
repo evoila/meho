@@ -228,7 +228,7 @@ TOKEN_ROLE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "hard_to_undo": "overwrites",
         "changes_rights": True,
         "tags": ["write", "token", "identity"],
-        "safety_level": "destructive",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": VAULT_TOKEN_ROLE_WRITE_LLM_INSTRUCTIONS,
     },

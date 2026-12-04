@@ -467,6 +467,11 @@ def test_pfsense_ops_registration_count() -> None:
     assert len(PFSENSE_OPS) == 32, f"Expected 32 ops, got {len(PFSENSE_OPS)}"
 
 
+_WAIT_AT_DANGEROUS = frozenset(
+    {"pfsense.diag.ping", "pfsense.openvpn.csc.sync", "pfsense.route.static.add"}
+)
+
+
 def test_pfsense_ops_safety_levels_and_approval() -> None:
     """Read ops 'safe', write ops (#3090) 'caution', delete ops (#3232)
     'destructive' + requires_approval, user writes (#3937) 'dangerous' +
@@ -484,10 +489,15 @@ def test_pfsense_ops_safety_levels_and_approval() -> None:
             assert op.safety_level == "dangerous", f"{op.op_id} should be dangerous"
             assert op.requires_approval, f"{op.op_id} user write must require approval"
             continue
-        if op.op_id in {"pfsense.diag.ping", "pfsense.openvpn.csc.sync"}:
-            # The ping goes to an address the caller gives. The VPN override
-            # sync (#3993) is a change that needs approval at ``caution``.
-            assert (op.safety_level, op.requires_approval) == ("caution", True)
+        if op.op_id in {
+            "pfsense.diag.ping",
+            "pfsense.openvpn.csc.sync",
+            "pfsense.route.static.add",
+        }:
+            # Their declared facts give ``dangerous``: the ping goes to an
+            # address the caller gives, the VPN override sync changes rights,
+            # and a static route add cannot be undone.
+            assert (op.safety_level, op.requires_approval) == ("dangerous", True)
             continue
         expected = "caution" if op.op_id in _WRITE_OP_IDS else "safe"
         assert op.safety_level == expected, f"{op.op_id} should be safety_level={expected!r}"

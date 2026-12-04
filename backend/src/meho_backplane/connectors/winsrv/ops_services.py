@@ -217,13 +217,11 @@ def _action_op(
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
-        summary=f"{verb.capitalize()} a Windows service via ``{cmdlet}`` (caution).",
+        summary=f"{verb.capitalize()} a Windows service via ``{cmdlet}``.",
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            f"service status. safety_level=caution (a recoverable service-state "
-            "change; the production-path gate is policy territory keyed on this "
-            "value)."
+            "service status."
         ),
         parameter_schema={
             "type": "object",
@@ -245,8 +243,7 @@ def _action_op(
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
-                "``MSSQLSERVER`` after a config change). Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "``MSSQLSERVER`` after a config change). " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"name": "Required. The service short name."},
             "output_shape": "{'name', 'action', 'status', 'op_class': 'write'}.",
@@ -355,7 +352,7 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
     ),
     _action_op(

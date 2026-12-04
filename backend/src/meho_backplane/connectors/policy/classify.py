@@ -389,7 +389,7 @@ async def register_policy_classify_operation(
         parameter_schema=PARAMETER_SCHEMA,
         response_schema=RESPONSE_SCHEMA,
         tags=["policy", "write", "rights"],
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         changes_rights=True,
         llm_instructions=_LLM_INSTRUCTIONS,

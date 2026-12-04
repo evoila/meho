@@ -268,7 +268,7 @@ async def register_secret_handoff_operations(
     )
     await register_typed_operation(
         op_id="secret.handoff.import",
-        safety_level="destructive",
+        safety_level="dangerous",
         effect="change",
         deletes=True,
         cannot_be_undone=True,

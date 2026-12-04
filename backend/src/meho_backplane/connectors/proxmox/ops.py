@@ -328,8 +328,7 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
             "under the fixed /api2/json base and returns the parsed 'data' "
             "payload. The path is gated by a two-layer allowlist (schema "
             "pattern + fail-closed handler) — a relative path only, no '..', "
-            "safe characters only. Read-only: this op registers "
-            "safety_level=safe and can never reach the write handler. Use for "
+            "safe characters only. This op can never reach the write handler. Use for "
             "nodes, cluster/status, cluster/resources, version, per-VM status, "
             "storage, task lists, and any other GET resource."
         ),
@@ -350,7 +349,7 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
         response_schema=None,
         group_key="proxmox-api-read",
         tags=("read", "proxmox", "passthrough"),
-        safety_level="destructive",
+        safety_level="dangerous",
         requires_approval=True,
         llm_instructions={
             "when_to_use": _WHEN_TO_USE_API_READ,

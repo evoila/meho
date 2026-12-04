@@ -346,13 +346,13 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.groups.move",
         handler_attr="wsfc_group_move",
-        summary="Fail a clustered role over to another node via ``Move-ClusterGroup`` (caution).",
+        summary="Fail a clustered role over to another node via ``Move-ClusterGroup``.",
         description=(
             "Runs ``Move-ClusterGroup -Name <name>`` (optionally ``-Node "
             "<target>``) to fail a role over to another node, then reads back "
-            "the resulting state + owner. safety_level=caution — a recoverable "
-            "planned failover (the governed failover path). For a hard "
-            "offline/online use the dangerous ``wsfc.groups.offline`` / "
+            "the resulting state + owner. A recoverable planned failover (the "
+            "governed failover path). For a hard offline/online use "
+            "``wsfc.groups.offline`` / "
             "``wsfc.groups.online``."
         ),
         parameter_schema={
@@ -392,7 +392,7 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Fail a clustered role over to another node (planned "
-                "failover / rebalance). Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "failover / rebalance). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The role / group to move.",

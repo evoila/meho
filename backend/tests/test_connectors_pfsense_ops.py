@@ -1109,10 +1109,14 @@ _DANGEROUS_OP_IDS = {
     "pfsense.openvpn.rule.sync",
 }
 
-# Reads whose parameter holds an address the firewall connects to: caution
-# with approval (the caller-address floor).
-# The VPN override sync (#3993) is ``caution`` with approval too.
-_CALLER_ADDRESS_OP_IDS = {"pfsense.diag.ping", "pfsense.openvpn.csc.sync"}
+# Ops whose declared facts give ``dangerous``: the ping (an address the
+# firewall connects to), the VPN override sync (it changes rights) and the
+# static route add (it cannot be undone). Each waits for approval.
+_CALLER_ADDRESS_OP_IDS = {
+    "pfsense.diag.ping",
+    "pfsense.openvpn.csc.sync",
+    "pfsense.route.static.add",
+}
 
 
 def test_pfsense_read_ops_safe_write_ops_caution_delete_ops_destructive() -> None:
@@ -1123,7 +1127,9 @@ def test_pfsense_read_ops_safe_write_ops_caution_delete_ops_destructive() -> Non
             assert op.safety_level == "destructive", (
                 f"{op.op_id!r} delete op should be safety_level='destructive'"
             )
-        elif op.op_id in _WRITE_OP_IDS | _CALLER_ADDRESS_OP_IDS:
+        elif op.op_id in _CALLER_ADDRESS_OP_IDS:
+            assert op.safety_level == "dangerous", op.op_id
+        elif op.op_id in _WRITE_OP_IDS:
             assert op.safety_level == "caution", f"{op.op_id!r} should be safety_level='caution'"
         elif op.op_id in _USER_WRITE_OP_IDS:
             assert op.safety_level == "dangerous", (

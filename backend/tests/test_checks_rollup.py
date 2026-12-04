@@ -258,7 +258,12 @@ _NO_ANSWER_TABLE = [
         "degraded",
         "degraded",
     ),
-    ("paused after refused sign-ins, inside the hold time", _PAUSED_INSIDE_HOLD, "skip", "critical"),
+    (
+        "paused after refused sign-ins, inside the hold time",
+        _PAUSED_INSIDE_HOLD,
+        "skip",
+        "critical",
+    ),
     (
         "never ran",
         _member(last_state="unknown", last_evaluated_at=None, state_since=None),
@@ -267,9 +272,7 @@ _NO_ANSWER_TABLE = [
     ),
     (
         "never ran and late",
-        _member(
-            last_state="unknown", last_evaluated_at=None, next_fire_at=_LATE, state_since=None
-        ),
+        _member(last_state="unknown", last_evaluated_at=None, next_fire_at=_LATE, state_since=None),
         "degraded",
         "degraded",
     ),

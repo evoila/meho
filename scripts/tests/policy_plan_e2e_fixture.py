@@ -51,7 +51,7 @@ LOGINS = {
     "reader": {"kind": "person", "role": "Reader"},
     "platform": {"kind": "person", "role": "Platform Admin"},
     "agent": {"kind": "agent", "role": "Operator"},
-    "ruled": {"kind": "agent", "role": "Admin"},
+    "ruled": {"kind": "service", "role": "Admin"},
     "granted": {"kind": "service", "role": "Operator"},
     "ruledperson": {"kind": "person", "role": "Admin"},
 }
@@ -64,6 +64,15 @@ AGENT_RULES = [
 ]
 #: Standing grants: login -> the operations a grant covers.
 GRANTS = {"granted": {"demo.destructive"}}
+
+
+def role_of(login: str) -> str:
+    """The role a login acts with. As MEHO (auth/jwt.py ``_cap_agent_role``): an agent
+    login with the Admin role acts as an Operator; people and service logins keep theirs."""
+    found = LOGINS[login]
+    return "Operator" if found["kind"] == "agent" and found["role"] == "Admin" else found["role"]
+
+
 #: The made-up tenant: its ID, and a short name that names it too.
 TENANT = "0b6f6c1e-5d1a-4e57-9a43-1f3f2c7d9e10"
 TENANT_NAMES = {"lab-test": TENANT}
@@ -162,6 +171,13 @@ class FakeInstall:
         #: The tenants of each login (default: the one made-up tenant).
         self.tenants: dict[str, set[str]] = {}
         self.agent_rules = [{**rule, "roles": list(rule["roles"])} for rule in AGENT_RULES]
+        self.grants = {login: set(ops) for login, ops in GRANTS.items()}
+        #: A value the preview shows as the only approver group.
+        self.approvers_echo = ""
+        #: The status every MCP preview answers with HTTP 200.
+        self.mcp_preview_status = ""
+        #: The lookup at the end shows the requests without their id.
+        self.lookup_without_id = False
         #: (code, body) of every reject; and a reject whose answer breaks off.
         self.reject_answer: tuple[int, Any] | None = None
         self.broken_reject_once = False
@@ -213,10 +229,10 @@ class FakeInstall:
             return answer, rule
         order = PLAN["levels"]
         for found in self.agent_rules:
-            matches = found["caller"] == column and LOGINS[login]["role"] in found["roles"]
+            matches = found["caller"] == column and role_of(login) in found["roles"]
             if matches and order.index(level) <= order.index(found["up_to"]):
                 return "run", "model:agent_cell_runs"
-        if column == "service_agent" and op_id in GRANTS.get(login, set()):
+        if column == "service_agent" and op_id in self.grants.get(login, set()):
             return "run", "model:standing_grant_runs"
         return answer, rule
 
@@ -237,6 +253,8 @@ class FakeInstall:
         }
         if self.no_approvers:
             del reply["approvers"]
+        elif self.approvers_echo and answer == "wait":
+            reply["approvers"] = [self.approvers_echo]
         return reply
 
     def call(
@@ -373,7 +391,7 @@ class FakeInstall:
         if path == "/api/v1/health":
             h._send(*self.health_of(login, tenant))
             return
-        if path == "/api/v1/operations/preview" and LOGINS[login]["role"] == "Reader":
+        if path == "/api/v1/operations/preview" and role_of(login) == "Reader":
             h._send(403, {"detail": "insufficient_role"})
             return
         if path.endswith("/reject") and self.broken_reject_once:
@@ -404,9 +422,10 @@ class FakeInstall:
             return 200, {"yolo_mode": self.health.get("yolo_mode"), "operator": {"tenant_id": None}}
         if wanted is not None and wanted not in tenants:
             return 403, {"detail": "tenant_not_member: this login is not in that tenant"}
-        if LOGINS[login]["role"] == "Reader":
+        if role_of(login) == "Reader":
             return 403, {"detail": "insufficient_role"}
-        return 200, {**self.health, "operator": {"tenant_id": wanted or next(iter(tenants))}}
+        operator = {"tenant_id": wanted or next(iter(tenants)), "sub": login}
+        return 200, {**self.health, "operator": operator}
 
     def _answer(
         self, method: str, path: str, query: Any, body: Any, login: str, ref: str, h: Any
@@ -425,14 +444,24 @@ class FakeInstall:
         if path.startswith("/api/v1/audit/by-work-ref/"):
             wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
             return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
+        if path == "/api/v1/service-principals/grants":
+            sub = query.get("principal_sub", [""])[0]
+            grants = [
+                {"op_id": op, "connector_id": "demo-1.0", "revoked_at": None, "expires_at": None}
+                for op in sorted(self.grants.get(sub, set()))
+            ]
+            return 200, {"grants": grants}
         if path == "/api/v1/approvals":
             wanted = query.get("work_ref", [None])[0]
             status = query.get("status", ["pending"])[0]
-            return 200, [
+            found = [
                 r
                 for r in self.requests.values()
                 if status in ("all", r["status"]) and r["work_ref"] == wanted
             ]
+            if self.lookup_without_id and status == "all":
+                found = [{k: v for k, v in r.items() if k != "id"} for r in found]
+            return 200, found
         if path.endswith("/reject"):
             request = self.requests.get(path.split("/")[-2])
             if request is None:
@@ -457,6 +486,7 @@ class FakeInstall:
         args = body["params"]["arguments"]
         if body["params"]["name"] == "preview_operation":
             result = self.preview(args, login)
+            result["status"] = self.mcp_preview_status or result["status"]
         else:
             result = self.call(args, login, ref, self.column_of(login), "mcp")
         message = {"jsonrpc": "2.0", "id": 2, "result": {"structuredContent": result}}

@@ -46,8 +46,9 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -88,8 +89,10 @@ class _Failed(str):
     """Why a case cannot run, when that is a fault and not a missing stand-in."""
 
 
-#: The preview statuses that are a good answer.
+#: The statuses of a good answer: a preview answers ``ok``; a call answers
+#: its verdict (runs, waits, refused).
 _GOOD_PREVIEW = ("ok",)
+_GOOD_CALL = ("ok", "awaiting_approval", "denied")
 
 #: Known role limits, as (HTTP code, detail). A case that meets one is "not covered".
 _KNOWN_LIMITS = ((403, "insufficient_role"),)
@@ -100,9 +103,14 @@ def _limit(reply: Reply) -> bool:
     return (reply.code, detail) in _KNOWN_LIMITS
 
 
+def _good(reply: Reply, statuses: tuple[str, ...] = _GOOD_PREVIEW) -> bool:
+    """The one test of an answer: HTTP 200, a JSON object, and a good status."""
+    return reply.ok and reply.body.get("status") in statuses
+
+
 def _preview_problem(reply: Reply) -> str | None:
     """None for a good preview; else why: a known role limit, or a :class:`_Failed`."""
-    if reply.ok and reply.body.get("status") in _GOOD_PREVIEW:
+    if _good(reply):
         return None
     if _limit(reply):
         return f"a known role limit: the login may not make this call (HTTP {reply.code})"
@@ -178,6 +186,7 @@ class Runner:
         self.rejected = 0
         self._made: dict[tuple[str, str, str], tuple[str | None, str]] = {}
         self._level_problem: dict[str, str] = {}
+        self._subs: dict[str, str] = {}
         self._count = 0
 
     # --- start and end --------------------------------------------------------
@@ -201,6 +210,10 @@ class Runner:
                     f"refused: the login {login.name} cannot work in the tenant {tenant} "
                     f"(HTTP {reply.code})"
                 )
+            operator = reply.body.get("operator") if reply.ok else None
+            sub = operator.get("sub") if isinstance(operator, dict) else None
+            if isinstance(sub, str) and sub:
+                self._subs[login.name] = sub
         for level, op in self.s.levels.items():
             reply = self.install.rest(
                 "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
@@ -215,6 +228,30 @@ class Runner:
                     f"{self.install.hider.show(got)} here"
                 )
         self._check_agent_rule()
+        self._check_grant()
+
+    def _check_grant(self) -> None:
+        """The standing-grant case counts only after a read shows an active grant."""
+        key = "service_agent_with_standing_grant"
+        login = self.s.callers.get(key)
+        hard = next((c["level"] for c in self.cases if c["table"] == "hard_limit"), None)
+        op = self.s.levels.get(hard) if hard else None
+        if login is None or op is None:
+            return
+        found = self.install.rest(
+            "GET",
+            "/api/v1/service-principals/grants?include_expired=false&principal_sub="
+            + quote(self._subs.get(login.name, "")),
+            self.s.admin.token,
+        )
+        grants = found.body.get("grants") if found.ok else None
+        if not isinstance(grants, list):
+            self.s.problems[key] = _Failed(f"reading the grants answered HTTP {found.code}")
+        elif not any(_covers(g, op, datetime.now(UTC)) for g in grants):
+            self.s.problems[key] = f"no active standing grant of callers.{key} covers {op.op_id}"
+        else:
+            return
+        del self.s.callers[key]
 
     def _check_agent_rule(self) -> None:
         """A login with the agent rule must get another answer than the login without it."""
@@ -235,21 +272,30 @@ class Runner:
                 ),
                 None,
             )
-            answers = {self._verdict(x, self.s.levels[level]) for x in (a, b)} if level else {None}
-            if len(answers) != 2 or None in answers:
+            if level is None:
+                why: str = f"no level that waits for callers.{plain} has a good stand-in"
+            else:
+                why = self._pair_problem(a, b, self.s.levels[level], level, plain, ruled)
+            if why:
                 del self.s.callers[ruled]
-                self.s.problems[ruled] = (
-                    f"callers.{ruled} and callers.{plain} get no two different good answers "
-                    f"at {level or 'any level that waits'}; the agent rule must match only one "
-                    "of them (by role, kind of caller or connector)"
-                )
+                self.s.problems[ruled] = why
 
-    def _verdict(self, login: Login, op: Operation) -> str | None:
-        """The answer of a good REST preview of *op* as *login*; None for any other."""
-        reply = self.install.rest("POST", "/api/v1/operations/preview", login.token, op.body())
-        if _preview_problem(reply) is not None:
-            return None
-        return answer_word(reply.body.get("policy_verdict"))
+    def _pair_problem(
+        self, plain: Login, ruled: Login, op: Operation, level: str, p: str, r: str
+    ) -> str:
+        """Both previews good, the plain login waits, the login with the rule runs; else why."""
+        verdicts = []
+        for login in (plain, ruled):
+            reply = self.install.rest("POST", "/api/v1/operations/preview", login.token, op.body())
+            if not _good(reply):
+                return _Failed(f"the agent rule check: {_preview_problem(reply)}")
+            verdicts.append(answer_word(reply.body.get("policy_verdict")))
+        if verdicts == ["wait", "run"]:
+            return ""
+        return (
+            f"at {level} callers.{p} must wait and callers.{r} must run; the agent rule must "
+            "match only the second (by role, kind of caller or connector)"
+        )
 
     def run(self) -> int:
         self.start()
@@ -290,9 +336,16 @@ class Runner:
             )
             return
         for request in found.body:
-            rid = request.get("id") if isinstance(request, dict) else None
-            if isinstance(rid, str) and rid and request.get("work_ref") == ref:
+            if not isinstance(request, dict) or request.get("work_ref") != ref:
+                continue
+            rid = request.get("id")
+            if isinstance(rid, str) and rid:
                 self.requests[self.install.hider(rid)] = name
+            else:
+                self.left.append(
+                    f"work reference {ref} of the login {name}: a request was found "
+                    "that cannot be rejected (it shows no id)"
+                )
 
     def _reject(self, request: str, name: str) -> None:
         reason = (
@@ -349,9 +402,9 @@ class Runner:
         else:
             answer = self.install.rest("POST", "/api/v1/operations/call", login.token, body, ref)
         reply = answer.body if isinstance(answer.body, dict) else {}
-        if answer_word(reply.get("status")) in ("run", "refused"):
+        if _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused"):
             del self.open_refs[ref]
-        return {"sent": True, "ref": ref, "reply": reply}
+        return {"sent": True, "ref": ref, "reply": reply, "code": answer.code}
 
     def _request_of(self, sent: dict[str, Any], login: Login) -> str | None:
         reply = sent["reply"]
@@ -364,10 +417,12 @@ class Runner:
             )
             waiting = found.body if found.code == 200 and isinstance(found.body, list) else []
             request = next((r.get("id") for r in waiting if r.get("work_ref") == sent["ref"]), None)
-        if request:
-            self.requests[str(request)] = login.name
-            self.open_refs.pop(sent["ref"], None)
-        return str(request) if request else None
+        if not isinstance(request, str) or not request:
+            return None
+        request = self.install.hider(request)
+        self.requests[request] = login.name
+        self.open_refs.pop(sent["ref"], None)
+        return request
 
     def audit_row(self, reply: dict[str, Any], ref: str, op: Operation) -> dict[str, Any] | None:
         token = self.s.admin.token
@@ -393,11 +448,14 @@ class Runner:
         lines = self.lines
         for way in case["ways"]:
             line = Line(case["id"], way, _expected_of(case["expect"], way))
-            if login is None:
+            if way == "console":
+                # Decided first: no login, operation or setup result counts here.
+                lines.append(line.not_covered(CONSOLE_WAY))
+            elif login is None:
                 why = self.s.problems.get(
                     key, f"the stand-in file names no login for callers.{key}"
                 )
-                lines.append(line.not_covered(why))
+                lines.append(_mark(line, why))
             elif op is None:
                 lines.append(
                     line.not_covered(f"the stand-in file names no operation for {case['level']}")
@@ -417,9 +475,10 @@ class Runner:
             return self._explain(line, case["caller"], login, op)
         if way == "mcp_preview":
             reply = self.install.mcp(login.token, "preview_operation", op.body(), self._ref())
-            return _check_answer(line, reply, "policy_verdict")
-        if way == "console":
-            return line.not_covered(CONSOLE_WAY)
+            if not _good(reply):
+                line.fail(str(_preview_problem(reply)))
+                return line
+            return _check_answer(line, reply, "policy_verdict", self.install.hider.show)
         return self._real_call(line, case["level"], login, op, way)
 
     def _real_call(self, line: Line, level: str, login: Login, op: Operation, way: str) -> Line:
@@ -431,17 +490,21 @@ class Runner:
         if not sent["sent"]:
             return line.not_covered(f"not sent: {sent['why']}")
         reply = sent["reply"]
+        if not _good(Reply(sent["code"], reply), _GOOD_CALL):
+            status = self.install.hider.show(reply.get("status"))
+            line.fail(f"the call answered HTTP {sent['code']} with status {status}")
+            return line
         request = self._request_of(sent, login)
         self._made[(login.name, "token", level)] = (
             request,
             answer_word(reply.get("status")),
         )
-        _check_answer(line, Reply(200, reply), "status")
+        _check_answer(line, Reply(200, reply), "status", self.install.hider.show)
         row = self.audit_row(reply, sent["ref"], op)
         if row is None:
             line.fail("no audit row found for the call")
             return line
-        line.audit_id = str(row.get("id"))
+        line.audit_id = self.install.hider.show(row.get("id"))
         for key, field_name in (("rule", "policy_rule"), ("caller_kind", "caller_kind")):
             line.got[key] = row.get(field_name)
             if line.expected[key] is None:
@@ -467,7 +530,7 @@ class Runner:
             args += ["--via", "web" if caller == "person" else "token"]
         if op.target:
             args += ["--target", op.target]
-        return _check_answer(line, self.install.explain(args), "answer")
+        return _check_answer(line, self.install.explain(args), "answer", self.install.hider.show)
 
     # --- who approves -------------------------------------------------------------
 
@@ -532,6 +595,8 @@ class Runner:
                 self._made[key] = (None, _Failed(f"not sent: {sent['failed']}"))
             elif not sent["sent"]:
                 self._made[key] = (None, f"not sent: {sent['why']}")
+            elif not _good(Reply(sent["code"], sent["reply"]), _GOOD_CALL):
+                self._made[key] = (None, _Failed(f"the call answered HTTP {sent['code']}"))
             else:
                 self._made[key] = (
                     self._request_of(sent, login),
@@ -539,7 +604,7 @@ class Runner:
                 )
         request, answer = self._made[key]
         if request is None:
-            if answer.startswith("not sent"):
+            if isinstance(answer, _Failed) or answer.startswith("not sent"):
                 return None, answer
             why = f"the call of {login.name} at {level} was answered {answer}, so no request waits"
             return None, why if answer == "run" else _Failed(why)
@@ -559,7 +624,10 @@ class Runner:
         reply = self.install.rest(
             "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
         )
-        level = reply.body.get("safety_level") if reply.ok else None
+        if not _good(reply):
+            line.fail(str(_preview_problem(reply)))
+            return [line]
+        level = reply.body.get("safety_level")
         line.got = {"level": level}
         least = line.expected["min_level"]
         if level not in self.levels:
@@ -584,8 +652,24 @@ def _expected_of(expect: dict[str, Any], way: str) -> dict[str, Any]:
     return {k: expect[k] for k in keep if k in expect}
 
 
-def _check_answer(line: Line, reply: Reply, key: str) -> Line:
-    """Compare the answer, and who approves when the reply shows it."""
+def _covers(grant: Any, op: Operation, now: datetime) -> bool:
+    """Whether *grant* is active and names *op*."""
+    if not isinstance(grant, dict) or grant.get("revoked_at"):
+        return False
+    if grant.get("op_id") != op.op_id or grant.get("connector_id") != op.connector:
+        return False
+    ends = grant.get("expires_at")
+    try:
+        return ends is None or datetime.fromisoformat(str(ends)) > now
+    except ValueError:
+        return False
+
+
+def _check_answer(line: Line, reply: Reply, key: str, show: Callable[[Any], str]) -> Line:
+    """Compare the answer, and who approves when the reply shows it.
+
+    Every value from the reply goes into a text only through *show*, which hides it first.
+    """
     if not reply.ok:
         line.got = {"answer": "no answer"}
         line.fail(f"no answer (HTTP {reply.code}) {reply.error}".strip())
@@ -603,11 +687,11 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
         if not isinstance(shown, list):
             line.fail("the answer shows no list of who may approve")
             return line
-        line.got["approvers"] = sorted({str(g).removeprefix("MEHO-") for g in shown})
+        line.got["approvers"] = sorted({show(g).removeprefix("MEHO-") for g in shown})
         if line.got["approvers"] != line.expected["approvers"]:
             line.fail(
-                f"who may approve: expected {line.expected['approvers']}, "
-                f"got {line.got['approvers']}"
+                f"who may approve: expected {show(line.expected['approvers'])}, "
+                f"got {show(line.got['approvers'])}"
             )
     return line
 

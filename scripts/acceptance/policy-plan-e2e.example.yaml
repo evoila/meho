@@ -50,8 +50,10 @@ logins:
     kind: person
     role: Admin
     token_env: PPE_RULED_PERSON_TOKEN
+  # A service login, not an agent login: MEHO lets an agent login act at
+  # most as an Operator, so an agent login with Admin acts as an Operator.
   ruled-agent:
-    kind: agent
+    kind: service
     role: Admin
     token_env: PPE_RULED_AGENT_TOKEN
   granted-service:
@@ -75,8 +77,12 @@ callers:
   # kind of caller and connector. Here the tenant's rules name the role
   # Admin, one rule for personal_agent and one for service_agent, so they
   # match ruled-person and ruled-agent and not the Operator logins above.
-  # The runner checks at the start that the two logins of each pair get
-  # different answers; if not, the agent rule cases are not covered.
+  # At the start the runner previews one waiting operation as both logins
+  # of each pair: the plain login must wait and the login with the rule
+  # must run. If not, the agent rule cases are not covered; a failed
+  # preview fails them. Before the standing-grant case, the runner reads
+  # the grants: without an active grant of that login for the destructive
+  # operation, the case is not covered.
   personal_agent_with_agent_rule: ruled-person
   service_agent_with_agent_rule: ruled-agent
   service_agent_with_standing_grant: granted-service

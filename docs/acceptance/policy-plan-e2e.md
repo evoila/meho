@@ -93,18 +93,28 @@ the test process. This test runs them on a whole running install.
   may have approved the request.
 - Each lookup and each reject at the end stands alone: a fault, also a
   broken answer, is a `[left]` line for that request, and the cleanup
-  goes on.
-- It never prints or writes a token or a password. Everything it prints
-  or writes goes through one writer. Each value is hidden before a text
-  is made from it. Then the writer checks the text for each secret, as
-  it is and as JSON writes it. If one is still there, it writes nothing
-  and ends with exit code 1.
+  goes on. A waiting request that the lookup finds but cannot reject
+  (it shows no id) is a `[left]` line with its work reference.
+- It never prints or writes a token. Every token it read at the start
+  is on its list of secrets. Everything it prints or writes goes through
+  one writer. Each value from an answer of MEHO (a text, a list, an
+  error) is hidden before a text is made from it. Then the writer checks
+  the text for each secret, as it is, as JSON writes it and as Python
+  writes it. If one is still there, it writes nothing and ends with exit
+  code 1.
 - A case that the install cannot run is "not covered", never passed.
-- A preview is good only with HTTP 200 and the status `ok`. Any other
-  preview, at the start or before a call, is a failed line, and no call
-  follows it. Only a level that differs on this install, or a known role
-  limit (HTTP 403 `insufficient_role`, for example a Reader who may not
-  make the request of an approval case), makes a case "not covered".
+- One test says whether an answer is good, and every place that reads a
+  preview or a call answer asks it first. A preview is good only with
+  HTTP 200 and the status `ok`; a call only with HTTP 200 and the status
+  `ok`, `awaiting_approval` or `denied`. Any other answer (unavailable,
+  error, rate limited, an HTTP error) is a failed line, and no call
+  follows a preview that is not good. Only a level that differs on this
+  install, or a known role limit (HTTP 403 `insufficient_role`, for
+  example a Reader who may not make the request of an approval case),
+  makes a case "not covered".
+- A console line is always "not covered" with the note "the console way
+  is Task #7715". This is decided first, before any login, operation or
+  setup result.
 - Each line is saved as soon as its way in finishes. If the run stops
   early, it still writes the lines that ran, with only the kind of fault.
 
@@ -135,9 +145,14 @@ for the `destructive` operation. Keep the agent rule away from the logins
 of `personal_agent` and `service_agent`: their cases test the default
 policy. An agent rule matches by role, kind of caller and connector, so
 give the logins with the rule a role that the plain logins do not have.
-At the start the runner previews one operation as both logins of each
-pair. If they get the same answer, the agent rule cases are "not
-covered", and the note says why.
+MEHO lets an agent login act at most as an Operator, so give the rule's
+service-agent role to a service login. At the start the runner previews
+one waiting operation as both logins of each pair. Both previews must be
+good; then the plain login must wait and the login with the rule must
+run. If not, the agent rule cases are "not covered", and the note says
+why; a preview that is not good fails them. Before the standing-grant
+case, the runner reads the grants of that login. Without an active grant
+for the `destructive` operation, the case is "not covered".
 
 The runner checks the level of each operation of `levels` first. An
 operation with another level on this install makes its cases "not

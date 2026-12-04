@@ -88,11 +88,13 @@ class Hider:
     def safe(self, text: str) -> str:
         """*text* hidden; raises :class:`SecretLeftError` if a secret is still in it.
 
-        It looks for each secret as it is, and in each form that JSON writes it.
+        It looks for each secret as it is, in each form that JSON writes it, and
+        in the form that Python writes it.
         """
         text = self(text)
         for secret in self._secrets:
             forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
+            forms.add(repr(secret)[1:-1])
             if any(form in text for form in forms):
                 raise SecretLeftError("a secret value is still in the text after hiding")
         return text

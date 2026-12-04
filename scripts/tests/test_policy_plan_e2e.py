@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
+import policy_plan_e2e_fixture as fixture_module
 from policy_plan_e2e_fixture import (
     PLAN,
     SECRET,
@@ -288,7 +289,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 1)
         rule = [x for x in lines if x["cell"] == "rule_table:deletes"]
         self.assertEqual([x["result"] for x in rule], ["fail"])
-        self.assertIn("gave no risk level", rule[0]["note"])
+        self.assertIn("the preview answered HTTP 200 with status error", rule[0]["note"])
 
     def test_mcp_lines_read_an_answer_sent_as_events(self) -> None:
         code, text, _, lines = self.run_runner()
@@ -386,7 +387,11 @@ class RunnerTest(unittest.TestCase):
         self.install.preview_fails = {"admin"}
         code, _, _, lines = self.run_runner()
         self.assertEqual(code, 1)
-        level = [x for x in lines if x["cell"].startswith("default_policy:caution:")]
+        level = [
+            x
+            for x in lines
+            if x["cell"].startswith("default_policy:caution:") and x["way"] != "console"
+        ]
         self.assertTrue(level)
         self.assertTrue(all(x["result"] == "fail" for x in level))
         self.assertIn("answered HTTP 500", level[0]["note"])
@@ -489,7 +494,11 @@ class RunnerTest(unittest.TestCase):
         code, _, _, lines = self.run_runner()
         self.assertEqual(code, 1)
         self.assertNotIn("demo.caution", {r["op_id"] for r in self.install.rows.values()})
-        caution = [x for x in lines if x["cell"].startswith("default_policy:caution:")]
+        caution = [
+            x
+            for x in lines
+            if x["cell"].startswith("default_policy:caution:") and x["way"] != "console"
+        ]
         self.assertTrue(caution)
         self.assertTrue(all(x["result"] == "fail" for x in caution))
         self.assertIn("status rate_limited", caution[0]["note"])
@@ -509,9 +518,79 @@ class RunnerTest(unittest.TestCase):
         ]
         self.assertTrue(ruled)
         self.assertTrue(all(x["result"] == "not covered" for x in ruled))
-        self.assertIn("get no two different good answers", ruled[0]["note"])
+        self.assertIn("callers.personal_agent must wait", ruled[0]["note"])
         other = [x for x in lines if x["cell"] == "hard_limit:destructive:service_agent:agent_rule"]
         self.assertTrue(other and all(x["result"] == "pass" for x in other))
+
+    def test_a_token_in_a_returned_list_is_hidden_in_the_summary_and_json(self) -> None:
+        self.install.approvers_echo = SECRET
+        code, text, err, _ = self.run_runner()
+        self.assertEqual(code, 1, err)
+        fails = [x for x in text.splitlines() if "who may approve" in x]
+        self.assertTrue(fails, text)
+        self.assertIn("***", fails[0])
+        written = (self.folder / "results.jsonl").read_text()
+        forms = {SECRET, repr(SECRET)[1:-1], json.dumps(SECRET)[1:-1]}
+        forms |= {json.dumps(SECRET, ensure_ascii=False)[1:-1], json.dumps(repr(SECRET))[2:-2]}
+        for form in forms:
+            self.assertNotIn(form, text + err + written)
+
+    def test_a_preview_that_is_not_good_fails_on_every_way_that_reads_it(self) -> None:
+        self.install.mcp_preview_status = "unavailable"
+        self.install.preview_status = {"demo.rule.read": "unavailable"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        mcp = [x for x in lines if x["way"] == "mcp_preview"]
+        self.assertTrue(mcp and all(x["result"] == "fail" for x in mcp))
+        rule = next(x for x in lines if x["cell"] == "rule_table:read")
+        self.assertEqual(rule["result"], "fail")
+        self.assertIn("status unavailable", rule["note"])
+
+    def test_a_failed_preview_in_the_agent_rule_check_fails_its_cases(self) -> None:
+        self.install.preview_fails = {"ruledperson"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        ruled = [
+            x for x in lines if x["cell"] == "hard_limit:destructive:personal_agent:agent_rule"
+        ]
+        ruled = [x for x in ruled if x["way"] != "console"]
+        self.assertTrue(ruled and all(x["result"] == "fail" for x in ruled))
+        self.assertIn("the agent rule check", ruled[0]["note"])
+
+    def test_the_grant_case_needs_an_active_grant(self) -> None:
+        self.install.grants.clear()
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        grant = [x for x in lines if x["cell"].endswith(":service_agent:standing_grant")]
+        self.assertTrue(grant and all(x["result"] == "not covered" for x in grant))
+        self.assertIn("no active standing grant", grant[0]["note"])
+
+    def test_a_found_request_without_an_id_gives_a_left_line(self) -> None:
+        self.install.no_reply = ("dangerous", "service_agent")
+        self.install.lookup_without_id = True
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertEqual(len(left), 1, text)
+        self.assertIn("shows no id", left[0])
+        self.assertIn("work reference policy-plan-e2e-", left[0])
+
+    def test_the_console_way_is_decided_before_any_setup_result(self) -> None:
+        self.install.preview_fails = {"admin"}
+        _, _, _, lines = self.run_runner()
+        console = [x for x in lines if x["way"] == "console"]
+        self.assertTrue(console)
+        for line in console:
+            self.assertEqual(
+                (line["result"], line["note"]), ("not covered", runner_module.CONSOLE_WAY)
+            )
+
+    def test_an_agent_login_acts_as_an_operator_so_its_rule_case_is_not_covered(self) -> None:
+        with mock.patch.dict(fixture_module.LOGINS, {"ruled": {"kind": "agent", "role": "Admin"}}):
+            _, _, _, lines = self.run_runner()
+        ruled = [x for x in lines if x["cell"] == "hard_limit:destructive:service_agent:agent_rule"]
+        self.assertTrue(ruled and all(x["result"] == "not covered" for x in ruled))
+        self.assertIn("callers.service_agent must wait", ruled[0]["note"])
 
     def test_a_line_is_kept_when_the_next_way_in_crashes(self) -> None:
         real = runner_module.Install.mcp

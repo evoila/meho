@@ -3509,9 +3509,16 @@ command, in the same way for the sign-in and for the client:</p>
 </code></pre></div>
 <p>Without it, only <code>meho_status</code> works. Why, and how a tenant is chosen, is
 in <a href="../mcp-surface-and-scopes/#which-tenant-a-session-works-in">Which tenant a session works in</a>.</p>
-<p>The shim needs Node.js with <code>npx</code> on the machine where it runs. For an
-internal CA, set <code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in the
-environment of the shim.</p>
+<p>The shim needs Node.js 20.18.1 or newer, with <code>npx</code>, on the machine
+where it runs. On an older Node.js it stops with an error before the
+sign-in. Check the version with:</p>
+<div class="highlight"><pre><span></span><code>node<span class="w"> </span>--version
+</code></pre></div>
+<p>Some Linux systems ship an older Node.js: Ubuntu 24.04, for example,
+ships Node.js 18. Then install a current Node.js from
+<a href="https://nodejs.org/en/download">nodejs.org</a>.</p>
+<p>For an internal CA, set <code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in
+the environment of the shim.</p>
 <p>The redirect addresses the realm must accept, the CA trust setting for
 Node (<code>NODE_EXTRA_CA_CERTS</code>) and the sharp edges of the shim are the same
 as for Claude Desktop. They are on the
@@ -3524,9 +3531,10 @@ has no browser, follow the next section.</p>
 headless agent on a jump host. You sign in once from your laptop, through
 an SSH tunnel. After that the shim renews the login by itself.</p>
 <p>You need a laptop with a browser and SSH access to the jump host. The
-jump host needs Node.js with <code>npx</code>. For an internal CA, set
-<code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in the environment of
-every shim run on it, by hand (step 2) and from the client (step 6).</p>
+jump host needs Node.js 20.18.1 or newer, with <code>npx</code> (see above). For
+an internal CA, set <code>NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem</code> in
+the environment of every shim run on it, by hand (step 2) and from the
+client (step 6).</p>
 <ol>
 <li>
 <p><strong>Make the login folder private</strong> (on the jump host). The shim stores

@@ -1220,6 +1220,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#remove-the-install-fully" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Remove the install fully
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -3673,6 +3684,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#remove-the-install-fully" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Remove the install fully
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -4161,6 +4183,35 @@ options, so the chart stays at the version you run:</p>
 <a href="../setup-page/">the setup page and the settings file</a>.</p>
 <h2 id="notes-for-your-platform">Notes for your platform<a class="headerlink" href="#notes-for-your-platform" title="Permanent link">&para;</a></h2>
 <h3 id="k3s">k3s<a class="headerlink" href="#k3s" title="Permanent link">&para;</a></h3>
+<p>No cluster yet? On a Linux machine, one command starts a k3s cluster
+with one node (<a href="https://docs.k3s.io/quick-start">k3s quick start</a>):</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-sfL<span class="w"> </span>https://get.k3s.io<span class="w"> </span><span class="p">|</span><span class="w"> </span>sh<span class="w"> </span>-
+</code></pre></div>
+<p>Then wait until the node is ready and Traefik has an address:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>k3s<span class="w"> </span>kubectl<span class="w"> </span><span class="nb">wait</span><span class="w"> </span>--for<span class="o">=</span><span class="nv">condition</span><span class="o">=</span>Ready<span class="w"> </span>node<span class="w"> </span>--all<span class="w"> </span>--timeout<span class="o">=</span>5m
+sudo<span class="w"> </span>k3s<span class="w"> </span>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>svc<span class="w"> </span>traefik
+</code></pre></div>
+<p>Traefik is ready when the second command shows an address under
+<code>EXTERNAL-IP</code>. That takes about a minute. If the command says the
+Service is not found, wait a little and run it again.</p>
+<p>Helm and <code>kubectl</code> need the login file of the cluster,
+<code>/etc/rancher/k3s/k3s.yaml</code>. Only root can read it. Point the variable
+<code>KUBECONFIG</code> at it. These steps do not touch an existing
+<code>~/.kube/config</code>. As root:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">KUBECONFIG</span><span class="o">=</span>/etc/rancher/k3s/k3s.yaml
+</code></pre></div>
+<p>Or, as your own user, copy the file to a separate private file and point
+<code>KUBECONFIG</code> at that file:</p>
+<div class="highlight"><pre><span></span><code>mkdir<span class="w"> </span>-p<span class="w"> </span>~/.kube
+sudo<span class="w"> </span>cp<span class="w"> </span>/etc/rancher/k3s/k3s.yaml<span class="w"> </span>~/.kube/k3s.yaml
+sudo<span class="w"> </span>chown<span class="w"> </span><span class="s2">"</span><span class="k">$(</span>id<span class="w"> </span>-u<span class="k">)</span><span class="s2">:</span><span class="k">$(</span>id<span class="w"> </span>-g<span class="k">)</span><span class="s2">"</span><span class="w"> </span>~/.kube/k3s.yaml
+chmod<span class="w"> </span><span class="m">600</span><span class="w"> </span>~/.kube/k3s.yaml
+<span class="nb">export</span><span class="w"> </span><span class="nv">KUBECONFIG</span><span class="o">=</span>~/.kube/k3s.yaml
+</code></pre></div>
+<p>The variable holds only in this shell. Set it again in a new shell.</p>
+<p>The file points to <code>https://127.0.0.1:6443</code>. To work from another
+machine, copy the file there and change that address to the address of
+the k3s machine.</p>
 <p>k3s brings Traefik, in the namespace <code>kube-system</code>, and enforces
 network rules. Use the example file
 <a href="https://github.com/evoila/meho/blob/main/deploy/values-examples/values-k3s.yaml"><code>values-k3s.yaml</code></a>.
@@ -4204,9 +4255,8 @@ first:</p>
 <p>MEHO's call to its own address works when the name <code>ingress.host</code>
 resolves to an address that <code>kubectl -n kube-system get svc traefik</code>
 shows under <code>EXTERNAL-IP</code>. k3s then sends the call straight to Traefik.
-We read this from the k3s and Kubernetes sources. It is not yet tested on
-a live k3s cluster. <a href="https://github.com/evoila/meho/issues/6922">Issue 6922</a>
-checks it.
+The install test of MEHO release 0.49.0 on a fresh k3s cluster showed
+that this works.
 If the name resolves to another address (for example a public address
 that a router translates, or a proxy in front), the file's rule does not
 match. Add a rule for that address in <code>networkPolicy.extraEgress</code>.</p>
@@ -4278,6 +4328,34 @@ rebuilds the worker nodes every few minutes.</p>
 <p>One message is normal: right after the install, the Pods of PostgreSQL
 and OpenBao show the warning "unbound immediate PersistentVolumeClaims"
 for about 20 seconds. It goes away when vSphere has made the disks.</p>
+<h2 id="remove-the-install-fully">Remove the install fully<a class="headerlink" href="#remove-the-install-fully" title="Permanent link">&para;</a></h2>
+<p>This part says only what the install test ran: a k3s cluster that was
+made only for MEHO, with the default storage of k3s.</p>
+<p><code>helm uninstall</code> leaves three kinds of objects behind: the two disks,
+the Secrets with the passwords and keys, and the objects of the setup
+Jobs. Delete them together, or none of them. New passwords do not match
+old data, and old passwords do not match a new database.</p>
+<p>The third command below deletes every Secret of the setup Job in the
+namespace. So run it only in a namespace that holds this one release.</p>
+<div class="highlight"><pre><span></span><code>helm<span class="w"> </span>uninstall<span class="w"> </span>meho<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>--wait
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>pvc<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>secret<span class="w"> </span>-l<span class="w"> </span>meho.evoila.com/managed-by<span class="o">=</span>core-bootstrap
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>configmap,serviceaccount,role,rolebinding<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
+</code></pre></div>
+<p>You should see <code>release "meho" uninstalled</code>, then the two disks, the
+Secrets and four other objects deleted. Each command lists what it
+deletes. In the install test, both disks had the reclaim policy
+<code>Delete</code>, the policy of the default storage of k3s.</p>
+<p>To remove k3s too, run its uninstall script:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>/usr/local/bin/k3s-uninstall.sh
+</code></pre></div>
+<p>The script removes all k3s data, also the data of <code>local-path</code>.</p>
+<p>This part does not cover these cases: a cluster that you keep and share
+with other workloads, a storage class that keeps disks (reclaim policy
+<code>Retain</code>), a reinstall over old disks, and a setup Job that failed. In
+those cases, ask your cluster admin before you delete anything.</p>
+<p>On VKS, follow
+<a href="../form-3-vks/#step-8-remove-the-install-fully">Remove the install fully</a>.</p>
 
 
 

@@ -4623,13 +4623,16 @@ kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>secret<span class="w"> </span>-l<span class="w"> </span>meho.evoila.com/managed-by<span class="o">=</span>core-bootstrap
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>delete<span class="w"> </span>configmap,serviceaccount,role,rolebinding<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/instance<span class="o">=</span>meho
 kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>-l<span class="w"> </span>meho.evoila.com/managed-by<span class="o">=</span>core-bootstrap<span class="w"> </span>--no-headers
 </code></pre></div>
-<p>You should see <code>release "meho" uninstalled</code>, then the two disks, 15
-Secrets and four other objects deleted. The last command shows only
-what the cluster admin made in Step 1 and Step 2: the installer account
-and its RoleBinding, the pull secret and the TLS Secret, plus the
-account <code>default</code> and the ConfigMap <code>kube-root-ca.crt</code> that every
-namespace has.</p>
+<p>You should see <code>release "meho" uninstalled</code>, then the two disks, the
+Secrets and four other objects deleted. Each command lists what it
+deletes. The number of Secrets depends on your settings.</p>
+<p>The fifth command shows only what the cluster admin made in Step 1 and
+Step 2: the installer account and its RoleBinding, the pull secret and
+the TLS Secret, plus the account <code>default</code> and the ConfigMap
+<code>kube-root-ca.crt</code> that every namespace has. The last command checks
+the Secrets of the setup Job: it must list no Secret.</p>
 <p>The cluster admin can check with <code>kubectl get pv</code> that no disk of the
 install is left.</p>
 <h2 id="common-problems">Common problems<a class="headerlink" href="#common-problems" title="Permanent link">&para;</a></h2>

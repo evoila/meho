@@ -17,7 +17,8 @@ The same holds for ``policy.apply``, the import of a whole policy file
 (:mod:`meho_backplane.connectors.policy.apply`). Its approval card shows
 the plan of the import and who asked for it. Only a person asks, and
 only a platform admin asks for the install's policy; the policy gate
-refuses anyone else on every path. It also runs while a stored policy is not valid:
+refuses anyone else on every path. Only a platform admin approves an
+install import. It also runs while a stored policy is not valid:
 it is the way to replace that policy. The card of an install import names
 the tenants whose stored policy the file affects. Only a platform admin
 reads those parts
@@ -34,6 +35,8 @@ from meho_backplane.auth.operator import TenantRole
 from meho_backplane.connectors.policy.apply import (
     POLICY_APPLY_OP_ID,
     build_policy_apply_preview,
+    import_refusal,
+    install_import_approver_refusal,
     policy_apply_requester_refusal,
     record_policy_apply_requester,
     register_policy_apply_operation,
@@ -68,6 +71,7 @@ from meho_backplane.operations._preview import (
     register_preview_builder,
 )
 from meho_backplane.operations.grant_approval import (
+    register_nobody_approves,
     register_platform_admin_approves,
     register_rights_change_op,
 )
@@ -97,6 +101,8 @@ register_rights_change_op(POLICY_APPLY_OP_ID)
 register_no_login_realm_op(POLICY_APPLY_OP_ID)
 declare_per_call_approval([POLICY_APPLY_OP_ID])
 register_requester_check(POLICY_APPLY_OP_ID, policy_apply_requester_refusal)
+register_platform_admin_approves(POLICY_APPLY_OP_ID, install_import_approver_refusal)
+register_nobody_approves(POLICY_APPLY_OP_ID, import_refusal)
 register_preview_builder(POLICY_APPLY_OP_ID, build_policy_apply_preview)
 register_card_view(POLICY_APPLY_OP_ID, policy_card_as_read)
 register_permission_preflight(POLICY_APPLY_OP_ID, record_policy_apply_requester)

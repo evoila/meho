@@ -1777,7 +1777,70 @@ platform admin, with that reason. `policy.op_edit` and
 `policy.op_remove_override` use it: a request that ends approval
 (`ends_approval` on the card) or changes the whole install needs a
 platform admin ("This edit turns approval off or changes the whole
-install. Only a platform admin may approve it.").
+install. Only a platform admin may approve it."). `policy.apply` uses it
+too: a card with `scope: install` needs a platform admin, because the
+run of an install import refuses anyone else.
+
+A click on Approve for a policy change is refused when the person who
+clicks may not run that change, for example an Admin who is not a
+platform admin on an import for the whole install. MEHO stores no
+approval, the request keeps waiting as it was, and a platform admin can
+still approve it.
+
+**Nobody, when the change cannot run.** An operation can register an
+async check with `register_nobody_approves`: it gets the approval card,
+the call's values and the tenant, and says why the change cannot run, or
+nothing. MEHO runs it in three places: in the dispatcher after the card is
+built and before the request is stored (the call answers
+`refused_before_approval` and nothing is stored), in `preview_operation`
+for a call that would wait (the same refusal), and at every approve click
+in `_load_pending_for_approval`, for every person, also a platform admin,
+before anything is recorded. A click on Reject still clears the request.
+An operation with no registered check takes the same path as without the
+hook.
+
+`policy.apply` registers `import_refusal`, the one answer to "can this
+import run?". Its run calls it first, so nothing the run refuses can pass
+the other three. It refuses, in this order: the import switch is off; the
+card has no plan; the plan has mistakes (it names them); the file does not
+match the call's `file_sha256`; the card was planned with the other
+`CUSTOM_POLICY` value; the stored policy changed after the plan (the call's
+`based_on`); the install's limits or classifications changed after the
+plan of a tenant import. The switch, the `CUSTOM_POLICY` value and a
+changed stored policy depend on the moment, so they can still turn up at
+the run. An admin's run at once in the web console has no card; there the
+import plans the file itself and its own checks refuse it.
+
+At the click the compare is the last check inside `import_refusal`, after
+the named checks (`import_named_refusal`); it runs only on a stored card
+(the hook's `stored` flag): at the approve click, and when same-call reuse
+looks for a waiting request of the same call. MEHO makes the plan again, now, from the stored file and the
+state of now, and compares what it does (the diff, the mistakes and the
+no-change part, in one fixed form: every object with its keys sorted, every
+list sorted by that form; not the warnings) with the card. When they
+differ, nobody can approve: "The import would do something else now than
+the card shows, so nobody can approve it. Make a new request." This catches
+any stored change that alters the import, also one no named check knows,
+for example a removed risk-level edit or a new operation in the catalog.
+
+At the run the compare is inside `apply_policy`, on the one plan it builds
+under the policy lock: the run calls the named checks
+(`import_named_refusal`), then `apply_policy` compares that plan with the
+card (`check_plan`) and saves that same plan; a different plan is refused
+with the same sentence before the first change.
+With `APPROVAL_SAME_CALL_REUSE` on, a waiting request whose card does not
+match the plan of now is not given out again: the same call gets a new request
+with a new card. The old request waits until its time limit ends it; every
+approve click on it is refused, and a reject clears it. The store and the
+preview are not compared: their card was just built, and the preview's card
+is the short form.
+
+**The audit row of a refused click in the web console.** The console
+answers a refused click on Approve or Reject with a page, often with HTTP
+200. The one audit row of the click has `outcome: refused` in its payload
+and the kind of reason in `error`: `exception_class` (for example
+`RightsChangeApprovalError`), or `error_code` `fresh_sign_in_required`
+when the sign-in of the session cannot approve.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run
@@ -2682,6 +2745,12 @@ Two changes close that gap, scoped to the **direct**-op path:
    console only — there is no MCP approve verb; see the MCP section
    below.)
 
+   Every caller loads the request for its own tenant first. The run
+   functions (`resume_dispatch_after_approval` and
+   `_dispatch_resume_with_bound_context`, which the re-run after a failed
+   run uses) also check it themselves: a request of another tenant gets
+   the same "not found" error (`ApprovalNotFoundError`), and nothing runs.
+
 **No `run_id` gate any more (#2293).** At first, `/decide` ran the op
 only when `run_id IS NULL` (a direct operator op). It skipped an
 **agent-run** request (`run_id` set), because the waiting agent runs that
@@ -2870,13 +2939,58 @@ for the person who asked, not a run. The code is in
   something.
 - **The person who asked fetches the value.** `POST
   /api/v1/approvals/{id}/reveal` (`api/v1/approval_reveal.py`), the
-  console's "Show value" button (`POST /ui/vault/read/reveal`), `meho
-  secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
+  console's value page (`POST /ui/secret-values/{id}`, see the next
+  point), `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
   `call_operation` with `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
   call `fetch_approved_reveal`. It runs the
   operation through `resume_dispatch_after_approval(..., requester_fetch=True)`
   and gives the value only in that one answer.
+- **The value page of the web console.** `/ui/secret-values/{id}`
+  (`ui/routes/secret_values/`) shows the value of an approved request
+  with `reveal_secret`, for every operation. It is the console's one
+  place for this: the Vault view's "Show value" link and the approval
+  page (for the person who asked, once the request is approved) both
+  open it. `GET` shows the request and, for an approved one, a "Show
+  value" button or a link to sign in again. It never shows a value.
+  `POST` uses up the one-time permission (CSRF-checked) and goes through
+  `fetch_approved_reveal`, so its rules hold: only the person who asked,
+  same tenant, once, within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS`. A
+  request of another person, another tenant, or without `reveal_secret`
+  is a `404`.
+- **A fresh sign-in before the console shows a value.** The console
+  shows a value only when the person's second sign-in is at most 300
+  seconds old (`ui/routes/secret_values/sign_in.py`,
+  `has_fresh_secret_sign_in`). The second sign-in is the console's own
+  approval sign-in (`ui/auth/approval_sign_in_routes.py`,
+  `prompt=login`, `max_age=0`); the proof is the `auth_time` of its token
+  on the session row, checked with `has_fresh_sign_in(...,
+  max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
+  the `POST` that shows the value, not when the page opens: once ahead of
+  the read, once more in the same act as the `shown` audit row, and last
+  in the audit middleware, as the very last step before the answer is
+  sent.
+  The answer holds the value only when the stored row says `shown`. A
+  sign-in that got too old after the row was stored adds a second row for
+  the same try, `sign_in_too_old_after_write`, and shows nothing.
+  One fresh
+  sign-in covers every value opened inside the 300 seconds. When it is
+  older, the console shows no value and a link to
+  `/ui/auth/approval-sign-in?return_to=<the page>`. The same check runs
+  before the console's own direct runs with `reveal_secret`: the Vault
+  read and the Operations page. Without it, nothing runs.
+- **One audit row for each value the console shows.** Each try writes
+  one `secret_value.web_console` row (`ui/routes/secret_values/audit.py`,
+  class `security_event`). Its payload says `shown_in: "web_console"`,
+  with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,
+  `connector_id`, the target, `approval_request_id` (`null` for a direct
+  run) and `fields`: the names of the fields shown, never a value.
+  `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
+  value was shown; the list of reasons is in [`ui.md`](ui.md). On the
+  value page each try writes exactly one row, after the outcome is known
+  (plus that one correction row).
+  The fetch and the run keep their own rows. Tests:
+  `tests/test_ui_secret_values.py`.
 - **No cache keeps the answer with the value.** An answer that holds the
   value says `Cache-Control: no-store` and `Pragma: no-cache`
   (`no_store.py`). The dispatcher marks the answer when it puts the
@@ -2888,14 +3002,15 @@ for the person who asked, not a run. The code is in
   `no_store.answer_scope` around the run and sets the headers only when
   the answer was marked: `POST /api/v1/approvals/{id}/reveal`, `POST
   /api/v1/operations/call`, MCP, and the console's operation page, Vault
-  read page and "Show value" button. So these keep their usual headers: a
+  read page and value page. So these keep their usual headers: a
   refused fetch, a run that was refused (for example the target changed)
   or ended with an error, the stored run result
   (`GET /api/v1/approvals/{id}/result`), the request view, and the same
   call without `reveal_secret`. A person's `reveal_secret: true` on a
   plain read runs at once, with no approval, and says no-store too.
   Tests: `tests/test_approval_reveal_no_store.py`, `tests/test_ui_vault.py`,
-  `tests/test_ui_operations.py`, `tests/test_mcp_reveal_fetch.py`.
+  `tests/test_ui_operations.py`, `tests/test_ui_secret_values.py`,
+  `tests/test_mcp_reveal_fetch.py`.
 - **A reveal call cannot run in the background.** `reveal_secret: true`
   together with `async: true` is refused before any run starts: HTTP 422
   `reveal_secret_with_async` on `POST /api/v1/operations/call`, and bad

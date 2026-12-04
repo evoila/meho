@@ -333,6 +333,14 @@ def test_a_call_that_reveals_secrets_runs_inline_with_no_run(
     inline = _SlowDispatcher(_OK)
     inline.release.set()
     monkeypatch.setattr("meho_backplane.ui.routes.operations.routes.call_operation", inline)
+
+    async def _fresh_sign_in(*_args: Any) -> bool:
+        return True
+
+    # The fresh sign-in a reveal needs has its own tests (test_ui_secret_values.py).
+    monkeypatch.setattr(
+        "meho_backplane.ui.routes.operations.routes.has_fresh_secret_sign_in", _fresh_sign_in
+    )
     with mock, client:
         response = _run(client, csrf, params='{"reveal_secret": true}')
         runs = _runs(client)

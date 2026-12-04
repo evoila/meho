@@ -24950,6 +24950,92 @@
         }
       }
     },
+    "/ui/secret-values/{request_id}": {
+      "get": {
+        "tags": [
+          "ui-secret-values"
+        ],
+        "summary": "Secret Value Page",
+        "description": "Show the request and the next step. Never a value.",
+        "operationId": "secret_value_page_ui_secret_values__request_id__get",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ui-secret-values"
+        ],
+        "summary": "Secret Value Show",
+        "description": "Check the sign-in, run the approved request once, and show the value.",
+        "operationId": "secret_value_show_ui_secret_values__request_id__post",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/approvals/{request_id}/outcome-check": {
       "post": {
         "tags": [
@@ -25728,6 +25814,17 @@
               "format": "uuid",
               "title": "Descriptor Id"
             }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
+            }
           }
         ],
         "responses": {
@@ -25846,7 +25943,7 @@
           "ui-operations"
         ],
         "summary": "Operations Index",
-        "description": "Render the operations launcher, content-negotiated by ``HX-Request``.\n\nA picker change re-fetches this route with ``HX-Request: true`` and\ngets only the ``_results.html`` fragment; a normal navigation\n(sidebar link, bookmark, shared search URL) gets the full page.",
+        "description": "Render the operations launcher, content-negotiated by ``HX-Request``.\n\nA picker change re-fetches this route with ``HX-Request: true`` and\ngets only the ``_results.html`` fragment; a normal navigation\n(sidebar link, bookmark, shared search URL) gets the full page.\n\nWith ``op`` (and optionally ``target``), the full page opens the run\nwindow of that operation of ``connector_id``, with the target filled\nin (:func:`operations_page_path`). The address never holds a\nparameter value.",
         "operationId": "operations_index_ui_operations_get",
         "parameters": [
           {
@@ -25869,6 +25966,28 @@
               "maxLength": 500,
               "default": "",
               "title": "Q"
+            }
+          },
+          {
+            "name": "op",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 512,
+              "default": "",
+              "title": "Op"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "default": "",
+              "title": "Target"
             }
           }
         ],
@@ -27529,50 +27648,6 @@
               "maxLength": 1024,
               "default": "",
               "title": "Path"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/ui/vault/read/reveal": {
-      "post": {
-        "tags": [
-          "ui-vault"
-        ],
-        "summary": "Vault Read Reveal",
-        "description": "Run the approved read once for the person who asked and render the value.\n\nReveal-gated like ``/ui/vault/read``. Before the approval, the\nwaiting panel comes back.",
-        "operationId": "vault_read_reveal_ui_vault_read_reveal_post",
-        "parameters": [
-          {
-            "name": "request_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Request Id"
             }
           }
         ],

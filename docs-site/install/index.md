@@ -190,6 +190,7 @@ The chart is published as an OCI artefact. Install:
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
+  --version <chart-version> \
   --namespace meho --create-namespace \
   -f values.yaml \
   --wait --wait-for-jobs --timeout 20m
@@ -198,9 +199,10 @@ helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
 The first start takes up to 15 minutes. Helm waits only 5 minutes by
 default, so the command gives it 20.
 
-Pin `--version <chart-version>` in production (discover versions with
-`helm show chart oci://ghcr.io/evoila/meho-chart`); without it Helm
-uses the latest published chart.
+Put the chart version in place of `<chart-version>`, for example `1.2.3`
+(the release tag without the `v`). Find the newest with
+`helm show chart oci://ghcr.io/evoila/meho-chart`. Always give the
+version: without it, Helm uses the newest published chart.
 
 !!! tip "Baseline: deploy by digest and verify the signature"
 

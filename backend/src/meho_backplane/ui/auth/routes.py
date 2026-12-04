@@ -88,10 +88,11 @@ References
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from datetime import timedelta
 from typing import Annotated, Final
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote_to_bytes, urlencode, urlsplit
 
 import httpx
 import httpx2
@@ -185,6 +186,10 @@ _DEFAULT_RETURN_TO: Final[str] = "/ui/"
 #: Longest ``return_to`` path the login accepts; a longer one becomes the
 #: default landing path.
 _MAX_RETURN_TO_LENGTH: Final[int] = 2048
+
+#: A ``%`` a return address may not hold: one without two hex digits, or the
+#: percent-encoding of a slash, a backslash, a dot or a percent sign.
+_REFUSED_PERCENT_ENCODING: Final = re.compile(r"%(?![0-9a-f]{2})|%(2f|5c|2e|25)", re.IGNORECASE)
 
 #: Detail code for the *recoverable* callback-state failure class --
 #: an expired/mismatched ``state``, a verifier-store miss, or authlib's
@@ -312,22 +317,51 @@ def _safe_return_to(raw: str | None) -> str:
     * Anything outside the ``/ui/`` subtree → ``/ui/`` default.
       Keeps the post-login redirect inside the operator-console
       surface; deep links into ``/api/*`` are not the BFF's job.
+      MEHO uses the address only when its path is a plain path under
+      ``/ui/`` (:func:`_is_plain_console_path`); MEHO resolves nothing.
+      Nothing is trimmed. The query is kept as it is and is not
+      checked; a fragment is dropped. The person is sent to the address
+      as it was given.
 
     The trailing slash on the default matters: ``/ui`` would 308 to
     ``/ui/``, doubling the round-trip.
     """
-    if not raw:
+    if not raw or len(raw) > _MAX_RETURN_TO_LENGTH:
         return _DEFAULT_RETURN_TO
-    # Strip whitespace -- a stray newline from a misconstructed URL
-    # would otherwise smuggle past the prefix check.
-    candidate = raw.strip()
-    if not candidate or len(candidate) > _MAX_RETURN_TO_LENGTH:
-        return _DEFAULT_RETURN_TO
-    if candidate.startswith("//") or "://" in candidate:
-        return _DEFAULT_RETURN_TO
-    if not candidate.startswith("/ui/") and candidate != "/ui":
+    candidate = raw.split("#", 1)[0]
+    if not _is_plain_console_path(candidate.split("?", 1)[0]):
         return _DEFAULT_RETURN_TO
     return candidate
+
+
+def _is_console_path(path: str) -> bool:
+    return path == "/ui" or path.startswith("/ui/")
+
+
+def _is_plain_console_path(path: str) -> bool:
+    """True when *path* is under ``/ui/`` and every part of it is a plain name.
+
+    As sent, the path holds no backslash, no ``%`` that
+    :data:`_REFUSED_PERCENT_ENCODING` names, and no character of the
+    Unicode groups Other (control, format, unassigned and
+    the like) or Separator, except a plain space; this is what
+    :meth:`str.isprintable` checks. Each part, percent-decoded once as
+    UTF-8, is not empty (only a trailing slash is allowed), not ``.`` or
+    ``..``, has no space at either end and holds no character of those
+    two groups except a plain space.
+    """
+    if not _is_console_path(path) or "\\" in path or not path.isprintable():
+        return False
+    if _REFUSED_PERCENT_ENCODING.search(path):
+        return False
+    try:
+        parts = [unquote_to_bytes(part).decode() for part in path.removesuffix("/").split("/")[1:]]
+    except UnicodeDecodeError:
+        return False
+    return all(
+        part not in ("", ".", "..") and part == part.strip(" ") and part.isprintable()
+        for part in parts
+    )
 
 
 def login_location(

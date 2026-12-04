@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 __all__ = [
     "SEARCH_RESULT_LIMIT",
     "build_search_query",
+    "current_parent",
     "issue_comment_composite",
     "issue_create_composite",
     "issue_search_composite",
@@ -352,7 +353,8 @@ async def _get_or_none(
         raise
 
 
-async def _parent(repo: GitRepo, number: str) -> dict[str, Any] | None:
+async def current_parent(repo: GitRepo, number: str) -> dict[str, Any] | None:
+    """The parent of issue ``number`` (number, repository, ...), or ``None``."""
     payload = await _get_or_none(repo, _PARENT_PATH, number)
     return _linked(payload) if isinstance(payload, dict) and payload else None
 
@@ -434,7 +436,7 @@ async def issue_view_composite(
         "closed_at": issue.get("closed_at"),
         "html_url": issue.get("html_url"),
         "is_pull_request": "pull_request" in issue,
-        "parent": await _parent(repo, number),
+        "parent": await current_parent(repo, number),
         "sub_issues": await _sub_issues(repo, number),
         "comment_count": comment_count,
         "comments": await _newest_comments(

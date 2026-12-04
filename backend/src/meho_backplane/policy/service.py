@@ -33,7 +33,7 @@ import copy
 import functools
 import json
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.resources import files
@@ -102,6 +102,7 @@ __all__ = [
     "export_policy",
     "install_limits_sha256",
     "list_history",
+    "stored_policy_sha256",
 ]
 
 #: The answer to a file that changes nothing.
@@ -184,6 +185,13 @@ async def _stored_document(
     if stored is not None:
         return stored.document
     return builtin_install_document() if scope == "install" else None
+
+
+async def stored_policy_sha256(
+    session: AsyncSession, scope: Scope, tenant_id: uuid.UUID | None
+) -> str:
+    """The hash of the stored policy of *scope*: what a plan made now names as ``based_on``."""
+    return canonical_sha256(await _stored_document(session, scope, tenant_id))
 
 
 async def install_limits_sha256(session: AsyncSession) -> str:
@@ -565,12 +573,15 @@ async def apply_policy(
     imported_by: str,
     approved_by: str,
     custom_policy: bool = False,
+    check_plan: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> dict[str, Any]:
     """Store the file after the approval; return what happened.
 
     Raises :class:`PolicyApplyError` (nothing written) when the file does
     not match its SHA-256, when the stored policy changed after the plan,
-    or when the file has a mistake now. The caller owns the transaction.
+    when the file has a mistake now, or when *check_plan* refuses the plan
+    made here under the lock (the plan that is saved). The caller owns the
+    transaction.
     """
     if file_sha256(content) != expected_sha256:
         raise PolicyApplyError("The file does not match its SHA-256. Run the import again.")
@@ -583,6 +594,9 @@ async def apply_policy(
         raise PolicyApplyError(POLICY_CHANGED)
     if plan.mistakes or plan.document is None or plan.diff is None:
         raise PolicyApplyError(f"The file cannot be imported now: {plan.mistakes[0]}")
+    refusal = None if check_plan is None else check_plan(vars(plan))
+    if refusal is not None:
+        raise PolicyApplyError(refusal)
     if plan.no_change:
         return {"scope": scope, "applied": False, "message": NO_CHANGE, "revision_id": None}
     scope_tenant = tenant_id if scope == "tenant" else None

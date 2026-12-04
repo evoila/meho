@@ -36,6 +36,7 @@ from meho_backplane.connectors.github.composites import (
     register_github_composite_operations,
     sub_issue_add_composite,
 )
+from meho_backplane.connectors.github.composites._register import _COMPOSITES
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
@@ -207,7 +208,7 @@ async def test_register_github_composite_operations_inserts_all_composites(
             .all()
         )
     assert {row.op_id for row in rows} == set(_EXPECTED_OP_IDS)
-    assert stub_embedding_service.encode_one.call_count == len(_EXPECTED_OP_IDS)
+    assert stub_embedding_service.encode_one.call_count == len(_COMPOSITES)
 
 
 @pytest.mark.asyncio
@@ -378,7 +379,7 @@ async def test_register_github_composite_operations_is_idempotent(
     """Running the registrar twice -> N rows persist; embeddings stay at N (skip-re-embed)."""
     await register_github_composite_operations(embedding_service=stub_embedding_service)
     first_count = stub_embedding_service.encode_one.call_count
-    assert first_count == len(_EXPECTED_OP_IDS)
+    assert first_count == len(_COMPOSITES)
 
     await register_github_composite_operations(embedding_service=stub_embedding_service)
     assert stub_embedding_service.encode_one.call_count == first_count, (

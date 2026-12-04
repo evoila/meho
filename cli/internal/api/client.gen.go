@@ -15658,6 +15658,13 @@ type UiMemoryListUiMemoryGetParams struct {
 type OperationsIndexUiOperationsGetParams struct {
 	ConnectorId *string `form:"connector_id,omitempty" json:"connector_id,omitempty"`
 	Q           *string `form:"q,omitempty" json:"q,omitempty"`
+	Op          *string `form:"op,omitempty" json:"op,omitempty"`
+	Target      *string `form:"target,omitempty" json:"target,omitempty"`
+}
+
+// OperationsRunUiOperationsRunDescriptorIdGetParams defines parameters for OperationsRunUiOperationsRunDescriptorIdGet.
+type OperationsRunUiOperationsRunDescriptorIdGetParams struct {
+	Target *string `form:"target,omitempty" json:"target,omitempty"`
 }
 
 // OperationsSearchUiOperationsSearchGetParams defines parameters for OperationsSearchUiOperationsSearchGet.
@@ -15817,11 +15824,6 @@ type VaultReadUiVaultReadGetParams struct {
 	Target *string `form:"target,omitempty" json:"target,omitempty"`
 	Mount  *string `form:"mount,omitempty" json:"mount,omitempty"`
 	Path   *string `form:"path,omitempty" json:"path,omitempty"`
-}
-
-// VaultReadRevealUiVaultReadRevealPostParams defines parameters for VaultReadRevealUiVaultReadRevealPost.
-type VaultReadRevealUiVaultReadRevealPostParams struct {
-	RequestId openapi_types.UUID `form:"request_id" json:"request_id"`
 }
 
 // VaultVersionsUiVaultVersionsGetParams defines parameters for VaultVersionsUiVaultVersionsGet.
@@ -20237,7 +20239,7 @@ type ClientInterface interface {
 	OperationsPreviewUiOperationsPreviewPostWithFormdataBody(ctx context.Context, body OperationsPreviewUiOperationsPreviewPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// OperationsRunUiOperationsRunDescriptorIdGet request
-	OperationsRunUiOperationsRunDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+	OperationsRunUiOperationsRunDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, params *OperationsRunUiOperationsRunDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// OperationsRunStateUiOperationsRunsRunIdGet request
 	OperationsRunStateUiOperationsRunsRunIdGet(ctx context.Context, runId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20389,6 +20391,12 @@ type ClientInterface interface {
 
 	UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPost(ctx context.Context, triggerId openapi_types.UUID, body UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SecretValuePageUiSecretValuesRequestIdGet request
+	SecretValuePageUiSecretValuesRequestIdGet(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SecretValueShowUiSecretValuesRequestIdPost request
+	SecretValueShowUiSecretValuesRequestIdPost(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// UiSensorsListUiSensorsGet request
 	UiSensorsListUiSensorsGet(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -20482,9 +20490,6 @@ type ClientInterface interface {
 
 	// VaultReadUiVaultReadGet request
 	VaultReadUiVaultReadGet(ctx context.Context, params *VaultReadUiVaultReadGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// VaultReadRevealUiVaultReadRevealPost request
-	VaultReadRevealUiVaultReadRevealPost(ctx context.Context, params *VaultReadRevealUiVaultReadRevealPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// VaultStatusUiVaultStatusGet request
 	VaultStatusUiVaultStatusGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -27948,8 +27953,8 @@ func (c *Client) OperationsPreviewUiOperationsPreviewPostWithFormdataBody(ctx co
 	return c.Client.Do(req)
 }
 
-func (c *Client) OperationsRunUiOperationsRunDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewOperationsRunUiOperationsRunDescriptorIdGetRequest(c.Server, descriptorId)
+func (c *Client) OperationsRunUiOperationsRunDescriptorIdGet(ctx context.Context, descriptorId openapi_types.UUID, params *OperationsRunUiOperationsRunDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewOperationsRunUiOperationsRunDescriptorIdGetRequest(c.Server, descriptorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -28644,6 +28649,30 @@ func (c *Client) UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPost(ctx conte
 	return c.Client.Do(req)
 }
 
+func (c *Client) SecretValuePageUiSecretValuesRequestIdGet(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSecretValuePageUiSecretValuesRequestIdGetRequest(c.Server, requestId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SecretValueShowUiSecretValuesRequestIdPost(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSecretValueShowUiSecretValuesRequestIdPostRequest(c.Server, requestId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) UiSensorsListUiSensorsGet(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiSensorsListUiSensorsGetRequest(c.Server, params)
 	if err != nil {
@@ -29030,18 +29059,6 @@ func (c *Client) VaultPutConfirmUiVaultPutConfirmGet(ctx context.Context, params
 
 func (c *Client) VaultReadUiVaultReadGet(ctx context.Context, params *VaultReadUiVaultReadGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewVaultReadUiVaultReadGetRequest(c.Server, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) VaultReadRevealUiVaultReadRevealPost(ctx context.Context, params *VaultReadRevealUiVaultReadRevealPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewVaultReadRevealUiVaultReadRevealPostRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -54119,6 +54136,38 @@ func NewOperationsIndexUiOperationsGetRequest(server string, params *OperationsI
 
 		}
 
+		if params.Op != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "op", runtime.ParamLocationQuery, *params.Op); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Target != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target", runtime.ParamLocationQuery, *params.Target); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
 		queryURL.RawQuery = queryValues.Encode()
 	}
 
@@ -54258,7 +54307,7 @@ func NewOperationsPreviewUiOperationsPreviewPostRequestWithBody(server string, c
 }
 
 // NewOperationsRunUiOperationsRunDescriptorIdGetRequest generates requests for OperationsRunUiOperationsRunDescriptorIdGet
-func NewOperationsRunUiOperationsRunDescriptorIdGetRequest(server string, descriptorId openapi_types.UUID) (*http.Request, error) {
+func NewOperationsRunUiOperationsRunDescriptorIdGetRequest(server string, descriptorId openapi_types.UUID, params *OperationsRunUiOperationsRunDescriptorIdGetParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -54281,6 +54330,28 @@ func NewOperationsRunUiOperationsRunDescriptorIdGetRequest(server string, descri
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Target != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "target", runtime.ParamLocationQuery, *params.Target); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -55938,6 +56009,74 @@ func NewUiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostRequestWithBody(ser
 	return req, nil
 }
 
+// NewSecretValuePageUiSecretValuesRequestIdGetRequest generates requests for SecretValuePageUiSecretValuesRequestIdGet
+func NewSecretValuePageUiSecretValuesRequestIdGetRequest(server string, requestId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "request_id", runtime.ParamLocationPath, requestId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/secret-values/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSecretValueShowUiSecretValuesRequestIdPostRequest generates requests for SecretValueShowUiSecretValuesRequestIdPost
+func NewSecretValueShowUiSecretValuesRequestIdPostRequest(server string, requestId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "request_id", runtime.ParamLocationPath, requestId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/secret-values/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewUiSensorsListUiSensorsGetRequest generates requests for UiSensorsListUiSensorsGet
 func NewUiSensorsListUiSensorsGetRequest(server string, params *UiSensorsListUiSensorsGetParams) (*http.Request, error) {
 	var err error
@@ -57414,51 +57553,6 @@ func NewVaultReadUiVaultReadGetRequest(server string, params *VaultReadUiVaultRe
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewVaultReadRevealUiVaultReadRevealPostRequest generates requests for VaultReadRevealUiVaultReadRevealPost
-func NewVaultReadRevealUiVaultReadRevealPostRequest(server string, params *VaultReadRevealUiVaultReadRevealPostParams) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/ui/vault/read/reveal")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	if params != nil {
-		queryValues := queryURL.Query()
-
-		if queryFrag, err := runtime.StyleParamWithLocation("form", true, "request_id", runtime.ParamLocationQuery, params.RequestId); err != nil {
-			return nil, err
-		} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
-			return nil, err
-		} else {
-			for k, v := range parsed {
-				for _, v2 := range v {
-					queryValues.Add(k, v2)
-				}
-			}
-		}
-
-		queryURL.RawQuery = queryValues.Encode()
-	}
-
-	req, err := http.NewRequest("POST", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -59310,7 +59404,7 @@ type ClientWithResponsesInterface interface {
 	OperationsPreviewUiOperationsPreviewPostWithFormdataBodyWithResponse(ctx context.Context, body OperationsPreviewUiOperationsPreviewPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*OperationsPreviewUiOperationsPreviewPostResponse, error)
 
 	// OperationsRunUiOperationsRunDescriptorIdGetWithResponse request
-	OperationsRunUiOperationsRunDescriptorIdGetWithResponse(ctx context.Context, descriptorId openapi_types.UUID, reqEditors ...RequestEditorFn) (*OperationsRunUiOperationsRunDescriptorIdGetResponse, error)
+	OperationsRunUiOperationsRunDescriptorIdGetWithResponse(ctx context.Context, descriptorId openapi_types.UUID, params *OperationsRunUiOperationsRunDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*OperationsRunUiOperationsRunDescriptorIdGetResponse, error)
 
 	// OperationsRunStateUiOperationsRunsRunIdGetWithResponse request
 	OperationsRunStateUiOperationsRunsRunIdGetWithResponse(ctx context.Context, runId openapi_types.UUID, reqEditors ...RequestEditorFn) (*OperationsRunStateUiOperationsRunsRunIdGetResponse, error)
@@ -59462,6 +59556,12 @@ type ClientWithResponsesInterface interface {
 
 	UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostWithResponse(ctx context.Context, triggerId openapi_types.UUID, body UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostJSONRequestBody, reqEditors ...RequestEditorFn) (*UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostResponse, error)
 
+	// SecretValuePageUiSecretValuesRequestIdGetWithResponse request
+	SecretValuePageUiSecretValuesRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*SecretValuePageUiSecretValuesRequestIdGetResponse, error)
+
+	// SecretValueShowUiSecretValuesRequestIdPostWithResponse request
+	SecretValueShowUiSecretValuesRequestIdPostWithResponse(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*SecretValueShowUiSecretValuesRequestIdPostResponse, error)
+
 	// UiSensorsListUiSensorsGetWithResponse request
 	UiSensorsListUiSensorsGetWithResponse(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*UiSensorsListUiSensorsGetResponse, error)
 
@@ -59555,9 +59655,6 @@ type ClientWithResponsesInterface interface {
 
 	// VaultReadUiVaultReadGetWithResponse request
 	VaultReadUiVaultReadGetWithResponse(ctx context.Context, params *VaultReadUiVaultReadGetParams, reqEditors ...RequestEditorFn) (*VaultReadUiVaultReadGetResponse, error)
-
-	// VaultReadRevealUiVaultReadRevealPostWithResponse request
-	VaultReadRevealUiVaultReadRevealPostWithResponse(ctx context.Context, params *VaultReadRevealUiVaultReadRevealPostParams, reqEditors ...RequestEditorFn) (*VaultReadRevealUiVaultReadRevealPostResponse, error)
 
 	// VaultStatusUiVaultStatusGetWithResponse request
 	VaultStatusUiVaultStatusGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*VaultStatusUiVaultStatusGetResponse, error)
@@ -70021,6 +70118,50 @@ func (r UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostResponse) StatusCod
 	return 0
 }
 
+type SecretValuePageUiSecretValuesRequestIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SecretValuePageUiSecretValuesRequestIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SecretValuePageUiSecretValuesRequestIdGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SecretValueShowUiSecretValuesRequestIdPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r SecretValueShowUiSecretValuesRequestIdPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SecretValueShowUiSecretValuesRequestIdPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type UiSensorsListUiSensorsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -70621,28 +70762,6 @@ func (r VaultReadUiVaultReadGetResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r VaultReadUiVaultReadGetResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-type VaultReadRevealUiVaultReadRevealPostResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
-}
-
-// Status returns HTTPResponse.Status
-func (r VaultReadRevealUiVaultReadRevealPostResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r VaultReadRevealUiVaultReadRevealPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -76106,8 +76225,8 @@ func (c *ClientWithResponses) OperationsPreviewUiOperationsPreviewPostWithFormda
 }
 
 // OperationsRunUiOperationsRunDescriptorIdGetWithResponse request returning *OperationsRunUiOperationsRunDescriptorIdGetResponse
-func (c *ClientWithResponses) OperationsRunUiOperationsRunDescriptorIdGetWithResponse(ctx context.Context, descriptorId openapi_types.UUID, reqEditors ...RequestEditorFn) (*OperationsRunUiOperationsRunDescriptorIdGetResponse, error) {
-	rsp, err := c.OperationsRunUiOperationsRunDescriptorIdGet(ctx, descriptorId, reqEditors...)
+func (c *ClientWithResponses) OperationsRunUiOperationsRunDescriptorIdGetWithResponse(ctx context.Context, descriptorId openapi_types.UUID, params *OperationsRunUiOperationsRunDescriptorIdGetParams, reqEditors ...RequestEditorFn) (*OperationsRunUiOperationsRunDescriptorIdGetResponse, error) {
+	rsp, err := c.OperationsRunUiOperationsRunDescriptorIdGet(ctx, descriptorId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -76606,6 +76725,24 @@ func (c *ClientWithResponses) UiSchedulerCancelSubmitUiSchedulerTriggerIdCancelP
 	return ParseUiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostResponse(rsp)
 }
 
+// SecretValuePageUiSecretValuesRequestIdGetWithResponse request returning *SecretValuePageUiSecretValuesRequestIdGetResponse
+func (c *ClientWithResponses) SecretValuePageUiSecretValuesRequestIdGetWithResponse(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*SecretValuePageUiSecretValuesRequestIdGetResponse, error) {
+	rsp, err := c.SecretValuePageUiSecretValuesRequestIdGet(ctx, requestId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSecretValuePageUiSecretValuesRequestIdGetResponse(rsp)
+}
+
+// SecretValueShowUiSecretValuesRequestIdPostWithResponse request returning *SecretValueShowUiSecretValuesRequestIdPostResponse
+func (c *ClientWithResponses) SecretValueShowUiSecretValuesRequestIdPostWithResponse(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*SecretValueShowUiSecretValuesRequestIdPostResponse, error) {
+	rsp, err := c.SecretValueShowUiSecretValuesRequestIdPost(ctx, requestId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSecretValueShowUiSecretValuesRequestIdPostResponse(rsp)
+}
+
 // UiSensorsListUiSensorsGetWithResponse request returning *UiSensorsListUiSensorsGetResponse
 func (c *ClientWithResponses) UiSensorsListUiSensorsGetWithResponse(ctx context.Context, params *UiSensorsListUiSensorsGetParams, reqEditors ...RequestEditorFn) (*UiSensorsListUiSensorsGetResponse, error) {
 	rsp, err := c.UiSensorsListUiSensorsGet(ctx, params, reqEditors...)
@@ -76896,15 +77033,6 @@ func (c *ClientWithResponses) VaultReadUiVaultReadGetWithResponse(ctx context.Co
 		return nil, err
 	}
 	return ParseVaultReadUiVaultReadGetResponse(rsp)
-}
-
-// VaultReadRevealUiVaultReadRevealPostWithResponse request returning *VaultReadRevealUiVaultReadRevealPostResponse
-func (c *ClientWithResponses) VaultReadRevealUiVaultReadRevealPostWithResponse(ctx context.Context, params *VaultReadRevealUiVaultReadRevealPostParams, reqEditors ...RequestEditorFn) (*VaultReadRevealUiVaultReadRevealPostResponse, error) {
-	rsp, err := c.VaultReadRevealUiVaultReadRevealPost(ctx, params, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseVaultReadRevealUiVaultReadRevealPostResponse(rsp)
 }
 
 // VaultStatusUiVaultStatusGetWithResponse request returning *VaultStatusUiVaultStatusGetResponse
@@ -90453,6 +90581,58 @@ func ParseUiSchedulerCancelSubmitUiSchedulerTriggerIdCancelPostResponse(rsp *htt
 	return response, nil
 }
 
+// ParseSecretValuePageUiSecretValuesRequestIdGetResponse parses an HTTP response from a SecretValuePageUiSecretValuesRequestIdGetWithResponse call
+func ParseSecretValuePageUiSecretValuesRequestIdGetResponse(rsp *http.Response) (*SecretValuePageUiSecretValuesRequestIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SecretValuePageUiSecretValuesRequestIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSecretValueShowUiSecretValuesRequestIdPostResponse parses an HTTP response from a SecretValueShowUiSecretValuesRequestIdPostWithResponse call
+func ParseSecretValueShowUiSecretValuesRequestIdPostResponse(rsp *http.Response) (*SecretValueShowUiSecretValuesRequestIdPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SecretValueShowUiSecretValuesRequestIdPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseUiSensorsListUiSensorsGetResponse parses an HTTP response from a UiSensorsListUiSensorsGetWithResponse call
 func ParseUiSensorsListUiSensorsGetResponse(rsp *http.Response) (*UiSensorsListUiSensorsGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -91064,32 +91244,6 @@ func ParseVaultReadUiVaultReadGetResponse(rsp *http.Response) (*VaultReadUiVault
 	}
 
 	response := &VaultReadUiVaultReadGetResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseVaultReadRevealUiVaultReadRevealPostResponse parses an HTTP response from a VaultReadRevealUiVaultReadRevealPostWithResponse call
-func ParseVaultReadRevealUiVaultReadRevealPostResponse(rsp *http.Response) (*VaultReadRevealUiVaultReadRevealPostResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &VaultReadRevealUiVaultReadRevealPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

@@ -2148,8 +2148,11 @@ def test_reprobe_failed_secret_read_logs_no_store_text(
 class _HttpErrorStore:
     """A made-up store that answers an HTTP 503 with a password in its detail."""
 
+    def __init__(self, error_type: type[StarletteHTTPException] = HTTPException) -> None:
+        self._error_type = error_type
+
     async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
-        raise HTTPException(503, detail=f"store answer: {_STORE_PASSWORD}")
+        raise self._error_type(503, detail=f"store answer: {_STORE_PASSWORD}")
 
 
 class _LetsTheSecretReadOut(_FakeConnector):
@@ -2197,14 +2200,19 @@ def _reprobe_target(name: str, secret_ref: str, field_map: dict[str, str] | None
     return response
 
 
-def test_reprobe_keeps_the_http_status_of_the_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A store HTTP error that the connector lets out keeps its status, with the fixed message."""
+@pytest.mark.parametrize(
+    "error_type", [HTTPException, StarletteHTTPException], ids=["fastapi", "starlette"]
+)
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+def test_reprobe_keeps_the_http_status_of_the_store(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[StarletteHTTPException], catches: bool
+) -> None:
+    """A store HTTP error of either type, let out or caught: its status and the fixed message."""
     monkeypatch.setitem(
-        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _HttpErrorStore()
+        credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _HttpErrorStore(error_type)
     )
-    register_connector_v2(
-        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
-    )
+    connector = _CatchesTheSecretRead if catches else _LetsTheSecretReadOut
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=connector)
     response = _reprobe_target("store-503", "made-up:tenants/x/store-503")
     assert response.status_code == 503, response.text
     assert _STORE_PASSWORD not in response.text

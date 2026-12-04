@@ -38,11 +38,13 @@ import httpx
 import hvac.exceptions
 import structlog
 from fastapi import HTTPException
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.credential_backend import (
     CredentialsReadError,
+    SecretReadFailure,
     UnknownCredentialBackendError,
     watch_secret_reads,
 )
@@ -70,6 +72,8 @@ __all__ = [
     "failure_reason",
     "fingerprint_or_unreachable",
     "redact_fingerprint_error",
+    "secret_read_answer",
+    "store_error_status",
     "unreachable_fingerprint",
 ]
 
@@ -285,7 +289,32 @@ class CaughtSecretReadError(Exception):
     def __init__(self, error: BaseException) -> None:
         super().__init__(SECRET_READ_CAUGHT_MESSAGE)
         self.kind = type(error).__name__
-        self.status_code = error.status_code if isinstance(error, HTTPException) else None
+        self.status_code = store_error_status(error)
+
+
+def store_error_status(error: BaseException) -> int | None:
+    """The HTTP status that an error of the secret store carries, or ``None``.
+
+    FastAPI's HTTP error and Starlette's share the Starlette base type.
+    """
+    return error.status_code if isinstance(error, StarletteHTTPException) else None
+
+
+def secret_read_answer(
+    exc: BaseException, failed_reads: list[SecretReadFailure]
+) -> HTTPException | None:
+    """The probe's answer when *exc* is an HTTP error of the secret store, else ``None``.
+
+    *exc* must be the error noted for a read that failed at the store, or a
+    :class:`CaughtSecretReadError` made from one. The answer has the store's
+    status and the fixed message, never the store's text.
+    """
+    if isinstance(exc, CaughtSecretReadError):
+        status = exc.status_code
+    else:
+        noted = any(exc is f.error and f.fault == "store_error" for f in failed_reads)
+        status = store_error_status(exc) if noted else None
+    return HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE) if status else None
 
 
 #: The errors of catches that v0.49.0 did not have, during one
@@ -301,6 +330,7 @@ async def fingerprint_or_unreachable(
     operator: Operator | None,
     *,
     target_errors: list[Exception] | None = None,
+    failed_reads: list[SecretReadFailure] | None = None,
 ) -> FingerprintResult:
     """The connector's fingerprint of *target*; an error of the target is returned, not raised.
 
@@ -341,6 +371,9 @@ async def fingerprint_or_unreachable(
     caller decides whether it is stored: a caller with
     ``TARGETS_PROBE_REASON`` off answers it as the error of v0.49.0 and
     stores nothing.
+
+    *failed_reads* gets the record of each failed secret read that no later
+    read repaired, also when the call raises. The caller answers from it.
     """
     if getattr(connector, "probes_meho_secret_store", False):
         return await connector.fingerprint(target, operator=operator)
@@ -357,10 +390,12 @@ async def fingerprint_or_unreachable(
                 released.append(exc)
     finally:
         _released_as_errors.reset(token)
+        if failed_reads is not None:
+            failed_reads.extend(secret_read_failures)
     if secret_read_failures and not result.reachable:
         # The connector caught MEHO's own failed secret read and made its own
         # "not reachable" result: not a fact about the target.
-        error = secret_read_failures[0]
+        error = secret_read_failures[0].error
         if isinstance(error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
             raise error
         raise CaughtSecretReadError(error)

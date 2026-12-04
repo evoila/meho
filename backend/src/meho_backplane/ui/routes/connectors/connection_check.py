@@ -54,13 +54,15 @@ from meho_backplane.api.v1.targets import (
 )
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
-from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
+from meho_backplane.connectors._shared.credential_backend import (
+    SecretReadFailure,
+    watch_secret_reads,
+)
 from meho_backplane.connectors._shared.fingerprint import address_refusal, failure_reason
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     secret_field_map_of,
-    secret_ref_fault,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -325,7 +327,16 @@ _SECRET_READ_FAILED: Final[Step] = Step(
     "Check that the secret store works and that MEHO may read the target's secret path, "
     "then test again.",
 )
-#: The read failed before MEHO called the secret store (:func:`secret_ref_fault`).
+#: The read failed before MEHO called the secret store (the ``fault`` of its record).
+_WRONG_FORM: Final[Step] = Step(
+    _TITLE_PRODUCT,
+    "failed",
+    "A secret path that the probe reads is not in a form MEHO can read. MEHO did not "
+    "call the secret store.",
+    "Check the secret path on the target's edit page: the kind of store before the colon, "
+    "and the path inside the store (for Vault, without secret/data/ at the start). Then "
+    "test again.",
+)
 _SECRET_REF_FAULTS: Final[dict[str, Step]] = {
     "missing": Step(
         _TITLE_PRODUCT,
@@ -335,14 +346,8 @@ _SECRET_REF_FAULTS: Final[dict[str, Step]] = {
         "Set a secret path on the target's edit page, or store a credential in the "
         "Credential card, then test again.",
     ),
-    "wrong_form": Step(
-        _TITLE_PRODUCT,
-        "failed",
-        "The secret path of this target is not in a form MEHO can read. MEHO did not call "
-        "the secret store.",
-        "Check the secret path on the target's edit page. Give the path inside the store, "
-        "for example targets/<name>, without secret/data/ at the start. Then test again.",
-    ),
+    "wrong_form": _WRONG_FORM,
+    "unknown_kind": _WRONG_FORM,
 }
 
 
@@ -365,7 +370,7 @@ def _reason_step(reason: ProbeFailureReason | None, refusal: str | None) -> Step
 
 @logs_without_store_text  # the whole probe: no log line holds store text
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
-    secret_read_failures: list[BaseException] = []
+    secret_read_failures: list[SecretReadFailure] = []
     try:
         # As before this change, an error of the target that v0.49.0 answered
         # as an error stores nothing here; the card shows its reason.
@@ -378,11 +383,9 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
     except HTTPException as exc:
         cause = exc.__cause__
         if secret_read_failures:
-            # MEHO's own read of the secret failed (also an error the store
-            # raised as an HTTP error), and no later read worked.
-            return _SECRET_REF_FAULTS.get(
-                secret_ref_fault(target.secret_ref) or "", _SECRET_READ_FAILED
-            )
+            # MEHO's own read of a secret failed, and no later read of it
+            # worked: the text for the fault in the record of that read.
+            return _SECRET_REF_FAULTS.get(secret_read_failures[0].fault, _SECRET_READ_FAILED)
         if isinstance(exc, FingerprintFailed) and exc.probe_result is not None:
             # An error of the target, not stored: the reason the probe found.
             return _reason_step(exc.probe_result.reason, exc.probe_result.refusal)

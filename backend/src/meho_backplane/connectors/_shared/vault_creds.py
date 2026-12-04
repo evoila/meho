@@ -90,10 +90,11 @@ any durable artifact.
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from collections.abc import Mapping
-from typing import Literal, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import hvac.exceptions
 import requests.exceptions
@@ -104,9 +105,10 @@ from meho_backplane.auth.secret_read_as import record_caller_kv_read
 from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.auth.vault import VaultClientError, vault_client_for_operator
 from meho_backplane.connectors._shared.credential_backend import (
-    CREDENTIAL_BACKEND_REGISTRY,
     WRAPPED_CREDENTIAL_SCHEME,
     CredentialsReadError,
+    SecretReadFailure,
+    SecretReadFault,
     note_secret_read_failure,
     note_secret_read_success,
     parse_credential_scheme,
@@ -116,6 +118,7 @@ from meho_backplane.connectors._shared.credential_backend import (
 )
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
+    _parse_gsm_ref,
     check_gsm_target_ref,
     gsm_project_of,
     is_gsm_project_allowed,
@@ -141,7 +144,6 @@ __all__ = [
     "load_vault_secret_data",
     "missing_secret_field_map_sources",
     "secret_field_map_of",
-    "secret_ref_fault",
     "secret_ref_prefix",
     "strip_credential_value",
 ]
@@ -421,26 +423,6 @@ def _is_api_path_shaped(secret_ref: str) -> bool:
     return len(segments) >= 2 and segments[1] == "data"
 
 
-def secret_ref_fault(secret_ref: str | None) -> Literal["missing", "wrong_form"] | None:
-    """Why a read of *secret_ref* fails before MEHO calls the secret store, or ``None``.
-
-    ``missing``: there is no ref. ``wrong_form``: no store is registered for
-    its kind, or it is a Vault ref in the API form (``secret/data/...``).
-    The same checks run in the read itself, before the store is called.
-    """
-    ref = (secret_ref or "").strip()
-    if not ref:
-        return "missing"
-    scheme = parse_credential_scheme(ref)
-    default_backend = scheme if scheme is not None else get_settings().credential_backend
-    kind, store_ref = split_credential_ref(ref, default_backend=default_backend)
-    if kind not in CREDENTIAL_BACKEND_REGISTRY:
-        return "wrong_form"
-    if kind == "vault" and _is_api_path_shaped(store_ref):
-        return "wrong_form"
-    return None
-
-
 def _require_secret_ref(target: BasicCredentialsTargetLike) -> str:
     """Return *target*'s stripped ``secret_ref`` or raise if unconfigured.
 
@@ -673,6 +655,15 @@ class TargetSecretForbiddenError(hvac.exceptions.Forbidden):  # type: ignore[mis
 register_credential_backend("vault", VaultCredentialBackend())
 
 
+@dataclasses.dataclass
+class _ReadPlace:
+    """How far one read of a target's secret got: the secret and the fault if it fails now."""
+
+    fault: SecretReadFault = "missing"
+    kind: str = ""
+    path: str = ""
+
+
 async def _resolve_and_load(
     target: BasicCredentialsTargetLike,
     operator: Operator,
@@ -703,16 +694,17 @@ async def _resolve_and_load(
     Returns ``(store_ref, secret_data)`` — the scheme-stripped store ref
     is handed back so the caller can name it in a missing-field error.
     """
-    # The secret this read is of: a good read clears only its own errors.
-    secret = (mount, (target.secret_ref or "").strip())
+    # The read notes how far it got: a good read clears only the errors of
+    # the same resolved secret, and a failure keeps the fault of its step.
+    place = _ReadPlace()
     try:
-        read = await _read_target_secret(target, operator, mount=mount)
+        read = await _read_target_secret(target, operator, mount=mount, place=place)
     except BaseException as exc:
         # The place decides: every error that leaves this read is MEHO's own,
         # whatever its class (a probe does not store it as the target's).
-        note_secret_read_failure(exc, secret=secret)
+        note_secret_read_failure(SecretReadFailure(exc, place.fault, place.kind, mount, place.path))
         raise
-    note_secret_read_success(secret=secret)
+    note_secret_read_success(kind=place.kind, mount=mount, path=place.path)
     return read
 
 
@@ -721,8 +713,9 @@ async def _read_target_secret(
     operator: Operator,
     *,
     mount: str,
+    place: _ReadPlace,
 ) -> tuple[str, dict[str, object]]:
-    """The body of :func:`_resolve_and_load`."""
+    """The body of :func:`_resolve_and_load`; *place* follows each step."""
     ref = _require_secret_ref(target)
     # Resolve the deployment-default backend lazily: an explicit ``<kind>:``
     # ref (notably the satellite runner's single-use ``wrapped:`` token) never
@@ -732,17 +725,27 @@ async def _read_target_secret(
     scheme = parse_credential_scheme(ref)
     default_backend = scheme if scheme is not None else get_settings().credential_backend
     kind, store_ref = split_credential_ref(ref, default_backend=default_backend)
+    place.kind, place.path, place.fault = kind, store_ref, "store_error"
     if kind == "gsm":
         # A target's own gsm: login is read only from an allowed project, as
         # a gsm: ref in a parameter is. Checked here, not in the backend, so
         # the readiness probe's own probe secret stays outside the rule.
         check_gsm_target_ref(store_ref, target_name=target.name)
+        # A path the parser refuses (no secret name) fails before any Google call.
+        place.fault = "wrong_form"
+        _parse_gsm_ref(store_ref, target_name=target.name)
+        place.fault = "store_error"
     if kind == "vault" and operator.raw_jwt and not _is_api_path_shaped(store_ref):
         # The warning is for a read MEHO goes on to make: the store backend
         # refuses a call with no operator token and a path in the store's
         # API form first, and those reads write no folder warning.
         _warn_if_outside_tenant_folder(target, operator, store_ref=store_ref, mount=mount)
+    place.fault = "unknown_kind"
     backend = resolve_credential_backend(kind)
+    # With a token, the Vault backend refuses a path in the API form before
+    # it calls the store. Without one it fails first for the missing token.
+    api_form = kind == "vault" and bool(operator.raw_jwt) and _is_api_path_shaped(store_ref)
+    place.fault = "wrong_form" if api_form else "store_error"
     try:
         secret_data = await backend.load_secret_data(
             store_ref, operator, target_name=target.name, mount=mount

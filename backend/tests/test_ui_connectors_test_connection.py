@@ -19,6 +19,7 @@ import ipaddress
 import socket
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -55,6 +56,7 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import _left_out
 from meho_backplane.operations.result_query import ResultHandleNotFoundError
+from meho_backplane.settings import get_settings
 from meho_backplane.targets.ssrf_guard import (
     TargetDestinationBlockedError,
     assert_public_destination,
@@ -507,13 +509,17 @@ def test_a_failed_secret_read_says_meho_could_not_read_the_secret(
         (None, "this target has no secret path"),
         ("no-such-kind:tenants/x/tc-1", "not in a form MEHO can read"),
         ("secret/data/tenants/x/tc-1", "not in a form MEHO can read"),
+        ("gsm:example-project", "not in a form MEHO can read"),
     ],
-    ids=["no_path", "unknown_kind", "vault_api_form"],
+    ids=["no_path", "unknown_kind", "vault_api_form", "gsm_no_secret_name"],
 )
 def test_a_secret_read_that_never_called_the_store_says_so(
-    secret_ref: str | None, expected: str, catches: bool
+    monkeypatch: pytest.MonkeyPatch, secret_ref: str | None, expected: str, catches: bool
 ) -> None:
     """No secret path, or one in a wrong form: the card does not blame the secret store."""
+    # The project is allowed, so only the missing secret name fails the Google path.
+    monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "example-project")
+    get_settings.cache_clear()
     _seed_tenant(_TENANT_A, "tenant-a")
     _register(type("_Reads", (_ReadsSecret,), {"catches": catches}))
     _seed_op(_PING)
@@ -524,6 +530,47 @@ def test_a_secret_read_that_never_called_the_store_says_so(
     assert expected in response.text
     assert "MEHO did not call the secret store." in response.text
     assert "from the secret store" not in response.text
+    assert "Check that the secret store works" not in response.text
+    assert _PING not in _audit_op_ids()
+
+
+class _GoodStore:
+    """A made-up credential store whose read works."""
+
+    async def load_secret_data(self, secret_ref: str, operator: Any, **_: Any) -> dict[str, object]:
+        return {"token": "made-up-token"}
+
+
+class _ReadsASecondSecret(_ReadsSecret):
+    """Reads the target's secret (it works), then a second secret of an unknown store kind."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        await load_vault_secret_data(target, operator)
+        second = SimpleNamespace(name=target.name, host=target.host, secret_ref="no-such-kind:x")
+        try:
+            await load_vault_secret_data(second, operator)
+        except Exception as exc:
+            if not self.catches:
+                raise
+            return unreachable_fingerprint(exc, vendor="Acme", product="tcprod", probe_method="t")
+        return _fingerprint()
+
+
+@pytest.mark.parametrize("catches", [False, True], ids=["lets_out", "catches"])
+def test_the_card_names_the_fault_of_the_read_that_failed(
+    monkeypatch: pytest.MonkeyPatch, catches: bool
+) -> None:
+    """The target's secret is read; a second secret of an unknown kind fails: no store text."""
+    monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _GoodStore())
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(type("_Reads", (_ReadsASecondSecret,), {"catches": catches}))
+    _seed_op(_PING)
+    _seed_target(secret_ref="made-up:tenants/x/tc-1")
+    response = _post()
+    assert response.status_code == 200, response.text
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "not in a form MEHO can read" in response.text
+    assert "MEHO did not call the secret store." in response.text
     assert "Check that the secret store works" not in response.text
     assert _PING not in _audit_op_ids()
 

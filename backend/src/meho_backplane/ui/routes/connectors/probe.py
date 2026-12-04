@@ -69,11 +69,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
-from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
+from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
 from meho_backplane.connectors._shared.fingerprint import (
-    SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
     fingerprint_or_unreachable,
+    secret_read_answer,
 )
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
@@ -138,19 +138,6 @@ _get_session_dep = Depends(get_session)
 _require_admin_operator_dep = Depends(resolve_operator_or_403)
 
 
-def _store_status(exc: Exception, store_errors: list[BaseException]) -> int | None:
-    """The HTTP status of *exc* when it is an HTTP error of the secret store, else ``None``.
-
-    A status of any other error (for example one the connector raised after
-    the failed read) does not count.
-    """
-    if isinstance(exc, CaughtSecretReadError):
-        return exc.status_code
-    if isinstance(exc, HTTPException) and any(exc is error for error in store_errors):
-        return exc.status_code
-    return None
-
-
 async def _probe(
     connector: Connector, target: Any, operator: Operator, target_errors: list[Exception]
 ) -> FingerprintResult:
@@ -161,22 +148,17 @@ async def _probe(
     An HTTP error of the store keeps its status; no other error gives one.
     """
     failed: Exception | None = None
-    with watch_secret_reads() as secret_read_failures:
-        try:
-            return await fingerprint_or_unreachable(
-                connector, target, operator, target_errors=target_errors
-            )
-        except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+    failed_reads: list[SecretReadFailure] = []
+    try:
+        return await fingerprint_or_unreachable(
+            connector, target, operator, target_errors=target_errors, failed_reads=failed_reads
+        )
+    except (TargetSecretNotFoundError, TargetSecretForbiddenError):
+        raise
+    except Exception as exc:
+        if not failed_reads:
             raise
-        except Exception as exc:
-            if not secret_read_failures:
-                raise
-            status = _store_status(exc, secret_read_failures)
-            failed = (
-                HTTPException(status, detail=SECRET_READ_CAUGHT_MESSAGE)
-                if status
-                else CaughtSecretReadError(exc)
-            )
+        failed = secret_read_answer(exc, failed_reads) or CaughtSecretReadError(exc)
     raise failed  # outside the handler, so it has no link to the store's error
 
 

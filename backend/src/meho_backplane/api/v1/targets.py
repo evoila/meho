@@ -179,11 +179,14 @@ from meho_backplane.auth.store_errors import (
     logs_without_store_text,
     store_text_for_log,
 )
-from meho_backplane.connectors._shared.credential_backend import split_credential_ref
+from meho_backplane.connectors._shared.credential_backend import (
+    SecretReadFailure,
+    split_credential_ref,
+)
 from meho_backplane.connectors._shared.fingerprint import (
-    SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
     fingerprint_or_unreachable,
+    secret_read_answer,
 )
 from meho_backplane.connectors._shared.gsm_creds import (
     ALLOWED_PROJECTS_SETTING,
@@ -1712,20 +1715,25 @@ async def probe_and_store_fingerprint(
         # An error of the target ends as a ``reachable=False`` result.
         # Only MEHO's own failure raises here (see the helper).
         caught: list[Exception] = []
-        fp = await fingerprint_or_unreachable(cls(), t, operator, target_errors=caught)
+        failed_reads: list[SecretReadFailure] = []
+        answer: HTTPException | None = None
+        try:
+            fp = await fingerprint_or_unreachable(
+                cls(), t, operator, target_errors=caught, failed_reads=failed_reads
+            )
+        except Exception as exc:
+            # An HTTP error of the secret store: its status and the fixed message.
+            answer = secret_read_answer(exc, failed_reads)
+            if answer is None:
+                raise
+        if answer is not None:
+            raise answer  # outside the handler, so it has no link to the store's error
     except HTTPException:
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
         # Logged here once, inside the probe's log guard, so the line has no store text.
         log_store_error(exc, op_id="targets.probe")
         raise
-    except CaughtSecretReadError as exc:
-        if exc.status_code is not None:
-            # The store raised an HTTP error: its status stays, its text does not.
-            raise HTTPException(
-                status_code=exc.status_code, detail=SECRET_READ_CAUGHT_MESSAGE
-            ) from None
-        _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     except Exception as exc:
         _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     if caught and not store_target_errors:

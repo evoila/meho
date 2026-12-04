@@ -832,7 +832,9 @@ A probe that cannot detect the system stores `reachable: false` and a
     the store refuses keep MEHO's own answer for them. A `reachable: true` result is
     stored as usual, because the system answered. A read of the same
     secret that works later in the same probe (a retry) removes the noted
-    errors of that secret (`note_secret_read_success`): the earlier failed
+    errors of that secret (`note_secret_read_success`). The same secret
+    means the same store kind, mount and path, under any name, so
+    `targets/x` and `vault:targets/x` are one secret. The earlier failed
     read is then not the cause, and the probe's result is the target's. A
     good read of another secret removes nothing. A cancel passes too.
   - **The "Test connection" card** says "MEHO could not read the secret
@@ -843,10 +845,18 @@ A probe that cannot detect the system stores `reachable: false` and a
     When MEHO did not call the store at all, the card says so: the target
     has no secret path, or its path is in a wrong form (a kind of store
     that MEHO does not have, or a Vault path that starts with
-    `secret/data/`). `vault_creds.secret_ref_fault` makes this choice.
-  - **The console re-probe** answers a failed secret read with the fixed
-    message. It keeps the HTTP status only of an HTTP error of the store;
-    an error with a status that the connector raised gives HTTP 500.
+    `secret/data/`, or a Google path with no secret name). Each failed
+    read is noted once, as a `SecretReadFailure` record: the store kind
+    and path as MEHO resolved them, and the reason, set at the step where
+    the read failed. The card shows the text for the reason in the record
+    of the read that failed.
+  - **The REST probe, `targets.probe` and the console re-probe** read the
+    same records: `fingerprint_or_unreachable` gives them to its caller.
+    When the noted error is an HTTP error of the store (FastAPI's or
+    Starlette's `HTTPException`), caught or let out by the connector, the
+    answer is the store's status (`store_error_status`) and the fixed
+    message, never the store's text. An error with a status that the
+    connector raised itself keeps its usual answer.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the

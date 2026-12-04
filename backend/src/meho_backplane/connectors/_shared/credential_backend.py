@@ -56,10 +56,11 @@ credential path enforces.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import re
 from collections.abc import Iterator
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -70,6 +71,8 @@ __all__ = [
     "WRAPPED_CREDENTIAL_SCHEME",
     "CredentialBackend",
     "CredentialsReadError",
+    "SecretReadFailure",
+    "SecretReadFault",
     "UnknownCredentialBackendError",
     "note_secret_read_failure",
     "note_secret_read_success",
@@ -80,51 +83,65 @@ __all__ = [
     "watch_secret_reads",
 ]
 
-#: One pair for each open :func:`watch_secret_reads`, the innermost last. The
-#: first list holds the errors that left MEHO's read of a target's secret and
-#: that no later read of the same secret repaired. The second list names, at
-#: the same place, the secret each error was read from. Empty outside a probe.
-_secret_read_failures: ContextVar[tuple[tuple[list[BaseException], list[object]], ...]] = (
-    ContextVar("meho_secret_read_failures", default=())
+#: Why one read of a target's secret failed: no secret path, a path in a
+#: wrong form, no store of that kind, or the store failed or was not reached.
+SecretReadFault = Literal["missing", "wrong_form", "unknown_kind", "store_error"]
+
+
+@dataclasses.dataclass(frozen=True)
+class SecretReadFailure:
+    """The one record of a failed read of a target's secret.
+
+    ``kind``, ``mount`` and ``path`` name the secret as MEHO resolved it, not
+    as it was typed. ``fault`` is set where the read failed. Every later step
+    reads this record and works nothing out again from the target's path.
+    """
+
+    error: BaseException
+    fault: SecretReadFault
+    kind: str
+    mount: str
+    path: str
+
+
+#: One list for each open :func:`watch_secret_reads`, the innermost last. Each
+#: holds the failed reads that no later read of the same secret repaired.
+#: Empty outside a probe.
+_secret_read_failures: ContextVar[tuple[list[SecretReadFailure], ...]] = ContextVar(
+    "meho_secret_read_failures", default=()
 )
 
 
 @contextlib.contextmanager
-def watch_secret_reads() -> Iterator[list[BaseException]]:
-    """Collect every error that leaves MEHO's read of a target's secret inside.
+def watch_secret_reads() -> Iterator[list[SecretReadFailure]]:
+    """Collect the record of every failed read of a target's secret inside.
 
     The probe uses it to tell MEHO's own failure from the target's: the
     place of the failure decides, not the class of the error. A watch inside
     another one does not hide an error from the outer one. A later read of
-    the same secret that works removes the errors of that secret: a failed
+    the same secret (the same store kind, mount and path, under any name) that
+    works removes the errors of that secret: a failed
     read that a retry repaired is not the cause of what the probe found. A
     good read of another secret removes nothing.
     """
-    failures: list[BaseException] = []
-    secrets: list[object] = []
-    token = _secret_read_failures.set((*_secret_read_failures.get(), (failures, secrets)))
+    failures: list[SecretReadFailure] = []
+    token = _secret_read_failures.set((*_secret_read_failures.get(), failures))
     try:
         yield failures
     finally:
         _secret_read_failures.reset(token)
 
 
-def note_secret_read_failure(exc: BaseException, *, secret: object) -> None:
-    """Note *exc* as an error that left MEHO's read of *secret*.
-
-    *secret* names the secret that was read (compared with ``==``).
-    """
-    for failures, secrets in _secret_read_failures.get():
-        failures.append(exc)
-        secrets.append(secret)
+def note_secret_read_failure(failure: SecretReadFailure) -> None:
+    """Note *failure*, the record of one failed read of a target's secret."""
+    for failures in _secret_read_failures.get():
+        failures.append(failure)
 
 
-def note_secret_read_success(*, secret: object) -> None:
-    """Note that MEHO's read of *secret* worked: its earlier errors no longer count."""
-    for failures, secrets in _secret_read_failures.get():
-        kept = [(exc, name) for exc, name in zip(failures, secrets, strict=True) if name != secret]
-        failures[:] = [exc for exc, _ in kept]
-        secrets[:] = [name for _, name in kept]
+def note_secret_read_success(*, kind: str, mount: str, path: str) -> None:
+    """Note that MEHO's read of this secret worked: its earlier failures no longer count."""
+    for failures in _secret_read_failures.get():
+        failures[:] = [f for f in failures if (f.kind, f.mount, f.path) != (kind, mount, path)]
 
 
 class CredentialsReadError(Exception):

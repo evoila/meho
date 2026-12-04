@@ -10,7 +10,8 @@ function that reads a stored row), and the rule table gives the lowest level
 
 * A **built-in** operation (its handler is in MEHO's own code and in no
   connector package) is left out when a fact is missing, when a read says yes
-  to a change fact, or when its level is below the table. The checks are in
+  to a change fact, when its level is below the table, or when it has a pin
+  and declares another level or approval mark. The checks are in
   :data:`~meho_backplane.operations.typed_register._MARK_FIT_CHECKS`.
 * Any **other** operation (a connector package, or code outside MEHO) keeps
   the level and the approval mark it declares. When it leaves out a fact, or
@@ -20,7 +21,8 @@ function that reads a stored row), and the rule table gives the lowest level
   optional ``level_reason`` says why.
 * A built-in operation named in
   :mod:`~meho_backplane.operations.level_exceptions` may stay below the
-  table (:func:`below_table_allowed`).
+  table (:func:`below_table_allowed`). A pinned one registers only at its
+  pin (:func:`pin_of`), at any level.
 
 See ``docs/codebase/policy-classification.md``, "Registration checks the
 level".
@@ -56,6 +58,7 @@ __all__ = [
     "fit_to_table",
     "is_built_in",
     "missing_facts",
+    "pin_of",
     "read_says_yes",
     "registration_facts",
     "validate_level_reason",
@@ -97,6 +100,11 @@ class Fit(NamedTuple):
 def is_built_in(handler_ref: str) -> bool:
     """Whether *handler_ref* is MEHO's own code: in the core package and in no connector package."""
     return handler_ref.startswith(_CORE_PREFIX) and connector_package_of(handler_ref) is None
+
+
+def pin_of(fit: Fit) -> tuple[str, bool] | None:
+    """The pinned level and approval mark of *fit* in ``AS_ON_MAIN``, or ``None``."""
+    return AS_ON_MAIN.get((fit.connector_id, fit.op_id))
 
 
 def below_table_allowed(fit: Fit) -> bool:

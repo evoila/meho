@@ -376,6 +376,44 @@ async def test_an_exact_pin_wins_over_the_no_preview_list(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("built_in")
+@pytest.mark.parametrize(
+    ("pin", "facts", "declared"),
+    [
+        (("caution", True), _CHANGE, ("dangerous", True)),
+        (("caution", True), _CHANGE, ("dangerous", False)),
+        (("caution", True), _CHANGE, ("caution", False)),
+        (
+            ("safe", False),
+            {**_CHANGE, "deletes": True, "cannot_be_undone": True},
+            ("destructive", True),
+        ),
+    ],
+    ids=["above-the-table", "above-other-mark", "at-the-table-other-mark", "review-case"],
+)
+async def test_a_pinned_operation_is_left_out_at_any_other_level_or_mark(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    pin: tuple[str, bool],
+    facts: dict[str, Any],
+    declared: tuple[str, bool],
+) -> None:
+    """The pin wins at every level: below, at or above the table."""
+    monkeypatch.setattr(level_fit, "AS_ON_MAIN", {_KEY: pin})
+    with capture_logs() as logs:
+        row = await _register(
+            session, safety_level=declared[0], requires_approval=declared[1], **facts
+        )
+    assert row is None
+    left_out = _events(logs, "operation_left_out")
+    assert len(left_out) == 1
+    assert "is not its pin" in left_out[0]["reason"]
+    row = await _register(session, safety_level=pin[0], requires_approval=pin[1], **facts)
+    assert row is not None
+    assert (row.safety_level, row.requires_approval) == pin
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
 async def test_a_built_in_operation_off_the_list_below_destructive_is_left_out(
     session: AsyncSession,
 ) -> None:

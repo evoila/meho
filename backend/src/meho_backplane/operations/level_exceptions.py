@@ -12,8 +12,8 @@ connector, or another version of the same connector, that registers the
 same operation id gets no exception from an entry.
 
 * :data:`AS_ON_MAIN` gives an operation exactly one level and one approval
-  mark. A pinned operation passes the check only at that level and mark;
-  the other lists never allow it another one.
+  mark. A pinned operation passes the check only at that level and mark,
+  below, at or above the table; the other lists never allow it another one.
 * :data:`NO_BLAST_RADIUS_PREVIEW_YET` lets an operation that is not pinned
   register at ``dangerous`` with ``requires_approval=True`` where the table
   gives ``destructive``.

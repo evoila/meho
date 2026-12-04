@@ -181,6 +181,7 @@ from meho_backplane.operations.level_fit import (
     below_table_allowed,
     fit_to_table,
     missing_facts,
+    pin_of,
     read_says_yes,
     registration_facts,
     validate_level_reason,
@@ -1200,9 +1201,22 @@ def _built_in_read_says_yes(marks: _Marks) -> str | None:
 
 
 def _built_in_level_below_table(marks: _Marks) -> str | None:
+    """Why a built-in level does not fit its pin, or is below the table, or ``None``.
+
+    A pinned operation fits only at exactly its pinned level and approval
+    mark, at any level: below, at or above the table.
+    """
     fit = marks.fit
     if fit is None or not fit.built_in:
         return None
+    if (pin := pin_of(fit)) is not None:
+        if pin == (fit.level, fit.requires_approval):
+            return None
+        return (
+            f"safety_level {fit.level!r} with requires_approval={fit.requires_approval} "
+            f"is not its pin in operations/level_exceptions.py: {pin[0]!r} with "
+            f"requires_approval={pin[1]}"
+        )
     if LEVELS.index(fit.level) >= LEVELS.index(fit.table.level):
         return None
     if below_table_allowed(fit):

@@ -617,7 +617,9 @@ operation and the reason, when:
   `cannot_be_undone`, `interrupts_service`, `turns_off_safeguard` or
   `changes_rights`;
 - its level is below the table. The line names the table's level and its
-  rule.
+  rule;
+- it has a pin in `AS_ON_MAIN` (below) and declares another level or
+  approval mark, below, at or above the table. The line names the pin.
 
 The approval table snapshot (`tests/cross/test_approval_table_snapshot.py`)
 fails in CI when a built-in operation is left out: its row is gone.
@@ -630,8 +632,9 @@ the same operation id gets no exception from an entry.
 
 - `AS_ON_MAIN`: 180 built-in operations, each with exactly one level and one
   approval mark. A pinned operation registers only at that level and mark.
-  Any other level or mark below the table leaves it out, and no other list
-  allows it another one.
+  Any other level or mark, below, at or above the table, leaves it out, and
+  no other list allows it another one. A change that moves a pinned
+  operation takes its pin out in the same change.
 - `NO_BLAST_RADIUS_PREVIEW_YET`: the table gives `destructive`, but the
   operation has no preview with a blast-radius statement, and MEHO refuses
   every `destructive` call without one. An operation here that is not pinned

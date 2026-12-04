@@ -458,10 +458,15 @@ address can both be the vendor's choice (after a followed redirect on the
 same origin), so `extras.exception_message` holds only the status code
 and the host names, for example `Redirect response 302 from
 vc.example.com to other.example.com, not followed.` A 3xx without a
-`Location` header says `with no Location header.` A host name that cannot
+`Location` header says `with no Location header.` A relative `Location`
+is read against the request address first, so it names the host of the
+request, for example `Redirect response 301 from vc.example.com to
+vc.example.com, not followed.` A host name that cannot
 be read is the fixed mark `<unparseable-location>`. `extras.http_status`
 holds the status code. The text comes from `redirect_status_text` in
-`connectors/_shared/log_host.py`. The Proxmox fingerprint uses it too, so
+`connectors/_shared/log_host.py`. The satellite runner uses the same text
+in its result and its log line, after the name of the error type
+(`HTTPStatusError: Redirect response 302 from ...`). The Proxmox fingerprint uses it too, so
 the error text of `proxmox.about` names only host names when the ticket
 login gets a redirect. When httpx cannot read the `Location` address, the
 HTTP client raises an error of the exact class httpx raised, whose text

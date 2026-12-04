@@ -33,12 +33,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +69,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
+from tests.conftest import MehoLogs
 
 from ._vault_fakes import install_fake_client
 
@@ -759,19 +762,42 @@ async def test_basic_auth_when_username_password_secret(
 # ---------------------------------------------------------------------------
 
 
+class _FailingBody(httpx.AsyncByteStream):
+    """An answer body whose read fails."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadError("the body read failed")
+        yield b""  # makes this an async generator
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing_body", [False, True], ids=["body", "failing-body"])
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 async def test_get_passthrough_ends_on_a_redirect_answer(
-    _stub_embedding: AsyncMock, session: AsyncSession, status: int
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    meho_logs: MehoLogs,
+    status: int,
+    absolute: bool,
+    failing_body: bool,
 ) -> None:
     """tempo.get sends one request; a redirect answer ends the call with an error."""
     await _register_ops(_stub_embedding)
+    path_mark, query_mark = ("zq" + secrets.token_hex(12) for _ in range(2))
+    location = f"/api/v2/traces/{path_mark}?mark={query_mark}"
+    if absolute:
+        location = f"{_TEMPO_BASE_URL}{location}"
+    headers = {"Location": location}
+    answer = (
+        httpx.Response(status, headers=headers, stream=_FailingBody())
+        if failing_body
+        else httpx.Response(status, headers=headers)
+    )
 
     async with respx.mock(base_url=_TEMPO_BASE_URL, assert_all_called=False) as mock:
-        first = mock.get("/api/search").respond(
-            status, headers={"Location": "/api/v2/traces/1234abcd"}
-        )
-        other = mock.route(path="/api/v2/traces/1234abcd").respond(200, json=_TRACE_RESPONSE)
+        first = mock.get("/api/search").mock(return_value=answer)
+        other = mock.route(path__startswith="/api/v2/traces").respond(200, json=_TRACE_RESPONSE)
         result = await dispatch(
             operator=_make_operator(),
             connector_id=_CONNECTOR_ID,
@@ -783,9 +809,12 @@ async def test_get_passthrough_ends_on_a_redirect_answer(
     assert result.status == "error"
     assert result.extras["error_code"] == "connector_error"
     assert result.extras["http_status"] == status
-    assert result.extras["exception_message"].startswith(
-        f"Redirect response {status} from {_TEMPO_HOST} to "
+    assert result.extras["exception_message"] == (
+        f"Redirect response {status} from {_TEMPO_HOST} to {_TEMPO_HOST}, not followed."
     )
-    assert "traces" not in str(result.model_dump(mode="json"))
+    places = {"answer": str(result.model_dump(mode="json")), "log": meho_logs.text()}
+    for place, text in places.items():
+        for mark in (path_mark, query_mark):
+            assert mark not in text, f"a mark of the address is in the {place}"
     assert first.call_count == 1
     assert other.call_count == 0

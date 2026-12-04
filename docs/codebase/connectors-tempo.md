@@ -97,11 +97,16 @@ it. The instant metrics form (`GET /api/metrics/query`) is intentionally not a
 curated op — it is reachable through `tempo.get` if ever needed.
 
 `tempo.get` follows no redirect. When Tempo answers with a redirect (`301`,
-`302`, `303`, `307` or `308`), MEHO sends no second request, and the call
-ends with `connector_error`. The error text names the status code and host
-names only. The handler sends its request inside `follow_no_redirect()` from
-`connectors/adapters/http.py`. The curated Tempo operations keep the shared
-rule: a read follows a redirect on the same origin.
+`302`, `303`, `307` or `308`), MEHO sends no second request and reads no
+body of that answer. The call ends with `connector_error`, and
+`extras.exception_message` is
+`Redirect response <code> from <host> to <host>, not followed.` Both are host
+names only, with no path and no query. A relative `Location` names the
+target's own host. On a satellite runner, the result and the log line give
+the same text after `HTTPStatusError: `. The handler sends its request inside
+`follow_no_redirect()` from `connectors/adapters/http.py`. The curated Tempo
+operations keep the shared rule: a read follows a redirect on the same
+origin.
 
 ### Read-only gate (no push/delete blocklist, unlike loki)
 

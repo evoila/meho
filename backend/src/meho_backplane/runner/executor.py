@@ -51,6 +51,7 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.checks.auth_park import AUTH_FAILED_ERROR_CODE
+from meho_backplane.connectors._shared.log_host import redirect_status_text
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors._shared.wrapped_creds import screen_remote_write_credential
 from meho_backplane.connectors.registry import all_connectors_v2
@@ -306,19 +307,22 @@ async def _invoke(handler: Callable[..., Awaitable[Any]], item: RunnerWorkItem) 
     try:
         payload = await handler(operator, item.target_descriptor, dict(item.params))
     except Exception as exc:  # a failed check is a result, never a crashed tick
+        # A redirect answer MEHO did not follow is named by host names only,
+        # as in a central call.
+        text = redirect_status_text(exc) or str(exc)
         # Only the cleaned text goes to the log: the error of a call can hold a secret.
         _log.warning(
             "runner_item_handler_raised",
             op_id=item.op_id,
             check_ref=item.check_ref,
             error_type=type(exc).__name__,
-            error=clean_error_text(str(exc)),
+            error=clean_error_text(text),
         )
         return _result(
             item,
             "error",
             payload=None,
-            error=f"{type(exc).__name__}: {exc}",
+            error=f"{type(exc).__name__}: {text}",
             error_code=AUTH_FAILED_ERROR_CODE if _is_refused_login(exc) else None,
         )
     if isinstance(payload, dict) or (isinstance(payload, list) and item.next_due_at is not None):

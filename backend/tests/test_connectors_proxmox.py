@@ -24,6 +24,7 @@ scanner has nothing to flag.
 from __future__ import annotations
 
 import json
+import secrets
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ import httpx
 import pytest
 import respx
 from sqlalchemy import select
+from structlog.testing import capture_logs
 
 import meho_backplane.connectors.proxmox  # noqa: F401 -- registry side-effects
 import meho_backplane.flight_recorder.agent_read as agent_read_mod
@@ -67,6 +69,7 @@ from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.redaction.flight_recorder import SECRET_FAMILY_OMITTED_MARKER
 from meho_backplane.targets.resolver import resolve_target
+from tests.conftest import MehoLogs
 
 # --- Fake, obviously-non-real credential values ---------------------------
 _TOKEN_ID = "root@pam!mehotest"
@@ -800,37 +803,141 @@ async def test_api_get_answers_a_redirect_with_an_error(status: int, method: str
     await connector.aclose()
 
 
+def _marked_location(*, absolute: bool) -> tuple[str, list[str]]:
+    """A redirect address with made-up marks in its path and query, and the marks."""
+    path_mark, query_mark = ("zq" + secrets.token_hex(12) for _ in range(2))
+    location = f"{_OTHER_PATH}/{path_mark}?mark={query_mark}"
+    return (f"{_PVE_BASE_URL}{location}" if absolute else location), [path_mark, query_mark]
+
+
+async def _audit_text() -> str:
+    """Every column of every audit row, as one text."""
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    return json.dumps(
+        [{c.name: getattr(row, c.name) for c in AuditLog.__table__.columns} for row in rows],
+        default=str,
+    )
+
+
+class _FailingBody(httpx.AsyncByteStream):
+    """An answer body whose read fails."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadError("the body read failed")
+        yield b""  # makes this an async generator
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("location", [_OTHER_PATH, f"{_PVE_BASE_URL}{_OTHER_PATH}"])
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("who", ["agent", "person"])
 @pytest.mark.parametrize("status", _REDIRECT_CODES)
 async def test_api_get_dispatch_answers_a_redirect_with_an_error(
-    proxmox_dispatch: ProxmoxConnector, status: int, who: str, location: str
+    proxmox_dispatch: ProxmoxConnector,
+    meho_logs: MehoLogs,
+    status: int,
+    who: str,
+    method: str,
+    absolute: bool,
 ) -> None:
-    """Through dispatch the error names the status and a host name, no path."""
+    """Through dispatch the error names the status and host names only."""
     operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    location, marks = _marked_location(absolute=absolute)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
     with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
         first = mock.route(path=_FIRST_PATH).respond(status, headers={"Location": location})
-        other = mock.route(path=_OTHER_PATH).respond(200, json={"data": {"vmid": 100}})
+        other = mock.route(path__startswith=_OTHER_PATH).respond(200, json={"data": {}})
         result = await dispatch(
             operator=operator,
             connector_id=_CONNECTOR_ID,
             op_id="proxmox.api.get",
             target=target,
-            params={"path": "cluster/resources"},
+            params={"path": "cluster/resources", "method": method},
         )
     dumped = result.model_dump(mode="json")
     assert first.call_count == 1
+    assert first.calls[0].request.method == method
     assert other.call_count == 0
     assert dumped["status"] == "error", dumped
     assert dumped["extras"]["error_code"] == "connector_error", dumped
-    assert dumped["extras"]["exception_message"].startswith(
-        f"Redirect response {status} from {_PVE_HOST} to "
+    assert dumped["extras"]["exception_message"] == (
+        f"Redirect response {status} from {_PVE_HOST} to {_PVE_HOST}, not followed."
     )
-    assert "status/current" not in json.dumps(dumped)
+    places = {"answer": json.dumps(dumped), "audit": await _audit_text(), "log": meho_logs.text()}
+    for place, text in places.items():
+        for mark in marks:
+            assert mark not in text, f"a mark of the address is in the {place}"
+
+
+@pytest.mark.asyncio
+async def test_api_get_reads_no_body_of_a_redirect_answer(
+    proxmox_dispatch: ProxmoxConnector,
+) -> None:
+    """A redirect answer whose body read would fail still gives one request."""
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        first = mock.route(path=_FIRST_PATH).mock(
+            side_effect=lambda _request: httpx.Response(
+                302, headers={"Location": _OTHER_PATH}, stream=_FailingBody()
+            )
+        )
+        other = mock.route(path=_OTHER_PATH).respond(200, json={"data": {}})
+        result = await _dispatch("proxmox.api.get", {"path": "cluster/resources"})
+    assert first.call_count == 1
+    assert other.call_count == 0
+    assert result["status"] == "error", result
+    assert result["extras"]["exception_message"] == (
+        f"Redirect response 302 from {_PVE_HOST} to {_PVE_HOST}, not followed."
+    )
+
+
+@pytest.mark.asyncio
+async def test_redirect_log_line_names_host_names_only(
+    proxmox_dispatch: ProxmoxConnector,
+) -> None:
+    location, marks = _marked_location(absolute=False)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        mock.route(path=_FIRST_PATH).respond(302, headers={"Location": location})
+        with capture_logs() as logs:
+            await _dispatch("proxmox.api.get", {"path": "cluster/resources"})
+    lines = [e for e in logs if e["event"] == "connector_redirect_not_followed_by_operation"]
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["method"] == "GET"
+    assert line["status_code"] == 302
+    assert line["from_url"] == _PVE_HOST
+    assert line["location"] == _PVE_HOST
+    for mark in marks:
+        assert mark not in json.dumps(logs, default=str)
+
+
+@pytest.mark.asyncio
+async def test_ticket_login_inside_api_get_follows_a_redirect_on_the_same_host(
+    proxmox_ticket_dispatch: ProxmoxConnector,
+) -> None:
+    """The ticket login follows a redirect on the same host; the read follows none."""
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        login = mock.post("/api2/json/access/ticket").respond(
+            307, headers={"Location": "/api2/json/access/ticket/"}
+        )
+        login_next = mock.post("/api2/json/access/ticket/").respond(
+            200,
+            json={"data": {"ticket": _TICKET_VALUE, "CSRFPreventionToken": _CSRF_TOKEN}},
+        )
+        first = mock.get(_FIRST_PATH).respond(302, headers={"Location": _OTHER_PATH})
+        other = mock.route(path=_OTHER_PATH).respond(200, json={"data": {}})
+        result = await _dispatch("proxmox.api.get", {"path": "cluster/resources"})
+    assert login.call_count == 1
+    assert login_next.call_count == 1
+    assert first.call_count == 1
+    assert first.calls[0].request.headers.get("Cookie") == f"PVEAuthCookie={_TICKET_VALUE}"
+    assert other.call_count == 0
+    assert result["status"] == "error", result
+    assert result["extras"]["exception_message"] == (
+        f"Redirect response 302 from {_PVE_HOST} to {_PVE_HOST}, not followed."
+    )
 
 
 @pytest.mark.asyncio

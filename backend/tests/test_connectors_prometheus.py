@@ -35,8 +35,9 @@ dispatcher) so the suite stays a pure unit test.
 
 from __future__ import annotations
 
+import secrets
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -68,6 +69,7 @@ from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
+from tests.conftest import MehoLogs
 
 _HOST = "prometheus.test.invalid"
 _BASE = f"https://{_HOST}"
@@ -815,24 +817,51 @@ async def _dispatch_prometheus(op_id: str, params: dict[str, Any]) -> Any:
     )
 
 
+class _FailingBody(httpx.AsyncByteStream):
+    """An answer body whose read fails."""
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        raise httpx.ReadError("the body read failed")
+        yield b""  # makes this an async generator
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failing_body", [False, True], ids=["body", "failing-body"])
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-async def test_get_ends_on_a_redirect_answer(_prometheus_dispatch: None, status: int) -> None:
+async def test_get_ends_on_a_redirect_answer(
+    _prometheus_dispatch: None,
+    meho_logs: MehoLogs,
+    status: int,
+    absolute: bool,
+    failing_body: bool,
+) -> None:
     """prometheus.get sends one request; a redirect answer ends the call with an error."""
+    path_mark, query_mark = ("zq" + secrets.token_hex(12) for _ in range(2))
+    location = f"/api/v1/status/{path_mark}?mark={query_mark}"
+    if absolute:
+        location = f"{_BASE}{location}"
+    headers = {"Location": location}
+    answer = (
+        httpx.Response(status, headers=headers, stream=_FailingBody())
+        if failing_body
+        else httpx.Response(status, headers=headers)
+    )
     with respx.mock(base_url=_BASE, assert_all_called=False) as mock:
-        first = mock.get("/api/v1/labels").respond(
-            status, headers={"Location": "/api/v1/status/flags"}
-        )
-        other = mock.route(path="/api/v1/status/flags").respond(200, json=_LABELS_FIXTURE)
+        first = mock.get("/api/v1/labels").mock(return_value=answer)
+        other = mock.route(path__startswith="/api/v1/status").respond(200, json=_LABELS_FIXTURE)
         result = await _dispatch_prometheus("prometheus.get", {"path": "/api/v1/labels"})
 
     assert result.status == "error"
     assert result.extras["error_code"] == "connector_error"
     assert result.extras["http_status"] == status
-    assert result.extras["exception_message"].startswith(
-        f"Redirect response {status} from {_HOST} to "
+    assert result.extras["exception_message"] == (
+        f"Redirect response {status} from {_HOST} to {_HOST}, not followed."
     )
-    assert "status/flags" not in str(result.model_dump(mode="json"))
+    places = {"answer": str(result.model_dump(mode="json")), "log": meho_logs.text()}
+    for place, text in places.items():
+        for mark in (path_mark, query_mark):
+            assert mark not in text, f"a mark of the address is in the {place}"
     assert first.call_count == 1
     assert other.call_count == 0
 

@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
+import respx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from structlog.testing import capture_logs
 
@@ -37,6 +40,7 @@ from meho_backplane.runner.work_item_signing import (
     sign_remote_write_item,
 )
 from meho_backplane.settings import get_settings
+from tests.conftest import MehoLogs
 
 _ALLOWLIST_ENV = "MEHO_NETDIAG_PROBE_ALLOWLIST"
 _NET_TCP_CHECK_REF = "meho_backplane.connectors.net.ops.net_tcp_check"
@@ -443,3 +447,122 @@ async def test_the_answer_and_error_of_a_counted_check_are_cleaned(
     assert raised[0]["error_type"] == "RuntimeError"
     assert "exc_info" not in raised[0]
     assert "hunter2xyz" not in repr(logs)
+
+
+# ---------------------------------------------------------------------------
+# A refused redirect names host names only, also on the runner
+# ---------------------------------------------------------------------------
+
+_PROXMOX_HOST = "proxmox-runner.test.invalid"
+
+
+def _proxmox_token_loader(_target: object, _operator: object) -> Any:
+    from meho_backplane.connectors.proxmox.session import ProxmoxCredentials
+
+    async def _load() -> ProxmoxCredentials:
+        # A made-up value, built at run time.
+        made_up = "-".join("0" * n for n in (8, 4, 4, 4, 12))
+        return ProxmoxCredentials(mode="token", token_id="runner@pam!test", token_secret=made_up)
+
+    return _load()
+
+
+@pytest.mark.parametrize(
+    ("product", "impl_id", "version", "handler_ref", "host", "port", "first_path", "params"),
+    [
+        (
+            "tempo",
+            "tempo-api",
+            "2.x",
+            "meho_backplane.connectors.tempo.connector.TempoConnector.get_passthrough",
+            "tempo-runner.test.invalid",
+            3200,
+            "/api/search",
+            {"path": "/api/search"},
+        ),
+        (
+            "prometheus",
+            "prometheus-api",
+            "2.x",
+            "meho_backplane.connectors.prometheus.connector.PrometheusConnector.raw_get",
+            "prometheus-runner.test.invalid",
+            None,
+            "/api/v1/labels",
+            {"path": "/api/v1/labels"},
+        ),
+        (
+            "proxmox",
+            "proxmox-api",
+            "8.x",
+            "meho_backplane.connectors.proxmox.connector.ProxmoxConnector.api_get",
+            _PROXMOX_HOST,
+            8006,
+            "/api2/json/cluster/resources",
+            {"path": "cluster/resources"},
+        ),
+    ],
+    ids=["tempo", "prometheus", "proxmox"],
+)
+async def test_runner_result_and_log_name_host_names_of_a_refused_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+    meho_logs: MehoLogs,
+    product: str,
+    impl_id: str,
+    version: str,
+    handler_ref: str,
+    host: str,
+    port: int | None,
+    first_path: str,
+    params: dict[str, object],
+) -> None:
+    from meho_backplane.connectors.proxmox import ProxmoxConnector
+    from meho_backplane.operations import _handler_resolve
+
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    get_settings.cache_clear()
+    proxmox = ProxmoxConnector(credentials_loader=_proxmox_token_loader)
+    monkeypatch.setitem(_handler_resolve._CONNECTOR_INSTANCE_CACHE, ProxmoxConnector, proxmox)
+    path_mark, query_mark = ("zq" + secrets.token_hex(12) for _ in range(2))
+    item = RunnerWorkItem(
+        check_ref="chk-redirect",
+        op_id=f"{product}.get",
+        product=product,
+        version=version,
+        impl_id=impl_id,
+        handler_ref=handler_ref,
+        params=params,
+        safety_level="safe",
+        principal=_principal(),
+        target_descriptor=ResolvedTargetDescriptor(
+            id=uuid.uuid4(),
+            tenant_id=uuid.uuid4(),
+            name=f"{product}-runner",
+            product=product,
+            host=host,
+            port=port,
+            secret_ref="site/runner/token" if product == "proxmox" else None,
+        ),
+    )
+    try:
+        with respx.mock(assert_all_called=False) as mock:
+            first = mock.get(host=host, path=first_path).respond(
+                302, headers={"Location": f"/next/{path_mark}?mark={query_mark}"}
+            )
+            other = mock.route(host=host, path__startswith="/next").respond(200, json={})
+            result = await execute_work_item(item)
+    finally:
+        await proxmox.aclose()
+        get_settings.cache_clear()
+
+    assert first.call_count == 1
+    assert other.call_count == 0
+    assert result.status == "error"
+    assert result.error == (
+        f"HTTPStatusError: Redirect response 302 from {host} to {host}, not followed."
+    )
+    places = {"result": result.model_dump_json(), "log": meho_logs.text()}
+    for place, text in places.items():
+        for mark in (path_mark, query_mark):
+            assert mark not in text, f"a mark of the address is in the {place}"

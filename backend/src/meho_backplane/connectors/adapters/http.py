@@ -926,6 +926,23 @@ def follow_no_redirect() -> Iterator[None]:
         _follow_no_redirect.reset(token)
 
 
+async def _refused_answer_without_body(response: httpx.Response) -> httpx.Response:
+    """Close *response* unread; return its status and ``Location`` with no body.
+
+    MEHO reads no body of a redirect answer that it does not follow. The
+    caller gets one answer with the status and the ``Location`` only.
+    """
+    await response.aclose()
+    refused = httpx.Response(
+        status_code=response.status_code,
+        headers={"Location": response.headers["Location"]},
+        content=b"",
+        request=response.request,
+    )
+    refused.history = response.history
+    return refused
+
+
 @contextlib.contextmanager
 def last_send_of_a_change() -> Iterator[None]:
     """Mark the change request sent inside as the second and last send.
@@ -1147,7 +1164,7 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
                     from_url=host_for_log(request.url),
                     location=host_for_log(next_request.url),
                 )
-                return response
+                return await _refused_answer_without_body(response)
             if is_change and (
                 len(history) >= max_hops
                 or not _change_may_be_sent_again(

@@ -28,6 +28,11 @@ TIMEOUT = 60
 
 MCP_PROTOCOL = "2025-06-18"
 
+#: The fixed sentences of a command line step that failed. No text of the
+#: command line's own error goes into a result.
+CLI_FAILED = "the meho command line ended with an error"
+CLI_NOT_RUN = "the meho command line did not start or did not end in time"
+
 #: The answer of a call, a preview and explain, in the words of the plan.
 _ANSWER_WORDS = {
     "ok": "run",
@@ -236,10 +241,12 @@ class Install:
             done = subprocess.run(
                 command, capture_output=True, text=True, timeout=TIMEOUT, check=False, env=env
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return Reply(0, None, self.hider(f"{type(exc).__name__}: {exc}"))
+        except (OSError, subprocess.TimeoutExpired):
+            # No text of the fault: it may hold a value of the answer.
+            return Reply(0, None, CLI_NOT_RUN)
         if done.returncode != 0:
-            return Reply(0, None, self.hider(done.stderr.strip()[:300]))
+            # Only the exit code: the command line's error text may hold a value.
+            return Reply(0, None, f"{CLI_FAILED} (exit code {done.returncode})")
         return Reply(200, _json(done.stdout.encode()))
 
 

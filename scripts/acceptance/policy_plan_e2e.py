@@ -13,7 +13,12 @@ For each case and each way in, it checks the answer (runs, waits,
 refused), who may approve, and the audit row (the rule and the kind of
 caller). A line passes only when every check it expects was made. It
 writes one result line per case and way, prints a short summary, and at
-the end looks up and rejects every request of this run that may still wait.
+the end rejects every request of this run that may still wait.
+
+It rejects only a request whose ID came back from its own call in this run
+and that carries that call's work reference; a read afterwards must show
+it rejected. Anything else (a call with no clear answer, a reject that is
+not confirmed) is a ``[left]`` line and exit code 1.
 
 It uses REST and MCP. The console way is Task #7715, and the agent-rule
 and standing-grant cases are Task #7732: their lines are "not covered".
@@ -74,16 +79,66 @@ PASS, FAIL, NOT_COVERED = "pass", "fail", "not covered"
 CONSOLE_WAY = "not covered: the console way is Task #7715"
 #: Why every agent-rule and standing-grant case is not covered.
 COVER_TASK = "not covered: the agent-rule cases and the standing-grant cases are Task #7732"
+#: Why an explain line of an operation with parameters is not covered: explain
+#: asks about a call with no parameters, so it cannot ask the same call.
+EXPLAIN_PARAMS = "not covered: meho policy explain cannot send the call's parameters"
 
 #: The shapes of the fields a result line takes from an answer of MEHO.
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _RULE = re.compile(r"[a-z]+:[a-z_]{1,60}")
-_CODE = re.compile(r"[a-z_]{1,80}")
 _STATUSES = ("ok", "awaiting_approval", "denied", "error", "unavailable", "rate_limited")
 _ANSWERS = ("run", "wait", "refused")
 _KINDS = ("person", "personal_agent", "service_agent", "system", "runner")
 _GROUPS = ("Readers", "Operators", "Admins")
 _MODES = ("on", "off", "missing")
+_REQUEST_STATUSES = ("pending", "approved", "rejected", "expired", "withdrawn")
+
+#: The codes that MEHO itself defines and a result line may show. Any other
+#: value is written as its kind and length: a pattern cannot tell a code
+#: from a secret word.
+_ERROR_CODES = (
+    "unknown_op",
+    "unknown_connector",
+    "invalid_params",
+    "rate_limited",
+    "policy_denied",
+    "preview_required",
+    "preview_binding_required",
+    "preview_hash_mismatch",
+    "preview_unavailable",
+    "write_capability_denied",
+    "target_required",
+    "no_target",
+    "no_connector",
+    "not_found",
+    "connector_error",
+    "connector_timeout",
+    "connector_auth_failed",
+    "dispatch_error",
+)
+#: The ``detail`` codes of an approvals answer that is not HTTP 200.
+_DETAILS = (
+    "insufficient_role",
+    "approval_request_not_found",
+    "approval_request_already_approved",
+    "approval_request_already_rejected",
+    "approval_request_already_expired",
+    "approval_request_already_withdrawn",
+    "tenant_not_member",
+    "tenant_not_found",
+)
+#: ``may_approve_reason`` (``ApproveRightReason`` of the backend).
+_REASONS = (
+    "ok",
+    "own_change",
+    "wrong_group",
+    "role_too_low",
+    "rights_change",
+    "no_approval_access",
+    "not_a_person",
+    "not_pending",
+    "not_routed",
+)
 
 
 def shape(value: Any, known: Collection[str] = (), pattern: re.Pattern[str] | None = None) -> str:
@@ -96,13 +151,19 @@ def shape(value: Any, known: Collection[str] = (), pattern: re.Pattern[str] | No
 
 #: Who makes the request that the approver reads, per relation:
 #: (whose login, and whether it calls in the console or with its token).
-#: ``reader`` is the approver's own login.
+#: ``reader`` is the approver's own login; ``requesters.*`` is the login
+#: that the stand-in file names for that relation.
 _REQUESTER = {
     "own": ("reader", "console"),
     "own_agent": ("reader", "token"),
-    "any_agent": ("service_agent", "token"),
+    "any_agent": ("requesters.any_agent", "token"),
+    "unknown_requester": ("requesters.unknown_requester", "token"),
     "other_person": ("person", "console"),
 }
+
+#: What ``people_behind_known`` on the request must say, per relation that
+#: the stand-in file states.
+_PEOPLE_KNOWN = {"any_agent": True, "unknown_requester": False}
 
 
 class RefusedError(RuntimeError):
@@ -132,9 +193,24 @@ def _good(reply: Reply, statuses: tuple[str, ...] = _GOOD_PREVIEW) -> bool:
     return reply.ok and reply.body.get("status") in statuses
 
 
-def _preview_problem(reply: Reply) -> str | None:
-    """None for a good preview; else why: a known role limit, or a :class:`_Failed`."""
+def _good_preview(reply: Reply, unavailable_ok: Mapping[str, bool]) -> bool:
+    """A good preview: ``ok``; or ``unavailable`` where the plan allows it.
+
+    An ``unavailable`` preview still shows the level and the answer. It is
+    good only for a level whose row of the plan allows it (*unavailable_ok*,
+    from the cases file); for any other level, or no level, it is not.
+    """
     if _good(reply):
+        return True
+    if not _good(reply, ("unavailable",)):
+        return False
+    level = reply.body.get("safety_level")
+    return isinstance(level, str) and unavailable_ok.get(level, False) is True
+
+
+def _preview_problem(reply: Reply, unavailable_ok: Mapping[str, bool]) -> str | None:
+    """None for a good preview; else why: a known role limit, or a :class:`_Failed`."""
+    if _good_preview(reply, unavailable_ok):
         return None
     if _limit(reply):
         return f"a known role limit: the login may not make this call (HTTP {reply.code})"
@@ -200,12 +276,17 @@ class Runner:
     ) -> None:
         self.levels: list[str] = cases["levels"]
         self.cases: list[dict[str, Any]] = cases["cases"]
+        #: level -> may its preview answer ``unavailable`` (the plan says).
+        self.unavailable_ok: dict[str, bool] = cases.get("preview_may_be_unavailable", {})
         self.s = stand_in
         self.install = install
         self.lines: list[Line] = []
-        #: request id -> login name; work reference -> login name, until its answer is clear.
+        #: request id -> login name: only requests that this run may reject.
         self.requests: dict[str, str] = {}
+        #: work reference -> login name, until the call's answer is clear.
         self.open_refs: dict[str, str] = {}
+        #: request id -> ``people_behind_known`` as the admin read it.
+        self.people_known: dict[str, Any] = {}
         self.left: list[str] = []
         self.rejected = 0
         self._made: dict[tuple[str, str, str], tuple[str | None, str]] = {}
@@ -237,7 +318,7 @@ class Runner:
             reply = self.install.rest(
                 "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
             )
-            problem = _preview_problem(reply)
+            problem = _preview_problem(reply, self.unavailable_ok)
             got = reply.body.get("safety_level") if problem is None else None
             if problem is not None:
                 self._level_problem[level] = _Failed(f"{op.op_id} for {level}: {problem}")
@@ -261,9 +342,12 @@ class Runner:
         return 1 if failed or self.left or not covered else 0
 
     def reject_all(self) -> None:
-        """Look up each call of this run with no clear answer, then reject every request found.
+        """Reject every request of this run; each call with no clear answer is a ``[left]`` line.
 
-        Each lookup and each reject stands alone: any fault gives a ``[left]`` line.
+        A call with no clear answer is never cleaned: its request may still be
+        made after any lookup. The lookup only names what it finds, so a person
+        can reject it. Each lookup and each reject stands alone: any fault
+        gives a ``[left]`` line.
         """
         for ref, name in self.open_refs.items():
             try:
@@ -277,25 +361,29 @@ class Runner:
                 self.left.append(f"request {request} of the login {name}: {type(exc).__name__}")
 
     def _look_up(self, ref: str, name: str) -> None:
+        """One ``[left]`` line for *ref*, with the requests the lookup finds now."""
+        where = f"work reference {ref} of the login {name}: the call gave no clear answer"
         found = self.install.rest(
             "GET", f"/api/v1/approvals?status=all&work_ref={quote(ref)}", self.s.admin.token
         )
         if found.code != 200 or not isinstance(found.body, list):
-            self.left.append(
-                f"work reference {ref} of the login {name}: the lookup answered HTTP {found.code}"
-            )
+            self.left.append(f"{where}; the lookup answered HTTP {found.code}")
             return
+        ids, without_id = [], 0
         for request in found.body:
             if not isinstance(request, dict) or request.get("work_ref") != ref:
                 continue
             rid = request.get("id")
             if isinstance(rid, str) and _UUID.fullmatch(rid):
-                self.requests[rid] = name
+                ids.append(rid)
             else:
-                self.left.append(
-                    f"work reference {ref} of the login {name}: a request was found "
-                    "that cannot be rejected (it shows no id)"
-                )
+                without_id += 1
+        if ids:
+            self.left.append(f"{where}; not rejected, check by hand: request {', '.join(ids)}")
+        if without_id:
+            self.left.append(f"{where}; a request was found that shows no id")
+        if not ids and not without_id:
+            self.left.append(f"{where}; no request found yet, one may still be made")
 
     def _reject(self, request: str, name: str) -> None:
         reason = (
@@ -307,15 +395,27 @@ class Runner:
             self.s.admin.token,
             {"reason": reason},
         )
-        if reply.ok:
-            self.rejected += 1
+        where = f"request {request} of the login {name}"
+        if not reply.ok:
+            # A 409 can mean that someone approved it: that is not clean.
+            detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
+            self.left.append(
+                f"{where}: the reject answered HTTP {reply.code} {shape(detail, _DETAILS)}"
+            )
             return
-        # A 409 can mean that someone approved it: that is not clean.
-        detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
-        self.left.append(
-            f"request {request} of the login {name}: the reject answered "
-            f"HTTP {reply.code} {shape(detail, pattern=_CODE)}"
-        )
+        answer = reply.body
+        if answer.get("decision") != "rejected" or answer.get("approval_request_id") != request:
+            self.left.append(f"{where}: the reject answer does not confirm the reject")
+            return
+        read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.token)
+        status = read.body.get("status") if read.ok else None
+        if status != "rejected":
+            self.left.append(
+                f"{where}: a read after the reject does not show it rejected "
+                f"(HTTP {read.code}, status {shape(status, _REQUEST_STATUSES)})"
+            )
+            return
+        self.rejected += 1
 
     # --- calls ------------------------------------------------------------------
 
@@ -339,7 +439,7 @@ class Runner:
         ref = self._ref()
         body = op.body()
         preview = self._preview(login, op, way, ref)
-        problem = _preview_problem(preview)
+        problem = _preview_problem(preview, self.unavailable_ok)
         if isinstance(problem, _Failed):
             return {"sent": False, "failed": problem}
         if problem is not None:
@@ -357,33 +457,54 @@ class Runner:
         return {"sent": True, "ref": ref, "reply": reply, "code": answer.code}
 
     def _request_of(self, sent: dict[str, Any], login: Login) -> str | None:
-        reply = sent["reply"]
-        request = (reply.get("extras") or {}).get("approval_request_id")
-        if not request and reply.get("status") == "awaiting_approval":
-            found = self.install.rest(
-                "GET",
-                f"/api/v1/approvals?status=pending&work_ref={quote(sent['ref'])}",
-                self.s.admin.token,
-            )
-            waiting = found.body if found.code == 200 and isinstance(found.body, list) else []
-            request = next((r.get("id") for r in waiting if r.get("work_ref") == sent["ref"]), None)
+        """The request that this call made, when the call gave its ID back.
+
+        The request is this run's only when a read shows the call's own work
+        reference; only then may the run reject it. A waiting call without
+        such a request keeps its work reference open: a ``[left]`` line.
+        """
+        extras = sent["reply"].get("extras")
+        request = extras.get("approval_request_id") if isinstance(extras, dict) else None
         if not isinstance(request, str) or not _UUID.fullmatch(request):
             return None
+        read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.token)
+        if not read.ok or read.body.get("work_ref") != sent["ref"]:
+            self.left.append(
+                f"request {request} of the login {login.name}: the call gave its ID back, "
+                f"but a read does not show the call's work reference {sent['ref']} "
+                f"(HTTP {read.code}); not rejected"
+            )
+            return None
         self.requests[request] = login.name
+        self.people_known[request] = read.body.get("people_behind_known")
         self.open_refs.pop(sent["ref"], None)
         return request
 
-    def audit_row(self, reply: dict[str, Any], ref: str, op: Operation) -> dict[str, Any] | None:
+    def audit_row(
+        self, reply: dict[str, Any], ref: str, op: Operation
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """The audit row of a call, and why the lookup failed (None when it worked)."""
         token = self.s.admin.token
         audit_id = reply.get("audit_id")
         if isinstance(audit_id, str) and _UUID.fullmatch(audit_id):
             found = self.install.rest("GET", f"/api/v1/audit/show/{audit_id}", token)
-            return found.body if found.ok else None
+            if not found.ok:
+                return None, f"the audit row could not be read (HTTP {found.code})"
+            return found.body, None
         found = self.install.rest("GET", f"/api/v1/audit/by-work-ref/{quote(ref)}", token)
-        rows = found.body.get("rows", []) if found.ok else []
-        return next(
-            (r for r in rows if r.get("op_id") == op.op_id and r.get("policy_decision")), None
+        if not found.ok:
+            return None, f"the audit rows could not be looked up (HTTP {found.code})"
+        rows = found.body.get("rows")
+        rows = rows if isinstance(rows, list) else []
+        row = next(
+            (
+                r
+                for r in rows
+                if isinstance(r, dict) and r.get("op_id") == op.op_id and r.get("policy_decision")
+            ),
+            None,
         )
+        return row, None
 
     # --- the columns: default policy and hard limit ------------------------------
 
@@ -422,8 +543,8 @@ class Runner:
             return self._explain(line, case["caller"], login, op)
         if way == "mcp_preview":
             reply = self.install.mcp(login.token, "preview_operation", op.body(), self._ref())
-            if not _good(reply):
-                line.fail(str(_preview_problem(reply)))
+            if not _good_preview(reply, self.unavailable_ok):
+                line.fail(str(_preview_problem(reply, self.unavailable_ok)))
                 return line
             return _check_answer(line, reply, "policy_verdict")
         return self._real_call(line, case["level"], login, op, way)
@@ -437,10 +558,16 @@ class Runner:
         if not sent["sent"]:
             return line.not_covered(f"not sent: {sent['why']}")
         reply = sent["reply"]
-        # What MEHO already wrote stays on the line, also when the call failed.
-        row = self.audit_row(reply, sent["ref"], op)
-        if row is not None:
+        # What MEHO already wrote stays on the line, also when the call failed:
+        # the call's own audit ID first, then the row's.
+        given = reply.get("audit_id")
+        if isinstance(given, str) and _UUID.fullmatch(given):
+            line.audit_id = given
+        row, lookup_failed = self.audit_row(reply, sent["ref"], op)
+        if row is not None and line.audit_id is None:
             line.audit_id = shape(row.get("id"), pattern=_UUID)
+        if lookup_failed:
+            line.fail(lookup_failed)
         if not _good(Reply(sent["code"], reply), _GOOD_CALL):
             status = shape(reply.get("status"), _STATUSES)
             line.fail(f"the call answered HTTP {sent['code']} with status {status}")
@@ -449,7 +576,8 @@ class Runner:
         self._made[(login.name, "token", level)] = (request, answer_word(reply.get("status")))
         _check_answer(line, Reply(200, reply), "status")
         if row is None:
-            line.fail("no audit row found for the call")
+            if not lookup_failed:
+                line.fail("no audit row found for the call")
             return line
         line.got["rule"] = shape(row.get("policy_rule"), pattern=_RULE)
         line.got["caller_kind"] = shape(row.get("caller_kind"), _KINDS)
@@ -463,6 +591,8 @@ class Runner:
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         if not self.install.cli:
             return line.not_covered("the stand-in file names no meho command line (cli)")
+        if op.params:
+            return line.not_covered(EXPLAIN_PARAMS)
         principal = "person" if caller in ("person", "personal_agent") else login.kind
         args = [
             op.connector,
@@ -487,20 +617,29 @@ class Runner:
             return [_mark(line, found)]
         reader, request = found
         reply = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", reader.token)
-        if reply.code == 403:
-            line.got = {"may_approve": False, "reason": "no approvals access (HTTP 403)"}
+        detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
+        if reply.code == 403 and detail == "insufficient_role":
+            # Only this refusal says the role may not approve; any other 403 is a fault.
+            line.got = {"may_approve": False, "reason": "insufficient_role"}
         elif reply.ok and isinstance(reply.body.get("may_approve"), bool):
             line.got = {
                 "may_approve": reply.body["may_approve"],
-                "reason": shape(reply.body.get("may_approve_reason"), pattern=_CODE),
+                "reason": shape(reply.body.get("may_approve_reason"), _REASONS),
             }
         elif reply.ok:
             line.fail("the request shows no may_approve (true or false)")
             return [line]
         else:
-            line.fail(f"reading the request answered HTTP {reply.code}")
+            line.fail(f"reading the request answered HTTP {reply.code} {shape(detail, _DETAILS)}")
             return [line]
         line.note = f"request {request}"
+        if case["relation"] in _PEOPLE_KNOWN:
+            known = self.people_known.get(request)
+            if known is not _PEOPLE_KNOWN[case["relation"]]:
+                line.fail(
+                    f"the stand-in file names this login for requesters.{case['relation']}, "
+                    f"but the request says people_behind_known: {shape_flag(known)}"
+                )
         if line.got["may_approve"] != line.expected["may_approve"]:
             line.fail(
                 f"may approve: expected {line.expected['may_approve']}, "
@@ -514,13 +653,16 @@ class Runner:
         if reader is None:
             return f"the stand-in file names no login for the role {case['role']}"
         if case["relation"] not in _REQUESTER:
-            return "the runner cannot make a request with nobody known behind it"
+            return f"the runner knows no requester for the relation {case['relation']}"
         who, how = _REQUESTER[case["relation"]]
         if how == "console":
             return CONSOLE_WAY
-        requester = reader if who == "reader" else self.s.callers.get(who)
+        if who == "reader":
+            requester: Login | None = reader
+        else:
+            requester = self.s.requesters.get(who.removeprefix("requesters."))
         if requester is None:
-            return f"the stand-in file names no login for callers.{who}"
+            return f"the stand-in file names no login for {who}"
         if case["relation"] == "other_person" and requester.name == reader.name:
             return "the approver is the person who made the request"
         op = self.s.levels.get(case["level"])
@@ -570,8 +712,8 @@ class Runner:
         reply = self.install.rest(
             "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
         )
-        if not _good(reply):
-            line.fail(str(_preview_problem(reply)))
+        if not _good_preview(reply, self.unavailable_ok):
+            line.fail(str(_preview_problem(reply, self.unavailable_ok)))
             return [line]
         level = shape(reply.body.get("safety_level"), self.levels)
         line.got = {"level": level}
@@ -581,6 +723,13 @@ class Runner:
         elif self.levels.index(level) < self.levels.index(least):
             line.fail(f"level {level} is below {least}")
         return [line]
+
+
+def shape_flag(value: Any) -> str:
+    """``true``, ``false`` or ``missing`` for a field that must be true or false."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return "missing"
 
 
 def _mark(line: Line, why: str) -> Line:
@@ -610,9 +759,10 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
     body = reply.body
     line.got["answer"] = shape(answer_word(body.get(key)), _ANSWERS)
     if line.got["answer"] != line.expected["answer"]:
+        # Only MEHO's own error code, from its fixed list: never the error text.
         extras = body.get("extras") if isinstance(body.get("extras"), dict) else {}
-        code = extras.get("error_code") or body.get("error")
-        code = shape(code, pattern=_CODE) if code else ""
+        code = extras.get("error_code")
+        code = shape(code, _ERROR_CODES) if code else ""
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
     shown = body.get("approvers")
     if isinstance(shown, dict):

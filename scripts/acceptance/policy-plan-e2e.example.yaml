@@ -48,6 +48,10 @@ logins:
     kind: agent
     role: Operator
     token_env: PPE_AGENT_TOKEN
+  lone-agent:
+    kind: agent
+    role: Operator
+    token_env: PPE_LONE_AGENT_TOKEN
 
 # The login that reads the health answer, the audit rows and the requests,
 # and rejects the requests of the run at the end. An Admin or a Platform Admin.
@@ -67,11 +71,23 @@ roles:
   Admin: admin
   Platform Admin: platform-admin
 
+# Optional: how an approver is related to the request of an agent or
+# service login. Only you know whether MEHO knows the people behind a
+# login. any_agent: a login with known people behind it (who set it up,
+# for example). unknown_requester: a login with nobody known behind it.
+# The runner checks that the request says the same. Without a login
+# here, those "who approves" cells are not covered.
+requesters:
+  any_agent: demo-agent
+  unknown_requester: lone-agent
+
 # One operation of each risk level. The runner sends a real call only for an
 # operation marked may_run: true, on every way in. Pick for each level an
 # operation that does no harm on this install, for example one that acts
 # on a throw-away test item, and mark it may_run: true. A level whose
 # operation has no may_run: true gets no real call: its cells are not covered.
+# meho policy explain cannot send params: the explain lines of an operation
+# with params are not covered.
 levels:
   safe:
     connector: demo-rest-1.0

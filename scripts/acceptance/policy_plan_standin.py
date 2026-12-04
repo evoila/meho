@@ -28,6 +28,11 @@ ROLES = ("Reader", "Operator", "Admin", "Platform Admin")
 #: The keys of ``callers``: a kind of caller.
 CALLER_KEYS = ("person", "personal_agent", "service_agent")
 
+#: The keys of ``requesters``: how an approver is related to the request of
+#: an agent or service login. The person who writes the stand-in file knows
+#: whether MEHO knows the people behind that login; the runner does not.
+REQUESTER_KEYS = ("any_agent", "unknown_requester")
+
 #: The only hosts the install address may name with plain http.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
 
@@ -75,6 +80,7 @@ class StandIn:
     levels: dict[str, Operation]
     rules: dict[str, Operation]
     logins: dict[str, Login]
+    requesters: dict[str, Login] = field(default_factory=dict)
 
 
 def _text(value: Any, where: str) -> str:
@@ -153,6 +159,14 @@ def _check_callers(callers: dict[str, Login]) -> None:
             raise StandInError(f"callers.{key}: an agent or service login")
 
 
+def _requesters(logins: dict[str, Login], data: Any) -> dict[str, Login]:
+    requesters = _pick(logins, data, "requesters", REQUESTER_KEYS)
+    for key, login in requesters.items():
+        if login.kind == "person":
+            raise StandInError(f"requesters.{key}: an agent or service login")
+    return requesters
+
+
 def _install(value: Any) -> str:
     url = _text(value, "install").rstrip("/")
     parts = urlsplit(url)
@@ -166,10 +180,15 @@ def _install(value: Any) -> str:
 
 
 def _read(path: Path) -> dict[str, Any]:
+    # No text of the fault: a YAML error repeats the line it cannot read.
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
-        raise StandInError(f"{path}: cannot read it: {exc}") from exc
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise StandInError(f"{path}: cannot read the file") from None
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise StandInError(f"{path}: not a valid YAML file") from None
     if not isinstance(data, dict):
         raise StandInError(f"{path}: must be a mapping")
     return data
@@ -224,4 +243,5 @@ def load_stand_in(
         levels=_operations(data.get("levels"), "levels", levels),
         rules=_operations(data.get("rules"), "rules", rules),
         logins=logins,
+        requesters=_requesters(logins, data.get("requesters")),
     )

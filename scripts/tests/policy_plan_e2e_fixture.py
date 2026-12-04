@@ -37,6 +37,8 @@ LOGINS = {
     "reader": {"kind": "person", "role": "Reader"},
     "platform": {"kind": "person", "role": "Platform Admin"},
     "agent": {"kind": "agent", "role": "Operator"},
+    # An agent login with nobody known behind it.
+    "lone": {"kind": "agent", "role": "Operator"},
 }
 
 #: The made-up tokens of the logins, made at run time: no file holds one.
@@ -87,12 +89,14 @@ def stand_in_text(url: str, cli: str | None) -> str:
             "service_agent": "agent",
         },
         "roles": {"Reader": "reader", "Operator": "operator", "Admin": "admin"},
+        "requesters": {"any_agent": "agent", "unknown_requester": "lone"},
         "levels": {
             level: {
                 "connector": "demo-1.0",
                 "op_id": op,
                 "target": "demo-a",
-                "params": {"name": "x"},
+                # The safe operation takes no parameters: explain can ask its call.
+                "params": {} if level == "safe" else {"name": "x"},
                 "may_run": True,
             }
             for level, op in LEVEL_OPS.items()
@@ -156,6 +160,18 @@ class FakeInstall:
         self.no_may_approve = False
         #: Someone approved every request before the end: a reject answers 409.
         self.approved_first = False
+        #: Per agent login: what its requests say in people_behind_known.
+        self.people_behind_known: dict[str, bool] = {"agent": True, "lone": False}
+        #: The detail of the 403 that a Reader gets when it reads a request.
+        self.reader_403_detail = "insufficient_role"
+        #: A request ID that every waiting call gives back instead of its own.
+        self.call_gives_request: str | None = None
+        #: The lookup by work reference finds nothing (the request comes later).
+        self.lookup_empty = False
+        #: A reject that answers well but changes nothing.
+        self.reject_does_nothing = False
+        #: The HTTP code of every audit row read by its ID (default: the row).
+        self.audit_show_code: int | None = None
         self.log: list[dict[str, Any]] = []
         self.requests: dict[str, dict[str, Any]] = {}
         self.rows: dict[str, dict[str, Any]] = {}
@@ -244,7 +260,9 @@ class FakeInstall:
         if wrong and self.echo:
             reply["error"] = self.echo
         reply["audit_id"] = row_id if way != "console" else None
-        if answer == "wait":
+        if answer == "wait" and self.call_gives_request:
+            reply["extras"] = {"approval_request_id": self.call_gives_request}
+        elif answer == "wait":
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
@@ -281,16 +299,21 @@ class FakeInstall:
             return 404, {"detail": "approval_request_not_found"}
         role = LOGINS[reader]["role"]
         if role == "Reader":
-            return 403, {"detail": "insufficient_role"}
+            return 403, {"detail": self.reader_403_detail}
+        requester = found["login"]
+        known = None
         if found["login"] == reader:
             relation = "own" if found["via"] == "console" else "own_agent"
-        elif LOGINS[found["login"]]["kind"] != "person":
-            relation = "any_agent"
+        elif LOGINS[requester]["kind"] != "person":
+            known = self.people_behind_known.get(requester, True)
+            relation = "any_agent" if requester != "lone" else "unknown_requester"
         else:
             relation = "other_person" if found["via"] == "console" else "any_agent"
         row = next(r for r in PLAN["approve"] if r["role"] == role and r["level"] == found["level"])
         may = found["status"] == "pending" and row[relation] == "yes"
         reply = {**found, "may_approve": may, "may_approve_reason": "ok" if may else "role_too_low"}
+        if known is not None and LOGINS[reader]["kind"] == "person":
+            reply["people_behind_known"] = known
         reply.update(self.override.get("approval", {}))
         if self.no_may_approve:
             del reply["may_approve"]
@@ -402,6 +425,8 @@ class FakeInstall:
         if path == "/mcp":
             return self.mcp(body, login, ref)
         if path.startswith("/api/v1/audit/show/"):
+            if self.audit_show_code:
+                return self.audit_show_code, {"detail": "unavailable"}
             row = self.rows.get(path.rsplit("/", 1)[1])
             return (200, row) if row else (404, {})
         if path.startswith("/api/v1/audit/by-work-ref/"):
@@ -415,6 +440,8 @@ class FakeInstall:
                 for r in self.requests.values()
                 if status in ("all", r["status"]) and r["work_ref"] == wanted
             ]
+            if self.lookup_empty:
+                found = []
             if self.lookup_without_id and status == "all":
                 found = [{k: v for k, v in r.items() if k != "id"} for r in found]
             return 200, found
@@ -427,9 +454,12 @@ class FakeInstall:
                 return 409, {"detail": "approval_request_already_approved"}
             if self.reject_answer:
                 return self.reject_answer
+            answer = {"approval_request_id": request["id"], "decision": "rejected"}
+            if self.reject_does_nothing:
+                return 200, answer
             request["status"] = "rejected"
             request["reason"] = body["reason"]
-            return 200, {"decision": "rejected"}
+            return 200, {**answer, "reason": body["reason"]}
         if path.startswith("/api/v1/approvals/"):
             return self.approval(path.rsplit("/", 1)[1], login)
         return 404, {"detail": "no such route"}

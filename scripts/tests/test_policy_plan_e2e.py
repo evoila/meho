@@ -133,6 +133,7 @@ class ExampleStandInTest(unittest.TestCase):
             "PPE_READER_TOKEN",
             "PPE_PLATFORM_ADMIN_TOKEN",
             "PPE_AGENT_TOKEN",
+            "PPE_LONE_AGENT_TOKEN",
         ]
         env = {name: f"value-{i}" for i, name in enumerate(names)}
         found = load_stand_in(EXAMPLE, env, Hider(), cases["levels"], rules)
@@ -140,6 +141,7 @@ class ExampleStandInTest(unittest.TestCase):
         self.assertEqual(found.callers["person"].name, "operator")
         self.assertTrue(all(op.may_run for op in found.levels.values()))
         self.assertEqual(set(found.callers), {"person", "personal_agent", "service_agent"})
+        self.assertEqual(found.requesters["unknown_requester"].name, "lone-agent")
 
     def test_the_install_address_must_be_https_or_loopback(self) -> None:
         env = {"T": "value"}
@@ -331,7 +333,7 @@ class RunnerTest(unittest.TestCase):
         code, text, err, lines = self.run_runner()
         self.assertEqual(code, 1)
         written = (self.folder / "results.jsonl").read_text()
-        self.assertTrue(any("(str of length" in x["note"] for x in lines))
+        self.assertTrue(any(x["result"] == "fail" for x in lines))
         for secret in [*TOKENS.values(), SECRET]:
             forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
             for output in (text, err, written, json.dumps(lines, ensure_ascii=False)):
@@ -382,7 +384,7 @@ class RunnerTest(unittest.TestCase):
         reads = [x for x in lines if x["way"] == "approval_read" and x["result"] != "not covered"]
         self.assertTrue(reads)
         for x in reads:
-            if "HTTP 403" not in str(x["got"].get("reason")):
+            if x["got"].get("reason") != "insufficient_role":
                 self.assertEqual(x["result"], "fail", x)
 
     def test_a_failed_preview_at_the_start_fails_its_level(self) -> None:
@@ -410,7 +412,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(line["result"], "fail")
         self.assertIn("preview answered HTTP 500", line["note"])
 
-    def test_a_call_with_no_answer_is_looked_up_and_its_request_rejected(self) -> None:
+    def test_a_call_with_no_answer_is_looked_up_never_rejected_and_left(self) -> None:
         self.install.no_reply = ("dangerous", "service_agent")
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 1)
@@ -420,10 +422,16 @@ class RunnerTest(unittest.TestCase):
             if x["cell"] == "default_policy:dangerous:service_agent" and x["way"] == "rest"
         )
         self.assertEqual(line["result"], "fail")
-        self.assertTrue(self.install.requests)
-        for request in self.install.requests.values():
-            self.assertEqual(request["status"], "rejected")
-        self.assertIn("may still wait: 0", text)
+        # Its request came from no answer of the run: the run does not reject it.
+        unanswered = [
+            r
+            for r in self.install.requests.values()
+            if r["login"] == "agent" and r["level"] == "dangerous" and r["status"] == "pending"
+        ]
+        self.assertEqual(len(unanswered), 1)
+        left = [x for x in text.splitlines() if x.startswith("[left]") and "login agent" in x]
+        self.assertEqual(len(left), 1, text)
+        self.assertIn(f"check by hand: request {unanswered[0]['id']}", left[0])
 
     def test_a_reject_that_answers_409_is_not_counted_as_clean(self) -> None:
         self.install.approved_first = True
@@ -526,8 +534,8 @@ class RunnerTest(unittest.TestCase):
             self.assertNotIn(form, text + err + written)
 
     def test_a_preview_that_is_not_good_fails_on_every_way_that_reads_it(self) -> None:
-        self.install.mcp_preview_status = "unavailable"
-        self.install.preview_status = {"demo.rule.read": "unavailable"}
+        self.install.mcp_preview_status = "rate_limited"
+        self.install.preview_status = {"demo.rule.read": "error"}
         code, _, _, lines = self.run_runner()
         self.assertEqual(code, 1)
         mcp = [
@@ -536,14 +544,14 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(mcp and all(x["result"] == "fail" for x in mcp))
         rule = next(x for x in lines if x["cell"] == "rule_table:read")
         self.assertEqual(rule["result"], "fail")
-        self.assertIn("status unavailable", rule["note"])
+        self.assertIn("status error", rule["note"])
 
     def test_a_found_request_without_an_id_gives_a_left_line(self) -> None:
         self.install.no_reply = ("dangerous", "service_agent")
         self.install.lookup_without_id = True
         code, text, _, _ = self.run_runner()
         self.assertEqual(code, 1)
-        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        left = [x for x in text.splitlines() if x.startswith("[left]") and "login agent" in x]
         self.assertEqual(len(left), 1, text)
         self.assertIn("shows no id", left[0])
         self.assertIn("work reference policy-plan-e2e-", left[0])
@@ -675,6 +683,226 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("PPE_NOT_SET is not set", err)
         self.assertEqual(self.install.log, [])
+
+    # --- round one of the review ---------------------------------------------
+
+    def _cases_with(self, edit: Any) -> None:
+        data = json.loads(self.cases.read_text(encoding="utf-8"))
+        edit(data)
+        self.cases.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_a_request_id_of_another_work_ref_is_never_rejected(self) -> None:
+        # A request that is not this run's: someone else's, still waiting.
+        other = str(uuid.uuid4())
+        self.install.requests[other] = {
+            "id": other,
+            "status": "pending",
+            "level": "dangerous",
+            "login": "operator",
+            "via": "token",
+            "column": "personal_agent",
+            "work_ref": "someone-else",
+        }
+        self.install.call_gives_request = other
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.install.requests[other]["status"], "pending")
+        self.assertIn("requests of this run rejected at the end: 0", text)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertTrue(any(f"request {other}" in x and "not rejected" in x for x in left), text)
+
+    def test_an_empty_lookup_after_no_answer_is_a_left_line(self) -> None:
+        self.install.no_reply = ("dangerous", "service_agent")
+        self.install.lookup_empty = True
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        left = [x for x in text.splitlines() if x.startswith("[left]") and "login agent" in x]
+        self.assertEqual(len(left), 1, text)
+        self.assertIn("no request found yet, one may still be made", left[0])
+
+    def test_a_reject_answer_that_does_not_confirm_is_a_left_line(self) -> None:
+        self.install.reject_answer = (200, {})
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn("requests of this run rejected at the end: 0", text)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertEqual(len(left), len(self.install.requests), text)
+        self.assertIn("does not confirm the reject", left[0])
+
+    def test_a_reject_that_a_read_does_not_confirm_is_a_left_line(self) -> None:
+        self.install.reject_does_nothing = True
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn("requests of this run rejected at the end: 0", text)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertEqual(len(left), len(self.install.requests), text)
+        self.assertIn("does not show it rejected (HTTP 200, status pending)", left[0])
+
+    def test_a_failed_command_line_gives_its_exit_code_and_one_sentence(self) -> None:
+        marker = "-".join(("made", "up", "marker", uuid.uuid4().hex))
+        cli = self.folder / "meho-broken"
+        cli.write_text(
+            f"#!{sys.executable}\nimport sys\nsys.stderr.write({marker!r})\nsys.exit(3)\n",
+            encoding="utf-8",
+        )
+        cli.chmod(0o755)
+
+        def broken(data: dict[str, Any]) -> None:
+            data["cli"] = str(cli)
+
+        code, text, err, lines = self.run_runner(edit=broken)
+        self.assertEqual(code, 1)
+        explain = [x for x in lines if x["way"] == "explain" and x["result"] == "fail"]
+        self.assertTrue(explain)
+        for line in explain:
+            self.assertIn("the meho command line ended with an error (exit code 3)", line["note"])
+        written = (self.folder / "results.jsonl").read_text()
+        self.assertNotIn(marker, text + err + written)
+
+    def test_a_yaml_error_does_not_repeat_the_line(self) -> None:
+        marker = "-".join(("made", "up", "marker", uuid.uuid4().hex))
+        path = self.folder / "broken.yaml"
+        path.write_text(f"install: [{marker}\n", encoding="utf-8")
+        with self.assertRaises(StandInError) as caught:
+            load_stand_in(path, {}, Hider(), list(PLAN["levels"]), [])
+        self.assertNotIn(marker, str(caught.exception))
+        self.assertIn("not a valid YAML file", str(caught.exception))
+
+    def test_an_error_code_that_meho_does_not_define_is_not_written(self) -> None:
+        odd = "made_up_" + "".join(chr(ord("a") + int(c, 16) % 26) for c in uuid.uuid4().hex)
+        self.install.wrong_rest_answer = ("caution", "service_agent")
+        self.install.override = {"call": {"extras": {"error_code": odd}}}
+        code, text, err, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        written = (self.folder / "results.jsonl").read_text()
+        self.assertNotIn(odd, text + err + written)
+        failed = [x for x in lines if x["result"] == "fail" and x["way"] == "rest"]
+        self.assertTrue(any("(str of length" in x["note"] for x in failed), failed)
+
+    def test_the_relation_is_checked_only_where_the_stand_in_file_states_it(self) -> None:
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        unknown = [
+            x
+            for x in lines
+            if x["cell"].endswith(":unknown_requester") and x["result"] != "not covered"
+        ]
+        self.assertTrue(unknown)
+        self.assertTrue(all(x["result"] == "pass" for x in unknown), unknown)
+        operator = next(
+            x for x in unknown if x["cell"] == "approve:Operator:caution:unknown_requester"
+        )
+        self.assertEqual(operator["got"]["may_approve"], False)
+
+        def no_requesters(data: dict[str, Any]) -> None:
+            del data["requesters"]
+
+        code, text, _, lines = self.run_runner(edit=no_requesters)
+        self.assertEqual(code, 0, text)
+        stated = [x for x in lines if x["cell"].endswith((":any_agent", ":unknown_requester"))]
+        self.assertTrue(stated)
+        for line in stated:
+            self.assertEqual(line["result"], "not covered")
+            self.assertIn("names no login for requesters.", line["note"])
+
+    def test_a_request_that_says_otherwise_than_the_stand_in_file_fails(self) -> None:
+        self.install.people_behind_known = {"agent": False, "lone": False}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        any_agent = [
+            x for x in lines if x["cell"].endswith(":any_agent") and x["result"] != "not covered"
+        ]
+        self.assertTrue(any_agent)
+        for line in any_agent:
+            if line["got"].get("reason") != "insufficient_role":
+                self.assertEqual(line["result"], "fail", line)
+                self.assertIn("people_behind_known: false", line["note"])
+
+    def test_only_insufficient_role_passes_a_may_not_approve_check(self) -> None:
+        self.install.reader_403_detail = "tenant_not_member"
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        reader = [
+            x
+            for x in lines
+            if x["cell"].startswith("approve:Reader:") and x["result"] != "not covered"
+        ]
+        self.assertTrue(reader)
+        for line in reader:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn("HTTP 403 tenant_not_member", line["note"])
+
+    def test_a_failed_audit_lookup_keeps_the_calls_audit_id_and_fails(self) -> None:
+        self.install.audit_show_code = 503
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        calls = [
+            x for x in lines if x["way"] in ("rest", "mcp_call") and x["result"] != "not covered"
+        ]
+        self.assertTrue(calls)
+        for line in calls:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn(line["audit_id"], self.install.rows)
+            self.assertIn("the audit row could not be read (HTTP 503)", line["note"])
+
+    def test_an_unavailable_preview_is_good_where_the_plan_allows_it(self) -> None:
+        self.install.preview_status = {"demo.safe": "unavailable"}
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        safe = [
+            x
+            for x in lines
+            if x["cell"] == "default_policy:safe:service_agent" and x["way"] in ("rest", "explain")
+        ]
+        self.assertEqual({x["result"] for x in safe}, {"pass"}, safe)
+
+    def test_an_unavailable_preview_fails_where_the_plan_asks_for_a_preview(self) -> None:
+        self.install.preview_status = {"demo.safe": "unavailable"}
+
+        def preview_needed(data: dict[str, Any]) -> None:
+            data["preview_may_be_unavailable"]["safe"] = False
+
+        self._cases_with(preview_needed)
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        safe = [
+            x
+            for x in lines
+            if x["cell"] == "default_policy:safe:service_agent" and x["way"] == "rest"
+        ]
+        self.assertEqual([x["result"] for x in safe], ["fail"])
+        self.assertIn("status unavailable", safe[0]["note"])
+
+    def test_an_explain_line_of_an_operation_with_params_is_not_covered(self) -> None:
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        explain = [x for x in lines if x["way"] == "explain"]
+        with_params = [
+            x
+            for x in explain
+            if ":safe:" not in x["cell"] and x["note"] != runner_module.COVER_TASK
+        ]
+        self.assertTrue(with_params)
+        for line in with_params:
+            self.assertEqual(
+                (line["result"], line["note"]), ("not covered", runner_module.EXPLAIN_PARAMS)
+            )
+        safe = [x for x in explain if x["cell"].startswith("default_policy:safe:")]
+        self.assertTrue(safe)
+        self.assertEqual({x["result"] for x in safe}, {"pass"})
+        self.assertEqual(
+            runner_module.EXPLAIN_PARAMS,
+            "not covered: meho policy explain cannot send the call's parameters",
+        )
+
+    def test_the_cases_say_where_a_preview_may_be_unavailable(self) -> None:
+        cases = cases_module.generate(PLAN)
+        self.assertEqual(set(cases["preview_may_be_unavailable"]), set(PLAN["levels"]))
+        plan = copy.deepcopy(PLAN)
+        next(r for r in plan["default_policy"] if r["level"] == "destructive")["preview"] = True
+        found = cases_module.generate(plan)["preview_may_be_unavailable"]
+        self.assertIs(found["destructive"], False)
+        self.assertIs(found["safe"], PLAN["default_policy"][0].get("preview") is not True)
 
 
 if __name__ == "__main__":

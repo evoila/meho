@@ -211,6 +211,15 @@ def rule_table_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def preview_may_be_unavailable(plan: dict[str, Any]) -> dict[str, bool]:
+    """For each level: may its preview answer ``unavailable``?
+
+    Yes, unless the level's row of the default policy says ``preview: true``.
+    A preview that is ``unavailable`` still shows the level and the answer.
+    """
+    return {row["level"]: row.get("preview") is not True for row in plan["default_policy"]}
+
+
 def generate(plan: dict[str, Any]) -> dict[str, Any]:
     """All cases of *plan*, with the levels in order, lowest first."""
     cases = (
@@ -219,7 +228,11 @@ def generate(plan: dict[str, Any]) -> dict[str, Any]:
         + approve_cases(plan)
         + rule_table_cases(plan)
     )
-    return {"levels": list(plan["levels"]), "cases": cases}
+    return {
+        "levels": list(plan["levels"]),
+        "preview_may_be_unavailable": preview_may_be_unavailable(plan),
+        "cases": cases,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

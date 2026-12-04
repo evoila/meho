@@ -61,8 +61,29 @@ The hard-limit cases with an agent rule or a standing grant are Task
 agent-rule cases and the standing-grant cases are Task #7732".
 
 The "who approves" cases read a request of the run as the login of each
-role (`GET /api/v1/approvals/{id}`, the field `may_approve`). A role
-without access to approvals (HTTP 403) may not approve.
+role (`GET /api/v1/approvals/{id}`, the field `may_approve`). Only the
+answer HTTP 403 `insufficient_role` counts as "may not approve". Any
+other refusal is a failed line.
+
+How the approver is related to the request is checked only where the
+stand-in file states it:
+
+- "own agent's request": the approver's own token makes the request.
+- "any agent's request" and "nobody known behind the request": the
+  logins named under `requesters`. Only the person who writes the
+  stand-in file knows whether MEHO knows the people behind a login. The
+  runner checks that the request says the same (`people_behind_known`).
+  If it does not, the line fails.
+- Without a login under `requesters`, those cells are "not covered".
+
+An `explain` line is checked only when the stand-in operation has no
+`params`. `meho policy explain` asks about a call with no parameters, so
+for an operation with parameters it cannot ask the same call. That line
+is "not covered", with the note "not covered: meho policy explain cannot
+send the call's parameters". In the policy model of release 0.50 a risk
+level never depends on a parameter, and Task #7332 removes the per-call
+checks; after that, explain without parameters answers for every call of
+the operation.
 
 The cell tests in CI test the same cells with made-up operations inside
 the test process. This test runs them on a whole running install.
@@ -74,8 +95,9 @@ the test process. This test runs them on a whole running install.
   code 2 before any other call.
 - The install address must be `https://`. Plain `http://` is only for
   `localhost` and the loopback address.
-- No call follows a redirect. A redirect is the answer, so a token never
-  goes to another address.
+- No HTTP call of the runner follows a redirect. A redirect is the
+  answer, so a token never goes to another address. The `meho` command
+  line is its own program: it may follow a redirect to the same address.
 - The run has one tenant ID, fixed at the start. It comes from `tenant`
   in the stand-in file, or from the admin login's health answer. Every
   login must be able to work in it; if one cannot, the run stops with
@@ -88,36 +110,57 @@ the test process. This test runs them on a whole running install.
   covered". So the person who writes the stand-in file picks, for each
   level, an operation that does no harm on the install, and marks it
   `may_run: true`. The cells of a level without one are not covered.
-- It keeps the work reference of each call before it sends it. At the
-  end it looks up each call with no clear answer, then rejects every
-  request of the run. The reason names the run. A request it cannot
-  reject, or a lookup that fails, is a `[left]` line, and the exit code
-  is 1. A reject that answers HTTP 409 is a `[left]` line too: someone
-  may have approved the request.
+- It never changes a request that is not its own. It keeps the work
+  reference of each call before it sends it. It rejects a request only
+  when the request's ID came back from its own call in this run, and a
+  read shows that the request carries that call's work reference. The
+  reason names the run.
+- A reject counts only when its answer says `rejected` for that request
+  ID, and a read afterwards shows the request rejected.
+- Everything else is a `[left]` line, and the exit code is 1:
+  - a call with no clear answer (for example after a client timeout).
+    The runner looks up its work reference and names each request it
+    finds, so a person can reject it. It never rejects it: the request
+    may also be made after the lookup. An empty lookup is a `[left]` line
+    too;
+  - a request ID from a call whose read does not show the call's work
+    reference;
+  - a reject that fails or is not confirmed. A reject that answers
+    HTTP 409 is one too: someone may have approved the request.
 - Each lookup and each reject at the end stands alone: a fault, also a
-  broken answer, is a `[left]` line for that request, and the cleanup
-  goes on. A waiting request that the lookup finds but cannot reject
-  (it shows no id) is a `[left]` line with its work reference.
+  broken answer, is a `[left]` line, and the cleanup goes on.
+- The runner never reports a clean run that it cannot prove.
 - A result line holds only fixed fields from an answer of MEHO: the
   HTTP code, the answer word, the status word, the level, the rule
   name, the kind of caller, the groups that may approve, the reason
   code, the audit ID and the request ID. Each must have its shape (a
-  word from a known set, a rule name, an ID). Anything else from an
-  answer is written as its kind and its length, never as its text.
+  word from a known set, a rule name, an ID). An error code or a reason
+  code is written only when it is one of the codes MEHO defines.
+  Anything else from an answer is written as its kind and its length,
+  never as its text.
+- No text of an error goes into a result. A failed `meho policy explain`
+  writes only its exit code and one fixed sentence. A stand-in file that
+  is not valid YAML gives one fixed sentence, without the line.
 - It never prints or writes a token. Everything it prints or writes
   goes through one writer, which also hides every token it read and
   checks the text for each one, as it is, as JSON writes it and as
   Python writes it. If one is still there, it writes nothing and ends
   with exit code 1.
-- A failed call keeps its audit ID on its line, when the answer or the
-  lookup by the work reference gives one.
+- A failed call keeps its audit ID on its line: first the ID from the
+  call's answer, else the ID from the lookup by the work reference. When
+  the lookup of the audit row itself fails, the line says so and fails.
 - A case that the install cannot run is "not covered", never passed.
 - One test says whether an answer is good, and every place that reads a
   preview or a call answer asks it first. A preview is good only with
   HTTP 200 and the status `ok`; a call only with HTTP 200 and the status
-  `ok`, `awaiting_approval` or `denied`. Any other answer (unavailable,
-  error, rate limited, an HTTP error) is a failed line, and no call
-  follows a preview that is not good. Only a level that differs on this
+  `ok`, `awaiting_approval` or `denied`. Any other answer (error, rate
+  limited, an HTTP error) is a failed line, and no call follows a
+  preview that is not good.
+- A preview with the status `unavailable` still shows the level and the
+  answer. It is good only for a level whose row of the default policy in
+  the plan allows it: a row without `preview: true`. The cases file says
+  this for each level (`preview_may_be_unavailable`). Today no row says
+  `preview: true`, so it is good at every level. Only a level that differs on this
   install, or a known role limit (HTTP 403 `insufficient_role`, for
   example a Reader who may not make the request of an approval case),
   makes a case "not covered".
@@ -144,7 +187,8 @@ holds its token. An example with made-up names:
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
 | `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. |
 | `roles` | The login of each role, for the "who approves" cases. |
-| `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. |
+| `requesters` | Optional. An agent or service login for `any_agent` (MEHO knows the people behind it) and one for `unknown_requester` (nobody known behind it). Without it, those "who approves" cells are not covered. |
+| `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. Only an operation without `params` gets checked `explain` lines. |
 | `rules` | One operation for each rule of the rule table. The runner only asks its level. |
 
 The runner checks the level of each operation of `levels` first. An
@@ -173,7 +217,8 @@ Exit codes:
 
 ## Read the result
 
-The summary, for example:
+The summary, for example. This is an example, not a real run: it stays
+an example until the first real run on a test install gives the record.
 
 ```text
 policy plan test, run policy-plan-e2e-1a2b3c4d, install https://meho.example.test
@@ -186,7 +231,7 @@ requests of this run rejected at the end: 34; may still wait: 0
 - A cell is covered when at least one of its lines ran.
 - `[FAIL]` names the cell, the way in, what differs, and the audit row.
 - `[left]` names a request of the run that may still wait, or a call
-  whose request could not be looked up.
+  with no clear answer, with the requests its lookup found.
 
 The result file (`--out`) has one JSON line per case and way in:
 
@@ -200,10 +245,11 @@ The result file (`--out`) has one JSON line per case and way in:
 | `audit_id` | The audit row of the call, when the way in writes one. |
 | `note` | Why it failed, or why it is not covered. |
 
-Some cells are never covered by this runner: a request with nobody known
-behind it, a request of a call that runs at once (no request waits), the
-console way (Task #7715), and the agent-rule and standing-grant cases
-(Task #7732).
+Some cells are never covered by this runner: a request of a call that
+runs at once (no request waits), the console way (Task #7715), and the
+agent-rule and standing-grant cases (Task #7732). A request with nobody
+known behind it is covered only when the stand-in file names a login
+for it under `requesters`.
 
 The expected rule ids of the audit row are the ids that
 `backend/src/meho_backplane/policy/model.py` writes, for example

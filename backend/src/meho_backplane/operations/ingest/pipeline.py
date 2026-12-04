@@ -95,7 +95,6 @@ from meho_backplane.audit_cutover import note_preview
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.connectors.profile import AuthSchemeName, ExecutionProfile
-from meho_backplane.connectors.registry import product_impl_id_round_trips
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._ingested_owner import assert_ingest_target_accepts
 from meho_backplane.operations.ingest._internals import (
@@ -125,12 +124,12 @@ from meho_backplane.operations.ingest.catalog import (
     info_version_matches_compatibility,
 )
 from meho_backplane.operations.ingest.connector_registration import (
+    check_product_round_trips,
     check_version_covered_by_registered_class,
 )
 from meho_backplane.operations.ingest.exceptions import (
     ImplIdEndsInDigitsError,
     LlmOutputInvalid,
-    ProductImplIdMismatch,
     VersionMismatchError,
 )
 from meho_backplane.operations.ingest.group_attributes import refresh_group_marks
@@ -919,17 +918,7 @@ class IngestionPipelineService:
         ``operations._lookup`` edge off module-import time, mirroring the
         deferral the predicate itself uses.
         """
-        if product_impl_id_round_trips(product=product, version=version, impl_id=impl_id):
-            return
-        from meho_backplane.operations._lookup import parse_connector_id
-
-        derived_product = parse_connector_id(f"{impl_id}-{version}")[0]
-        raise ProductImplIdMismatch(
-            product=product,
-            version=version,
-            impl_id=impl_id,
-            derived_product=derived_product,
-        )
+        check_product_round_trips(product=product, version=version, impl_id=impl_id)
 
     async def _dispatch_dry_run(
         self,

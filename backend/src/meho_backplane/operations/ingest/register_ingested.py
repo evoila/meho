@@ -140,6 +140,7 @@ from meho_backplane.operations.ingest._upsert import (
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
+    check_product_round_trips,
     check_version_covered_by_registered_class,
     ensure_connector_class_registered,
 )
@@ -168,6 +169,10 @@ __all__ = [
     "register_ingested_operations",
     "register_ingested_specs",
 ]
+
+
+#: The most op ids in one query of the sensor lookup (:func:`_collect_safety_changes`).
+_SENSOR_BATCH = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -539,6 +544,10 @@ async def register_ingested_specs(
     commit. So a refused spec leaves no row, no cleared mark, no audit row
     and no new class.
     """
+    if register_shim:
+        # The registry refuses such a shim at registration; refuse it here,
+        # before the first write, so the refusal stores nothing.
+        check_product_round_trips(product=product, version=version, impl_id=impl_id)
     dropped: list[DroppedOp] = []
     batches: list[tuple[str, Sequence[EndpointDescriptorProto]]] = []
     for spec_source, operations in specs:
@@ -659,7 +668,8 @@ async def _collect_safety_changes(
 ) -> tuple[SafetyChange, ...]:
     """Join per-op safety diffs against pinned Sensors + warn per change (#2702).
 
-    One batched ``IN`` query for every reclassified ``op_id`` under the
+    Batched ``IN`` queries (at most :data:`_SENSOR_BATCH` op ids each) for
+    every reclassified ``op_id`` under the
     operator-facing ``connector_id`` (the inverse of
     :func:`~meho_backplane.operations.ingest.parser.parse_connector_id`,
     rendered by :func:`build_connector_id`). Tenant scoping follows the
@@ -679,22 +689,27 @@ async def _collect_safety_changes(
     if not shifts:
         return ()
     connector_id = build_connector_id(coords.product, coords.version, coords.impl_id)
-    conditions: list[ColumnElement[bool]] = [
-        Sensor.connector_id == connector_id,
-        Sensor.op_id.in_([shift.op_id for shift in shifts]),
-    ]
-    if coords.tenant_id is not None:
-        conditions.append(Sensor.tenant_id == coords.tenant_id)
-    stmt = (
-        select(Sensor.id, Sensor.name, Sensor.tenant_id, Sensor.op_id)
-        .where(*conditions)
-        .order_by(Sensor.name, Sensor.id)
-    )
+    op_ids = [shift.op_id for shift in shifts]
     sensors_by_op: dict[str, list[AffectedSensor]] = {}
-    for sensor_id, name, tenant_id, op_id in (await session.execute(stmt)).all():
-        sensors_by_op.setdefault(op_id, []).append(
-            AffectedSensor(id=sensor_id, name=name, tenant_id=tenant_id)
+    # At most _SENSOR_BATCH op ids per query, so any number of changes fits
+    # the driver's limit of values in one query. One op id is in one batch,
+    # so each op keeps the order of one query.
+    for start in range(0, len(op_ids), _SENSOR_BATCH):
+        conditions: list[ColumnElement[bool]] = [
+            Sensor.connector_id == connector_id,
+            Sensor.op_id.in_(op_ids[start : start + _SENSOR_BATCH]),
+        ]
+        if coords.tenant_id is not None:
+            conditions.append(Sensor.tenant_id == coords.tenant_id)
+        stmt = (
+            select(Sensor.id, Sensor.name, Sensor.tenant_id, Sensor.op_id)
+            .where(*conditions)
+            .order_by(Sensor.name, Sensor.id)
         )
+        for sensor_id, name, tenant_id, op_id in (await session.execute(stmt)).all():
+            sensors_by_op.setdefault(op_id, []).append(
+                AffectedSensor(id=sensor_id, name=name, tenant_id=tenant_id)
+            )
 
     changes: list[SafetyChange] = []
     for shift in shifts:

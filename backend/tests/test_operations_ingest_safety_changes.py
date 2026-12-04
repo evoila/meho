@@ -48,6 +48,7 @@ from meho_backplane.db.models import Sensor, SensorCadenceKind, Tenant
 from meho_backplane.operations.ingest import (
     EndpointDescriptorProto,
     IngestionResult,
+    register_ingested,
     register_ingested_operations,
 )
 from meho_backplane.settings import get_settings
@@ -319,6 +320,34 @@ async def test_global_ingest_lists_every_tenants_sensors(
     assert [(s.id, s.name, s.tenant_id) for s in change.affected_sensors] == [
         (sensor_a, "a-pets-watch", tenant_a),
         (sensor_b, "b-pets-watch", tenant_b),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sensor_lookup_in_batches_gives_the_result_of_one_query(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More changed operations than one batch holds: the same answer as one query."""
+    monkeypatch.setattr(register_ingested, "_SENSOR_BATCH", 2)
+    op_ids = [f"GET:/pets{i}" for i in range(5)]
+    await _register([_proto(op_id) for op_id in op_ids], stub_embedding_service)
+    tenant_a, first = await _seed_sensor(name="a-watch", op_id=op_ids[0])
+    _, second = await _seed_sensor(name="b-watch", op_id=op_ids[0], tenant_id=tenant_a)
+    _, third = await _seed_sensor(name="c-watch", op_id=op_ids[3], tenant_id=tenant_a)
+    _, fourth = await _seed_sensor(name="d-watch", op_id=op_ids[4], tenant_id=tenant_a)
+
+    result = await _register(
+        [_proto(op_id, safety_level="caution") for op_id in op_ids], stub_embedding_service
+    )
+
+    assert [
+        (c.op_id, [(s.id, s.name) for s in c.affected_sensors]) for c in result.safety_changes
+    ] == [
+        (op_ids[0], [(first, "a-watch"), (second, "b-watch")]),
+        (op_ids[1], []),
+        (op_ids[2], []),
+        (op_ids[3], [(third, "c-watch")]),
+        (op_ids[4], [(fourth, "d-watch")]),
     ]
 
 

@@ -35992,6 +35992,15 @@
             "title": "Notify Min State",
             "default": "critical"
           },
+          "no_answer_state": {
+            "type": "string",
+            "enum": [
+              "degraded",
+              "critical"
+            ],
+            "title": "No Answer State",
+            "default": "degraded"
+          },
           "investigator_prompt": {
             "type": "string",
             "maxLength": 4096,
@@ -36067,6 +36076,15 @@
               "critical"
             ],
             "title": "Notify Min State"
+          },
+          "no_answer_state": {
+            "type": "string",
+            "enum": [
+              "degraded",
+              "critical"
+            ],
+            "title": "No Answer State",
+            "default": "degraded"
           },
           "investigator_prompt": {
             "type": "string",
@@ -36275,6 +36293,15 @@
             ],
             "title": "Notify Min State",
             "default": "critical"
+          },
+          "no_answer_state": {
+            "type": "string",
+            "enum": [
+              "degraded",
+              "critical"
+            ],
+            "title": "No Answer State",
+            "default": "degraded"
           },
           "investigator_prompt": {
             "type": "string",
@@ -36600,6 +36627,15 @@
             ],
             "title": "Notify Min State"
           },
+          "no_answer_state": {
+            "type": "string",
+            "enum": [
+              "degraded",
+              "critical"
+            ],
+            "title": "No Answer State",
+            "default": "degraded"
+          },
           "investigator_prompt": {
             "type": "string",
             "nullable": true,
@@ -36697,12 +36733,21 @@
             ],
             "nullable": true,
             "title": "Notify Min State"
+          },
+          "no_answer_state": {
+            "type": "string",
+            "enum": [
+              "degraded",
+              "critical"
+            ],
+            "nullable": true,
+            "title": "No Answer State"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "DashboardUpdate",
-        "description": "Request body for ``PATCH /api/v1/checks/dashboards/{dashboard_id}``.\n\nEvery field is optional; at least one must be set. A field that is left\nout, or sent as ``null``, keeps its value.\n\n* ``add_sensor_ids`` / ``remove_sensor_ids`` -- Sensors to add to or\n  remove from the members. One id cannot be in both lists.\n* ``notify_email`` -- one or more comma-separated recipients. An empty\n  string turns mail off.\n* ``notify_min_state`` -- the state a change must reach before mail is\n  sent."
+        "description": "Request body for ``PATCH /api/v1/checks/dashboards/{dashboard_id}``.\n\nEvery field is optional; at least one must be set. A field that is left\nout, or sent as ``null``, keeps its value.\n\n* ``add_sensor_ids`` / ``remove_sensor_ids`` -- Sensors to add to or\n  remove from the members. One id cannot be in both lists.\n* ``notify_email`` -- one or more comma-separated recipients. An empty\n  string turns mail off.\n* ``notify_min_state`` -- the state a change must reach before mail is\n  sent.\n* ``no_answer_state`` -- what a member check without an answer counts\n  as: ``degraded`` or ``critical``."
       },
       "DbStatus": {
         "properties": {

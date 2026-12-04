@@ -143,6 +143,7 @@ from meho_backplane.agent.run import BudgetExceededError
 from meho_backplane.auth.agent_token import AgentTokenError
 from meho_backplane.auth.operator import Operator
 from meho_backplane.checks.assertions import CheckState
+from meho_backplane.checks.auth_park import AUTH_PARK_REASON
 from meho_backplane.checks.events import publish_dashboard_changed, target_name
 from meho_backplane.checks.findings import (
     NOISE_SLUG_PREFIX,
@@ -163,6 +164,7 @@ from meho_backplane.checks.rollup import (
     _STALE_GRACE_SECONDS,
     MemberEvaluation,
     MemberState,
+    NoAnswerState,
     _as_utc,
     evaluate_member,
     fold,
@@ -607,8 +609,9 @@ async def _claim_dashboard_in_session(
     dashboard = await session.get(CheckDashboard, dashboard_id, populate_existing=True)
     if dashboard is None or dashboard.tenant_id != tenant_id:
         return _DashboardClaims(transition=None, member_notices=[])
+    no_answer = cast(NoAnswerState, dashboard.no_answer_state)
     evaluations: list[_MemberRow] = [
-        (link, s, evaluate_member(_member_state(s), now))
+        (link, s, evaluate_member(_member_state(s), now, no_answer))
         for link, s in await _member_rows(session, dashboard_id=dashboard_id)
     ]
     current = fold([e for _, _, e in evaluations])
@@ -988,6 +991,7 @@ def _member_state(sensor: Sensor) -> MemberState:
         last_evaluated_at=sensor.last_evaluated_at,
         next_fire_at=sensor.next_fire_at,
         state_since=sensor.state_since,
+        paused_after_refused_sign_in=sensor.status_reason == AUTH_PARK_REASON,
     )
 
 

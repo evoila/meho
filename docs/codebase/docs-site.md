@@ -25,7 +25,7 @@ force nav curation of files that were never written for outsiders.
 | `docs-site/` | repo root | Page sources; one directory per top-level nav section, `index.md` each |
 | `.github/workflows/docs-site.yml` | workflows | PR check (`mkdocs build --strict`) + tag-push deploy (mike → gh-pages) |
 | `scripts/ci/docs_deploy.sh` | scripts/ci | The deploy step: which version a tag publishes under, and whether it moves `latest` |
-| `scripts/ci/docs_republish.sh` | scripts/ci | The republish step: publishes main again under the newest final release's version and moves `latest` |
+| `scripts/ci/docs_publish_dev.sh` | scripts/ci | The main step: publishes main as the version `dev`; never moves `latest` |
 | `scripts/ci/docs_pages.sh` | scripts/ci | Shared by both scripts: fetches `gh-pages` and tries again when a push is refused |
 | `backend/pyproject.toml` `[dependency-groups].docs` | backend | Locked toolchain pins (mkdocs-material, mike) riding `uv.lock` + Dependabot |
 | `gh-pages` branch | remote only | mike-managed publish target; never edited by hand |
@@ -53,7 +53,10 @@ One docs version **per minor**, with a `latest` alias:
     to the `1.0` folder, so writing the rc into `1.0` would show rc
     pages to every reader of `latest`. The script finds final tags with
     `git ls-remote --tags origin`.
-- `scripts/ci/docs_deploy.sh` holds these rules.
+- Main is published as its own version `dev`, titled "next release
+  (not released yet)". It never gets `latest` and is never the site
+  default (see "Control flow (publish from main)").
+- `scripts/ci/docs_deploy.sh` holds the tag rules.
   `backend/tests/test_ci_docs_deploy.py` runs it with the real mike
   against a local `origin` and checks the pages behind `latest`.
 
@@ -85,42 +88,49 @@ One docs version **per minor**, with a `latest` alias:
 PRs touching the site (or the toolchain lock) get a `mkdocs build
 --strict` check instead; nothing deploys from PRs.
 
-## Control flow (republish from main)
+## Control flow (publish from main)
 
-A docs fix is on the public site the same week, with no hand step.
+The pages behind `latest` always come from the newest release tag. So
+the install guide a person reads fits the release they install: it
+never names a chart value or a CLI flag that came after that release.
+Main is ahead of the newest release, so it has its own version.
 
 1. A push to `main` that changes `docs-site/**` or `mkdocs.yml` runs the
    same `deploy` job (a manual run of the workflow on `main` does too).
-2. The deploy step runs `scripts/ci/docs_republish.sh`. It finds the
-   newest final tag (`vMAJOR.MINOR.PATCH`, no `-`) with `git ls-remote`
-   and takes its `MAJOR.MINOR` as the version.
-3. `mike deploy --update-aliases <version> latest` builds main and
-   commits it onto the local `gh-pages` branch. `latest` points at that
-   version, so it shows the docs of the newest release, built from main.
-   When main is on a minor that has no final release yet, its docs still
-   go out under the newest final release's version.
+2. The deploy step runs `scripts/ci/docs_publish_dev.sh`.
+3. `mike deploy --title "next release (not released yet)" dev` builds
+   main and commits it onto the local `gh-pages` branch. No alias and no
+   `set-default`: `latest` and the site root stay on the newest release.
 4. Guards before the plain `git push` (they run again after a retry):
-   - no push when the pages are the same as on the remote branch (the
-     build time line does not count), so no empty commit;
-   - no push when a file outside the republished version folder would
-     be deleted (other versions, `versions.json`, the site root). Inside
-     that folder the pages follow main: a page that main moved or
-     removed goes away there, and the script lists it;
+   - no push when the pages are the same as on the remote branch, so no
+     empty commit. The build time line and the two files `sitemap.xml`
+     and `sitemap.xml.gz` do not count, because each build writes its date
+     there. When a page changed, the push takes the new sitemap files too;
+   - no push when a file outside `dev/` would be deleted (the release
+     versions, `versions.json`, the site root). Inside `dev/` the pages
+     follow main: a page that main moved or removed goes away there, and
+     the script lists it;
    - both file counts are printed.
-5. The reachability gate runs as for a tag. It is skipped when nothing
-   was pushed.
+5. The reachability gate runs as for a tag, on `<site>/dev/`. It is
+   skipped when nothing was pushed.
+
+A guide fix for a released version goes public with the next release,
+or with a patch tag (a patch tag publishes its minor again in place).
+To publish the docs of the newest release again (for example after a
+failed run), run the workflow by hand on the tag of the newest release
+only. A run on an older tag publishes that tag's pages and moves the
+default page to the older release.
 
 A tag deploy keeps the `docs-site-gh-pages`
-concurrency group and is never cancelled. The main republish has its own
+concurrency group and is never cancelled. The main publish has its own
 group (`docs-site-gh-pages-main`), because GitHub keeps only one waiting
 run per group and a later main run would replace a waiting tag deploy.
 The two can overlap. So when a push is refused because `gh-pages` moved,
 both scripts fetch it again, build again and push again
-(`scripts/ci/docs_pages.sh`). Before each try they read the tags again:
-the republish takes the newest final release again (a release tagged
-during the run gets `latest`), and a release candidate checks again
-whether its minor has a final tag. The republish also checks its guards
-again. Each script tries at most 3 times, then fails with a message.
+(`scripts/ci/docs_pages.sh`). Before each try a release candidate checks
+the tags again: has its minor got a final tag? The main publish checks
+its guards again. Each script tries at most 3 times, then fails with a
+message.
 
 ## Local development
 

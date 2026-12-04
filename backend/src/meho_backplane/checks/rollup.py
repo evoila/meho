@@ -57,6 +57,29 @@ is not held.
 
 **Fold:** worst-of over contributions (``ok < degraded < critical``). Zero
 members -> ``unknown``; ``>= 1`` member but all ``skip`` -> ``skip``.
+
+**A check without an answer** (the Dashboard's ``no_answer_state``):
+
+* ``degraded`` (the default) -- every rule above holds as written.
+* ``critical`` -- a member counts as ``critical`` only in two cases:
+
+  * its last confirmed result is ``unknown`` (``last_state == "unknown"``
+    and ``state_since`` is set). The hold time applies as for every
+    failing result;
+  * MEHO paused it after refused sign-ins
+    (:attr:`MemberState.paused_after_refused_sign_in`). It is not left out
+    and counts as ``critical`` at once, with no hold time: MEHO does not
+    run it again, so no later result could end a hold.
+
+  In every other case a raw ``unknown`` contributes ``degraded``, as
+  today: a late member, a member that never ran, and a first reading that
+  still waits for its confirmation (``state_since`` not set). A member
+  that a person paused stays ``skip``. The severity cap applies in all
+  cases.
+
+  So every ``critical`` that the setting causes starts with a result the
+  check posted. The stored state and the mails change only when a member
+  check posts a result; no timer is needed.
 """
 
 from __future__ import annotations
@@ -64,12 +87,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from meho_backplane.checks.assertions import CheckState
 
 __all__ = [
     "MemberEvaluation",
     "MemberState",
+    "NoAnswerState",
     "evaluate_member",
     "fold",
     "rollup",
@@ -86,6 +111,9 @@ _STALE_GRACE_SECONDS = 60
 #: ``degraded`` before folding), so they carry no rank here. Used for both
 #: the worst-of fold and the per-Sensor severity cap.
 _FOLD_ORDER: dict[str, int] = {"ok": 0, "degraded": 1, "critical": 2}
+
+#: What a member check without an answer counts as on a Dashboard.
+NoAnswerState = Literal["degraded", "critical"]
 
 
 @dataclass(frozen=True)
@@ -115,6 +143,10 @@ class MemberState:
     #: When the current ``last_state`` began (bumped transition-only by
     #: ``record_sensor_result``); the hysteresis clock.
     state_since: datetime | None
+    #: ``True`` when MEHO (not a person) paused the Sensor after refused
+    #: sign-ins. Read only on a Dashboard whose ``no_answer_state`` is
+    #: ``critical``.
+    paused_after_refused_sign_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -158,10 +190,10 @@ def _cap(state: str, severity: str) -> CheckState:
     return severity  # type: ignore[return-value]
 
 
-def _derive_raw(state: MemberState, now: datetime) -> CheckState:
+def _derive_raw(state: MemberState, now: datetime, no_answer_state: NoAnswerState) -> CheckState:
     """Derive the member's current raw state (see the module rules)."""
     if state.status == "paused":
-        return "skip"
+        return "unknown" if _paused_by_meho(state, no_answer_state) else "skip"
     if state.last_evaluated_at is None:
         return "unknown"
     if state.next_fire_at is not None:
@@ -171,9 +203,39 @@ def _derive_raw(state: MemberState, now: datetime) -> CheckState:
     return state.last_state
 
 
-def evaluate_member(state: MemberState, now: datetime) -> MemberEvaluation:
-    """Evaluate one member into its ``(raw, effective, pending)`` verdict."""
-    raw = _derive_raw(state, now)
+def _paused_by_meho(state: MemberState, no_answer_state: NoAnswerState) -> bool:
+    """``True`` for a member MEHO paused after refused sign-ins, under ``critical``."""
+    return (
+        no_answer_state == "critical"
+        and state.status == "paused"
+        and state.paused_after_refused_sign_in
+    )
+
+
+def _no_answer_contribution(state: MemberState, no_answer_state: NoAnswerState) -> CheckState:
+    """What a raw ``unknown`` contributes (see the module rules)."""
+    if _paused_by_meho(state, no_answer_state):
+        return "critical"
+    if (
+        no_answer_state == "critical"
+        and state.last_state == "unknown"
+        and state.state_since is not None
+    ):
+        return "critical"
+    return "degraded"
+
+
+def evaluate_member(
+    state: MemberState,
+    now: datetime,
+    no_answer_state: NoAnswerState = "degraded",
+) -> MemberEvaluation:
+    """Evaluate one member into its ``(raw, effective, pending)`` verdict.
+
+    *no_answer_state* is the Dashboard's setting for a check without an
+    answer (see the module rules).
+    """
+    raw = _derive_raw(state, now, no_answer_state)
     if raw == "skip":
         return MemberEvaluation(raw_state="skip", effective_state="skip", pending=False)
     if raw == "ok":
@@ -181,8 +243,15 @@ def evaluate_member(state: MemberState, now: datetime) -> MemberEvaluation:
         return MemberEvaluation(raw_state="ok", effective_state="ok", pending=False)
 
     # raw is one of degraded / critical / unknown -> a failing contribution.
-    contribution: CheckState = "degraded" if raw == "unknown" else raw
+    contribution: CheckState = (
+        _no_answer_contribution(state, no_answer_state) if raw == "unknown" else raw
+    )
     capped = _cap(contribution, state.severity)
+
+    # MEHO does not run a member it paused again, so no later result could
+    # end a hold: it counts at once.
+    if _paused_by_meho(state, no_answer_state):
+        return MemberEvaluation(raw_state=raw, effective_state=capped, pending=False)
 
     # Hysteresis: a failing state that has not yet held for ``for_seconds``
     # contributes ok and is displayed pending. A member with no
@@ -210,6 +279,10 @@ def fold(evaluations: Sequence[MemberEvaluation]) -> CheckState:
     return max(contributions, key=lambda e: _FOLD_ORDER[e.effective_state]).effective_state
 
 
-def rollup(members: Sequence[MemberState], now: datetime) -> CheckState:
+def rollup(
+    members: Sequence[MemberState],
+    now: datetime,
+    no_answer_state: NoAnswerState = "degraded",
+) -> CheckState:
     """Fold member Sensors into one Dashboard state (the read-path entry)."""
-    return fold([evaluate_member(m, now) for m in members])
+    return fold([evaluate_member(m, now, no_answer_state) for m in members])

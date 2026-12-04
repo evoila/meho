@@ -101,7 +101,9 @@ _FINISHED = frozenset({STEP_DONE, STEP_DONE_NO_RESULT, STEP_RUN_AGAIN})
 #: The credential reads a resume may send again: each one only reads, and
 #: changes and stores nothing on any system. A credential read that is not
 #: here is never sent again.
-_READS_SAFE_TO_SEND_AGAIN = frozenset({"vault.kv.read", "vault.kv.list", "vault.kv.compare"})
+_READS_SAFE_TO_SEND_AGAIN = frozenset(
+    {"vault.kv.read", "vault.kv.list", "vault.kv.compare", "vault.kv.read_hidden"}
+)
 
 
 def is_credential_read(op_id: str, op_class: str | None = None) -> bool:

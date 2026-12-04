@@ -47,6 +47,7 @@ from meho_backplane.checks.acknowledgement import (
     active_acknowledgements,
 )
 from meho_backplane.checks.assertions import CheckState
+from meho_backplane.checks.auth_park import AUTH_PARK_REASON
 from meho_backplane.checks.dashboard_repository import (
     create_dashboard,
     delete_dashboard,
@@ -60,6 +61,7 @@ from meho_backplane.checks.dashboard_schemas import (
     DashboardDetail,
     DashboardMemberView,
     DashboardRead,
+    NoAnswerState,
     NotifyMinState,
 )
 from meho_backplane.checks.rollup import (
@@ -134,7 +136,16 @@ def _member_state(sensor: Sensor) -> MemberState:
         last_evaluated_at=sensor.last_evaluated_at,
         next_fire_at=sensor.next_fire_at,
         state_since=sensor.state_since,
+        paused_after_refused_sign_in=sensor.status_reason == AUTH_PARK_REASON,
     )
+
+
+def _evaluate(
+    row: CheckDashboard, sensors: Sequence[Sensor], now: datetime
+) -> list[MemberEvaluation]:
+    """Evaluate every member under the Dashboard's ``no_answer_state``."""
+    no_answer = cast(NoAnswerState, row.no_answer_state)
+    return [evaluate_member(_member_state(s), now, no_answer) for s in sensors]
 
 
 def _member_view(
@@ -166,7 +177,7 @@ def _member_view(
 
 def _to_read(row: CheckDashboard, sensors: Sequence[Sensor], now: datetime) -> DashboardRead:
     """Build the list-row view (rolled-up state + member count)."""
-    state = fold([evaluate_member(_member_state(s), now) for s in sensors])
+    state = fold(_evaluate(row, sensors, now))
     return DashboardRead(
         id=row.id,
         tenant_id=row.tenant_id,
@@ -177,6 +188,7 @@ def _to_read(row: CheckDashboard, sensors: Sequence[Sensor], now: datetime) -> D
         last_rollup_state=cast("CheckState | None", row.last_rollup_state),
         notify_email=row.notify_email,
         notify_min_state=cast("NotifyMinState", row.notify_min_state),
+        no_answer_state=cast("NoAnswerState", row.no_answer_state),
         investigator_prompt=row.investigator_prompt,
         last_mail_at=row.last_mail_at,
         last_mail_sent=row.last_mail_sent,
@@ -194,7 +206,7 @@ def _to_detail(
     acks: dict[uuid.UUID, SensorAcknowledgementRead] | None = None,
 ) -> DashboardDetail:
     """Build the detail view (rolled-up state + per-member breakdown)."""
-    evaluations = [evaluate_member(_member_state(s), now) for s in sensors]
+    evaluations = _evaluate(row, sensors, now)
     state = fold(evaluations)
     acks = acks or {}
     members = [
@@ -210,6 +222,7 @@ def _to_detail(
         last_rollup_state=cast("CheckState | None", row.last_rollup_state),
         notify_email=row.notify_email,
         notify_min_state=cast("NotifyMinState", row.notify_min_state),
+        no_answer_state=cast("NoAnswerState", row.no_answer_state),
         investigator_prompt=row.investigator_prompt,
         last_mail_at=row.last_mail_at,
         last_mail_sent=row.last_mail_sent,
@@ -277,6 +290,7 @@ class CheckDashboardAdminService:
                     notify_email=payload.notify_email,
                     notify_min_state=payload.notify_min_state,
                     investigator_prompt=payload.investigator_prompt,
+                    no_answer_state=payload.no_answer_state,
                 )
                 await session.commit()
             except IntegrityError as exc:

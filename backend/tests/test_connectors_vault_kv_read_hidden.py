@@ -18,7 +18,8 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
+from pathlib import Path
+from types import CodeType, SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -38,10 +39,13 @@ from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.settings import get_settings
 
-_PASSWORD = "Pa55-word-" + "0123456789abcdef"
+#: A made-up value that looks like a password. It is joined when the test
+#: runs, so no constant of this module holds it
+#: (:func:`test_no_constant_holds_the_whole_password`).
+_PASSWORD = "".join(["Pa55-word-", "0123456789abcdef"])
 _PAYLOAD: dict[str, Any] = {
     "data": {
-        "data": {"password": _PASSWORD, "username": "root", "api_key": "sk-" + "x" * 30},
+        "data": {"password": _PASSWORD, "username": "root", "api_key": "".join(["sk-", "x" * 30])},
         "metadata": {
             "version": 4,
             "created_time": "2026-12-01T10:00:00Z",
@@ -115,6 +119,32 @@ async def _register() -> None:
     await ops_kv_read_hidden.register_vault_kv_read_hidden_operation(
         when_to_use="Work with KV v2 secrets.", embedding_service=embedding
     )
+
+
+def _string_constants(code: CodeType) -> Iterator[str]:
+    for const in code.co_consts:
+        if isinstance(const, str):
+            yield const
+        elif isinstance(const, CodeType):
+            yield from _string_constants(const)
+        elif isinstance(const, (tuple, frozenset)):
+            yield from (item for item in const if isinstance(item, str))
+
+
+@pytest.mark.parametrize(
+    ("module", "password"),
+    [
+        (Path(__file__), _PASSWORD),
+        (
+            Path(__file__).parent / "integration" / "test_connectors_vault_dev_e2e.py",
+            "".join(["Pa55-", "word-", "hidden-e2e"]),
+        ),
+    ],
+    ids=["unit", "integration"],
+)
+def test_no_constant_holds_the_whole_password(module: Path, password: str) -> None:
+    code = compile(module.read_text(encoding="utf-8"), str(module), "exec")
+    assert not [const for const in _string_constants(code) if password in const]
 
 
 def test_the_answer_holds_key_names_and_metadata_but_no_value() -> None:

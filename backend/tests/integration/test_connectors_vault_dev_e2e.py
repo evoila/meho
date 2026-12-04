@@ -734,7 +734,7 @@ async def test_kv_read_hidden_against_dev_vault(
     """
     target, addr = vault_e2e
     kv = _root_client(addr).secrets.kv.v2
-    value = "Pa55-" + "word-" + "hidden-e2e"
+    value = "".join(["Pa55-", "word-", "hidden-e2e"])
     for name in ("good", "deleted", "destroyed"):
         kv.create_or_update_secret(
             path=f"app/hidden-{name}",

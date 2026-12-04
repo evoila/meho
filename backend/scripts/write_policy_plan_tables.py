@@ -5,8 +5,9 @@
 """Write the tables of the policy plan into the docs.
 
 The tables live in one data file, ``backend/tests/policy_plan/plan_tables.yaml``.
-This command writes the default policy, the "who approves" table and the
-high-risk targets table into ``docs/codebase/policy.md``. Each table sits between two marker lines:
+This command writes the default policy, the "who approves" table, the
+high-risk targets table and the table of the level of an imported operation
+into ``docs/codebase/policy.md``. Each table sits between two marker lines:
 
     <!-- policy-plan:<name> -->
     ...
@@ -37,6 +38,7 @@ COMMAND = "cd backend && uv run python -m scripts.write_policy_plan_tables"
 DEFAULT_POLICY = "default-policy"
 WHO_APPROVES = "who-approves"
 HIGH_RISK = "high-risk"
+IMPORTED_LEVEL = "imported-level"
 
 
 class PlanTablesError(Exception):
@@ -146,12 +148,23 @@ def render_high_risk(plan: dict[str, Any]) -> str:
     return "\n".join([*_table(header, rows), "", part["text"]])
 
 
+def render_imported_level(plan: dict[str, Any]) -> str:
+    part = plan["imported_level"]
+    levels = plan["levels"]
+    header = ["Stored level", *(f"Facts give `{level}`" for level in levels)]
+    rows = [
+        [f"`{row['stored']}`", *(f"`{row[level]}`" for level in levels)] for row in part["rows"]
+    ]
+    return "\n".join([*_table(header, rows), "", part["text"]])
+
+
 def render_blocks(plan: dict[str, Any]) -> dict[str, str]:
     """The text between the markers of each table."""
     return {
         DEFAULT_POLICY: render_default_policy(plan),
         WHO_APPROVES: render_who_approves(plan),
         HIGH_RISK: render_high_risk(plan),
+        IMPORTED_LEVEL: render_imported_level(plan),
     }
 
 

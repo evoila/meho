@@ -1281,8 +1281,8 @@ The web console is the one place where MEHO shows a secret value.
   A Vault read shows the Vault view; any other operation shows its answer
   as JSON. The Vault view's "Show value" link and the approval page (for
   the person who asked, once the request is approved) open this page.
-- **The fresh sign-in.** MEHO shows a value only when the person's second
-  sign-in is at most 300 seconds old
+- **The fresh sign-in.** MEHO checks, at the moment it decides to send the
+  value, that the person's second sign-in is at most 300 seconds old
   (`ui/routes/secret_values/sign_in.py`, `has_fresh_secret_sign_in`). The
   second sign-in is the console's approval sign-in
   (`/ui/auth/approval-sign-in`, `ui/auth/approval_sign_in_routes.py`); the
@@ -1300,8 +1300,10 @@ The web console is the one place where MEHO shows a secret value.
   right after the commit, with no more checks. When the sign-in is too old
   at that moment, the one row says `refused` /
   `sign_in_too_old_during_read`, and the page's "sign in again" answer
-  goes out in place of the value. When the commit fails, neither row is
-  stored and MEHO answers `500` with no value. Each request starts with
+  goes out in place of the value. When the check itself fails, the one
+  row says `failed` / `error`, and MEHO answers `500` with no value. When
+  the commit fails, neither row is stored and MEHO answers `500` with no
+  value. Each request starts with
   its own empty last step, and the middleware clears it when the request
   ends. Other MEHO middlewares run after the audit middleware; they do not
   copy, log or keep the answer. The production app sends all three pages
@@ -1353,8 +1355,10 @@ The web console is the one place where MEHO shows a secret value.
   error keeps `error`. A row
   says `shown` only when the run ended `ok`, MEHO marked the answer as
   holding a value, and at least one hidden field has a value; so a `shown`
-  row always names at least one field. A field with the value `null`
-  holds no value. For the Vault read only the fields of the secret
+  row always names at least one field. One walk of the result
+  (`shown_field_names`) finds the fields, the way the page shows the
+  result: a field with the value `null`, or with only `null` inside,
+  holds no value, and a key with a dot in it is one field. For the Vault read only the fields of the secret
   (`data.<key>`) count: a deleted version answers `data: null`, and its
   row says `failed` / `no_value` with no field. A row lists `fields` only when it
   says `shown`. A field that the connector

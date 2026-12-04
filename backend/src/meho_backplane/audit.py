@@ -132,6 +132,7 @@ import json
 import time
 import uuid
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
@@ -194,6 +195,19 @@ _AUDIT_FAILURE_BODY: Final[bytes] = json.dumps({"detail": "audit_write_failed"})
 
 _RESPONSE_START: Final[str] = "http.response.start"
 _RESPONSE_BODY: Final[str] = "http.response.body"
+
+#: The fail-closed 500 as ASGI messages.
+_AUDIT_FAILURE_MESSAGES: Final[list[Message]] = [
+    {
+        "type": _RESPONSE_START,
+        "status": 500,
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(_AUDIT_FAILURE_BODY)).encode("ascii")),
+        ],
+    },
+    {"type": _RESPONSE_BODY, "body": _AUDIT_FAILURE_BODY},
+]
 
 #: Lower-cased request-header name carrying the external change-ticket
 #: reference for a REST, dispatch or MCP call (work_ref I1-T2 #1657;
@@ -561,7 +575,8 @@ async def _commit_rows(
     """Commit the request's own *row* and the row of the last *step* in one commit.
 
     The step decides once, after the flush and right before the commit. A
-    failed commit stores neither row.
+    failed commit stores neither row. When the step's check itself fails,
+    its row says ``error`` and the answer is the fail-closed 500.
     """
     if step is not None:
         await step.prepare()
@@ -571,7 +586,15 @@ async def _commit_rows(
             await session.flush()
         settled = None
         if step is not None:
-            settled = step.settle(status_code, failed=failed)
+            try:
+                settled = step.settle(status_code, failed=failed)
+            except Exception:
+                structlog.get_logger().exception("audit_last_step_failed")
+                settled = replace(
+                    step.settle(500, failed=True), instead=_AUDIT_FAILURE_MESSAGES, no_store=False
+                )
+                if row is not None:
+                    row.status_code = 500
             session.add(settled.row)
         await session.commit()
     return settled
@@ -940,22 +963,8 @@ async def _send_audit_failure_response(send: Send) -> None:
     body is a fixed module constant; no operator-controllable
     substrings can leak through.
     """
-    await send(
-        {
-            "type": _RESPONSE_START,
-            "status": 500,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(_AUDIT_FAILURE_BODY)).encode("ascii")),
-            ],
-        },
-    )
-    await send(
-        {
-            "type": _RESPONSE_BODY,
-            "body": _AUDIT_FAILURE_BODY,
-        },
-    )
+    for message in _AUDIT_FAILURE_MESSAGES:
+        await send(dict(message))
 
 
 def _add_audit_id_header(buffered: list[Message], audit_id: uuid.UUID | None) -> None:

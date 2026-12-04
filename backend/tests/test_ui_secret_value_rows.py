@@ -51,6 +51,7 @@ from meho_backplane.ui.auth.session_store import create_session, reset_fernet_ca
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.routes import build_router as build_ui_router
 from meho_backplane.ui.routes.operations import routes as operations_routes
+from meho_backplane.ui.routes.secret_values import audit as secret_value_audit
 from meho_backplane.ui.routes.secret_values.audit import REASONS
 from meho_backplane.ui.routes.vault import routes as vault_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
@@ -487,6 +488,94 @@ def test_a_failed_commit_sends_no_value_and_leaves_no_shown_row(
     assert answer.json() == {"detail": "audit_write_failed"}
     assert SECRET_VALUE not in answer.text
     assert _rows() == []
+
+
+@pytest.mark.parametrize("page", ["secret-values", "vault", "operations"])
+def test_a_failing_last_check_writes_one_error_row_and_sends_no_value(
+    monkeypatch: pytest.MonkeyPatch, page: str
+) -> None:
+    """The last sign-in check raises: the fixed 500 with no value, and one ``failed`` row.
+
+    Only a failed database write leaves no row.
+    """
+
+    def _check(operator: Any, proof: Any) -> bool:
+        raise RuntimeError("the last check failed")
+
+    monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _check)
+
+    with production_logging():
+        answer = _ask_through_the_production_app(monkeypatch, page, 0)
+
+    assert answer.status_code == 500
+    assert answer.json() == {"detail": "audit_write_failed"}
+    assert SECRET_VALUE not in answer.text
+    assert [(row["outcome"], row["reason"], row["fields"]) for row in _rows()] == [
+        ("failed", "error", [])
+    ]
+
+
+_DOT_VALUE = "made-up-" + "dot-7700"
+_LIST_VALUE = "made-up-" + "list-7700"
+
+#: Odd results: the op, the result, and the fields the page shows with a value.
+_ODD_RESULTS: list[tuple[str, str, dict[str, Any], list[str]]] = [
+    (
+        "key-with-a-dot-and-a-nested-null",
+        "app.config.read",
+        {"db.password": _DOT_VALUE, "db": {"password": None}},
+        ["db.password"],
+    ),
+    ("only-a-nested-null", "app.config.read", {"db": {"password": None}}, []),
+    (
+        "a-list",
+        "app.config.read",
+        {"items": [{"token": _LIST_VALUE}, {"token": None}]},
+        ["items.0.token"],
+    ),
+    ("an-empty-text", "app.config.read", {"password": ""}, ["password"]),
+    (
+        "vault-key-with-a-dot",
+        READ_OP,
+        {"data": {"db.password": _DOT_VALUE, "db": {"password": None}}, "version": 1},
+        ["data.db.password"],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("case", "op_id", "result", "fields"), _ODD_RESULTS, ids=[c[0] for c in _ODD_RESULTS]
+)
+def test_the_row_names_exactly_the_fields_the_page_shows(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    op_id: str,
+    result: dict[str, Any],
+    fields: list[str],
+) -> None:
+    """One walk of the result gives the fields of the row; the last check runs for each value."""
+    checks: list[bool] = []
+    check = secret_value_audit.is_fresh_secret_sign_in
+
+    def _counted(operator: Any, proof: Any) -> bool:
+        checks.append(check(operator, proof))
+        return checks[-1]
+
+    monkeypatch.setattr(secret_value_audit, "is_fresh_secret_sign_in", _counted)
+    answer_of_run = {**_answer("ok", result), "op_id": op_id}
+    monkeypatch.setattr(operations_routes, "call_operation", _marked(answer_of_run))
+
+    answer = _production_console(0).operations_call(op_id=op_id)
+
+    assert answer.status_code == 200, answer.text
+    rows = _rows()
+    assert [row["fields"] for row in rows] == [fields]
+    assert rows[0]["outcome"] == ("shown" if fields else "failed")
+    assert checks == ([True] if fields else [])
+    for value in (_DOT_VALUE, _LIST_VALUE):
+        if value in str(result):
+            assert value in answer.text
+    assert secret_value_audit.shown_field_names(op_id, result) == fields
 
 
 @pytest.mark.parametrize("page", ["vault", "operations"])

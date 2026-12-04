@@ -2889,9 +2889,9 @@ for the person who asked, not a run. The code is in
   same tenant, once, within `APPROVAL_REVEAL_FETCH_WINDOW_SECONDS`. A
   request of another person, another tenant, or without `reveal_secret`
   is a `404`.
-- **A fresh sign-in before the console shows a value.** The console
-  shows a value only when the person's second sign-in is at most 300
-  seconds old (`ui/routes/secret_values/sign_in.py`,
+- **A fresh sign-in before the console shows a value.** MEHO checks, at
+  the moment it decides to send the value, that the person's second
+  sign-in is at most 300 seconds old (`ui/routes/secret_values/sign_in.py`,
   `has_fresh_secret_sign_in`). The second sign-in is the console's own
   approval sign-in (`ui/auth/approval_sign_in_routes.py`,
   `prompt=login`, `max_age=0`); the proof is the `auth_time` of its token

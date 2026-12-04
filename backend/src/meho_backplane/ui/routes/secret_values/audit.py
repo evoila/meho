@@ -41,8 +41,6 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._secret_values import (
     CALLER_ONLY_VALUE_MARK,
-    fingerprint_hidden_values,
-    fingerprinted_paths,
     hide_secret_values,
     without_caller_only_fields,
 )
@@ -262,17 +260,19 @@ def shown_field_names(op_id: str, answer: Any) -> list[str]:
     in the spelling of the redaction manifest (``data.password``,
     ``items.0.token``), and the top-level fields with a value that only the
     caller gets (``register_caller_only_fields``, for example the one-time
-    ``handoff_token``). A field with the value ``null`` holds no value. For
-    the Vault read only the fields of the secret (``data.<key>``) count: a
-    deleted version answers ``data: null`` and shows no field. The values
-    are not kept.
+    ``handoff_token``). One walk of the answer finds them: a field counts
+    when the page shows a value there, so ``null`` and a part with only
+    ``null`` in it count as no value. The names are joined with dots only
+    for the row. For the Vault read only the fields of the secret
+    (``data.<key>``) count: a deleted version answers ``data: null`` and
+    shows no field. The values are not kept.
     """
     if answer is None:
         return []
-    hidden = fingerprint_hidden_values(answer, hide_secret_values(op_id, answer, raw=answer))
-    paths = {path for path in fingerprinted_paths(hidden) if _holds_value(answer, path)}
+    found = _value_fields(answer, hide_secret_values(op_id, answer, raw=answer), ())
     if op_id == _VAULT_KV_READ:
-        paths = {path for path in paths if path.startswith("data.")}
+        found = [path for path in found if len(path) > 1 and path[0] == "data"]
+    paths = {".".join(path) for path in found}
     marked = without_caller_only_fields(op_id, answer)
     caller_only = (
         [k for k, v in answer.items() if v is not None and marked[k] is CALLER_ONLY_VALUE_MARK]
@@ -282,17 +282,35 @@ def shown_field_names(op_id: str, answer: Any) -> list[str]:
     return sorted({*paths, *caller_only})
 
 
-def _holds_value(answer: Any, path: str) -> bool:
-    """Whether the field at the dotted *path* is not ``null``.
+_NOT_SHOWN: Final = object()
 
-    A path that cannot be walked (a key with a dot in it) counts as a value.
+
+def _value_fields(raw: Any, shown: Any, path: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """The key paths where *shown* (the default answer) hides a value of *raw*.
+
+    *raw* and *shown* are walked side by side, as the page shows *raw*.
     """
-    node = answer
-    for name in path.split("."):
-        if isinstance(node, Mapping) and name in node:
-            node = node[name]
-        elif isinstance(node, list) and name.isdigit() and int(name) < len(node):
-            node = node[int(name)]
-        else:
-            return True
+    if isinstance(raw, Mapping) and isinstance(shown, Mapping):
+        return [
+            found
+            for key, value in raw.items()
+            for found in _value_fields(value, shown.get(key, _NOT_SHOWN), (*path, str(key)))
+        ]
+    if isinstance(raw, list) and isinstance(shown, list) and len(raw) == len(shown):
+        return [
+            found
+            for index, (item, other) in enumerate(zip(raw, shown, strict=True))
+            for found in _value_fields(item, other, (*path, str(index)))
+        ]
+    if shown is not _NOT_SHOWN and type(raw) is type(shown) and raw == shown:
+        return []
+    return [path] if _holds_value(raw) else []
+
+
+def _holds_value(node: Any) -> bool:
+    """Whether *node* shows a value: it is not ``null`` and not only ``null`` inside."""
+    if isinstance(node, Mapping):
+        return any(_holds_value(value) for value in node.values())
+    if isinstance(node, list):
+        return any(_holds_value(item) for item in node)
     return node is not None

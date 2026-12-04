@@ -46,8 +46,9 @@ More rules:
       `meho secret read --approval <id> --field <name>`.
     - **Console, for every operation:** the value page,
       `/ui/secret-values/<id>`. The Vault view and the approval page link
-      to it. The console shows the value only when you signed in again
-      in the last 5 minutes; otherwise it shows a link to sign in again.
+      to it. At the moment MEHO decides to send the value, it checks that
+      you signed in again within the last 5 minutes; otherwise it shows a
+      link to sign in again.
       One sign-in covers every value you open in those 5 minutes. Each
       shown value writes an audit row that says it was shown in the web
       console.

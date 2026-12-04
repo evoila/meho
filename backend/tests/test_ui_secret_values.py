@@ -735,10 +735,12 @@ def test_a_vault_read_shows_only_the_fields_of_the_secret_that_hold_a_value(
 
 
 @pytest.mark.parametrize("fails", ["the-check", "the-commit"])
-def test_a_failing_last_step_sends_no_value_and_stores_no_row(
-    monkeypatch: pytest.MonkeyPatch, fails: str
-) -> None:
-    """When the last check or the one commit fails, no value goes out and no row is stored."""
+def test_a_failing_last_step_sends_no_value(monkeypatch: pytest.MonkeyPatch, fails: str) -> None:
+    """When the last check or the one commit fails, no value goes out.
+
+    A failed check writes one ``failed`` / ``error`` row with the request's
+    row. Only a failed commit stores no row.
+    """
     request_id = asyncio.run(approved_reveal(_requester()))
     console = _Console()
     console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
@@ -781,5 +783,8 @@ def test_a_failing_last_step_sends_no_value_and_stores_no_row(
             return list((await session.execute(select(AuditLog.path))).scalars())
 
     paths = asyncio.run(_request_rows())
-    assert f"/ui/secret-values/{request_id}" not in paths
-    assert "secret_value.web_console" not in paths
+    stored = fails == "the-check"
+    assert (f"/ui/secret-values/{request_id}" in paths) is stored
+    assert paths.count("secret_value.web_console") == (1 if stored else 0)
+    if stored:
+        assert _outcomes() == [("failed", "error")]

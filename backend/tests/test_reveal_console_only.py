@@ -64,9 +64,6 @@ from tests.mcp_test_fixtures import (
 
 __all__ = ["isolated_registry", "required_settings_env"]
 
-#: The MCP test fixtures every test here uses.
-pytestmark = pytest.mark.usefixtures("isolated_registry", "required_settings_env")
-
 #: A person on the default working surface.
 _PERSON = build_operator(TenantRole.OPERATOR, scopes=frozenset())
 

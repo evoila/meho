@@ -53,9 +53,8 @@ More rules:
       `POST /api/v1/approvals/<id>/reveal` and, with the switch
       `MCP_REVEAL_FETCH` on, `call_operation` with
       `approval_request_id: <id>` answer with one sentence and the link
-      to the value page. `meho secret read --approval <id>` sends no
-      call and prints the same sentence and link. Nothing runs, and the
-      approval stays usable.
+      to the value page. Every caller outside the console gets that
+      sentence and link. Nothing runs, and the approval stays usable.
     - **Console, for every operation:** the value page,
       `/ui/secret-values/<id>`. The Vault view and the approval page link
       to it. The console shows the value only when you signed in again

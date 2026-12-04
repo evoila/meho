@@ -778,8 +778,9 @@ The rule lives in one place, `operations/credential_read.py`
   secret view sends the flag, so it shows "waiting for approval" with a
   link to the request and a "Show value" link to the console's value page
   (`/ui/secret-values/{id}`). The view sends the read only after a fresh
-  second sign-in ([approvals.md](approvals.md)). `meho secret read
-  --approval <id>` sends no call and prints the link to that page.
+  second sign-in ([approvals.md](approvals.md)). A fetch of that request
+  from outside the console gets the fixed sentence and the link to that
+  page, and uses up nothing.
 
 #### Caller-address floor
 

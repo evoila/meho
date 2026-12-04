@@ -2005,23 +2005,22 @@ func TestRequesterNoteForACallSentAgain(t *testing.T) {
 	}
 }
 
-// TestApprovedStepNamesTheValuePage — after the approve of a reveal, the
-// CLI prints the server's step when the answer has one. Its own text names
-// the value page in the web console, for every operation, and no other way.
-func TestApprovedStepNamesTheValuePage(t *testing.T) {
+// TestApprovedStepNamesOnlyWaysThatGiveTheValue — after the approve of a
+// reveal, the CLI prints the server's step when the answer has one. Its
+// own text names the REST route for every operation, and `meho secret read`
+// and the console button as ways only for vault.kv.read.
+func TestApprovedStepNamesOnlyWaysThatGiveTheValue(t *testing.T) {
 	yes := true
 	export := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "secret.handoff.export"}
-	read := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "vault.kv.read"}
-	for _, d := range []*api.ApprovalRequestView{export, read} {
-		note := approvedStep(nil, stubID, d)
-		if !strings.Contains(note, "opens the value page in the web console, /ui/secret-values/"+stubID) {
-			t.Errorf("%s must name the value page; got %q", d.OpId, note)
-		}
-		if strings.Contains(note, "/reveal") || strings.Contains(note, "secret read") {
-			t.Errorf("%s must name no other way; got %q", d.OpId, note)
-		}
+	note := approvedStep(nil, stubID, export)
+	if !strings.Contains(note, ": POST /api/v1/approvals/"+stubID+"/reveal (only for a vault.kv.read request also") {
+		t.Errorf("an export must name the REST route, and the command line only for vault.kv.read; got %q", note)
 	}
-	server := "Approved. The operation did not run. It runs once: the value page in the web console."
+	read := &api.ApprovalRequestView{RevealSecret: &yes, OpId: "vault.kv.read"}
+	if note := approvedStep(nil, stubID, read); !strings.Contains(note, "meho secret read --approval "+stubID) {
+		t.Errorf("vault.kv.read must name `meho secret read`; got %q", note)
+	}
+	server := "Approved. The operation did not run. It runs once: `POST /api/v1/approvals/x/reveal`."
 	if note := approvedStep(&server, stubID, export); note != server {
 		t.Errorf("the server's step must win; got %q", note)
 	}

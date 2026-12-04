@@ -91,9 +91,10 @@ func NewRootCmd() *cobra.Command {
 			"passed on the command line, so it never lands in shell history, ps\n" +
 			"output, or the op params; the response returns only the move\n" +
 			"status, the value's SHA-256, and its byte length.\n\n" +
-			"`read` sends no call. MEHO shows secret values only in the web\n" +
-			"console, so it writes no value: it prints one sentence and the link\n" +
-			"to the web console on stderr.\n\n" +
+			"`read` is the pipe-only emergency credential path: it dispatches\n" +
+			"the audited vault.kv.read op (connector vault-1.x, NOT the broker),\n" +
+			"extracts one --field client-side, and writes only that raw value to\n" +
+			"stdout. It refuses to run when stdout is a terminal.\n\n" +
 			"move is change-class (it requires approval): an unapproved\n" +
 			"dispatch parks at status=awaiting_approval until a human approves\n" +
 			"through the approval queue.\n\n" +

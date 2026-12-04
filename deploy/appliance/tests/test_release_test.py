@@ -17,6 +17,7 @@ first-login.exp against a stand-in ssh.
 from __future__ import annotations
 
 import base64
+import http.server
 import importlib.util
 import io
 import json
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import types
 import unittest
 import urllib.error
@@ -35,6 +37,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 APPLIANCE = Path(__file__).resolve().parents[1]
 RELEASE = APPLIANCE / "tests" / "release"
@@ -240,6 +243,42 @@ class KeycloakFirstLoginTests(unittest.TestCase):
             self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))
             self.assertEqual(b"MadeUpSecretForTests", base64.b32decode(path.read_text().strip()))
 
+    def test_no_redirect_to_another_site_is_followed(self) -> None:
+        hits: list[str] = []
+
+        class Site(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                hits.append(f"{self.server.server_port}{self.path}")
+                if self.path == "/same":
+                    self.send_response(302)
+                    self.send_header("Location", "/done")
+                elif self.path == "/other":
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{other.server_port}/callback?code=x")
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args) -> None:  # type: ignore[no-untyped-def]
+                pass
+
+        servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) for _ in range(2)]
+        start, other = servers
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        site = f"http://127.0.0.1:{start.server_port}"
+        with mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"}):
+            opener = kc.opener_for(f"{site}/", None, None)
+            with opener.open(f"{site}/same", timeout=10) as reply:
+                self.assertEqual(f"{site}/done", reply.geturl())
+            with self.assertRaises(kc.LoginError) as caught:
+                opener.open(f"{site}/other", timeout=10)
+        self.assertEqual(f"a redirect goes to another site: http://127.0.0.1:{other.server_port}.", str(caught.exception))
+        # The other site got no request: the code in the redirect never left.
+        self.assertEqual([f"{start.server_port}/same", f"{start.server_port}/done", f"{start.server_port}/other"], hits)
+
     def test_main_wants_the_secrets_in_the_environment(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEHO_")}
         result = subprocess.run(
@@ -261,6 +300,23 @@ VALUES = {
     "admin.password": OLD_PASSWORD,
     "admin.ssh_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUpMadeUpMadeUpMadeUp test",
 }
+
+
+class WorkflowMaskTests(unittest.TestCase):
+    def test_every_mask_sends_percent_as_25(self) -> None:
+        # GitHub decodes %25 in ::add-mask::, so a raw % could mask the wrong
+        # text and leave the real value in the log.
+        workflow = (APPLIANCE.parent.parent / ".github" / "workflows" / "release-test-appliance.yml").read_text()
+        masks = re.findall(r"::add-mask::(\S+?)\"", workflow)
+        self.assertEqual(6, len(masks))
+        for mask in masks:
+            self.assertRegex(mask, r"^\$\{\w+//\\%/%25\}$")
+        value = "Ab1%25x%"
+        escaped = subprocess.run(
+            ["bash", "-c", 'v=$1; printf %s "${v//\\%/%25}"', "bash", value],
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout
+        self.assertEqual(value, escaped.replace("%25", "%"))
 
 
 class OvaNameTests(unittest.TestCase):
@@ -367,6 +423,8 @@ class ReleaseTestScriptTests(unittest.TestCase):
             "MEHO_TEST_KNOWN_HOSTS": str(self.tmp / "known_hosts"),
             "MEHO_ADMIN_OLD_PASSWORD": OLD_PASSWORD,
             "MEHO_ADMIN_NEW_PASSWORD": NEW_PASSWORD,
+            # The password the stand-in sudo takes, as on the appliance.
+            "APPLIANCE_PASSWORD": NEW_PASSWORD,
             "MEHO_TEST_NTP": "ntp.example.test",
             "MEHO_TEST_GATEWAY": "192.0.2.1",
             "MEHO_TEST_DNS": "192.0.2.2",
@@ -446,10 +504,10 @@ class ReleaseTestScriptTests(unittest.TestCase):
             echo "ssh $*" >> "$LOG"
             case "$*" in
                 *"sudo -S -p '' test -e /var/lib/meho/firststart.done ")
-                    [[ $(cat) == {NEW_PASSWORD!r} ]] || exit 1
+                    [[ $(cat) == "$APPLIANCE_PASSWORD" ]] || exit 1
                     n=$(( $(<{checks}) + 1 )); echo $n > {checks}; (( n > {done_after} )) ;;
                 *"sudo -S -p '' cat /var/lib/meho/firststart/failed ")
-                    [[ $(cat) == {NEW_PASSWORD!r} ]] || exit 1
+                    [[ $(cat) == "$APPLIANCE_PASSWORD" ]] || exit 1
                     printf '%s' {failed!r}; [[ -n {failed!r} ]] ;;
                 *" /var/lib/meho/"*) echo "Permission denied" >&2; exit 1 ;;
                 *) echo "stdin=$(cat)" >> "$LOG" ;;
@@ -518,8 +576,8 @@ class ReleaseTestScriptTests(unittest.TestCase):
             echo "ssh $*" >> "$LOG"
             bash -c "${!#}"
             """)
-        write_program(self.bin / "sudo", f"""\
-            read -r password; [[ $password == {NEW_PASSWORD!r} ]] || exit 1
+        write_program(self.bin / "sudo", """\
+            read -r password; [[ $password == "$APPLIANCE_PASSWORD" ]] || exit 1
             [[ "$1 $2 $3" == "-S -p " ]] || exit 1
             shift 3; exec "$@"
             """)

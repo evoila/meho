@@ -213,9 +213,27 @@ def next_post(page: Page, secrets: Secrets, key: bytes | None, now: float) -> tu
     raise LoginError(f"Keycloak shows a page this script does not know: '{page.title}' at {urllib.parse.urlsplit(page.url).path}.")
 
 
-def opener_for(host: str, address: str | None, ca_file: str | None) -> urllib.request.OpenerDirector:
-    """A browser for one site: it keeps cookies and trusts only the CA file.
-    With *address*, it reaches *host* there, so the runner needs no DNS entry."""
+class SameSiteRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to the start URL's site, with its scheme:
+    a login code in a redirect never goes over plain HTTP."""
+
+    def __init__(self, scheme: str, netloc: str) -> None:
+        super().__init__()
+        self.site = (scheme, netloc)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        parts = urllib.parse.urlsplit(newurl)
+        if (parts.scheme, parts.netloc) != self.site:
+            raise LoginError(f"a redirect goes to another site: {parts.scheme}://{parts.netloc}.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def opener_for(start_url: str, address: str | None, ca_file: str | None) -> urllib.request.OpenerDirector:
+    """A browser for the start URL's site: it keeps cookies, trusts only the
+    CA file, and follows no redirect to another site. With *address*, it
+    reaches the site's host there, so the runner needs no DNS entry."""
+    start = urllib.parse.urlsplit(start_url)
+    host = start.hostname or ""
     if address:
         real = socket.getaddrinfo
 
@@ -228,6 +246,7 @@ def opener_for(host: str, address: str | None, ca_file: str | None) -> urllib.re
     return urllib.request.build_opener(
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         urllib.request.HTTPSHandler(context=context),
+        SameSiteRedirects(start.scheme, start.netloc),
     )
 
 
@@ -327,7 +346,7 @@ def main(argv: list[str]) -> int:
         os.environ["MEHO_FIRST_LOGIN_PASSWORD"],
         os.environ["MEHO_NEW_PASSWORD"],
     )
-    opener = opener_for(urllib.parse.urlsplit(args.start_url).hostname or "", args.address, args.ca_file)
+    opener = opener_for(args.start_url, args.address, args.ca_file)
     try:
         url, key = first_login(opener, args.start_url, secrets)
         path = urllib.parse.urlsplit(url).path

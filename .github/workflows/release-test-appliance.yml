@@ -130,9 +130,11 @@ jobs:
             fi
           done
           # A secret is masked only as a whole; the steps print parts of it.
+          # Every ::add-mask:: value is sent with % as %25: GitHub decodes
+          # %25 in a workflow command, so a raw % could mask the wrong text.
           IFS=, read -ra dns <<<"${DNS}"
           for value in "${ADDRESS_A%/*}" "${ADDRESS_B%/*}" "${dns[@]// /}"; do
-            [[ -z "${value}" ]] || echo "::add-mask::${value}"
+            [[ -z "${value}" ]] || echo "::add-mask::${value//\%/%25}"
           done
           {
             echo "ADDRESS_A=${ADDRESS_A}"
@@ -150,11 +152,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install expect, nmap and the SSH client
+      - name: Install expect, nmap, gh and the SSH client
+        # The lab runner image has no gh (see appliance-build.yml); a run by
+        # hand needs it to check the build run.
         # scripts/ci/apt_install.sh tries again when the package mirror fails.
         run: |
           set -euo pipefail
           missing=()
+          command -v gh >/dev/null 2>&1 || missing+=(gh)
           command -v expect >/dev/null 2>&1 || missing+=(expect)
           command -v nmap >/dev/null 2>&1 || missing+=(nmap)
           command -v ssh-keygen >/dev/null 2>&1 || missing+=(openssh-client)
@@ -238,14 +243,14 @@ jobs:
           ssh-keygen -q -t ed25519 -N '' -C "meho-release-test-${GITHUB_RUN_ID}" -f "${RUNNER_TEMP}/test-key"
           old=$(python3 deploy/appliance/tests/release/wizard.py password)
           new=$(python3 deploy/appliance/tests/release/wizard.py password)
-          echo "::add-mask::${old}"
-          echo "::add-mask::${new}"
+          echo "::add-mask::${old//\%/%25}"
+          echo "::add-mask::${new//\%/%25}"
           # The admin network: this runner's own address towards the test
           # VMs, so SSH answers the runner and no other machine.
           # A UDP connect sends nothing; it only picks the route.
           runner=$(python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 9)); print(s.getsockname()[0])' "${IP_A}")
           [[ -n "${runner}" ]] || { echo "::error::Cannot find this runner's address towards the test VMs."; exit 1; }
-          echo "::add-mask::${runner}"
+          echo "::add-mask::${runner//\%/%25}"
           {
             echo "MEHO_TEST_SSH_KEY_FILE=${RUNNER_TEMP}/test-key"
             echo "MEHO_TEST_KNOWN_HOSTS=${RUNNER_TEMP}/known_hosts"
@@ -277,9 +282,9 @@ jobs:
             echo "::error::/var/lib/meho/first-login-passwords has no admin_username or no admin_password line."
             exit 1
           fi
-          echo "::add-mask::${password}"
+          echo "::add-mask::${password//\%/%25}"
           new=$(python3 deploy/appliance/tests/release/wizard.py password)
-          echo "::add-mask::${new}"
+          echo "::add-mask::${new//\%/%25}"
           {
             echo "MEHO_FIRST_LOGIN_USERNAME=${username}"
             echo "MEHO_FIRST_LOGIN_PASSWORD=${password}"

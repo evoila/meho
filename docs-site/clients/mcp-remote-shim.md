@@ -264,6 +264,18 @@ error:
 export MEHO_TOKEN="Bearer $(meho login --print-token https://meho.example.com)"
 ```
 
+The CLI does not read `NODE_EXTRA_CA_CERTS`. It trusts the system's
+authorities, plus the CA file you give it with `--ca-file`. So with an
+internal or self-signed CA, give it the same file as Node.js (see
+[Trust the certificate of MEHO](#trust-the-certificate-of-meho)):
+
+```bash
+export MEHO_TOKEN="Bearer $(meho login --print-token --ca-file "$HOME/meho-ca.crt" https://meho.example.com)"
+```
+
+The CLI keeps the path of the file, so later `meho` commands against
+this MEHO trust it too.
+
 To use the token of an existing login without a new login, read it from
 the CLI's credentials file instead; see
 [Reading the raw token](cli.md#reading-the-raw-token).

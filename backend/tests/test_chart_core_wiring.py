@@ -350,7 +350,8 @@ def test_notes_name_the_parts_the_one_time_secrets_and_the_checks(tmp_path: Path
     assert (
         "kubectl -n default get configmap test-core-ca -o jsonpath='{.data.ca\\.crt}' > meho-ca.crt"
     ) in notes
-    assert "meho login https://meho.test" in notes
+    # The CLI has its own trust store, so the login command names the CA file.
+    assert "meho login --ca-file meho-ca.crt https://meho.test" in notes
     assert "meho status" in notes
     assert "https://meho.test/ready" in notes
     assert "MEHO logs in at http://test-vault:8200 with the role meho-mcp on jwt/." in notes

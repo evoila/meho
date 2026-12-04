@@ -6,7 +6,8 @@
 # - backend/tests/test_policy_plan_tables.py fails when a docs table differs
 #   from this file, and checks the shape of this file;
 # - backend/tests/test_policy_level.py runs each cell of `imported_level`
-#   through the level code (policy/level.py).
+#   and each row of `imported_no_preview` through the level code
+#   (policy/level.py) and the run-or-wait code (policy/model.py).
 #
 # After a change here, write the docs again. From backend/:
 #   uv run python -m scripts.write_policy_plan_tables
@@ -147,6 +148,19 @@ imported_level:
     - {stored: dangerous, safe: dangerous, caution: dangerous, dangerous: dangerous, destructive: destructive}
     - {stored: destructive, safe: destructive, caution: destructive, dangerous: destructive, destructive: destructive}
   text: "The stored level comes from the import (the HTTP verb, the import's rule for delete names, the connector's floors and its corrections) or from a later edit of the operation. The raises in \"The level in force\" still count on top: the install, the tenant, the steps and the high-risk raise."
+
+# An imported operation that the level code classes as `destructive` (by its
+# stored level or its facts). MEHO refuses a `destructive` call with no
+# preview, so without a preview such an operation counts as `dangerous`, and
+# every call of it waits for a person. The owner's decision of 4 December
+# 2026. policy/level.py and policy/model.py give these answers;
+# tests/test_policy_level.py runs every row through them, for every caller
+# kind, every role, every agent cell and every grant.
+imported_no_preview:
+  rows:
+    - {preview: true, level: destructive, answer: wait, rule: "model:destructive_waits", grant_runs: false}
+    - {preview: false, level: dangerous, answer: wait, rule: "model:always_waits", grant_runs: false}
+  text: "Without a preview, every call of such an operation waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`."
 
 # 4. The rule table: the attributes of an operation give its lowest risk
 # level. Every rule that fits counts, and the highest level wins. On a tie,

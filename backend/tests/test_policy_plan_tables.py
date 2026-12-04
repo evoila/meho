@@ -21,6 +21,7 @@ from scripts.write_policy_plan_tables import (
     DEFAULT_POLICY,
     HIGH_RISK,
     IMPORTED_LEVEL,
+    IMPORTED_NO_PREVIEW,
     WHO_APPROVES,
     PlanTablesError,
     load_plan,
@@ -72,7 +73,13 @@ _KNOWLEDGE_RULES = ["knowledge_write", "memory_and_broadcast"]
 #: The high-risk rules: the reasons that policy/level.py gives.
 _HIGH_RISK_RULES = ["high_risk_target", "inside_meho"]
 #: The columns that name a row of each table.
-_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2, HIGH_RISK: 1, IMPORTED_LEVEL: 1}
+_KEY_COLUMNS = {
+    DEFAULT_POLICY: 1,
+    WHO_APPROVES: 2,
+    HIGH_RISK: 1,
+    IMPORTED_LEVEL: 1,
+    IMPORTED_NO_PREVIEW: 1,
+}
 
 
 def _cells(line: str) -> list[str]:
@@ -330,12 +337,26 @@ def _check_shape(plan: dict[str, Any]) -> None:
                 "lower than the stored level"
             )
 
+    _check_imported_no_preview(plan["imported_no_preview"]["rows"])
+
     missing = plan["missing_attribute"]
     assert missing["own_code"] == "refused"
     assert missing["package_or_import"] == "destructive"
     for row in plan["rule_table"]:
         if row["rule"].endswith("_not_declared"):
             assert row["level"] == "destructive", row["rule"]
+
+
+def _check_imported_no_preview(rows: list[dict[str, Any]]) -> None:
+    """One row with a preview, one without; each waits, and no grant lets it run."""
+    previews = [str(row["preview"]) for row in rows]
+    _assert_once(previews, ["True", "False"], "imported no-preview rows")
+    for row in rows:
+        assert set(row) == {"preview", "level", "answer", "rule", "grant_runs"}, row
+        assert row["answer"] == "wait", f"imported, preview {row['preview']}: does not wait"
+        assert row["grant_runs"] is False, f"imported, preview {row['preview']}: a grant runs it"
+    (with_preview,) = [row for row in rows if row["preview"]]
+    assert with_preview["level"] == "destructive"
 
 
 def test_policy_plan_tables_shape() -> None:
@@ -382,6 +403,8 @@ _NOT_DECLARED = [
 
 def test_a_missing_attribute_is_the_strictest_case() -> None:
     plan = load_plan()
+    _check_imported_no_preview(plan["imported_no_preview"]["rows"])
+
     missing = plan["missing_attribute"]
     assert missing["own_code"] == "refused"
     assert missing["package_or_import"] == "destructive"
@@ -486,4 +509,15 @@ def test_the_shape_check_fails_on_a_removed_or_doubled_imported_level_row(change
     rows = plan["imported_level"]["rows"]
     plan["imported_level"]["rows"] = rows[1:] if change == "remove" else [*rows, rows[0]]
     with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize(("key", "value"), [("answer", "run"), ("grant_runs", True)])
+def test_the_shape_check_fails_when_an_imported_row_with_no_preview_can_run(
+    key: str, value: object
+) -> None:
+    plan = load_plan()
+    (row,) = [r for r in plan["imported_no_preview"]["rows"] if not r["preview"]]
+    row[key] = value
+    with pytest.raises(AssertionError, match="imported, preview False"):
         _check_shape(plan)

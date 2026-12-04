@@ -19,8 +19,16 @@ from scripts.write_policy_plan_tables import load_plan
 
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
+from meho_backplane.policy.approvals_part import ROLES
 from meho_backplane.policy.level import LevelInForce, Step, level_in_force
 from meho_backplane.policy.meho_itself import MEHO_OWN_CONNECTORS
+from meho_backplane.policy.model import (
+    AgentLimits,
+    ModelAnswer,
+    PolicyCells,
+    column_of,
+    decide,
+)
 
 _TABLE = Path(__file__).parent / "snapshots" / "approval_table.json"
 
@@ -393,3 +401,106 @@ def test_every_imported_level_cell_of_the_plan_is_what_the_level_code_gives() ->
             assert lowest_level(facts_of(operation)).level == by_facts
             answer = level_in_force(operation, high_risk=False)
             assert answer.level == row[by_facts], (row["stored"], by_facts, answer)
+
+
+_ALL_RUN = PolicyCells(
+    personal_agent_caution="run",
+    personal_agent_dangerous="run",
+    service_agent_caution="run",
+    service_agent_dangerous="run",
+)
+_WIDE = AgentLimits(personal_agent="dangerous", service_agent="dangerous")
+#: Every kind of caller that has a column.
+_CALLER_KINDS = ("person", "personal_agent", "service_agent", "system")
+
+
+def _answers(answer: LevelInForce) -> set[tuple[str, str]]:
+    """Every answer of the call, for every caller kind, role, agent cell, limit and grant."""
+    found = set()
+    for kind in _CALLER_KINDS:
+        column = column_of(kind)
+        assert column is not None
+        for role in ROLES:
+            for cells in (PolicyCells.default(), _ALL_RUN):
+                for limits in (AgentLimits(), _WIDE):
+                    for cover in (None, "standing_grant", "run_approval"):
+                        found.add(
+                            decide(
+                                answer.level,
+                                column,
+                                role,
+                                cells,
+                                limits,
+                                None,
+                                cover,  # type: ignore[arg-type]
+                                always_waits=answer.always_waits,
+                            )
+                        )
+    return found
+
+
+def test_an_imported_destructive_row_with_no_preview_is_dangerous_and_always_waits() -> None:
+    """Every stored level and every level of the facts that make the row ``destructive``."""
+    checked = 0
+    for stored in _LEVELS:
+        for by_facts in _LEVELS:
+            operation = _imported_row(stored, by_facts)
+            with_preview = level_in_force(operation, high_risk=False, has_preview=True)
+            if with_preview.level != "destructive":
+                continue
+            assert with_preview.always_waits is False
+            assert _answers(with_preview) == {ModelAnswer("wait", "model:destructive_waits")}
+            answer = level_in_force(operation, high_risk=False, has_preview=False)
+            assert answer.level == "dangerous", (stored, by_facts)
+            assert answer.reasons[-1] == "imported_no_preview"
+            assert answer.always_waits is True
+            assert _answers(answer) == {ModelAnswer("wait", "model:always_waits")}
+            checked += 1
+    assert checked == 7
+
+
+def test_the_no_preview_rule_counts_only_for_a_destructive_imported_row() -> None:
+    for by_facts in _LEVELS[:3]:
+        operation = _imported_row("safe", by_facts)
+        assert level_in_force(operation, high_risk=False, has_preview=False) == level_in_force(
+            operation, high_risk=False
+        )
+    typed = _row("destructive", "lvl.disk.wipe")
+    assert level_in_force(typed, high_risk=False, has_preview=False) == LevelInForce(
+        "destructive", ("code_level",)
+    )
+    unknown = _row("weird", source_kind="ingested", **_ALL_NO)
+    assert level_in_force(unknown, high_risk=False, has_preview=False) == LevelInForce(
+        "destructive", ("unknown_is_destructive",)
+    )
+
+
+def test_a_raise_to_destructive_still_counts_for_an_imported_row_with_no_preview() -> None:
+    operation = _imported_row("destructive", "safe")
+    answer = level_in_force(
+        operation, high_risk=False, overrides=[_Override(_TENANT, "destructive")], has_preview=False
+    )
+    assert answer.level == "destructive"
+    assert answer.reasons == ("imported_stored_level", "imported_no_preview", "raised_by_tenant")
+
+
+def test_an_imported_step_with_no_preview_keeps_destructive() -> None:
+    step = Step(_imported_row("destructive", "destructive"))
+    answer = level_in_force(
+        _row("caution", "lvl.flow.run"),
+        high_risk=False,
+        steps={"POST:/plan/items": step},
+        has_preview=False,
+    )
+    assert answer.level == "destructive"
+    assert answer.always_waits is False
+
+
+def test_every_imported_no_preview_row_of_the_plan_is_what_the_code_gives() -> None:
+    for row in load_plan()["imported_no_preview"]["rows"]:
+        operation = _imported_row("dangerous", "destructive")
+        answer = level_in_force(operation, high_risk=False, has_preview=row["preview"])
+        assert answer.level == row["level"], row
+        expected = ModelAnswer(row["answer"], row["rule"])
+        assert _answers(answer) == {expected}, row
+        assert not row["grant_runs"]

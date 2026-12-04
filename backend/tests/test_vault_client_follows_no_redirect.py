@@ -9,8 +9,9 @@ another path on its own host. The call ends with a fixed sentence, and the
 redirect address gets no request. This holds for a read, a write and the
 login, for a person and for an agent, through ``dispatch()``. The unwrap
 client of the satellite runner, the scheduler's token client and the health
-probe follow no redirect either. Each caller handles the redirect like its
-other Vault failures, and both clients keep the CA file of hvac.
+probe follow no redirect either. Each caller answers the redirect as a
+failed Vault call; the scheduler's token check names the redirect as its own
+reason. Both clients keep the CA file of hvac.
 """
 
 from __future__ import annotations
@@ -94,6 +95,7 @@ class _Server:
     redirect_status: int = 0
     redirect_to: str = ""
     fail_read: bool = False
+    refuse_path: str = ""
     url: str = ""
     paths: list[str] = field(default_factory=list)
     login_reply: str = field(default_factory=lambda: _made_up("login"))
@@ -122,6 +124,8 @@ def _handler(state: _Server) -> type[BaseHTTPRequestHandler]:
             state.paths.append(path)
             if state.redirect_status and path == state.redirect_from:
                 self._reply(state.redirect_status, location=state.redirect_to)
+            elif path == state.refuse_path:
+                self._reply(403, {"errors": ["permission denied"]})
             elif path.endswith("/login"):
                 auth = {"client_token": state.login_reply, "accessor": "a", "policies": []}
                 self._reply(200, {"auth": {**auth, "lease_duration": 60}})
@@ -473,15 +477,31 @@ def _scheduler_data_path() -> str:
     return "/v1/" + vault_path_for_client_id(_AGENT_REF, tenant_id=_TENANT)
 
 
-async def test_scheduler_token_check_answers_not_ok(servers: _Servers) -> None:
-    servers.vault.redirect_from = "/v1/auth/token/lookup-self"
+def _token_dead_events(
+    events: list[MutableMapping[str, Any]],
+) -> list[MutableMapping[str, Any]]:
+    return [event for event in events if event["event"] == "scheduler_vault_token_dead"]
+
+
+async def test_scheduler_token_check_names_the_redirect(servers: _Servers) -> None:
+    lookup = "/v1/auth/token/lookup-self"
+    servers.vault.refuse_path = lookup
+    with capture_logs() as refused_events:
+        refused = await verify_scheduler_token(reason="made-up-check")
+    servers.vault.refuse_path = ""
+    servers.vault.redirect_from = lookup
     servers.vault.redirect_status = 307
-    servers.vault.redirect_to = f"{servers.second.url}/v1/auth/token/lookup-self"
+    servers.vault.redirect_to = f"{servers.second.url}{lookup}"
 
-    status = await verify_scheduler_token(reason="made-up-check")
+    with capture_logs() as events:
+        status = await verify_scheduler_token(reason="made-up-check")
 
-    assert status.configured is True
-    assert status.ok is False
+    assert (refused.ok, refused.detail) == (False, "denied:Forbidden")
+    assert [e["reason"] for e in _token_dead_events(refused_events)] == ["Forbidden"]
+    assert (status.configured, status.ok) == (True, False)
+    assert status.detail == "redirect_not_followed"
+    assert _token_dead_events(events) == []
+    assert [e["store_status"] for e in _redirect_events(events)] == [307]
     assert servers.second.paths == []
 
 

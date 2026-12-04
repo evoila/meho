@@ -1299,9 +1299,11 @@ server log event `vault_redirect_not_followed` holds the status
 path and no query. A `Location` that cannot be read gives the same
 sentence and the same event, with `<unparseable-location>` as the host.
 
-Every caller handles this error like its other Vault failures:
+Every caller answers this error as a failed Vault call:
 
-- The scheduler's token check answers "not ok", and its renew logs the
+- The scheduler's token check answers "not ok" with the reason
+  `redirect_not_followed`. It writes no `scheduler_vault_token_dead`
+  event, as a redirect says nothing about the token. Its renew logs the
   failure. Neither raises.
 - A scheduler read or write raises `SchedulerVaultBrokerError`, so the
   read falls back to the environment value.

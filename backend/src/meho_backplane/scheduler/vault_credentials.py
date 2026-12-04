@@ -116,7 +116,12 @@ import requests.exceptions
 import structlog
 
 from meho_backplane.auth.runner_identity import check_runner_jwt
-from meho_backplane.auth.vault import VaultClientError, _build_client, _to_thread_jwt_login
+from meho_backplane.auth.vault import (
+    VaultClientError,
+    VaultRedirectError,
+    _build_client,
+    _to_thread_jwt_login,
+)
 from meho_backplane.settings import Settings, get_settings
 
 __all__ = [
@@ -686,7 +691,8 @@ class SchedulerTokenStatus:
     ``False`` when no scheduler token is wired (the documented
     env-var-fallback opt-out) — a non-failure. ``ok`` is ``True`` when
     Vault answered the ``lookup-self`` and the token is live; ``False``
-    when the token is dead (403 / expired) or Vault was unreachable.
+    when the token is dead (403 / expired), Vault was unreachable, or the
+    check stopped at a redirect (``detail="redirect_not_followed"``).
     ``ttl_seconds`` and ``expire_time`` echo Vault's own view so an
     operator (or #2327's ``/ready`` surface) can watch ``expire_time``
     advance across renewals. ``will_expire_reason`` is the periodic-guard
@@ -833,10 +839,13 @@ async def verify_scheduler_token(*, reason: str = "check") -> SchedulerTokenStat
         return SchedulerTokenStatus(
             configured=True, ok=False, detail=f"unreachable:{type(exc).__name__}"
         )
-    except (hvac.exceptions.VaultError, VaultClientError) as exc:
+    except VaultRedirectError:
+        # The check stopped at a redirect: it says nothing about the token.
+        # The client already logged ``vault_redirect_not_followed``.
+        return SchedulerTokenStatus(configured=True, ok=False, detail="redirect_not_followed")
+    except hvac.exceptions.VaultError as exc:
         # Forbidden (403) is the dead/expired-token signature — the exact
-        # failure this filing exists to make visible. Log it loudly. A
-        # VaultClientError here is a redirect that was not followed.
+        # failure this filing exists to make visible. Log it loudly.
         _log.error(
             "scheduler_vault_token_dead",
             reason=type(exc).__name__,

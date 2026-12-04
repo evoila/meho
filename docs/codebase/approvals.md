@@ -2897,7 +2897,10 @@ for the person who asked, not a run. The code is in
   `prompt=login`, `max_age=0`); the proof is the `auth_time` of its token
   on the session row, checked with `has_fresh_sign_in(...,
   max_age_seconds=300)`. A missing `auth_time` fails. MEHO checks it in
-  the `POST` that shows the value, not when the page opens. One fresh
+  the `POST` that shows the value, not when the page opens: once ahead of
+  the read, and once more after it, right where the value would go into
+  the answer. A sign-in that got too old during the read shows nothing.
+  One fresh
   sign-in covers every value opened inside the 300 seconds. When it is
   older, the console shows no value and a link to
   `/ui/auth/approval-sign-in?return_to=<the page>`. The same check runs
@@ -2909,10 +2912,11 @@ for the person who asked, not a run. The code is in
   with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,
   `connector_id`, the target, `approval_request_id` (`null` for a direct
   run) and `fields`: the names of the fields shown, never a value.
-  `outcome` is `shown`, or the reason of the refusal: `sign_in_too_old`,
-  `not_request_owner`, or the code of a refused fetch (`already_used`,
-  `window_passed`, `not_approved`). The fetch and the run keep their own
-  rows. Tests: `tests/test_ui_secret_values.py`.
+  `outcome` is `shown`, `refused` or `failed`, and `reason` says why no
+  value was shown; the list of reasons is in [`ui.md`](ui.md). On the
+  value page each try writes exactly one row, after the outcome is known.
+  The fetch and the run keep their own rows. Tests:
+  `tests/test_ui_secret_values.py`.
 - **No cache keeps the answer with the value.** An answer that holds the
   value says `Cache-Control: no-store` and `Pragma: no-cache`
   (`no_store.py`). The dispatcher marks the answer when it puts the

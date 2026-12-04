@@ -1287,7 +1287,12 @@ The web console is the one place where MEHO shows a secret value.
   second sign-in is the console's approval sign-in
   (`/ui/auth/approval-sign-in`, `ui/auth/approval_sign_in_routes.py`); the
   proof is the `auth_time` of its token on the session row. MEHO checks it
-  when it shows the value, not when the page opens. One fresh sign-in
+  in the request that shows the value, not when the page opens, and it
+  checks it twice. The first check runs ahead of the read, so a sign-in
+  that is already too old uses up no value. The last check runs after the
+  read, right where the value would go into the answer; this one counts.
+  When the sign-in got too old during the read, nothing is shown, the page
+  says so, and the person sends the request again. One fresh sign-in
   covers every value opened inside the 300 seconds. When it is older, the
   page shows the notice `secret_values/_sign_in_needed.html`: no value,
   and a link to sign in again that comes back to the same page.
@@ -1300,11 +1305,33 @@ The web console is the one place where MEHO shows a secret value.
   (`operations_page_path`): that address opens the run window of the
   operation with the target filled in. It never holds a parameter value.
 - **Not kept.** Every answer with a value says `Cache-Control: no-store`
-  and `Pragma: no-cache` (`no_store.py`). MEHO stores no copy.
-- **Audit.** Each try writes one `secret_value.web_console` row with
+  and `Pragma: no-cache` (`no_store.py`). MEHO stores no copy. The page
+  part that shows a value has `hx-history="false"`: `vault/_secret.html`,
+  `secret_values/_value.html`, and `operations/_result.html` when the
+  result holds a value. htmx (2.0.9) then saves no page-history copy of
+  the page in the browser's storage. There is no browser test for this;
+  the tests check the mark in each answer that shows a value.
+- **Audit.** A `secret_value.web_console` row has
   `shown_in: "web_console"`, the operation, the target, the request id and
   the names of the fields shown, never a value
-  ([`approvals.md`](approvals.md)).
+  ([`approvals.md`](approvals.md)). On the value page each try writes
+  exactly one row, in one place, after the outcome is known. On the Vault
+  and Operations pages a try refused for the sign-in and a shown value
+  write one row each. `outcome` is `shown`, `refused` or `failed`;
+  `reason` says why no value was shown (`REASONS` in
+  `ui/routes/secret_values/audit.py`):
+
+  | `reason` | `outcome` | When |
+  |---|---|---|
+  | `sign_in_too_old` | `refused` | The second sign-in is too old when the try starts. |
+  | `sign_in_too_old_during_read` | `refused` | The sign-in got too old while MEHO read the value; the value is used up. |
+  | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
+  | `not_request_owner` | `refused` | Another person asked for the value. |
+  | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
+  | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
+  | `run_error` | `failed` | The run ended with an error. |
+  | `no_value` | `failed` | The run ended `ok` with no hidden field. |
+  | `error` | `failed` | The read stopped on an error, for example a store error. |
 - Tests: `backend/tests/test_ui_secret_values.py`,
   `backend/tests/test_ui_vault.py`, `backend/tests/test_ui_operations.py`.
 

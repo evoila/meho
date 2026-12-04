@@ -10,9 +10,9 @@ and says ``shown_in: "web_console"`` in its payload, with or without the
 approval request (``None`` for a direct run) and the names of the fields
 shown. It never holds a value.
 
-``outcome`` is ``shown`` when the page showed the value. Any other outcome
-is a refusal: ``sign_in_too_old``, ``not_request_owner``, or the code of a
-refused fetch (for example ``already_used`` or ``window_passed``).
+``outcome`` says what happened: ``shown`` (the value went into the
+answer), ``refused`` or ``failed``. ``reason`` says why no value was
+shown; :data:`REASONS` is the list of reasons, each with its outcome.
 
 The run of the operation and the fetch of an approved value write their
 own rows as before (:mod:`meho_backplane.operations.approved_reveal`).
@@ -34,11 +34,16 @@ from meho_backplane.operations._secret_values import (
     fingerprinted_paths,
     hide_secret_values,
 )
+from meho_backplane.ui.routes.secret_values.sign_in import has_fresh_secret_sign_in
 
 __all__ = [
+    "REASONS",
     "SECRET_VALUE_AUDIT_PATH",
     "SHOWN",
     "SHOWN_IN_WEB_CONSOLE",
+    "SIGN_IN_TOO_OLD",
+    "SIGN_IN_TOO_OLD_DURING_READ",
+    "run_reason",
     "shown_field_names",
     "write_secret_value_row",
 ]
@@ -49,16 +54,58 @@ SECRET_VALUE_AUDIT_PATH: Final[str] = "secret_value.web_console"
 #: The ``shown_in`` value of every row.
 SHOWN_IN_WEB_CONSOLE: Final[str] = "web_console"
 
-#: The outcome of a try that showed the value.
+#: The outcomes of a try.
 SHOWN: Final[str] = "shown"
+REFUSED: Final[str] = "refused"
+FAILED: Final[str] = "failed"
 
-#: The status code of the row, per outcome. Any other refusal is ``409``.
-_STATUS_CODES: Final[dict[str, int]] = {
-    SHOWN: 200,
-    "sign_in_too_old": 401,
-    "not_request_owner": 403,
+SIGN_IN_TOO_OLD: Final[str] = "sign_in_too_old"
+SIGN_IN_TOO_OLD_DURING_READ: Final[str] = "sign_in_too_old_during_read"
+
+#: Every reason of a try that showed no value: its outcome and the status
+#: code of its row. ``docs/codebase/ui.md`` has the same list.
+REASONS: Final[dict[str, tuple[str, int]]] = {
+    # The second sign-in is too old when the try starts.
+    SIGN_IN_TOO_OLD: (REFUSED, 401),
+    # The sign-in got too old while MEHO read the value; the value is used up.
+    SIGN_IN_TOO_OLD_DURING_READ: (REFUSED, 401),
+    # No such request in the tenant of the person, or one of another tenant.
+    "not_found": (REFUSED, 404),
+    "not_request_owner": (REFUSED, 403),
+    # The one-time fetch refused (:mod:`meho_backplane.operations.approved_reveal`).
+    "not_a_reveal": (REFUSED, 409),
+    "not_approved": (REFUSED, 409),
+    "already_used": (REFUSED, 409),
+    "window_passed": (REFUSED, 409),
+    "params_changed": (REFUSED, 409),
+    "connector_not_allowed": (REFUSED, 409),
+    # The run ended with this status and no value.
+    "run_denied": (REFUSED, 409),
+    "run_awaiting_approval": (REFUSED, 409),
+    "run_error": (FAILED, 502),
+    # The run ended ``ok`` with no hidden field.
+    "no_value": (FAILED, 502),
+    # The read stopped on an error, for example a store error.
+    "error": (FAILED, 500),
 }
-_REFUSED_STATUS_CODE: Final[int] = 409
+
+
+async def run_reason(
+    operator: Operator, session_id: uuid.UUID, status: str, holds_secret: bool
+) -> str | None:
+    """Why a run that asked for a secret value shows none, or ``None`` to show it.
+
+    The value is shown only when the run ended ``ok``, its answer holds the
+    value, and the second sign-in is still fresh now, after the run. This
+    last check is the one that counts.
+    """
+    if status != "ok":
+        return f"run_{status}"
+    if not holds_secret:
+        return "no_value"
+    if not await has_fresh_secret_sign_in(operator, session_id):
+        return SIGN_IN_TOO_OLD_DURING_READ
+    return None
 
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:
@@ -78,18 +125,24 @@ def shown_field_names(op_id: str, answer: Any) -> list[str]:
 async def write_secret_value_row(
     operator: Operator,
     *,
-    outcome: str,
-    op_id: str,
-    connector_id: str,
+    reason: str | None,
+    op_id: str | None = None,
+    connector_id: str | None = None,
     target: str | None = None,
     target_id: uuid.UUID | None = None,
     approval_request_id: uuid.UUID | None = None,
     fields: list[str] | None = None,
 ) -> uuid.UUID:
-    """Write and commit one ``secret_value.web_console`` row; return its id."""
+    """Write and commit one ``secret_value.web_console`` row; return its id.
+
+    *reason* ``None`` means the value was shown. A reason missing from
+    :data:`REASONS` is a refusal with status code ``409``.
+    """
+    outcome, status_code = (SHOWN, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
     payload: dict[str, Any] = {
         "shown_in": SHOWN_IN_WEB_CONSOLE,
         "outcome": outcome,
+        "reason": reason,
         "op_id": op_id,
         "connector_id": connector_id,
         "target": target,
@@ -112,7 +165,7 @@ async def write_secret_value_row(
                 event_class=AuditEventClass.SECURITY_EVENT,
                 method="UI",
                 path=SECRET_VALUE_AUDIT_PATH,
-                status_code=_STATUS_CODES.get(outcome, _REFUSED_STATUS_CODE),
+                status_code=status_code,
                 duration_ms=Decimal("0"),
                 payload=payload,
             )

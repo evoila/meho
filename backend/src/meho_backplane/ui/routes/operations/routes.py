@@ -235,7 +235,8 @@ from meho_backplane.ui.routes.operations.run_view import (
     run_view,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
-    SHOWN,
+    SIGN_IN_TOO_OLD,
+    SIGN_IN_TOO_OLD_DURING_READ,
     shown_field_names,
     write_secret_value_row,
 )
@@ -1076,7 +1077,7 @@ async def _render_call_result(
     if not await has_fresh_secret_sign_in(operator, session.session_id):
         await write_secret_value_row(
             operator,
-            outcome="sign_in_too_old",
+            reason=SIGN_IN_TOO_OLD,
             op_id=op_id,
             connector_id=connector_id,
             target=form_target,
@@ -1102,23 +1103,34 @@ async def _render_call_result(
         # requests under its change ticket (#3596); the notice then links to
         # the ticket's oldest-first view.
         "chain": await parked_request_chain(operator.tenant_id, envelope),
+        # A result with a value: htmx keeps no page-history copy of it.
+        "holds_secret": mark.holds_secret,
     }
     response = get_templates().TemplateResponse(request, "operations/_result.html", context)
     if not mark.holds_secret:
         return response
+    # The last sign-in check, after the run, is the one that counts.
+    too_old = not await has_fresh_secret_sign_in(operator, session.session_id)
     await write_secret_value_row(
         operator,
-        outcome=SHOWN,
+        reason=SIGN_IN_TOO_OLD_DURING_READ if too_old else None,
         op_id=op_id,
         connector_id=connector_id,
         target=form_target,
-        fields=shown_field_names(op_id, envelope.get("result")),
+        fields=None if too_old else shown_field_names(op_id, envelope.get("result")),
     )
+    if too_old:
+        return _render_sign_in_needed(request, connector_id, op_id, form_target, during_read=True)
     return set_no_store(response)
 
 
 def _render_sign_in_needed(
-    request: Request, connector_id: str, op_id: str, target: str | None
+    request: Request,
+    connector_id: str,
+    op_id: str,
+    target: str | None,
+    *,
+    during_read: bool = False,
 ) -> HTMLResponse:
     """The result region when the call did not run: the link to sign in again.
 
@@ -1132,6 +1144,7 @@ def _render_sign_in_needed(
         "op_id": op_id,
         "chain": None,
         "sign_in_url": secret_sign_in_link(operations_page_path(connector_id, op_id, target)),
+        "during_read": during_read,
     }
     return get_templates().TemplateResponse(request, "operations/_result.html", context)
 

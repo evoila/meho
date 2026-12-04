@@ -149,7 +149,8 @@ from meho_backplane.ui.auth.refresh import (
     verify_access_token_with_refresh,
 )
 from meho_backplane.ui.routes.secret_values.audit import (
-    SHOWN,
+    SIGN_IN_TOO_OLD,
+    SIGN_IN_TOO_OLD_DURING_READ,
     shown_field_names,
     write_secret_value_row,
 )
@@ -446,7 +447,7 @@ async def _render_read(
     if not await has_fresh_secret_sign_in(operator, session.session_id):
         await write_secret_value_row(
             operator,
-            outcome="sign_in_too_old",
+            reason=SIGN_IN_TOO_OLD,
             op_id=_OP_READ,
             connector_id=connector_id,
             target=target.strip() or None,
@@ -457,19 +458,25 @@ async def _render_read(
         envelope = await _dispatch(
             operator, connector_id, _OP_READ, target, mount, path, reveal_secret=True
         )
+    if not mark.holds_secret:
+        context["envelope"] = envelope
+        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
+    # The last sign-in check, after the read, is the one that counts.
+    too_old = not await has_fresh_secret_sign_in(operator, session.session_id)
+    await write_secret_value_row(
+        operator,
+        reason=SIGN_IN_TOO_OLD_DURING_READ if too_old else None,
+        op_id=_OP_READ,
+        connector_id=connector_id,
+        target=target.strip() or None,
+        fields=None if too_old else shown_field_names(_OP_READ, envelope.get("result")),
+    )
+    if too_old:
+        context.update(sign_in_url=secret_sign_in_link("/ui/vault"), during_read=True)
+        return get_templates().TemplateResponse(request, "vault/_secret.html", context)
     context["envelope"] = envelope
     response = get_templates().TemplateResponse(request, "vault/_secret.html", context)
-    if mark.holds_secret:
-        await write_secret_value_row(
-            operator,
-            outcome=SHOWN,
-            op_id=_OP_READ,
-            connector_id=connector_id,
-            target=target.strip() or None,
-            fields=shown_field_names(_OP_READ, envelope.get("result")),
-        )
-        set_no_store(response)
-    return response
+    return set_no_store(response)
 
 
 async def _render_versions(

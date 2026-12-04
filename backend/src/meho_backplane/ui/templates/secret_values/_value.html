@@ -24,7 +24,7 @@
     {% if request.op_id == "vault.kv.read" %}
       {% with error=none, target="" %}{% include "vault/_secret.html" %}{% endwith %}
     {% else %}
-      <div class="space-y-2" data-secret-value="ok">
+      <div class="space-y-2" data-secret-value="ok" hx-history="false">
         <pre class="overflow-x-auto rounded-box border border-base-300 bg-base-100 p-3 font-mono text-xs" data-secret-value-json>{{ envelope.get("result") | tojson(indent=2) }}</pre>
       </div>
     {% endif %}

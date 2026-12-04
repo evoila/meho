@@ -13,9 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import time
+import types
 import uuid
 from typing import Any
 
+import pytest
+
+from meho_backplane.auth import fresh_sign_in
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.ui.auth.approval_token_store import store_approval_token
 from tests._oidc_jwt_helpers import mint_token
@@ -50,3 +54,27 @@ def keep_second_sign_in(session_id: uuid.UUID, token: str) -> None:
             assert await store_approval_token(session, session_id, token)
 
     asyncio.run(_do())
+
+
+def time_passes_during(
+    monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, seconds: float
+) -> dict[str, float]:
+    """While ``owner.name`` runs, *seconds* pass for the sign-in check.
+
+    Returns the shift; set ``["seconds"]`` back to ``0`` to stop it.
+    """
+    passed = {"seconds": 0.0}
+    monkeypatch.setattr(
+        fresh_sign_in,
+        "time",
+        types.SimpleNamespace(time=lambda: time.time() + passed["seconds"]),
+    )
+    run = getattr(owner, name)
+
+    async def _slow(*args: Any, **kwargs: Any) -> Any:
+        answer = await run(*args, **kwargs)
+        passed["seconds"] = seconds
+        return answer
+
+    monkeypatch.setattr(owner, name, _slow)
+    return passed

@@ -7,7 +7,8 @@
   (``ui/routes/secret_values/sign_in.py``). It shows no value. The link
   starts the sign-in, which comes back to the page that needs it.
 
-  Context: ``sign_in_url`` (str).
+  Context: ``sign_in_url`` (str); ``during_read`` (bool, optional): the
+  sign-in got too old while MEHO read the value.
 -#}
 {% from "_icons.html" import icon %}
 <div role="alert" class="alert alert-warning items-start" data-secret-sign-in-needed>
@@ -15,10 +16,15 @@
   <div>
     <h4 class="text-sm font-semibold">Sign in again to see the value</h4>
     <p class="text-xs [overflow-wrap:anywhere]">
-      MEHO shows a secret value only when you signed in again in the last
-      5 minutes. Nothing ran and no value was shown. After the sign-in you
-      come back here, and every value you open in the next 5 minutes is
-      shown without a new sign-in.
+      {% if during_read is defined and during_read %}
+        Your sign-in got too old while MEHO read the value. Nothing was
+        shown. Sign in again, then send the request again.
+      {% else %}
+        MEHO shows a secret value only when you signed in again in the last
+        5 minutes. Nothing ran and no value was shown. After the sign-in you
+        come back here, and every value you open in the next 5 minutes is
+        shown without a new sign-in.
+      {% endif %}
     </p>
     <a class="btn btn-primary btn-sm mt-2 gap-1" href="{{ sign_in_url }}" data-secret-sign-in-link>
       {{ icon("key-round", class="size-4") }}

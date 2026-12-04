@@ -20,10 +20,12 @@ The one page that shows the value of an approved request with
   ``APPROVAL_REVEAL_FETCH_WINDOW_SECONDS`` after the approval.
 
 A request of another tenant, of another person, or without
-``reveal_secret`` is a ``404``. Each POST writes one
-``secret_value.web_console`` audit row
-(:mod:`meho_backplane.ui.routes.secret_values.audit`): ``shown``, or the
-reason of the refusal. The answer that holds the value says
+``reveal_secret`` is a ``404``. Each POST writes exactly one
+``secret_value.web_console`` audit row, in one place, after the outcome is
+known (:mod:`meho_backplane.ui.routes.secret_values.audit`). The value goes
+into the answer only when the second sign-in is still fresh after the
+fetch. MEHO also checks it before the fetch, so a sign-in that is already
+too old uses up no value. The answer that holds the value says
 ``Cache-Control: no-store`` and ``Pragma: no-cache``
 (:mod:`meho_backplane.no_store`). MEHO stores no copy of the value, and
 this module never logs one.
@@ -32,6 +34,7 @@ this module never logs one.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any, Final
 
 import structlog
@@ -58,7 +61,9 @@ from meho_backplane.ui.auth.refresh import load_fresh_session, verify_access_tok
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
 from meho_backplane.ui.routes.secret_values.audit import (
-    SHOWN,
+    SIGN_IN_TOO_OLD,
+    SIGN_IN_TOO_OLD_DURING_READ,
+    run_reason,
     shown_field_names,
     write_secret_value_row,
 )
@@ -75,6 +80,9 @@ log = structlog.get_logger(__name__)
 _PAGE_PATH: Final[str] = "/ui/secret-values/{request_id}"
 _VAULT_READ: Final[str] = "vault.kv.read"
 _DEFAULT_MOUNT: Final[str] = "secret"
+_TOO_OLD_DURING_READ: Final[str] = (
+    "Your sign-in got too old while MEHO read the value. Nothing was shown. Send the request again."
+)
 
 _require_operator = Depends(require_ui_operator)
 
@@ -174,35 +182,76 @@ async def _context(
 async def _show(
     request: Request, session: UISessionContext, operator: Operator, request_id: uuid.UUID
 ) -> HTMLResponse:
-    """The POST: one try to show the value, with its audit row."""
+    """The POST: one try to show the value. Its one audit row is written here, last."""
+    attempt = _Try()
+    try:
+        return await _try_show(request, session, operator, request_id, attempt)
+    finally:
+        row = attempt.row
+        await write_secret_value_row(
+            operator,
+            reason=attempt.reason,
+            op_id=row.op_id if row else None,
+            connector_id=row.connector_id if row else None,
+            target_id=row.target_id if row else None,
+            approval_request_id=request_id,
+            fields=attempt.fields,
+        )
+
+
+@dataclass
+class _Try:
+    """What one POST did, for its audit row. A try that stops on an error keeps ``error``."""
+
+    reason: str | None = "error"
+    row: ApprovalRequest | None = None
+    fields: list[str] | None = None
+
+
+async def _try_show(
+    request: Request,
+    session: UISessionContext,
+    operator: Operator,
+    request_id: uuid.UUID,
+    attempt: _Try,
+) -> HTMLResponse:
+    # An unknown request and one of another tenant: the same 404, the same reason.
+    attempt.reason = "not_found"
     row = await _load(operator, request_id)
     if not is_secret_reveal(row):
         raise _not_found()
+    attempt.row = row
     if row.principal_sub != operator.sub:
-        await _write_row(operator, row, "not_request_owner")
+        attempt.reason = "not_request_owner"
         raise _not_found()
     context = await _context(operator, session, row)
+    # The first sign-in check: a sign-in that is too old uses up no value.
+    attempt.reason = SIGN_IN_TOO_OLD
     if context["sign_in_url"] is not None:
-        await _write_row(operator, row, "sign_in_too_old")
         return _page(request, session, "secret_values/_value.html", context)
+    attempt.reason = "error"
     try:
         with answer_scope() as mark:
             result = await fetch_approved_reveal(operator, request_id)
     except (ApprovalNotFoundError, ResultAccessForbiddenError) as exc:
+        attempt.reason = "not_found"
         raise _not_found() from exc
     except RevealFetchRefusedError as exc:
-        await _write_row(operator, row, exc.code)
+        attempt.reason = exc.code
         context["refusal"] = exc.message
         return _page(request, session, "secret_values/_value.html", context)
     envelope: dict[str, Any] = result.model_dump(mode="json")
-    if mark.holds_secret:
-        await _write_row(
-            operator, row, SHOWN, fields=shown_field_names(row.op_id, envelope.get("result"))
-        )
-    else:
-        await _write_row(operator, row, f"run_{result.status}")
+    # The last sign-in check, after the read, is the one that counts.
+    attempt.reason = await run_reason(
+        operator, session.session_id, result.status, mark.holds_secret
+    )
+    if attempt.reason == SIGN_IN_TOO_OLD_DURING_READ:
+        context["refusal"] = _TOO_OLD_DURING_READ
+        return _page(request, session, "secret_values/_value.html", context)
+    if attempt.reason is None:
+        attempt.fields = shown_field_names(row.op_id, envelope.get("result"))
     log.info(
-        "ui_secret_value_shown" if mark.holds_secret else "ui_secret_value_not_shown",
+        "ui_secret_value_shown" if attempt.reason is None else "ui_secret_value_not_shown",
         approval_request_id=str(row.id),
         op_id=row.op_id,
         status=envelope.get("status"),
@@ -216,20 +265,6 @@ async def _show(
     )
     response = _page(request, session, "secret_values/_value.html", context)
     return set_no_store(response) if mark.holds_secret else response
-
-
-async def _write_row(
-    operator: Operator, row: ApprovalRequest, outcome: str, *, fields: list[str] | None = None
-) -> None:
-    await write_secret_value_row(
-        operator,
-        outcome=outcome,
-        op_id=row.op_id,
-        connector_id=row.connector_id,
-        target_id=row.target_id,
-        approval_request_id=row.id,
-        fields=fields,
-    )
 
 
 def _page(

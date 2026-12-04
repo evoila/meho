@@ -61,6 +61,7 @@ from meho_backplane.connectors.vault.ops_sys import register_vault_sys_typed_ope
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup, Tenant
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
     approve_request,
@@ -81,6 +82,7 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.vault import routes as vault_routes
 from meho_backplane.ui.templating import get_templates, reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
 from tests._oidc_jwt_helpers import ISSUER as _DEFAULT_ISSUER
@@ -88,7 +90,11 @@ from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
-from tests._secret_value_sign_in import keep_second_sign_in, second_sign_in_token
+from tests._secret_value_sign_in import (
+    keep_second_sign_in,
+    second_sign_in_token,
+    time_passes_during,
+)
 from tests._vault_fakes import install_fake_client
 from tests.conftest import MehoLogs
 
@@ -669,6 +675,7 @@ def test_vault_ui_read_shows_the_value_to_the_requester_after_approval(
         # The answer with the value is never kept by a cache (#6273).
         assert shown.headers["cache-control"] == "no-store"
         assert shown.headers["pragma"] == "no-cache"
+        assert 'hx-history="false"' in shown.text
         shown_rows = [row for row in _secret_value_rows() if row["outcome"] == "shown"]
         assert len(shown_rows) == 1
         assert shown_rows[0]["approval_request_id"] == request_id
@@ -788,9 +795,47 @@ def test_vault_ui_read_without_fresh_sign_in_runs_nothing(
     assert _SECRET_VALUE not in response.text
     assert response.headers.get("cache-control") != "no-store"
     rows = _secret_value_rows()
-    assert [row["outcome"] for row in rows] == ["sign_in_too_old"]
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("refused", "sign_in_too_old")]
     assert rows[0]["shown_in"] == "web_console"
     assert rows[0]["op_id"] == "vault.kv.read"
+
+
+def test_vault_ui_read_shows_nothing_when_the_sign_in_gets_too_old_during_the_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit passes while the read runs: the partial shows no value and says so."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_vault_descriptor()
+
+    async def _revealing_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        mark_answer_holds_secret()
+        return {
+            "status": "ok",
+            "op_id": "vault.kv.read",
+            "result": {"data": {"password": _SECRET_VALUE}},
+        }
+
+    monkeypatch.setattr(vault_routes, "_dispatch", _revealing_read)
+    time_passes_during(monkeypatch, vault_routes, "_dispatch", 20)
+    client, mock = _client_with_role(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=290,
+    )
+    with mock:
+        response = client.get(
+            "/ui/vault/read",
+            params={"mount": "secret", "path": _tenant_path(_TENANT_A, "app/db")},
+            headers={"HX-Request": "true"},
+        )
+    assert response.status_code == 200, response.text
+    assert _SECRET_VALUE not in response.text
+    assert "Your sign-in got too old while MEHO read the value" in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("refused", "sign_in_too_old_during_read")
+    ]
 
 
 def test_vault_secret_value_does_not_break_out_of_x_data_attr() -> None:

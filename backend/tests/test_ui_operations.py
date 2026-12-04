@@ -84,6 +84,7 @@ from meho_backplane.ui.auth.session_store import (
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.operations import routes as operations_routes
 from meho_backplane.ui.routes.operations.routes import operations_page_path
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE as _DEFAULT_AUDIENCE
@@ -92,7 +93,11 @@ from tests._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
 from tests._oidc_jwt_helpers import mint_token as _mint_token
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
 from tests._oidc_jwt_helpers import public_jwks as _public_jwks
-from tests._secret_value_sign_in import keep_second_sign_in, second_sign_in_token
+from tests._secret_value_sign_in import (
+    keep_second_sign_in,
+    second_sign_in_token,
+    time_passes_during,
+)
 
 _BACKPLANE_URL = "https://meho.test"
 _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -1133,7 +1138,7 @@ def test_operations_ui_reveal_call_without_fresh_sign_in_runs_nothing(
     assert response.headers.get("cache-control") != "no-store"
     rows = _secret_value_rows()
     assert len(rows) == 1
-    assert rows[0]["outcome"] == "sign_in_too_old"
+    assert (rows[0]["outcome"], rows[0]["reason"]) == ("refused", "sign_in_too_old")
     assert rows[0]["shown_in"] == "web_console"
     assert rows[0]["target"] == "gh-prod"
 
@@ -1173,12 +1178,51 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_shown_row(
     assert response.status_code == 200, response.text
     assert value in response.text
     assert response.headers["cache-control"] == "no-store"
+    assert 'hx-history="false"' in response.text
     rows = _secret_value_rows()
     assert len(rows) == 1
-    assert rows[0]["outcome"] == "shown"
+    assert (rows[0]["outcome"], rows[0]["reason"]) == ("shown", None)
     assert rows[0]["fields"] == ["password"]
     assert rows[0]["approval_request_id"] is None
     assert value not in str(rows)
+
+
+def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_during_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit passes while the call runs: the page shows no value and says so."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    value = "made-up-" + "token-7616"
+
+    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        mark_answer_holds_secret()
+        return {"status": "ok", "op_id": "GET:/user", "result": {"password": value}}
+
+    monkeypatch.setattr(operations_routes, "call_operation", _revealing_call)
+    time_passes_during(monkeypatch, operations_routes, "call_operation", 20)
+    client, mock, csrf = _client_with_role_and_csrf(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_OPERATOR,
+        role=TenantRole.OPERATOR,
+        second_sign_in_age=290,
+    )
+    with mock:
+        response = client.post(
+            "/ui/operations/call",
+            headers=_csrf_headers(csrf),
+            data={
+                "connector_id": "gh-rest-3",
+                "op_id": "GET:/user",
+                "params": '{"reveal_secret": true}',
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert value not in response.text
+    assert "Your sign-in got too old while MEHO read the value" in response.text
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [
+        ("refused", "sign_in_too_old_during_read")
+    ]
 
 
 def test_operations_ui_address_opens_the_run_window_with_the_target() -> None:

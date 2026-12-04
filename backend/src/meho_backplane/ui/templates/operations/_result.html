@@ -42,6 +42,9 @@
                      request is step k of N in its change ticket (#3596)
     sign_in_url   -- str (optional): set when a call with ``reveal_secret``
                      did not run for want of a fresh second sign-in
+    holds_secret  -- bool (optional): the result shows a secret value; it is
+                     marked ``hx-history="false"``, so htmx keeps no
+                     page-history copy of the page
 -#}
 {% from "_components.html" import badge %}
 {% from "_icons.html" import icon %}
@@ -157,7 +160,7 @@
   </div>
 {% elif envelope.status == "ok" %}
   {%- set handle = envelope.get("handle") -%}
-  <div class="space-y-3" data-run-status="ok">
+  <div class="space-y-3" data-run-status="ok"{% if holds_secret is defined and holds_secret %} hx-history="false"{% endif %}>
     <div class="flex items-center gap-2">
       {{ badge("executed", variant="success") }}
       {% if envelope.get("duration_ms") is not none %}

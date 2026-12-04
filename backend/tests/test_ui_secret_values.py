@@ -33,9 +33,11 @@ from sqlalchemy import select, update
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import clear_registry
+from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import approve_request, resume_dispatch_after_approval
 from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
@@ -47,6 +49,7 @@ from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_st
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_token
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.secret_values import routes as page_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
@@ -57,7 +60,11 @@ from tests._reveal_fetch_helpers import (
     parked_reveal,
     register_vault_read,
 )
-from tests._secret_value_sign_in import keep_second_sign_in, second_sign_in_token
+from tests._secret_value_sign_in import (
+    keep_second_sign_in,
+    second_sign_in_token,
+    time_passes_during,
+)
 
 _TENANT = uuid.UUID("76167616-7616-7616-7616-761676167616")
 _OTHER_TENANT = uuid.UUID("76160000-0000-0000-0000-000000007616")
@@ -260,6 +267,11 @@ def _rows() -> list[dict[str, Any]]:
     return asyncio.run(_do())
 
 
+def _outcomes() -> list[tuple[str, str | None]]:
+    """The ``(outcome, reason)`` of each ``secret_value.web_console`` row, oldest first."""
+    return [(row["outcome"], row["reason"]) for row in _rows()]
+
+
 def _all_visible_payloads() -> str:
     async def _do() -> str:
         async with get_sessionmaker()() as session:
@@ -274,6 +286,11 @@ def _says_no_store(response: Any) -> bool:
         response.headers.get("cache-control") == "no-store"
         and response.headers.get("pragma") == "no-cache"
     )
+
+
+def _keeps_no_history(response: Any) -> bool:
+    """The page part with the value tells htmx to keep no page-history copy of it."""
+    return 'hx-history="false"' in response.text
 
 
 @pytest.mark.parametrize("client_identity", [False, True], ids=["switch-off", "switch-on"])
@@ -296,12 +313,13 @@ def test_page_shows_the_value_with_a_fresh_sign_in(
     assert shown.status_code == 200, shown.text
     assert SECRET_VALUE in shown.text
     assert _says_no_store(shown)
+    assert _keeps_no_history(shown)
 
     rows = _rows()
     assert len(rows) == 1
     row = rows[0]
     assert row["shown_in"] == "web_console"
-    assert row["outcome"] == "shown"
+    assert (row["outcome"], row["reason"]) == ("shown", None)
     assert row["op_id"] == "vault.kv.read"
     assert row["approval_request_id"] == str(request_id)
     assert row["fields"] == ["data.password", "data.username"]
@@ -329,7 +347,7 @@ def test_old_sign_in_shows_the_link_then_the_value_after_a_new_sign_in() -> None
     console.sign_in_again()
     shown = console.show(request_id)
     assert SECRET_VALUE in shown.text
-    assert [row["outcome"] for row in _rows()] == ["sign_in_too_old", "shown"]
+    assert _outcomes() == [("refused", "sign_in_too_old"), ("shown", None)]
 
 
 def test_one_fresh_sign_in_covers_two_values() -> None:
@@ -355,6 +373,7 @@ def test_page_works_for_an_operation_that_is_not_a_vault_read() -> None:
     assert "data-secret-value-json" in shown.text
     assert SECRET_VALUE in shown.text
     assert _says_no_store(shown)
+    assert _keeps_no_history(shown)
     row = _rows()[0]
     assert row["outcome"] == "shown"
     assert row["op_id"] == _OTHER_OP
@@ -362,7 +381,7 @@ def test_page_works_for_an_operation_that_is_not_a_vault_read() -> None:
 
 
 def test_another_person_and_another_tenant_get_no_value() -> None:
-    """Another person gets a 404 and a refused row; another tenant gets a 404."""
+    """Another person and another tenant get a 404, and one refused row each."""
     request_id = asyncio.run(approved_reveal(_requester()))
 
     other = _Console(sub="someone-else-7616")
@@ -375,7 +394,7 @@ def test_another_person_and_another_tenant_get_no_value() -> None:
     assert other_tenant.page(request_id).status_code == 404
     assert other_tenant.show(request_id).status_code == 404
 
-    assert [row["outcome"] for row in _rows()] == ["not_request_owner"]
+    assert _outcomes() == [("refused", "not_request_owner"), ("refused", "not_found")]
 
     assert SECRET_VALUE in _Console().show(request_id).text
 
@@ -404,7 +423,11 @@ def test_second_fetch_and_a_fetch_after_the_time_get_no_value() -> None:
     assert "data-secret-value-refused" in too_late.text
     assert SECRET_VALUE not in too_late.text
 
-    assert [row["outcome"] for row in _rows()] == ["shown", "already_used", "window_passed"]
+    assert _outcomes() == [
+        ("shown", None),
+        ("refused", "already_used"),
+        ("refused", "window_passed"),
+    ]
 
 
 def test_page_of_a_waiting_request_shows_its_status() -> None:
@@ -425,3 +448,80 @@ def test_approval_page_links_the_requester_to_the_value_page() -> None:
     assert mine.status_code == 200, mine.text
     assert "data-approval-secret-value-link" in mine.text
     assert f'href="/ui/secret-values/{request_id}"' in mine.text
+
+
+def _store_error(*args: Any, **kwargs: Any) -> Any:
+    raise RuntimeError("the store of approval requests is down")
+
+
+async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
+    """A run that marks its answer as holding a value and still ends with an error."""
+    mark_answer_holds_secret()
+    return OperationResult(status="error", op_id="vault.kv.read", error="step 2", duration_ms=1.0)
+
+
+@pytest.mark.parametrize(
+    ("case", "status_code", "outcome", "reason"),
+    [
+        ("shown", 200, "shown", None),
+        ("sign-in-too-old", 200, "refused", "sign_in_too_old"),
+        ("other-tenant", 404, "refused", "not_found"),
+        ("unknown-request", 404, "refused", "not_found"),
+        ("store-error", 500, "failed", "error"),
+        ("run-error", 200, "failed", "run_error"),
+    ],
+)
+def test_each_try_writes_exactly_one_row_that_says_what_happened(
+    monkeypatch: pytest.MonkeyPatch, case: str, status_code: int, outcome: str, reason: str | None
+) -> None:
+    """One try, one row: ``shown`` only when the value is in the answer.
+
+    Another tenant gets the same answer and the same row as an unknown
+    request: the row names only the request id that the person sent.
+    """
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(
+        tenant_id=_OTHER_TENANT if case == "other-tenant" else _TENANT,
+        second_sign_in_age=301 if case == "sign-in-too-old" else 0,
+    )
+    console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
+    console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
+    console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
+    fetch = {"store-error": _store_error, "run-error": _run_error}.get(case)
+    if fetch is not None:
+        monkeypatch.setattr(page_routes, "fetch_approved_reveal", fetch)
+    asked = uuid.uuid4() if case == "unknown-request" else request_id
+
+    answer = console.show(asked)
+
+    assert answer.status_code == status_code, answer.text
+    assert (SECRET_VALUE in answer.text) is (outcome == "shown")
+    # An answer marked as holding a value says no-store, also when it shows none.
+    assert _says_no_store(answer) is (case in ("shown", "run-error"))
+    rows = _rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [(outcome, reason)]
+    assert rows[0]["approval_request_id"] == str(asked)
+    if reason == "not_found":
+        assert answer.json() == {"detail": "approval_request_not_found"}
+        assert (rows[0]["op_id"], rows[0]["connector_id"], rows[0]["target_id"]) == (None,) * 3
+    assert SECRET_VALUE not in _all_visible_payloads()
+
+
+def test_a_sign_in_that_gets_too_old_during_the_read_shows_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit passes while MEHO reads the value: nothing is shown, and the value is used up."""
+    request_id = asyncio.run(approved_reveal(_requester()))
+    console = _Console(second_sign_in_age=290)
+    passed = time_passes_during(monkeypatch, page_routes, "fetch_approved_reveal", 20)
+
+    answer = console.show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    assert SECRET_VALUE not in answer.text
+    assert "Your sign-in got too old while MEHO read the value" in answer.text
+    assert "Send the request again" in answer.text
+    assert _outcomes() == [("refused", "sign_in_too_old_during_read")]
+    passed["seconds"] = 0
+    assert "data-secret-value-refused" in console.show(request_id).text
+    assert _outcomes()[-1] == ("refused", "already_used")

@@ -41,19 +41,22 @@ Suite shape:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, MutableMapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import hvac.exceptions
 import pytest
 import requests.exceptions
@@ -66,16 +69,21 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from meho_backplane.api.v1.targets import probe_and_store_fingerprint
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.store_errors import log_holds_store_text
 from meho_backplane.connectors._shared import credential_backend
+from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
 from meho_backplane.connectors._shared.fingerprint import (
     SECRET_READ_CAUGHT_MESSAGE,
     CaughtSecretReadError,
     unreachable_fingerprint,
 )
-from meho_backplane.connectors._shared.vault_creds import load_vault_secret_data
+from meho_backplane.connectors._shared.vault_creds import (
+    load_basic_credentials,
+    load_vault_secret_data,
+)
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import (
     clear_registry,
@@ -113,6 +121,7 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
+from meho_backplane.ui.routes.connectors.probe import TargetProbeFailedError
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests._oidc_jwt_helpers import (
@@ -2291,57 +2300,225 @@ class _FaultStore:
         raise _MadeUpStoreRetryError(f"made-up retry answer: {_STORE_PASSWORD}")
 
 
-_FAILED_READ_CONNECTORS: dict[str, type[_FakeConnector]] = {
-    "caught": _CatchesTheSecretRead,
-    "let_out": _LetsTheSecretReadOut,
-    "failed_retry": _RetriesTheSecretRead,
-    "connector_error": type(
-        "_OwnErrorAfterRead",
-        (_RaisesItsOwnStatus,),
-        {"error": _VendorStatusError("made-up connector error")},
+class _NeedsBasicCredentials(_FakeConnector):
+    """Reads the user name and password fields of the target's secret."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        await load_basic_credentials(target, operator)
+        return await super().fingerprint(target, operator)
+
+
+class _CauseCycle(_FakeConnector):
+    """Raises an error whose two causes name each other."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        outer = httpx.ConnectError("outer")
+        inner = OSError("inner")
+        outer.__cause__ = inner
+        inner.__cause__ = outer
+        raise outer
+
+
+_OwnErrorAfterRead = type(
+    "_OwnErrorAfterRead",
+    (_RaisesItsOwnStatus,),
+    {"error": _VendorStatusError("made-up connector error")},
+)
+
+#: The answer of main for a failed read of the target's secret.
+_FIXED = (CaughtSecretReadError, SECRET_READ_CAUGHT_MESSAGE)
+
+#: The store refs of the ways a read of the target's secret fails, by fault.
+_FAULT_REFS: dict[str, str | None] = {
+    "store_error": "made-up:tenants/x/read-way",
+    "missing": None,
+    "unknown_kind": "no-such-kind:tenants/x/read-way",
+    "wrong_form": "secret/data/tenants/x/read-way",
+    "refused": "gsm:not-an-allowed-project/read-way",
+}
+
+#: Each way a read of the target's secret can fail: the connector, the store
+#: ref and the error that leaves the re-probe (its type and its text). Every
+#: row is main's answer, except the one named ``field_missing_after_a_good_read``.
+_READ_WAYS: dict[str, tuple[type[_FakeConnector], str | None, tuple[type[Exception], str]]] = {
+    "store_error-caught": (_CatchesTheSecretRead, _FAULT_REFS["store_error"], _FIXED),
+    "store_error-let_out": (_LetsTheSecretReadOut, _FAULT_REFS["store_error"], _FIXED),
+    "store_error-failed_retry": (_RetriesTheSecretRead, _FAULT_REFS["store_error"], _FIXED),
+    "store_error-connector_error": (_OwnErrorAfterRead, _FAULT_REFS["store_error"], _FIXED),
+    **{
+        f"{fault}-{how}": (cls, _FAULT_REFS[fault], _FIXED)
+        for fault in ("missing", "unknown_kind", "wrong_form", "refused")
+        for how, cls in (("caught", _CatchesTheSecretRead), ("let_out", _LetsTheSecretReadOut))
+    },
+    # Main let out the loader's own error here, whose text names the secret
+    # ref. The re-probe lets out the error of the target, without that text.
+    "field_missing_after_a_good_read": (
+        _NeedsBasicCredentials,
+        f"tenants/{_TENANT_A}/read-way",
+        (TargetProbeFailedError, "the probe of the target failed: VaultCredentialsReadError: None"),
+    ),
+    "cause_cycle": (
+        _CauseCycle,
+        None,
+        (TargetProbeFailedError, "the probe of the target failed: ConnectError: connect_failed"),
     ),
 }
 
+#: The longest time one re-probe may take before the test fails.
+_REPROBE_TIME_LIMIT_S = 30.0
 
-@pytest.mark.parametrize("case", list(_FAILED_READ_CONNECTORS))
-def test_reprobe_lets_out_only_the_fixed_message_after_a_failed_secret_read(
-    monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    """After a failed secret read only the fixed message leaves the re-probe.
 
-    The error that leaves is :class:`CaughtSecretReadError` with only its fixed
-    message and no link to another error. No answer holds the store's text or
-    the class name of the store's error, and neither does the log line of the
-    error that leaves. No log line holds the store's text.
-    """
+def _set_up_read_way(monkeypatch: pytest.MonkeyPatch, way: str) -> str | None:
+    """Register the connector of *way*, set up its store, and return its store ref."""
+    cls, secret_ref, _ = _READ_WAYS[way]
     monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FaultStore())
-    register_connector_v2(
-        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FAILED_READ_CONNECTORS[case]
-    )
-    response = _reprobe_target("fixed-message", "made-up:tenants/x/fixed-message")
-    assert response.status_code == 500, response.text
-    assert _STORE_PASSWORD not in response.text
-    assert _STORE_CLASS_MARK not in response.text
-    assert _stored_fingerprint("fixed-message") == _REPROBE_STORED
+    monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+    get_settings.cache_clear()
+    install_fake_client(monkeypatch, secret={"user": "made-up-user"})
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=cls)
+    return secret_ref
 
-    # The same request again, now with the error that leaves the app raised here.
-    clear_jwks_cache()  # the new sign-in below has a new key
+
+def _seed_read_way_target(secret_ref: str | None) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_target(
+        tenant_id=_TENANT_A, name="read-way", product="fakeprod", fingerprint=dict(_REPROBE_STORED)
+    )
+
+    async def _set_secret() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == "read-way"))
+            ).scalar_one()
+            target.secret_ref = secret_ref
+
+    asyncio.run(_set_secret())
+
+
+def _reprobe_in_time(*, raise_errors: bool) -> Any:
+    """Re-probe ``read-way`` on the served app in its own thread, within the time limit.
+
+    Returns the answer, or the error that left the app when *raise_errors*.
+    A re-probe that does not end in time fails the test, not the run.
+    """
+    clear_jwks_cache()  # each sign-in below has a new key
     client, mock, csrf = _authenticated_client_with_role_jwks(
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
-    served = TestClient(_app_as_served(), follow_redirects=False, raise_server_exceptions=True)
+    served = TestClient(
+        _app_as_served(), follow_redirects=False, raise_server_exceptions=raise_errors
+    )
     served.cookies = client.cookies
+    outcome: list[Any] = []
+
+    def _post() -> None:
+        try:
+            outcome.append(
+                served.post("/ui/connectors/read-way/probe", headers=_csrf_headers(csrf))
+            )
+        except Exception as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=_post, daemon=True)
     try:
-        with marker_check(_STORE_CLASS_MARK) as hits, pytest.raises(Exception) as left:
-            served.post("/ui/connectors/fixed-message/probe", headers=_csrf_headers(csrf))
+        worker.start()
+        worker.join(_REPROBE_TIME_LIMIT_S)
     finally:
         mock.stop()
-    assert type(left.value) is CaughtSecretReadError
-    assert str(left.value) == SECRET_READ_CAUGHT_MESSAGE
-    assert left.value.__cause__ is None
-    assert left.value.__context__ is None
-    assert [hit[:60] for hit in hits if "Exception in ASGI application" in hit] == []
-    assert _stored_fingerprint("fixed-message") == _REPROBE_STORED
+    if worker.is_alive():
+        pytest.fail(f"the re-probe did not end within {_REPROBE_TIME_LIMIT_S} s")
+    return outcome[0]
+
+
+@pytest.mark.parametrize("way", list(_READ_WAYS))
+def test_reprobe_answer_for_each_way_a_secret_read_fails(
+    monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """Each way a read of the target's secret fails: the error that leaves, by type and text.
+
+    It is main's error, except for ``field_missing_after_a_good_read``. The
+    answer is a 500 with no store text and no class name of a store error;
+    the log line of the error that leaves has no such class name either; no
+    log line has store text; the stored result stays.
+    """
+    _seed_read_way_target(_set_up_read_way(monkeypatch, way))
+    with marker_check(_STORE_PASSWORD) as store_text_hits:
+        response = _reprobe_in_time(raise_errors=False)
+    assert not store_text_hits, [hit[:40] for hit in store_text_hits]
+    assert response.status_code == 500, response.text
+    assert _STORE_PASSWORD not in response.text
+    assert _STORE_CLASS_MARK not in response.text
+
+    with marker_check(_STORE_CLASS_MARK) as class_hits:
+        left = _reprobe_in_time(raise_errors=True)
+    expected_type, expected_text = _READ_WAYS[way][2]
+    assert type(left) is expected_type, repr(left)
+    assert str(left) == expected_text
+    assert left.__cause__ is None
+    assert left.__context__ is None
+    assert [hit[:60] for hit in class_hits if "Exception in ASGI application" in hit] == []
+    assert _stored_fingerprint("read-way") == _REPROBE_STORED
+
+
+def _without_time(events: list[MutableMapping[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in event.items() if k != "timestamp"} for event in events]
+
+
+@pytest.mark.parametrize(
+    "way",
+    ["store_error-let_out", "missing-let_out", "field_missing_after_a_good_read", "cause_cycle"],
+)
+def test_the_route_watch_leaves_the_shared_probe_unchanged(
+    monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """The shared probe answers and logs the same inside the route's watch of secret reads."""
+    secret_ref = _set_up_read_way(monkeypatch, way)
+    _seed_read_way_target(secret_ref)
+    operator = Operator(
+        sub=_OP_ADMIN,
+        name=None,
+        email=None,
+        raw_jwt="made-up-operator-token",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+    )
+
+    async def _probe(watched: bool) -> tuple[Any, ...]:
+        # A fresh store each time: the made-up store answers by turns.
+        monkeypatch.setitem(
+            credential_backend.CREDENTIAL_BACKEND_REGISTRY, "made-up", _FaultStore()
+        )
+        error: Exception | None = None
+        async with get_sessionmaker()() as session:
+            target = (
+                await session.execute(select(TargetORM).where(TargetORM.name == "read-way"))
+            ).scalar_one()
+            watch = watch_secret_reads() if watched else contextlib.nullcontext()
+            with structlog.testing.capture_logs() as events, watch:
+                try:
+                    await probe_and_store_fingerprint(
+                        session, target, operator=operator, store_target_errors=False
+                    )
+                except Exception as exc:
+                    error = exc
+        assert error is not None
+        result = getattr(error, "probe_result", None)
+        return (
+            type(error).__name__,
+            str(error),
+            getattr(error, "status_code", None),
+            getattr(error, "detail", None),
+            result.model_dump(mode="json", exclude={"probed_at"}) if result else None,
+            _without_time(events),
+            target.fingerprint,
+        )
+
+    without_watch = asyncio.run(_probe(watched=False))
+    with_watch = asyncio.run(_probe(watched=True))
+    assert with_watch == without_watch
+    assert without_watch[0] == "FingerprintFailed"
 
 
 @pytest.mark.parametrize("field_map", [None, {"username": "user"}], ids=["no-map", "map"])

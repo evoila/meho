@@ -60,7 +60,10 @@ an HTTP 500, as on v0.49.0. The error that leaves the handler is
 reason, with no cause, so no log and no answer gets the system's text. A
 failed read of the target's secret ends with only the fixed message: as
 :class:`CaughtSecretReadError` (HTTP 500), or with the store's HTTP status
-when the store's error carries one.
+when the store's error carries one. The route keeps its own record of the
+failed secret reads of the probe (:func:`watch_secret_reads`); when the
+probe fails and that record holds a failed read, the error of the last one
+leaves, whatever error ended the probe.
 
 The handler is **server-side authoritative** on the RBAC gate; the
 template hides the button when the operator isn't admin, but a
@@ -85,6 +88,7 @@ from meho_backplane.api.v1.targets import (
 )
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
+from meho_backplane.connectors._shared.credential_backend import watch_secret_reads
 from meho_backplane.connectors._shared.fingerprint import (
     CaughtSecretReadError,
     SecretReadAnswer,
@@ -175,20 +179,6 @@ def _alert_title(exc: HTTPException) -> str | None:
     return None
 
 
-def _caught_secret_read(exc: BaseException) -> CaughtSecretReadError | None:
-    """The failed secret read behind *exc*, found by its type in the chain of causes.
-
-    After a failed secret read only its fixed message leaves the re-probe,
-    never the class name of the store's error.
-    """
-    cause = exc.__cause__
-    while cause is not None:
-        if isinstance(cause, CaughtSecretReadError):
-            return cause
-        cause = cause.__cause__
-    return None
-
-
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.
 _require_ui_session_dep = Depends(require_ui_session)
 _get_session_dep = Depends(get_session)
@@ -210,9 +200,10 @@ async def _do_probe(
     try:
         # The REST probe's switch is not used: an error of the target stores
         # nothing and ends as an HTTP 500, as on v0.49.0.
-        await probe_and_store_fingerprint(
-            db_session, target, operator=operator, store_target_errors=False
-        )
+        with watch_secret_reads() as failed_reads:
+            await probe_and_store_fingerprint(
+                db_session, target, operator=operator, store_target_errors=False
+            )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
@@ -233,8 +224,10 @@ async def _do_probe(
             status_code=422,
         )
     except FingerprintFailed as exc:
-        failed = _caught_secret_read(exc)
-        if failed is None:
+        if failed_reads:
+            # A read of the target's secret failed: only the fixed message leaves.
+            failed = CaughtSecretReadError(failed_reads[-1])
+        else:
             # Only the class name and the reason; the detail holds the error's text.
             reason = exc.probe_result.reason if exc.probe_result is not None else None
             detail = cast("dict[str, str]", exc.detail)  # FingerprintFailed sets a dict

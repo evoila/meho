@@ -442,7 +442,8 @@ the runs in a row where the dispatcher answered `connector_auth_failed`
 `SENSOR_AUTH_FAILURE_PARK_THRESHOLD` (default 3): the runner sets
 `status='paused'` with `status_reason='auth_failed:ConnectorAuthError'` and
 stops calling the target. Only a run whose call to the target succeeded
-sets the count back to 0; a timeout or another failed call leaves it as it
+sets the count back to 0; a timeout, another failed call or a run that
+waits for a person (`op_waits_for_person`, no call is made) leaves it as it
 is. The count,
 the pause and the result commit in one transaction. After the commit, the
 runner mails a warning (reason `target_credential_stale`,

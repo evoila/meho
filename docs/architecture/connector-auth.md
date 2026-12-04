@@ -318,9 +318,9 @@ Rules for the repeat:
 - Any other answer to the repeated call is classified as it would be alone.
 - The audit row of the call has `session_relogin` (MEHO dropped the kept
   login; true also when the operation was not sent again),
-  `session_resent` (MEHO sent the operation again), `result_unknown` (true
-  when MEHO did not send it again: the change may or may not have been
-  made) and `session_relogin_status` (the rejected status) in its payload,
+  `session_resent` (MEHO really sent the operation again; false when the
+  fresh sign-in was refused), `result_unknown` (true when MEHO chose not to
+  send it again: the change may or may not have been made) and `session_relogin_status` (the rejected status) in its payload,
   and the
   trace has one `typed` span named `session_relogin`. Both are written
   whether the operation was repeated or not.

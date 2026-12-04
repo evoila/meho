@@ -225,6 +225,16 @@ class _Status401Connector(_TypedWriteConnector):
     first_status: ClassVar[int] = 401
 
 
+class _Status401LoginRefusedConnector(_Status401Connector):
+    impl_id = "vcfops-status-401-refused"
+    login_error: ClassVar[ConnectorAuthError | None] = ConnectorAuthError(
+        "login refused",
+        status_code=401,
+        cause="session_establish_401",
+        target_name="lab-target",
+    )
+
+
 _TYPED_REF = f"{__name__}._TypedWriteConnector.write_then_read"
 _COMPOSITE_REF = f"{__name__}._composite_write_then_read"
 
@@ -393,7 +403,7 @@ async def test_hook_yes_and_refused_sign_in_makes_one_try_and_a_clear_error(
     rows = await _audit_rows()
     assert len(rows) == 1
     assert rows[0].payload["session_relogin"] is True
-    assert rows[0].payload["session_resent"] is True
+    assert rows[0].payload["session_resent"] is False
     assert rows[0].payload["result_unknown"] is False
     assert rows[0].payload["session_relogin_status"] == 403
 
@@ -617,6 +627,26 @@ async def test_401_on_a_safe_read_is_repeated_once(
 
 
 @pytest.mark.asyncio
+async def test_401_and_refused_sign_in_marks_the_read_as_not_sent_again(
+    stub_embedding_service: AsyncMock, session: AsyncSession
+) -> None:
+    """The fresh sign-in is refused, so the read went out once only."""
+    result, connector = await _run(_Status401LoginRefusedConnector, stub_embedding_service, session)
+
+    assert result.status == "error"
+    assert connector.calls == 2  # the second call is the refused sign-in
+    assert connector.invalidations == 1
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "session_establish_401"
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].payload["session_relogin"] is True
+    assert rows[0].payload["session_resent"] is False
+    assert rows[0].payload["result_unknown"] is False
+    assert rows[0].payload["session_relogin_status"] == 401
+
+
+@pytest.mark.asyncio
 async def test_401_on_an_ingested_write_with_one_request_is_repeated_once(
     stub_embedding_service: AsyncMock, session: AsyncSession
 ) -> None:
@@ -720,7 +750,7 @@ def test_session_relogin_span(resent: bool) -> None:
     scope = capture._CaptureScope(audit_id=uuid.uuid4(), tenant_id=uuid.uuid4(), target_id=None)
     token = capture._active_capture_var.set(scope)
     try:
-        mark_session_relogin(403, resent=resent)
+        mark_session_relogin(403, resent=resent, result_unknown=not resent)
     finally:
         capture._active_capture_var.reset(token)
 

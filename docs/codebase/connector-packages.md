@@ -935,8 +935,9 @@ What the dispatcher does on `True`:
   once, so the change starts with a fresh login. The hook must accept the
   target alone; `rejected` is optional.
 - The audit row of the call has `session_relogin` (true whenever MEHO dropped
-  the kept login), `session_resent` (true only when MEHO sent the operation
-  again), `result_unknown` (true when MEHO did not send it again: the change
+  the kept login), `session_resent` (true only when MEHO really sent the
+  operation again; false when the fresh sign-in was refused),
+  `result_unknown` (true when MEHO chose not to send it again: the change
   may or may not have been made) and `session_relogin_status`.
 - A method that answers something other than `True` or `False`, or that
   raises, counts as "no". MEHO writes one warning log line for it.

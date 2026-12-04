@@ -512,9 +512,9 @@ this stage it exposes:
   read, and a change that did not wait for a person, keep the stored login. A
   connector without the hook has nothing to drop. The repeat never loops: at most two sign-ins
   per call. The audit row has `session_relogin` (MEHO dropped the kept
-  session), `session_resent` (MEHO sent the operation again),
-  `result_unknown` (true when MEHO did not send it again: the change may
-  or may not have been made) and `session_relogin_status`; the trace has one `session_relogin` span.
+  session), `session_resent` (MEHO really sent the operation again;
+  false when the fresh sign-in was refused), `result_unknown` (true when
+  MEHO chose not to send it again: the change may or may not have been made) and `session_relogin_status`; the trace has one `session_relogin` span.
   Details: `docs/architecture/connector-auth.md`.
 * Spec ingestion + connector review (G0.7-T6 #406) —
   `src/meho_backplane/api/v1/connectors_ingest.py` exposes the twelve

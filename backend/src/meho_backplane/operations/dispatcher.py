@@ -2697,7 +2697,7 @@ async def _handle_http_status_error(
         # The login ended, so the kept session is dropped. The change is not
         # sent again; the redirect result below tells the caller what happened.
         await invalidate_session(target, rejected=http_exc.request)
-        mark_session_relogin(status_code, resent=False)
+        mark_session_relogin(status_code, resent=False, result_unknown=True)
     if (
         callable(invalidate_session)
         and not redirect_on_change
@@ -2723,10 +2723,10 @@ async def _handle_http_status_error(
                 started=started,
             )
         if is_auth_failure:
-            mark_session_relogin(status_code, resent=True)
             return await _retry_after_session_invalidation(
                 invalidate_session=invalidate_session,
                 rejected=http_exc.request,
+                rejected_status=status_code,
                 descriptor=descriptor,
                 connector_instance=connector_instance,
                 operator=operator,
@@ -2796,7 +2796,7 @@ async def _session_ended_not_resent(
     made.
     """
     await invalidate_session(target, rejected=rejected_exc.request)
-    mark_session_relogin(rejected_exc.response.status_code, resent=False)
+    mark_session_relogin(rejected_exc.response.status_code, resent=False, result_unknown=True)
     duration_ms = _elapsed_ms(started)
     return await _audit_error_and_return(
         result_connector_auth_failed(
@@ -2863,6 +2863,42 @@ async def _connect_error_result(
     return result_connector_tls_verify_failed(op_id, conn_exc, target, duration_ms, presented)
 
 
+async def _repeat_after_session_end(
+    *,
+    rejected_status: int,
+    descriptor: EndpointDescriptor,
+    connector_instance: Connector | None,
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+    audit_id: uuid.UUID,
+) -> Any:
+    """Run the operation once more after "the session ended", and mark the audit row.
+
+    The mark (:func:`mark_session_relogin`) is set when the repeat has ended,
+    before the caller writes the audit row. ``session_resent`` is false only
+    when the fresh sign-in was refused (``ConnectorAuthError``): then the
+    operation was not sent a second time.
+    """
+    resent = True
+    try:
+        # The change was sent once already, so the repeat follows no redirect.
+        with change_sent_once_before():
+            return await _run_source_kind_branch(
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+            )
+    except ConnectorAuthError:
+        resent = False
+        raise
+    finally:
+        mark_session_relogin(rejected_status, resent=resent, result_unknown=False)
+
+
 async def _retry_after_expired_session_answer(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
@@ -2900,19 +2936,17 @@ async def _retry_after_expired_session_answer(
     its own, so a real 403 still reads as "insufficient permission".
     """
     await invalidate_session(target, rejected=rejected_exc.request)
-    mark_session_relogin(rejected_exc.response.status_code, resent=True)
     may_have_run = False
     try:
-        # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
-            raw = await _run_source_kind_branch(
-                descriptor=descriptor,
-                connector_instance=connector_instance,
-                operator=operator,
-                target=target,
-                params=params,
-                audit_id=audit_id,
-            )
+        raw = await _repeat_after_session_end(
+            rejected_status=rejected_exc.response.status_code,
+            descriptor=descriptor,
+            connector_instance=connector_instance,
+            operator=operator,
+            target=target,
+            params=params,
+            audit_id=audit_id,
+        )
     except PrincipalBlockedStepError as blocked_exc:
         # The person was blocked before the repeat: the same answer as on the
         # first try.
@@ -2994,6 +3028,7 @@ async def _retry_after_session_invalidation(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
     rejected: httpx.Request,
+    rejected_status: int,
     descriptor: EndpointDescriptor,
     connector_instance: Connector | None,
     operator: Operator,
@@ -3032,16 +3067,15 @@ async def _retry_after_session_invalidation(
     """
     await invalidate_session(target, rejected=rejected)
     try:
-        # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
-            raw = await _run_source_kind_branch(
-                descriptor=descriptor,
-                connector_instance=connector_instance,
-                operator=operator,
-                target=target,
-                params=params,
-                audit_id=audit_id,
-            )
+        raw = await _repeat_after_session_end(
+            rejected_status=rejected_status,
+            descriptor=descriptor,
+            connector_instance=connector_instance,
+            operator=operator,
+            target=target,
+            params=params,
+            audit_id=audit_id,
+        )
     except PrincipalBlockedStepError as blocked_exc:
         # The person was blocked before the repeat: the same answer as on the
         # first try.

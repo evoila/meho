@@ -201,14 +201,15 @@ async def drop_login_before_approved_change(
         )
 
 
-def mark_session_relogin(status_code: int, *, resent: bool) -> None:
+def mark_session_relogin(status_code: int, *, resent: bool, result_unknown: bool) -> None:
     """Show on the audit row and in the trace what MEHO did after "session ended".
 
     The audit row gets ``session_relogin`` (MEHO dropped the kept login, so
     the next call signs in again; always true here, also when the operation
-    was not sent again), ``session_resent`` (MEHO sent the operation again),
-    ``result_unknown`` (true when MEHO did not send it again: the change may
-    or may not have been made) and ``session_relogin_status`` (the status
+    was not sent again), ``session_resent`` (MEHO really sent the operation
+    again: false when the fresh sign-in was refused before the repeat),
+    ``result_unknown`` (true when MEHO chose not to send it again: the change
+    may or may not have been made) and ``session_relogin_status`` (the status
     that said the session ended), in
     its payload (through the ``audit_*`` binds, which the dispatcher drops
     when the call ends). The trace gets one ``session_relogin`` span. Neither
@@ -217,7 +218,7 @@ def mark_session_relogin(status_code: int, *, resent: bool) -> None:
     structlog.contextvars.bind_contextvars(
         audit_session_relogin=True,
         audit_session_resent=resent,
-        audit_result_unknown=not resent,
+        audit_result_unknown=result_unknown,
         audit_session_relogin_status=status_code,
     )
     record_typed_call(

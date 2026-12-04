@@ -121,6 +121,7 @@ from meho_backplane.ui.routes.run_notices import build_run_notices_router
 from meho_backplane.ui.routes.runbooks import build_runbooks_router
 from meho_backplane.ui.routes.runners import build_runners_router
 from meho_backplane.ui.routes.scheduler import build_scheduler_router
+from meho_backplane.ui.routes.secret_values import build_secret_values_router
 from meho_backplane.ui.routes.sensors import build_sensors_router
 from meho_backplane.ui.routes.settings import build_settings_router
 from meho_backplane.ui.routes.stubs import build_stubs_router
@@ -157,6 +158,7 @@ __all__ = [
     "build_runners_router",
     "build_runs_router",
     "build_scheduler_router",
+    "build_secret_values_router",
     "build_sensors_router",
     "build_settings_router",
     "build_stubs_router",
@@ -257,6 +259,8 @@ def build_router() -> APIRouter:
     # approvals router's ``/ui/approvals/{request_id}`` slug route.
     router.include_router(build_in_order_router())
     router.include_router(build_approvals_router())
+    # The value page of an approved secret reveal: ``/ui/secret-values/{id}``.
+    router.include_router(build_secret_values_router())
     # Mark a run with an unknown outcome as checked (#5026).
     router.include_router(build_outcome_check_router())
     # The "the run has ended" notice on every page (#5110).

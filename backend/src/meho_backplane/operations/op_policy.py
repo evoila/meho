@@ -397,7 +397,9 @@ def has_plain_mark(descriptor: EndpointDescriptor) -> bool:
         or descriptor_credential_reason(descriptor) is not None
         or has_caller_address(schema)
         or is_rights_change_op(op_id)
-        or needs_per_call_approval(op_id)
+        or needs_per_call_approval(
+            op_id, getattr(descriptor, "product", None), getattr(descriptor, "impl_id", None)
+        )
     )
 
 

@@ -10,9 +10,10 @@ replaced by a mark (:func:`store_text_for_log`, :func:`log_store_error`).
 
 from __future__ import annotations
 
+import functools
 import re
 import traceback
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final
@@ -38,6 +39,7 @@ __all__ = [
     "log_holds_store_text",
     "log_store_error",
     "log_without_store_text",
+    "logs_without_store_text",
     "store_request_id",
     "store_status",
     "store_text_for_log",
@@ -201,6 +203,17 @@ def log_without_store_text() -> Iterator[None]:
         yield
     finally:
         _log_holds_text.reset(token)
+
+
+def logs_without_store_text[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
+    """Run the whole of *func* inside :func:`log_without_store_text` (a probe)."""
+
+    @functools.wraps(func)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        with log_without_store_text():
+            return await func(*args, **kwargs)
+
+    return wrapper
 
 
 def log_holds_store_text() -> bool:

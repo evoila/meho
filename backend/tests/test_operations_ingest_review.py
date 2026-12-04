@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -54,6 +54,7 @@ from meho_backplane.db.models import (
     OperationGroup,
     OperationPolicyOverride,
 )
+from meho_backplane.op_classes import declare_op_classes
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
@@ -67,12 +68,20 @@ from meho_backplane.operations.ingest import (
     ReviewService,
     ensure_connector_class_registered,
     parse_connector_id,
+    parse_openapi,
+    register_ingested,
     register_ingested_operations,
     run_llm_grouping,
+    safety_floors,
 )
-from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
+from meho_backplane.operations.ingest._upsert import with_source_marker, without_source_marker
+from meho_backplane.operations.ingest.exceptions import (
+    InvalidOpClassError,
+    ReadsByVerbRetiredError,
+)
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._op_class_state import kept_op_class_state
 
 
 @pytest.fixture(autouse=True)
@@ -527,6 +536,125 @@ async def test_review_payload_reports_stored_deletes_below_destructive() -> None
     folder = rows["DELETE:/vcenter/folder/{folder}"]
     assert folder.needs_correction is False
     assert "waits for approval at dangerous" in folder.reason
+
+
+@pytest.mark.asyncio
+async def test_review_of_a_delete_with_two_secret_classes_asks_for_agreement_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The floor and the mark give two secret classes: the review recommends no new ingest."""
+    op_id = "DELETE:/v1/users/{id}"
+    tenant_id = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_id, group_count=1, ops_per_group=1)
+    await _add_stored_write(
+        tenant_id=tenant_id, op_id=op_id, safety_level="caution", requires_approval=False
+    )
+
+    def floor(version: str, proto: Any) -> Any:
+        if proto.op_id == op_id:
+            return proto.model_copy(update={"op_class": "credential_read"})
+        return proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, ("vmware", "vmware-rest"), floor)
+    with kept_op_class_state():
+        declare_op_classes(credential_write=(op_id,), product="vmware", impl_id="vmware-rest")
+        payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+            "vmware-rest-9.0", tenant_id
+        )
+
+    [row] = [entry for entry in payload.delete_ops_below_destructive if entry.op_id == op_id]
+    assert "credential_read" in row.reason
+    assert "credential_write" in row.reason
+    assert "must agree before a new ingest" in row.reason
+    assert "Ingest the connector again" not in row.reason
+
+
+@pytest.mark.asyncio
+async def test_review_answers_for_a_stored_schema_that_fails_the_switch_check() -> None:
+    """A row an older MEHO version stored with an unknown switch: the review lists it."""
+    op_id = "DELETE:/v1/users/{id}"
+    tenant_id = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_id, group_count=1, ops_per_group=1)
+    await _add_stored_write(
+        tenant_id=tenant_id, op_id=op_id, safety_level="caution", requires_approval=False
+    )
+    schema = {
+        "type": "object",
+        "properties": {"note": {"type": "string", "x-meho-switch": "gone_switch"}},
+    }
+    async with get_sessionmaker()() as session, session.begin():
+        row = await session.scalar(
+            select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+        )
+        assert row is not None
+        row.parameter_schema = schema
+
+    payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+        "vmware-rest-9.0", tenant_id
+    )
+
+    [entry] = [item for item in payload.delete_ops_below_destructive if item.op_id == op_id]
+    assert "unknown switch 'gone_switch'" in entry.reason
+    assert "A new ingest of the same schema stops." in entry.reason
+
+
+_SWITCH_REASON = (
+    "the stored parameter schema fails the check that a new ingest runs first: "
+    "op 'DELETE:/v1/users/{id}' names the unknown switch 'gone_switch' in "
+    "'x-meho-switch'; the known switches are ['file_ref_params']. A new ingest of the "
+    "same schema stops."
+)
+_CLASS_REASON = (
+    "the connector's floor gives the secret class credential_read, and the package's "
+    "mark gives credential_write. They must agree before a new ingest of the connector "
+    "can run."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bad_switch", "two_classes", "reason"),
+    [
+        (True, False, _SWITCH_REASON),
+        (False, True, _CLASS_REASON),
+        (True, True, f"{_SWITCH_REASON} {_CLASS_REASON}"),
+    ],
+    ids=["switch", "classes", "both"],
+)
+async def test_the_review_reason_names_every_problem_that_stops_a_new_ingest(
+    monkeypatch: pytest.MonkeyPatch, bad_switch: bool, two_classes: bool, reason: str
+) -> None:
+    op_id = "DELETE:/v1/users/{id}"
+    tenant_id = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_id, group_count=1, ops_per_group=1)
+    await _add_stored_write(
+        tenant_id=tenant_id, op_id=op_id, safety_level="caution", requires_approval=False
+    )
+    if bad_switch:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.scalar(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+            )
+            assert row is not None
+            row.parameter_schema = {
+                "type": "object",
+                "properties": {"note": {"type": "string", "x-meho-switch": "gone_switch"}},
+            }
+
+    def floor(version: str, proto: Any) -> Any:
+        if two_classes and proto.op_id == op_id:
+            return proto.model_copy(update={"op_class": "credential_read"})
+        return proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, ("vmware", "vmware-rest"), floor)
+    with kept_op_class_state():
+        declare_op_classes(credential_write=(op_id,), product="vmware", impl_id="vmware-rest")
+        payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+            "vmware-rest-9.0", tenant_id
+        )
+
+    [entry] = [item for item in payload.delete_ops_below_destructive if item.op_id == op_id]
+    assert entry.reason == reason
 
 
 @pytest.mark.asyncio
@@ -2977,3 +3105,123 @@ async def test_breaking_change_new_version_identity_same_key_other_spec_collides
     rows = await _load_pet_rows(tenant_id)
     assert rows["GET:/pets"].parameter_schema == original_schema
     assert rows["GET:/pets"].summary == "List pets"
+
+
+_TABLE_SPEC = """
+openapi: 3.0.3
+info: {title: t, version: '1.0'}
+paths:
+  /v1/by-op-id/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
+  /v1/by-answer/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200':
+          description: gone
+          content:
+            application/json:
+              schema: {type: object, properties: {password: {type: string}}}
+  /v1/by-parameter/{id}:
+    delete:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: token, in: query, schema: {type: string}}
+      responses: {'204': {description: gone}}
+  /v1/no-floor/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
+  /v1/by-tag/{id}:
+    delete:
+      tags: [spec:users.yaml]
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: gone}}
+  /v1/two-classes/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200':
+          description: gone
+          content:
+            application/json:
+              schema: {type: object, properties: {password: {type: string}}}
+"""
+
+
+def _table_floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+    """A floor that reads the op id, a tag, the answer schema and the parameters."""
+    answer = proto.response_schema or {}
+    answer_fields = cast(dict[str, Any], answer.get("properties") or {})
+    parameters = cast(dict[str, Any], proto.parameter_schema.get("properties") or {})
+    if (
+        proto.op_id == "DELETE:/v1/by-op-id/{id}"
+        or "token" in parameters
+        or "spec:users.yaml" in proto.tags
+    ):
+        return proto.model_copy(update={"safety_level": "destructive"})
+    if "password" in answer_fields:
+        return proto.model_copy(
+            update={"op_class": "credential_read", "safety_level": "destructive"}
+        )
+    return proto
+
+
+@pytest.mark.asyncio
+async def test_review_says_what_a_new_import_gives_or_that_it_stops(
+    monkeypatch: pytest.MonkeyPatch, _stub_embedding_service: AsyncMock
+) -> None:
+    """For each stored row, the review's answer equals the import's own floor step."""
+    tenant_id = uuid.uuid4()
+    operations = parse_openapi("file:///t.yaml", content=_TABLE_SPEC)
+    await register_ingested_operations(
+        product="reviewtable",
+        version="1.0",
+        impl_id="reviewtable-rest",
+        spec_source="t.yaml",
+        operations=operations,
+        tenant_id=tenant_id,
+        embedding_service=_stub_embedding_service,
+    )
+    monkeypatch.setitem(safety_floors._FLOORS, ("reviewtable", "reviewtable-rest"), _table_floor)
+
+    with kept_op_class_state():
+        declare_op_classes(
+            credential_write=("DELETE:/v1/two-classes/{id}",),
+            product="reviewtable",
+            impl_id="reviewtable-rest",
+        )
+        payload = await ReviewService(_make_operator(tenant_id=tenant_id)).get_review_payload(
+            "reviewtable-rest-1.0", tenant_id
+        )
+        review = {row.op_id: row for row in payload.delete_ops_below_destructive}
+        assert sorted(review) == sorted(proto.op_id for proto in operations)
+        for proto in operations:
+            row = review[proto.op_id]
+            try:
+                [imported] = register_ingested._prepare_ingested_operations(
+                    [proto], product="reviewtable", version="1.0", impl_id="reviewtable-rest"
+                )
+            except InvalidOpClassError:
+                assert "must agree before a new ingest" in row.reason, proto.op_id
+                continue
+            assert (row.expected_safety_level, row.expected_requires_approval) == (
+                imported.safety_level,
+                imported.requires_approval,
+            ), proto.op_id
+            assert "must agree" not in row.reason, proto.op_id
+
+
+@pytest.mark.parametrize(
+    "parser_tags",
+    [[], ["users"], ["spec:users.yaml"], ["users", "users"], ["spec:t.yaml"]],
+)
+def test_the_review_takes_away_exactly_the_marker_the_row_write_adds(
+    parser_tags: list[str],
+) -> None:
+    stored = with_source_marker(parser_tags, "t.yaml")
+
+    assert stored[:-1] == parser_tags
+    assert without_source_marker(stored) == parser_tags

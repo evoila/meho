@@ -24,8 +24,10 @@ A token without ``auth_time`` fails (fail closed).
 :func:`fresh_sign_in_challenge` builds the ``401`` answer from RFC 9470
 section 3, so a client knows to sign in again.
 
-The console does not use this check: a click in the web session is the
-person's proof there.
+The web console uses this check before it shows a secret value, with a
+limit of 300 seconds, on the ``auth_time`` of its own second sign-in
+(:mod:`meho_backplane.ui.routes.secret_values.sign_in`). For its other
+actions, a click in the web session is the person's proof.
 """
 
 from __future__ import annotations

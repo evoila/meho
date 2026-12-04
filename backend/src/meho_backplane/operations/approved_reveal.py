@@ -16,10 +16,12 @@ person who asked:
   So the answer to the approving person holds no secret value.
 * The operation runs when the person who asked fetches the value
   (:func:`fetch_approved_reveal`): ``POST /api/v1/approvals/{id}/reveal``,
-  the "Show value" button of the Vault console,
   ``meho secret read --approval <id>``, or, with ``MCP_REVEAL_FETCH`` on,
   ``call_operation`` with ``approval_request_id`` on MCP
-  (:mod:`meho_backplane.mcp.tools._call_operation_reveal`). The value goes
+  (:mod:`meho_backplane.mcp.tools._call_operation_reveal`). The console's
+  value page (``/ui/secret-values/{id}``) fetches it for every operation,
+  and only after a fresh second sign-in
+  (:mod:`meho_backplane.ui.routes.secret_values`). The value goes
   only to that person, in that one answer, and the answer says
   ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
 * The fetch works once, and only within

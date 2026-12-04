@@ -779,7 +779,8 @@ Two failures are **expected outcomes**, not crashes (`_record_failure`):
   Vault reader, or a connector's own guard in front of its credential
   cache, refused the read because the run has no person's token. The
   guards raise it for any credential store (#7435). A connector package
-  should raise this type for the same case. For now the scheduler also
+  should raise this type for the same case (the kit name
+  `kit.OperatorTokenRequiredError`, kit 1.14). For now the scheduler also
   counts the older parent type `VaultCredentialsReadError` as this case,
   for packages that still raise it, but only when the target's
   `secret_ref` points at Vault (an explicit `vault:` prefix, or no

@@ -27,21 +27,25 @@ import asyncio
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
 import structlog
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import Update, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationCatalogState
+from meho_backplane.op_classes import declare_op_classes
 from meho_backplane.operations import typed_register
 from meho_backplane.operations.catalog_release import catalog_release_status
 from meho_backplane.operations.dead_handler_sweep import RETIRED_OPS
+from meho_backplane.operations.ingest import connector_op_classes
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
+from tests._op_class_state import kept_op_class_state
 
 _PRODUCT = "catalogtest"
 _VERSION = "1"
@@ -168,6 +172,50 @@ async def _stored_release() -> tuple[str, datetime] | None:
     return None if row is None else (row.written_by_release, row.written_at)
 
 
+_INGESTED_IMPL_ID = "catalogtest-rest"
+_INGESTED_OP_ID = "POST:/v1/users"
+
+
+async def _seed_ingested_row(op_id: str = _INGESTED_OP_ID) -> uuid.UUID:
+    """Seed a row an earlier ingest wrote, with no stored op class."""
+    method, path = op_id.split(":", 1)
+    row_id = uuid.uuid4()
+    now = datetime.now(UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            EndpointDescriptor(
+                id=row_id,
+                tenant_id=None,
+                product=_PRODUCT,
+                version=_VERSION,
+                impl_id=_INGESTED_IMPL_ID,
+                op_id=op_id,
+                source_kind="ingested",
+                method=method,
+                path=path,
+                handler_ref=None,
+                summary="ingested row",
+                description="ingested row",
+                tags=[],
+                parameter_schema={"type": "object"},
+                safety_level="caution",
+                requires_approval=False,
+                is_enabled=True,
+                embedding=[0.1] * 384,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    return row_id
+
+
+async def _stored_op_class(row_id: uuid.UUID) -> str | None:
+    async with get_sessionmaker()() as session:
+        row = await session.get(EndpointDescriptor, row_id)
+    assert row is not None
+    return row.op_class
+
+
 async def _seed_retired_row() -> str:
     """Seed a row from the retired list; a successful sweep deletes it."""
     retired = sorted(RETIRED_OPS)[0]
@@ -250,6 +298,63 @@ async def test_check_failing_after_all_writes_changes_no_row(
     after = await _built_in_rows()
     assert after == before
     assert retired_op_id in after
+    assert await _stored_release() == stored_before
+
+
+class _FailsAtSecondWrite:
+    """A session whose second write fails, after the first write ran."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self.writes = 0
+
+    async def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(statement, Update):
+            self.writes += 1
+            if self.writes == 2:
+                raise RuntimeError("second batch failed on purpose")
+        return await self._session.execute(statement, *args, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_start_whose_later_class_batch_fails_changes_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """The first batch of marked classes was written, a later batch fails: nothing changed."""
+    _use_registrars(monkeypatch, widget_registrar)
+    await typed_register.run_typed_op_registrars(embedding_service=stub_embedding_service)
+    before = await _built_in_rows()
+    stored_before = await _stored_release()
+    first_id = await _seed_ingested_row()
+    second_id = await _seed_ingested_row("PATCH:/v1/users")
+
+    monkeypatch.setenv("GIT_SHA", "new0000000000000000000000000000000000000")
+    _set_new_release()
+    monkeypatch.setattr(connector_op_classes, "_BATCH_SIZE", 1)
+    sessions: list[_FailsAtSecondWrite] = []
+    real_step = connector_op_classes.apply_connector_op_classes
+
+    async def step_whose_second_batch_fails(session: AsyncSession) -> int:
+        sessions.append(_FailsAtSecondWrite(session))
+        return await real_step(cast(AsyncSession, sessions[0]))
+
+    monkeypatch.setattr(
+        connector_op_classes, "apply_connector_op_classes", step_whose_second_batch_fails
+    )
+    with kept_op_class_state():
+        declare_op_classes(
+            credential_write=(_INGESTED_OP_ID, "PATCH:/v1/users"),
+            product=_PRODUCT,
+            impl_id=_INGESTED_IMPL_ID,
+        )
+        with pytest.raises(RuntimeError, match="second batch failed on purpose"):
+            await typed_register.run_typed_op_registrars(embedding_service=stub_embedding_service)
+
+    assert sessions[0].writes == 2
+    assert await _stored_op_class(first_id) is None
+    assert await _stored_op_class(second_id) is None
+    assert await _built_in_rows() == before
     assert await _stored_release() == stored_before
 
 
@@ -343,25 +448,65 @@ def test_start_that_fails_on_purpose_after_registration_changes_no_row(
     _use_registrars(monkeypatch, widget_registrar)
     from meho_backplane.main import app
 
+    # Seeded before the first start, while no class mark is active.
+    ingested_id = asyncio.run(_seed_ingested_row())
     with TestClient(app):
         pass
     before = asyncio.run(_built_in_rows())
     stored_before = asyncio.run(_stored_release())
     assert before[_OP_ID]["is_enabled"] is True
     assert stored_before is not None
+    assert asyncio.run(_stored_op_class(ingested_id)) is None
 
     monkeypatch.setenv("GIT_SHA", "new0000000000000000000000000000000000000")
     monkeypatch.setenv("MEHO_TEST_FAIL_START_AFTER_REGISTRATION", "1")
     get_settings.cache_clear()
     _set_new_release()
-    with (
-        pytest.raises(RuntimeError, match="failed on purpose after registration"),
-        TestClient(app),
-    ):
-        pass
+    with kept_op_class_state():
+        declare_op_classes(
+            credential_write=(_INGESTED_OP_ID,), product=_PRODUCT, impl_id=_INGESTED_IMPL_ID
+        )
+        with (
+            pytest.raises(RuntimeError, match="failed on purpose after registration"),
+            TestClient(app),
+        ):
+            pass
 
-    assert asyncio.run(_built_in_rows()) == before
-    assert asyncio.run(_stored_release()) == stored_before
+        assert asyncio.run(_built_in_rows()) == before
+        assert asyncio.run(_stored_release()) == stored_before
+        assert asyncio.run(_stored_op_class(ingested_id)) is None
+
+        monkeypatch.delenv("MEHO_TEST_FAIL_START_AFTER_REGISTRATION")
+        get_settings.cache_clear()
+        with TestClient(app):
+            pass
+        assert asyncio.run(_stored_op_class(ingested_id)) == "credential_write"
+
+
+def test_the_start_imports_the_connector_folders_before_it_stores_marked_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The marks a package declares at import are there when the start step runs."""
+    from meho_backplane import main
+
+    _use_registrars(monkeypatch, widget_registrar)
+    order: list[str] = []
+    real_import = main._eager_import_connectors
+    real_step = connector_op_classes.apply_connector_op_classes
+
+    def import_connectors() -> None:
+        real_import()
+        order.append("import")
+
+    async def start_step(session: AsyncSession) -> int:
+        order.append("start step")
+        return await real_step(session)
+
+    monkeypatch.setattr(main, "_eager_import_connectors", import_connectors)
+    monkeypatch.setattr(connector_op_classes, "apply_connector_op_classes", start_step)
+    with TestClient(main.app):
+        assert order == ["import", "start step"]
+        assert asyncio.run(_stored_release()) is not None
 
 
 def test_start_that_fails_while_starting_background_loops_changes_no_row(

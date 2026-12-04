@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.13**.
+The kit version this page describes: **1.14**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -101,6 +101,7 @@ part that starts with an underscore is private by its name too.
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
 | Errors | `VaultClientError` | MEHO could not log in to Vault for the caller. |
+| Errors | `OperatorTokenRequiredError` | A call needs a person's sign-in and has none. Raise it when your connector needs the target's secret and the caller is MEHO's own caller, for example a scheduled run. It is a `VaultCredentialsReadError`, for any secret store. Needs kit 1.14 or higher: `meho-connector-kit>=1.14,<2`. |
 | Caller | `Operator` | The person or agent who called. Pass it on. |
 | Caller | `synthesise_system_operator` | MEHO's own caller, for checks that run without a person. |
 | Caller | `is_system_operator` | Check if the caller is MEHO's own caller. |
@@ -160,10 +161,22 @@ operations you register, not `execute`.
   as "could not reach the system". An error your `fingerprint` lets out
   gets a reason from its class; MEHO stores it as `reachable=False` only
   when the switch `TARGETS_PROBE_REASON` is on, else it answers the error
-  and keeps the stored result. An error
-  that leaves `kit.load_vault_secret_data` is MEHO's own: when your
-  `fingerprint` lets it out, MEHO keeps the stored result. When you catch
-  it and return your own result, MEHO stores your result.
+  and keeps the stored result.
+- **What `fingerprint` may catch.** Catch only the errors of your call to
+  the system. An error that leaves `kit.load_vault_secret_data` is MEHO's
+  own: MEHO could not read the target's secret. Let it out of
+  `fingerprint`. The sample connector reads the secret once, before its
+  `try`, for this reason. MEHO then answers the error and keeps the stored
+  result. When you catch it anyway and return `reachable=False`, MEHO does
+  the same: it does not store your result, and it answers that it could
+  not read the secret. A result with `reachable=True` is stored as usual.
+  When a later read of the secret in the same `fingerprint` works (a
+  retry), the failed read no longer counts.
+- **A failed sign-in at the system is the system's result.** When your
+  `auth_headers` also signs in at the system (for example to get a
+  session ticket), a refused sign-in there is not a failed secret read.
+  Return it as `reachable=False` with `reason="auth_failed"`. MEHO stores
+  it.
 - **Secrets.** Read the target's secret with `kit.load_vault_secret_data`.
   It reads as the caller, so MEHO's rules for who may read what still
   hold. Never write a secret into an answer, an error text or a log line.

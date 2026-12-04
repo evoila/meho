@@ -839,9 +839,10 @@ async def test_a_failed_store_read_in_a_probe_shows_no_store_text(
         assert hidden not in answer
     events = [e for e in logs if e["event"] == "vault_request_failed"]
     assert len(events) == 1, logs
-    assert store_words in events[0]["store_text"]
+    # During a probe the line holds no text of the store.
+    assert events[0]["store_text"] is None
     assert events[0]["store_request_id"] == "req-1"
-    for hidden in ("vault.test", password, token):
+    for hidden in (store_words, "vault.test", password, token):
         assert hidden not in str(logs)
     failed = [e for e in logs if e["event"] == "probe_fingerprint_failed"]
     assert [e.get("exc_info") for e in failed] == [None]

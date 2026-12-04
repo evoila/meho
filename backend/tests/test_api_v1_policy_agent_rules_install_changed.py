@@ -99,7 +99,7 @@ async def _change_install(change: Callable[[dict[str, Any]], None]) -> None:
 
 async def _ask_change_and_click(
     client: TestClient, content: str, change: Callable[[dict[str, Any]], None]
-) -> tuple[dict[str, Any], Any]:
+) -> tuple[dict[str, Any], list[Any], str]:
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
         asked = h.post(client, "import", a.tenant_admin(_KEYPAIR), content)
@@ -110,12 +110,12 @@ async def _ask_change_and_click(
             client, _KEYPAIR, request.id, sub="tenant-admin-b", platform_admin=False
         )
     assert clicked.status_code == 200, clicked.text
-    (run_row,) = [
+    run_rows = [
         row
         for row in await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID)
         if row.operator_sub == "tenant-admin-b"
     ]
-    return request.proposed_effect["preview"], run_row
+    return request.proposed_effect["preview"], run_rows, clicked.text
 
 
 @pytest.mark.asyncio
@@ -131,17 +131,18 @@ async def test_a_tenant_import_is_refused_when_the_install_policy_differs_at_the
     await h.setup_ops(embedding)
     await h.store_install(copy.deepcopy(_INSTALL))
 
-    card, run_row = await _ask_change_and_click(client, _FILE_RULE, change)
+    card, run_rows, page = await _ask_change_and_click(client, _FILE_RULE, change)
 
     assert len(card["planned_with_install_limits"]) == 64
     stored = await a.stored_tenant()
     if runs:
         assert stored is not None
         assert [rule["name"] for rule in stored["agents"]] == ["helper"]
-        assert INSTALL_POLICY_CHANGED not in str(run_row.payload)
+        assert [row.status_code for row in run_rows] == [200]
     else:
         assert stored is None
-        assert INSTALL_POLICY_CHANGED in str(run_row.payload)
+        assert run_rows == []
+        assert INSTALL_POLICY_CHANGED.replace("'", "&#39;") in page
 
 
 @pytest.mark.asyncio
@@ -158,7 +159,7 @@ async def test_with_the_switch_off_the_run_does_not_read_the_install_policy(
     await h.setup_ops(embedding)
     await h.store_install(copy.deepcopy(_INSTALL))
 
-    card, run_row = await _ask_change_and_click(client, a.FILE_NO_RULES, change)
+    card, run_rows, _page = await _ask_change_and_click(client, a.FILE_NO_RULES, change)
 
     assert "planned_with_install_limits" not in card
     assert "planned_with_custom_policy" not in card
@@ -166,4 +167,4 @@ async def test_with_the_switch_off_the_run_does_not_read_the_install_policy(
     assert stored is not None
     assert stored.get("description") == "an unrelated edit"
     assert "agents" not in stored
-    assert INSTALL_POLICY_CHANGED not in str(run_row.payload)
+    assert [row.status_code for row in run_rows] == [200]

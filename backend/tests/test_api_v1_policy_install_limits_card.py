@@ -321,7 +321,7 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
         clicked = await console_approve(client, key, request_id, sub="admin-b")
     assert clicked.status_code == 200, clicked.text
 
-    (run_row,) = [
+    run_rows = [
         row
         for row in await audit_rows("DISPATCH", POLICY_APPLY_OP_ID)
         if row.operator_sub == "admin-b"
@@ -329,11 +329,11 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
     assert len(await requests()) == 1
     assert await _stored_limits() == after
     if stores:
-        assert run_row.status_code == 200
+        assert [row.status_code for row in run_rows] == [200]
         assert await _revisions() == revisions + 1
         assert (await stored_install() or {}).get("description") == "an unrelated edit"
     else:
-        assert run_row.status_code != 200
-        assert POLICY_CHANGED in str(run_row.payload)
+        assert run_rows == []
+        assert POLICY_CHANGED in clicked.text
         assert await _revisions() == revisions
         assert "description" not in (await stored_install() or {})

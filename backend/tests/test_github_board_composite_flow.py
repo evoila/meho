@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+import httpx
 import pytest
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -120,6 +121,12 @@ class _BoardFlowConnector:
                 "number": 200,
                 "repository_url": f"https://api.github.com/repos/{_OWNER}/{_REPO}",
             }
+        if path == f"/repos/{_OWNER}/{_REPO}/issues/200/parent":
+            # The child has no parent yet: GitHub answers 404.
+            request = httpx.Request("GET", f"https://api.github.com{path}")
+            raise httpx.HTTPStatusError(
+                "http_404", request=request, response=httpx.Response(404, request=request)
+            )
         raise AssertionError(f"unexpected GET path in board flow: {path!r}")
 
     async def _post_json(
@@ -252,6 +259,7 @@ async def test_file_board_complete_ticket_without_gh_cli() -> None:
         ("/graphql", "POST"),
         ("/graphql", "POST"),
         (f"/repos/{_OWNER}/{_REPO}/issues/200", "GET"),
+        (f"/repos/{_OWNER}/{_REPO}/issues/200/parent", "GET"),
         (f"/repos/{_OWNER}/{_REPO}/issues/100/sub_issues", "POST"),
     ]
 
@@ -263,6 +271,6 @@ async def test_file_board_complete_ticket_without_gh_cli() -> None:
     set_field_call = connector.calls[6]
     assert set_field_call["json"]["variables"]["fieldId"] == "F_status"
     assert set_field_call["json"]["variables"]["optionId"] == "opt_todo"
-    sub_issue_call = connector.calls[8]
+    sub_issue_call = connector.calls[9]
     # GitHub gets the child's DATABASE id (555) that MEHO read for number 200.
     assert sub_issue_call["json"] == {"sub_issue_id": 555}

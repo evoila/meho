@@ -420,7 +420,7 @@ _AUTH_WRITE_OP_SPECS: tuple[dict[str, Any], ...] = (
         "op_id": "vault.auth.approle.write",
         "effect": "change",
         "deletes": True,
-        "cannot_be_undone": True,
+        "cannot_be_undone": False,
         "runs_caller_code": False,
         "turns_off_safeguard": True,
         "interrupts_service": False,

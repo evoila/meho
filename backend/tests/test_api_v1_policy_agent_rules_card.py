@@ -143,13 +143,12 @@ async def test_the_run_stores_nothing_when_the_switch_is_not_the_same_as_on_the_
             client, key, request.id, sub="tenant-admin-b", platform_admin=False
         )
     assert clicked.status_code == 200, clicked.text
-    (run_row,) = [
+    assert [
         row
         for row in await h.audit_rows("DISPATCH", POLICY_APPLY_OP_ID)
         if row.operator_sub == "tenant-admin-b"
-    ]
-    assert run_row.status_code != 200
-    assert POLICY_CHANGED in str(run_row.payload)
+    ] == []
+    assert POLICY_CHANGED in clicked.text
     assert await a.stored_tenant() == stored
 
 

@@ -23,7 +23,7 @@ are free to reshape the helpers.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
@@ -62,6 +62,8 @@ __all__ = [
     "UpsertContext",
     "build_upsert_context",
     "upsert_one_operation",
+    "with_source_marker",
+    "without_source_marker",
 ]
 
 
@@ -108,6 +110,21 @@ class UpsertContext:
     overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
 
 
+def with_source_marker(tags: Sequence[str], spec_source: str) -> list[str]:
+    """The tags the row write stores: the parser's tags, then the source marker last."""
+    return [*tags, f"{_SPEC_TAG_PREFIX}{spec_source}"]
+
+
+def without_source_marker(tags: Sequence[str]) -> list[str]:
+    """The parser's tags of a stored row: :func:`with_source_marker` undone.
+
+    Only the one marker at the end goes; the parser's tags stay, in order.
+    """
+    if tags and tags[-1].startswith(_SPEC_TAG_PREFIX):
+        return list(tags[:-1])
+    return list(tags)
+
+
 def build_upsert_context(
     *,
     tenant_id: UUID | None,
@@ -125,7 +142,7 @@ def build_upsert_context(
     accepts the bare label (``"vcenter.yaml"``) and formats the prefix
     itself per the Task #403 API contract.
     """
-    tags_with_marker = [*proto.tags, f"spec:{spec_source}"]
+    tags_with_marker = with_source_marker(proto.tags, spec_source)
     incoming_text = build_embedding_text(
         summary=proto.summary or "",
         description=proto.description or "",

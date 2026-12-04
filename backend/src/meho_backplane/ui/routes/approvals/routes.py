@@ -1178,6 +1178,18 @@ async def _decide(
             session_id=session.session_id,
         )
     except HTTPException as exc:
+        # The page of a refused click can have HTTP 200, so the audit row of
+        # the click says that MEHO refused it, and the kind of reason: the
+        # error class, or the code that starts the text of a sign-in refusal.
+        cause = exc.__cause__
+        structlog.contextvars.bind_contextvars(
+            audit_outcome="refused",
+            audit_error=(
+                {"exception_class": type(cause).__name__}
+                if cause is not None
+                else {"error_code": str(exc.detail).split(":", 1)[0]}
+            ),
+        )
         # Recoverable: re-render the modal with the typed error banner so
         # the operator sees *why* (e.g. the server-side self-approval
         # block they bypassed by forging the disabled button). 404 is the

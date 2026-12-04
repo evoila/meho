@@ -76,7 +76,6 @@ from meho_backplane.operations.approval_rerun import RerunNotAllowedError, rerun
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     RevealFetchRefusedError,
-    fetch_approved_reveal,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.reveal_in_console import REVEAL_IN_CONSOLE_TEXT, console_link
@@ -84,6 +83,7 @@ from meho_backplane.redaction import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
 from tests._result_store_helpers import MemoryResultStore
+from tests._reveal_fetch_helpers import fetch_on_value_page
 
 _HIDDEN = SECRET_VALUE_PLACEHOLDER
 _HIDDEN_FIELD = "[REDACTED:param_name]"
@@ -224,7 +224,12 @@ async def _register(
 
 
 async def _read(
-    operator: Operator, *, reveal: bool, op_id: str = "vault.kv.read", approved: bool = False
+    operator: Operator,
+    *,
+    reveal: bool,
+    op_id: str = "vault.kv.read",
+    approved: bool = False,
+    console_value_page: bool = False,
 ) -> Any:
     params: dict[str, Any] = {"path": "app/db"}
     if reveal:
@@ -236,6 +241,7 @@ async def _read(
         target=None,
         params=params,
         _approved=approved,
+        console_value_page=console_value_page,
     )
 
 
@@ -540,7 +546,9 @@ async def test_reveal_returns_no_value_when_the_audit_row_cannot_commit(
 ) -> None:
     await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
     parked = await _read(
-        _operator(PrincipalKind.USER, sub="requester", web_session=True), reveal=True
+        _operator(PrincipalKind.USER, sub="requester", web_session=True),
+        reveal=True,
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     reviewer = _operator(PrincipalKind.USER, sub="reviewer")
@@ -558,9 +566,7 @@ async def test_reveal_returns_no_value_when_the_audit_row_cannot_commit(
 
     monkeypatch.setattr(audit_module, "write_audit_row", _raise_audit_commit)
 
-    result = await fetch_approved_reveal(
-        _operator(PrincipalKind.USER, sub="requester"), approved.id
-    )
+    result = await fetch_on_value_page(_operator(PrincipalKind.USER, sub="requester"), approved.id)
 
     assert result.status == "error"
     assert (result.error or "").startswith("audit_commit_failed:")
@@ -778,7 +784,10 @@ async def test_package_read_hides_secret_named_fields_and_keeps_its_plain_fields
     assert [value for value in _field_values() if value in hidden.model_dump_json()] == []
 
     revealed = await _read(
-        _operator(PrincipalKind.USER, web_session=True), reveal=True, op_id=op_id
+        _operator(PrincipalKind.USER, web_session=True),
+        reveal=True,
+        op_id=op_id,
+        console_value_page=True,
     )
 
     assert revealed.status == "ok", revealed.error
@@ -843,7 +852,10 @@ async def _park_approve_and_run(op_id: str, *, reveal: bool) -> Any:
     """A person's call in the console waits for approval; another person approves it."""
     requester = _operator(PrincipalKind.USER, sub="requester")
     parked = await _read(
-        requester.model_copy(update={"web_session": True}), reveal=reveal, op_id=op_id
+        requester.model_copy(update={"web_session": True}),
+        reveal=reveal,
+        op_id=op_id,
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     request_id = UUID(parked.extras["approval_request_id"])
@@ -857,7 +869,7 @@ async def _park_approve_and_run(op_id: str, *, reveal: bool) -> Any:
         return answer
     # A request with a reveal runs only when the person who asked fetches it.
     assert answer.result is None
-    return await fetch_approved_reveal(requester, request_id)
+    return await fetch_on_value_page(requester, request_id)
 
 
 async def test_reveal_choice_survives_the_wait_for_approval(
@@ -956,7 +968,7 @@ async def test_a_failed_credential_write_with_a_reveal_does_not_run_again(
             params={"path": "app/db", "reveal_secret": True},
         )
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(requester, request.id)
+        await fetch_on_value_page(requester, request.id)
     assert refused.value.code == "already_used"
     assert len(_credential_write_runs) == 1
 
@@ -1002,7 +1014,7 @@ async def test_person_reveal_on_a_secret_read_waits_for_approval(
     person = _operator(PrincipalKind.USER, web_session=True)
 
     hidden = await _read(person, reveal=False)
-    parked = await _read(person, reveal=True)
+    parked = await _read(person, reveal=True, console_value_page=True)
 
     assert hidden.status == "ok", hidden.error
     assert parked.status == "awaiting_approval", parked.error
@@ -1019,7 +1031,12 @@ async def test_person_reveal_on_a_plain_read_still_runs_at_once(
     op_id = "vault.device.list_from_package"
     await _register(op_id, _package_device_list, stub_embedding_service)
 
-    result = await _read(_operator(PrincipalKind.USER, web_session=True), reveal=True, op_id=op_id)
+    result = await _read(
+        _operator(PrincipalKind.USER, web_session=True),
+        reveal=True,
+        op_id=op_id,
+        console_value_page=True,
+    )
 
     assert result.status == "ok", result.error
     assert await _approval_requests() == []

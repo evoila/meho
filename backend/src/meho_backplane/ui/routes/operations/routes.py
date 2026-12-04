@@ -828,7 +828,7 @@ async def _render_preview(
         "target": _form_target(target),
         "params": parsed_params,
     }
-    envelope = await preview_operation(operator, arguments)
+    envelope = await preview_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures now ride the envelope (``target_required``
     # / ``no_target``) instead of raising. Render them as the drawer's inline
     # form error rather than a preview result, preserving the pre-#136 UX; every
@@ -1075,7 +1075,7 @@ async def _render_call_result(
     # A call that shows secret values cannot run in the background: its
     # answer would be stored on the run. It runs here and answers when it ends.
     with answer_scope() as mark:
-        envelope = await call_operation(operator, arguments)
+        envelope = await call_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures ride the envelope (``target_required`` /
     # ``no_target``) instead of raising; render them as the inline form error,
     # preserving the pre-#136 UX. Every other envelope status renders normally.

@@ -161,6 +161,7 @@ async def _approved_other_op() -> uuid.UUID:
         op_id=_OTHER_OP,
         target=None,
         params={"reveal_secret": True},
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     request_id = uuid.UUID(parked.extras["approval_request_id"])
@@ -669,6 +670,7 @@ def _real_handoff_export(monkeypatch: pytest.MonkeyPatch) -> tuple[uuid.UUID, An
             op_id="secret.handoff.export",
             target=None,
             params={"from": f"vault:tenants/{_TENANT}/targets/db#password", "reveal_secret": True},
+            console_value_page=True,
         )
         assert parked.status == "awaiting_approval", parked.error
         request_id = uuid.UUID(parked.extras["approval_request_id"])

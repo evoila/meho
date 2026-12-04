@@ -70,7 +70,6 @@ from meho_backplane.operations.approval_queue import (
     reject_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.approved_reveal import fetch_approved_reveal
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.settings import get_settings
@@ -1564,13 +1563,14 @@ async def test_retry_of_an_approved_secret_request_says_only_it_is_approved(
 
     requester = _operator(sub="op-requester")
     call = {
-        # Only a call in the web console makes a request with ``reveal_secret``.
+        # Only a call from a console value page makes a request with ``reveal_secret``.
         "operator": requester.model_copy(update={"web_session": True}),
         "connector_id": reveal_helpers.CONNECTOR_ID,
         "op_id": reveal_helpers.READ_OP,
         "target": None,
         "params": {"path": "app/db", "reveal_secret": True},
         "idempotency_key": _KEY,
+        "console_value_page": True,
     }
     first = await dispatch(**call)
     assert first.status == "awaiting_approval", first.error
@@ -1594,7 +1594,7 @@ async def test_retry_of_an_approved_secret_request_says_only_it_is_approved(
     assert await _approval_row_count() == 1
     assert _secret_reads == []
 
-    fetched = await fetch_approved_reveal(requester, request_id)
+    fetched = await reveal_helpers.fetch_on_value_page(requester, request_id)
     assert fetched.status == "ok", fetched.error
     assert reveal_helpers.SECRET_VALUE in fetched.model_dump_json()
     assert len(_secret_reads) == 1

@@ -27,7 +27,10 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.approved_reveal import WAITING_FOR_REQUESTER
+from meho_backplane.operations.approved_reveal import (
+    WAITING_FOR_REQUESTER,
+    fetch_approved_reveal,
+)
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 
 #: A made-up secret value. Built from parts so secret scanners do not flag it.
@@ -146,8 +149,8 @@ async def parked_reveal(requester: Operator, path: str | None = "app/db") -> UUI
     """*requester* asks to see the value at *path*; the call waits for approval.
 
     With *path* ``None``, *requester* asks for a new credential of :data:`MINT_OP`.
-    The request is made in the web console: a token call with
-    ``reveal_secret`` makes none.
+    The request is made on a console value page: a call without its mark
+    makes none.
     """
     parked = await dispatch(
         operator=requester.model_copy(update={"web_session": True}),
@@ -157,6 +160,7 @@ async def parked_reveal(requester: Operator, path: str | None = "app/db") -> UUI
         params={"path": path, "reveal_secret": True}
         if path is not None
         else {"reveal_secret": True},
+        console_value_page=True,
     )
     assert parked.status == "awaiting_approval", parked.error
     return UUID(parked.extras["approval_request_id"])
@@ -202,3 +206,15 @@ async def run_without_value(monkeypatch: pytest.MonkeyPatch, requester: Operator
 
     monkeypatch.setattr(approval_queue, "refuse_resume_if_target_changed", _target_changed)
     return request_id
+
+
+async def fetch_on_value_page(
+    requester: Operator, request_id: UUID, **kwargs: Any
+) -> OperationResult:
+    """*requester* fetches the approved reveal *request_id* on the console's value page."""
+    return await fetch_approved_reveal(
+        requester.model_copy(update={"web_session": True}),
+        request_id,
+        console_value_page=True,
+        **kwargs,
+    )

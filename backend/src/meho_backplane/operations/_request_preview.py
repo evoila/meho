@@ -126,6 +126,10 @@ from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
+from meho_backplane.operations.reveal_in_console import (
+    gets_console_link,
+    result_reveal_in_console,
+)
 from meho_backplane.operations.switch_params import schema_for_checks
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.stamp import take_rule
@@ -969,6 +973,7 @@ async def preview_dispatch(
     op_id: str,
     target: Any,
     params: dict[str, Any],
+    console_value_page: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the would-be request (or a synthetic preview), redacted.
 
@@ -1023,6 +1028,17 @@ async def preview_dispatch(
     # dispatcher strips it before the schema check and the hash, and a call
     # that asks for the hidden values of a secret read gets the floor.
     params, reveal_secret = split_reveal_secret(params)
+    # The same rule as the call (:func:`gets_console_link`).
+    if gets_console_link(
+        operator, reveal_secret=reveal_secret, console_value_page=console_value_page
+    ):
+        link = result_reveal_in_console(
+            op_id=op_id, connector_id=connector_id, target=target, duration_ms=0.0
+        )
+        refused = _refused_envelope(
+            link, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
+        )
+        return {**refused, "status": "denied", "policy_verdict": "deny"}
     raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
     # A param that makes the call wait does not open the preview: whether
     # the agent sees one follows the op and PREVIEW_TYPED_WRITES alone.

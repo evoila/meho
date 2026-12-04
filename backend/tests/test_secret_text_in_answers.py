@@ -233,6 +233,8 @@ async def _read(operator: Operator, *, reveal: bool, op_id: str = "k8s.configmap
         op_id=op_id,
         target=None,
         params=params,
+        # A person's call comes from a console value page.
+        console_value_page=operator.web_session,
     )
 
 

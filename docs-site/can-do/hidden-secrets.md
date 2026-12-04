@@ -49,9 +49,11 @@ More rules:
 - A call with `reveal_secret: true` cannot run in the background. With
   `async: true` it is refused.
 - How the person who asked gets the value:
-    - **REST, for every operation:** `POST /api/v1/approvals/<id>/reveal`.
-    - **Command line, for a Vault secret read (`vault.kv.read`):**
-      `meho secret read --approval <id> --field <name>`.
+    - **REST, the command line and MCP do not give it.**
+      `POST /api/v1/approvals/<id>/reveal`, `meho secret read --approval
+      <id>` and, with the switch `MCP_REVEAL_FETCH` on, `call_operation`
+      with `approval_request_id: <id>` answer with one sentence and the
+      link to the value page. Nothing runs, and the approval stays usable.
     - **Console, for every operation:** the value page,
       `/ui/secret-values/<id>`. The Vault view and the approval page link
       to it. The console shows the value only when you signed in again
@@ -59,12 +61,7 @@ More rules:
       One sign-in covers every value you open in those 5 minutes. Each
       shown value writes an audit row that says it was shown in the web
       console.
-    - **MCP (an AI tool such as Claude Code):** call `call_operation`
-      again with the same `connector_id` and `op_id`, and
-      `approval_request_id: <id>`. Send nothing else. This needs the
-      switch `MCP_REVEAL_FETCH`, which is off by default. With it off, a
-      person who works through MCP uses the command line or the console.
-    - A second try is refused, and it shows no value.
+    - A second try on the value page is refused, and it shows no value.
 - A built-in operation that makes a new credential stores it (in Vault,
   or for `vault.token.create_and_store` also in a Kubernetes Secret) and
   answers with the place, never the value. The answer of every operation

@@ -792,6 +792,7 @@ async def _read(principal_kind: PrincipalKind, *, reveal: bool) -> Any:
         op_id="k8s.configmap.info",
         target=None,
         params=params,
+        console_value_page=operator.web_session,
     )
 
 

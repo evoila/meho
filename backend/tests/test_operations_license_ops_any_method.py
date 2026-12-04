@@ -301,17 +301,24 @@ async def test_call_of_a_post_licence_read_answers_license_read_off(
 async def test_call_with_reveal_secret_is_refused_the_same_way(
     session: AsyncSession, embedding: list[float]
 ) -> None:
+    """A token call gets the console link; on a console value page the read stays off."""
     await _seed(session, embedding, is_enabled=True)
+    call: dict[str, Any] = {
+        "connector_id": _CONNECTOR_ID,
+        "op_id": _QUERY_ASSIGNED,
+        "target": _FakeTarget(),
+        "params": {"reveal_secret": True},
+    }
 
-    result = await dispatch(
-        operator=_make_operator(),
-        connector_id=_CONNECTOR_ID,
-        op_id=_QUERY_ASSIGNED,
-        target=_FakeTarget(),
-        params={"reveal_secret": True},
+    token = await dispatch(operator=_make_operator(), **call)
+    console = await dispatch(
+        operator=_make_operator().model_copy(update={"web_session": True}),
+        console_value_page=True,
+        **call,
     )
 
-    assert result.extras["error_code"] == "license_read_off"
+    assert token.extras["reveal"] == "console_only"
+    assert console.extras["error_code"] == "license_read_off"
     assert _KeyReturningConnector.calls == 0
 
 

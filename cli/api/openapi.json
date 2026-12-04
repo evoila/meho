@@ -14125,7 +14125,7 @@
           "approvals"
         ],
         "summary": "Reveal Approved Request",
-        "description": "Run an approved secret reveal once and return the value to the person who asked.",
+        "description": "Fetch an approved secret reveal: 409 ``reveal_console_only`` with the console link.\n\nThe person who asked sees the value on the value page in the web console.\nNothing is used up.",
         "operationId": "reveal_approved_request_api_v1_approvals__request_id__reveal_post",
         "parameters": [
           {

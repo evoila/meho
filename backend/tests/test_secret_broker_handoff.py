@@ -38,7 +38,7 @@ import pytest
 import requests.exceptions
 import structlog
 from cryptography.fernet import Fernet
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -92,6 +92,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     RevealFetchRefusedError,
+    fetch_approved_reveal,
     run_once_for_requester,
     waits_for_requester,
 )
@@ -99,6 +100,7 @@ from meho_backplane.operations.delivery_budget import measure_delivered_wire_byt
 from meho_backplane.operations.meta_tools import CallOperationBody
 from meho_backplane.operations.operation_run_service import OperationRunService
 from meho_backplane.operations.requester_run_text import HOSTED_WAIT_ENDED_STEP
+from meho_backplane.operations.reveal_in_console import value_page_link
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.ssrf_guard import TARGET_SSRF_ALLOWLIST_ENV
 from tests.mcp_test_fixtures import post_mcp
@@ -350,7 +352,13 @@ async def _dispatch(
         target=None,
         params=params,
         _approved=approved,
+        console_value_page=web_session,
     )
+
+
+def _in_console(operator: Operator) -> Operator:
+    """*operator* signed in to the web console, as on the console's value page."""
+    return operator.model_copy(update={"web_session": True})
 
 
 async def _audit_rows(op_id: str) -> list[AuditLog]:
@@ -964,7 +972,7 @@ def _approver() -> Operator:
 async def _approve_export_request(*, reveal: bool = False) -> UUID:
     """Ask for the export, approve it the inline and the background way; return the request."""
     params: dict[str, Any] = {"from": _FROM, **({"reveal_secret": True} if reveal else {})}
-    # Only a call in the web console makes a request with ``reveal_secret``.
+    # Only a call from a console value page makes a request with ``reveal_secret``.
     parked = await _dispatch(
         _TENANT_A, "secret.handoff.export", params, approved=False, web_session=reveal
     )
@@ -1152,7 +1160,7 @@ async def test_on_mcp_the_run_needs_its_switch_and_the_wait_says_so(
 
 
 @pytest.mark.parametrize("reveal_on", [False, True])
-async def test_an_export_asked_with_reveal_names_only_ways_that_give_the_token(
+async def test_an_export_asked_with_reveal_names_only_the_value_page(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
@@ -1164,29 +1172,33 @@ async def test_an_export_asked_with_reveal_names_only_ways_that_give_the_token(
     request_id = await _approve_export_request(reveal=True)
     asker = _operator(_TENANT_A)
 
-    # run_approved_request names the ways that give this answer, and uses nothing up.
+    # run_approved_request names the value page, and uses nothing up.
     refused = await _rest_run(asker, request_id)
     assert refused["extras"]["error_code"] == "is_a_reveal"
     text = refused["error"]
-    assert f"POST /api/v1/approvals/{request_id}/reveal" in text
+    assert value_page_link(request_id) in text
+    assert "/reveal" not in text
     assert "meho secret read" not in text
-    assert "Show value" not in text
-    assert ("approval_request_id" in text) is reveal_on
+    assert "approval_request_id" not in text
     assert await _still_usable(request_id)
 
-    # Each named way gives the token: the REST route ...
-    fetched = await reveal_approved_request(request_id, Response(), operator=asker)
+    # The REST route, and the MCP input while its switch is on, give the link.
+    with pytest.raises(HTTPException) as link:
+        await reveal_approved_request(request_id, Response(), operator=asker)
+    assert str(link.value.detail).startswith("reveal_console_only: ")
+    if reveal_on:
+        answer = await _call_operation_handler(
+            asker, {**_CALL, "approval_request_id": str(request_id)}
+        )
+        assert answer["extras"]["error_code"] == "reveal_console_only", answer
+    assert instances.store_a.handoffs == {}
+    assert await _still_usable(request_id)
+
+    # The value page gives the token.
+    fetched = await fetch_approved_reveal(_in_console(asker), request_id, console_value_page=True)
     assert fetched.status == "ok", fetched.error
     assert isinstance(fetched.result, dict)
     assert fetched.result["handoff_token"] in instances.store_a.handoffs
-    if not reveal_on:
-        return
-    # ... and the MCP input while its switch is on.
-    request_id = await _approve_export_request(reveal=True)
-    assert "approval_request_id" in (await _rest_run(asker, request_id))["error"]
-    answer = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
-    assert answer["status"] == "ok", answer
-    assert answer["result"]["handoff_token"] in instances.store_a.handoffs
 
 
 async def test_the_approver_reads_the_next_step_on_rest(
@@ -1238,7 +1250,7 @@ async def _decide_as_signed_in_approver(request_id: UUID) -> Any:
 
 
 @pytest.mark.parametrize("reveal_on", [False, True])
-async def test_the_approval_of_an_export_asked_with_reveal_names_a_way_that_gives_the_token(
+async def test_the_approval_of_an_export_asked_with_reveal_names_the_value_page(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
@@ -1255,30 +1267,22 @@ async def test_the_approval_of_an_export_asked_with_reveal_names_a_way_that_give
 
     decided = await _decide_as_signed_in_approver(request_id)
 
-    # The step names only the ways that give this answer.
+    # The step names only the value page, with the MCP switch on and off.
     assert decided.dispatch_status == WAITING_FOR_REQUESTER
     step = decided.dispatch_next_step
     assert step is not None
-    assert f"`POST /api/v1/approvals/{request_id}/reveal`" in step
+    assert value_page_link(request_id) in step
+    assert "/reveal" not in step
     assert "meho secret read" not in step
-    assert "Show value" not in step
-    assert ("approval_request_id" in step) is reveal_on
+    assert "approval_request_id" not in step
     assert instances.store_a.handoffs == {}
 
     # Following the step gives the token.
     asker = _operator(_TENANT_A)
-    if reveal_on:
-        answer = await _call_operation_handler(
-            asker, {**_CALL, "approval_request_id": str(request_id)}
-        )
-        assert answer["status"] == "ok", answer
-        token = answer["result"]["handoff_token"]
-    else:
-        fetched = await reveal_approved_request(request_id, Response(), operator=asker)
-        assert fetched.status == "ok", fetched.error
-        assert isinstance(fetched.result, dict)
-        token = fetched.result["handoff_token"]
-    assert token in instances.store_a.handoffs
+    fetched = await fetch_approved_reveal(_in_console(asker), request_id, console_value_page=True)
+    assert fetched.status == "ok", fetched.error
+    assert isinstance(fetched.result, dict)
+    assert fetched.result["handoff_token"] in instances.store_a.handoffs
 
 
 async def test_a_hosted_wait_that_ended_says_to_ask_again(
@@ -1320,7 +1324,9 @@ async def test_a_cancel_after_the_claim_keeps_the_row_of_the_try(
 
     monkeypatch.setattr(approval_queue, "_dispatch_resume_with_bound_context", cancelled)
     with pytest.raises(asyncio.CancelledError):
-        await run_once_for_requester(asker, request_id, way=way)
+        await run_once_for_requester(
+            _in_console(asker), request_id, console_value_page=True, way=way
+        )
 
     # The approval is used, and its row names the try that used it.
     assert not await _still_usable(request_id)
@@ -1328,7 +1334,9 @@ async def test_a_cancel_after_the_claim_keeps_the_row_of_the_try(
     assert [(row.operator_sub, row.payload["outcome"]) for row in rows] == [(asker.sub, "run")]
     assert rows[0].payload["approval_request_id"] == str(request_id)
     with pytest.raises(RevealFetchRefusedError) as excinfo:
-        await run_once_for_requester(asker, request_id, way=way)
+        await run_once_for_requester(
+            _in_console(asker), request_id, console_value_page=True, way=way
+        )
     assert excinfo.value.code == "already_used"
     assert await _outcomes(path) == ["already_used", "run"]
 
@@ -1358,7 +1366,9 @@ async def test_a_cancel_after_a_refused_claim_keeps_the_row_of_the_try(
 
     monkeypatch.setattr(approval_queue, "_discard_refused_handoff", cancelled)
     with pytest.raises(asyncio.CancelledError):
-        await run_once_for_requester(asker, request_id, way=way)
+        await run_once_for_requester(
+            _in_console(asker), request_id, console_value_page=True, way=way
+        )
 
     # The approval is used, and its row names the try and the refusal.
     assert not await _still_usable(request_id)
@@ -1395,7 +1405,12 @@ async def test_a_status_read_after_a_cancel_says_the_approval_was_used(
 
     monkeypatch.setattr(approval_queue, "_dispatch_resume_with_bound_context", cancelled)
     with pytest.raises(asyncio.CancelledError):
-        await run_once_for_requester(asker, request_id, way="reveal" if reveal else "call")
+        await run_once_for_requester(
+            _in_console(asker),
+            request_id,
+            console_value_page=True,
+            way="reveal" if reveal else "call",
+        )
 
     status = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
 
@@ -1451,7 +1466,9 @@ async def test_a_claim_whose_commit_fails_stores_no_result(
 
     monkeypatch.setattr(approval_queue, "claim_resume", claim_whose_commit_fails)
     with pytest.raises(_CommitFailedError):
-        await run_once_for_requester(asker, request_id, way=way)
+        await run_once_for_requester(
+            _in_console(asker), request_id, console_value_page=True, way=way
+        )
     monkeypatch.setattr(approval_queue, "claim_resume", real_claim)
 
     # This try did not take the claim, so it stored no result.
@@ -1466,7 +1483,9 @@ async def test_a_claim_whose_commit_fails_stores_no_result(
         return
     # The approval is unused, and the next run works as a first run.
     assert await _still_usable(request_id)
-    result = await run_once_for_requester(asker, request_id, way=way)
+    result = await run_once_for_requester(
+        _in_console(asker), request_id, console_value_page=True, way=way
+    )
     assert result.status == "ok", result.error
     assert len(instances.store_a.handoffs) == 1
     assert await _outcomes(f"approval.{'reveal' if reveal else 'requester_run'}") == ["run"]
@@ -1492,7 +1511,12 @@ async def test_a_cancel_inside_the_claim_after_its_commit_stores_the_result(
 
     monkeypatch.setattr(approval_queue, "claim_resume", claim_then_cancel)
     with pytest.raises(asyncio.CancelledError):
-        await run_once_for_requester(asker, request_id, way="reveal" if reveal else "call")
+        await run_once_for_requester(
+            _in_console(asker),
+            request_id,
+            console_value_page=True,
+            way="reveal" if reveal else "call",
+        )
 
     # The claim is committed, so the status says the approval was used.
     assert not await _still_usable(request_id)

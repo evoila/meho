@@ -3,9 +3,10 @@
 
 """MEHO shows secret values only in the web console.
 
-A call with ``reveal_secret: true`` that does not come from a web console
-session does not run. This holds for a person's token, an agent login and
-a service login, on the command line, REST and MCP alike. The call gets
+A call with ``reveal_secret: true`` gets the values only from a console
+value page (the Operations page, the Vault page, the value page), by a
+person (:func:`gets_console_link`). Every other such call does not run,
+also after an approval. The call gets
 one fixed sentence and a link to the console's Operations page, with the
 connector, the operation and the target of the call filled in. A person
 opens the link, runs the read there and sees the value after a fresh
@@ -24,6 +25,8 @@ from __future__ import annotations
 from typing import Any, Final
 from urllib.parse import urlencode
 
+from meho_backplane.auth.delegation import resolve_actor_sub
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.operations._errors import result_denied
 from meho_backplane.operations.deny_reasons import REVEAL_CONSOLE_ONLY
@@ -33,8 +36,10 @@ __all__ = [
     "CONSOLE_ONLY",
     "REVEAL_IN_CONSOLE_TEXT",
     "console_link",
+    "gets_console_link",
     "operations_page_path",
     "result_reveal_in_console",
+    "value_page_link",
 ]
 
 #: The value of ``extras.reveal`` on the answer: a stable code for programs.
@@ -45,6 +50,24 @@ REVEAL_IN_CONSOLE_TEXT: Final[str] = (
     "MEHO shows secret values only in the web console. A person opens this "
     "link, runs the read there and sees the value:"
 )
+
+
+def gets_console_link(operator: Operator, *, reveal_secret: bool, console_value_page: bool) -> bool:
+    """True when a ``reveal_secret`` call gets the console link: it lacks the mark or a person."""
+    if not reveal_secret:
+        return False
+    from_console_page = (
+        console_value_page
+        and operator.web_session
+        and is_human_principal(operator)
+        and resolve_actor_sub() is None
+    )
+    return not from_console_page
+
+
+def value_page_link(request_id: object) -> str:
+    """The link to the console's value page of the approved request *request_id*."""
+    return f"{get_settings().backplane_url.rstrip('/')}/ui/secret-values/{request_id}"
 
 
 def operations_page_path(connector_id: str, op_id: str, target: str | None = None) -> str:

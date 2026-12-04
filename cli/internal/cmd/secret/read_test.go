@@ -459,9 +459,9 @@ func runReadCmd(t *testing.T, args ...string) (string, string, error) {
 	return out.String(), errBuf.String(), err
 }
 
-// TestSecretReadParkedNamesTheApprovalCommand — a read that waits for
-// approval writes no value and tells the person how to get it later.
-func TestSecretReadParkedNamesTheApprovalCommand(t *testing.T) {
+// TestSecretReadParkedNamesTheValuePage — a read that waits for
+// approval writes no value and names the value page in the web console.
+func TestSecretReadParkedNamesTheValuePage(t *testing.T) {
 	srv := mockBackplane(t, map[string]mockHandler{
 		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(t, w, 200, dispatch.CallResult{
@@ -482,9 +482,12 @@ func TestSecretReadParkedNamesTheApprovalCommand(t *testing.T) {
 	if out != "" {
 		t.Errorf("stdout must be empty while the read waits; got %q", out)
 	}
-	want := "meho secret read --approval " + approvalStubID + " --field <name>"
+	want := "the value page in the web console: /ui/secret-values/" + approvalStubID
 	if !strings.Contains(errOut, want) {
 		t.Errorf("stderr must name %q; got %q", want, errOut)
+	}
+	if strings.Contains(errOut, "--approval") {
+		t.Errorf("stderr must name no command that gives the value; got %q", errOut)
 	}
 }
 

@@ -2280,10 +2280,10 @@ the web console
 ([approvals.md](approvals.md#a-token-call-with-reveal_secret-gets-a-link-to-the-web-console)).
 A request with `reveal_secret` that a person made in the web console
 waits for a second person's approval, and the approval runs nothing. The
-person who asked then fetches the value once, within 15 minutes of the
-approval
+person who asked then sees the value once on the console's value page,
+within 15 minutes of the approval
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
-On MCP that person calls:
+On MCP that person can call:
 
 ```
 call_operation(connector_id, op_id, approval_request_id)
@@ -2300,20 +2300,16 @@ call_operation(connector_id, op_id, approval_request_id)
   (`reveal_agent_refused`). These checks run before the fetch, so a
   refused call does not use up the one-time permission.
 - The rest is `fetch_approved_reveal`: the same person and tenant
-  (`not_request_owner`, `approval_request_not_found`), once
-  (`reveal_already_used`), within the time limit (`reveal_window_passed`).
+  (`not_request_owner`, `approval_request_not_found`). The fetch carries
+  no mark of the console's value page, so it is refused with
+  `reveal_console_only`: the fixed sentence and the link to the value
+  page. Nothing runs and nothing is used up; the person sees the value
+  on that page.
 - A refused fetch answers `status: "denied"` (`isError: true`) with
   `extras.error_code` and `extras.approval_request_id`. Nothing ran.
-- When the answer holds the value, it is marked
-  (`no_store.mark_answer_holds_secret`; also for an operation that makes
-  a new credential), and the `/mcp` route sends it
-  with `Cache-Control: no-store` and `Pragma: no-cache`
-  (`no_store.answer_scope`). A run that was refused or ended with an
-  error holds no value and keeps the usual headers.
-- With the switch off, a person who works through MCP gets the value with
-  `POST /api/v1/approvals/{id}/reveal`, for every operation. For
-  `vault.kv.read` the command line (`meho secret read --approval <id>
-  --field <name>`) and the console ("Show value") give it too.
+- The answer holds no value, so it keeps the usual headers.
+- With the switch on or off, the person who asked sees the value on the
+  value page in the web console (`/ui/secret-values/{id}`).
 - Tests: `tests/test_mcp_reveal_fetch.py`.
 
 ## Reading the state of your own approval request (`MCP_OWN_REQUEST_STATUS`, off by default)

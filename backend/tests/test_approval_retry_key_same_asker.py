@@ -122,6 +122,8 @@ async def _call(operator: Operator, *, key: str | None = _KEY, **params: Any) ->
         target=None,
         params=params,
         idempotency_key=key,
+        # A call in the console comes from its Operations page.
+        console_value_page=operator.web_session,
     )
     assert parked.status == "awaiting_approval", parked.error
     return uuid.UUID(parked.extras["approval_request_id"])

@@ -3447,6 +3447,7 @@ async def resume_dispatch_after_approval(
     params: dict[str, Any] | None = None,
     requester_fetch: bool = False,
     on_claim: ClaimRowWriter | None = None,
+    console_value_page: bool = False,
 ) -> Any:
     """Re-hydrate the stored target and re-dispatch an approved op (#1503, G11.7-T1).
 
@@ -3524,7 +3525,7 @@ async def resume_dispatch_after_approval(
     :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`).
     *on_claim* runs in the transaction of a won claim (:func:`claim_resume`),
     with the outcome ``run``, or with the error code of a refusal that took
-    the claim (:func:`_refuse_resume`).
+    the claim (:func:`_refuse_resume`). *console_value_page* goes to the run.
     """
     # #5024: a stopping pod starts no new run. The claim stays free, so
     # nothing is used up and nothing was sent.
@@ -3624,6 +3625,7 @@ async def resume_dispatch_after_approval(
         effective_params=cast(dict[str, Any], effective_params),
         resume_parent_override=resume_parent_override,
         reveal_secret=reveal_secret,
+        console_value_page=console_value_page,
     )
 
 
@@ -4402,6 +4404,7 @@ async def _dispatch_resume_with_bound_context(
     resume_parent_override: dict[str, Any] | None = None,
     rerun_attempt: int | None = None,
     reveal_secret: bool = False,
+    console_value_page: bool = False,
 ) -> Any:
     """Re-bind the parked row's stored context, then dispatch ``_approved=True``.
 
@@ -4449,8 +4452,8 @@ async def _dispatch_resume_with_bound_context(
 
     *reveal_secret* is the requester's ``reveal_secret: true``, stored on
     the request row. It goes on the params of the run, so the answer holds
-    the values the requester asked for; the dispatcher stamps the choice on
-    the audit row of the run.
+    the values the requester asked for when *console_value_page* is set; the
+    dispatcher stamps the choice on the audit row of the run.
     """
     from meho_backplane.operations.approved_run_rights import bind_approved_run
     from meho_backplane.operations.dispatcher import dispatch
@@ -4499,6 +4502,7 @@ async def _dispatch_resume_with_bound_context(
                 target=resolved_target,
                 params=dispatch_params,
                 _approved=True,
+                console_value_page=console_value_page,
             )
     finally:
         handle_owner_sub_var.reset(owner_token)

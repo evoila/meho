@@ -14,14 +14,11 @@ person who asked:
   :func:`~meho_backplane.operations.approval_queue.resume_dispatch_after_approval`,
   which answers with :func:`result_waiting_for_requester` for such a request.
   So the answer to the approving person holds no secret value.
-* The operation runs when the person who asked fetches the value
-  (:func:`fetch_approved_reveal`): ``POST /api/v1/approvals/{id}/reveal``,
-  ``meho secret read --approval <id>``, or, with ``MCP_REVEAL_FETCH`` on,
-  ``call_operation`` with ``approval_request_id`` on MCP
-  (:mod:`meho_backplane.mcp.tools._call_operation_reveal`). The console's
-  value page (``/ui/secret-values/{id}``) fetches it for every operation,
+* The operation runs when the person who asked fetches the value on the
+  console's value page (``/ui/secret-values/{id}``), for every operation,
   and only after a fresh second sign-in
-  (:mod:`meho_backplane.ui.routes.secret_values`). The value goes
+  (:mod:`meho_backplane.ui.routes.secret_values`). Every other fetch (REST,
+  the command line, MCP) gets the link to that page and uses up nothing. The value goes
   only to that person, in that one answer, and the answer says
   ``Cache-Control: no-store`` (:mod:`meho_backplane.no_store`).
 * The fetch works once, and only within
@@ -76,6 +73,12 @@ from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations._secret_values import has_caller_only_fields
 from meho_backplane.operations.op_class_of import request_op_class, request_write_note_op_class
 from meho_backplane.operations.requester_run_text import approved_step
+from meho_backplane.operations.reveal_in_console import (
+    CONSOLE_ONLY,
+    REVEAL_IN_CONSOLE_TEXT,
+    gets_console_link,
+    value_page_link,
+)
 from meho_backplane.operations.uncertain_outcome import result_ended_without_outcome
 from meho_backplane.settings import get_settings
 
@@ -358,13 +361,16 @@ async def fetch_approved_reveal(
     request_id: uuid.UUID,
     *,
     now: datetime | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run the approved reveal *request_id* once for the person who asked.
 
     The way ``reveal`` of :func:`run_once_for_requester`; its audit rows
     have the path ``approval.reveal``.
     """
-    return await run_once_for_requester(operator, request_id, way="reveal", now=now)
+    return await run_once_for_requester(
+        operator, request_id, way="reveal", now=now, console_value_page=console_value_page
+    )
 
 
 async def run_approved_call_for_requester(
@@ -429,11 +435,13 @@ async def run_once_for_requester(
     way: RequesterRun,
     now: datetime | None = None,
     call: tuple[str, str] | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run the approved request *request_id* once for the one who asked.
 
     *call* is the ``(connector_id, op_id)`` of the call sent again; when
-    given, it must be the request's (``wrong_operation``).
+    given, it must be the request's (``wrong_operation``). A reveal without
+    *console_value_page* is refused with ``console_only`` and the link.
 
     Raises:
         ApprovalNotFoundError: No request with this id in the caller's tenant.
@@ -478,12 +486,24 @@ async def run_once_for_requester(
             )
         if way == "call" and is_secret_reveal(request):
             raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
+        if (
+            way == "reveal"
+            and is_secret_reveal(request)
+            and gets_console_link(
+                operator, reveal_secret=True, console_value_page=console_value_page
+            )
+        ):
+            raise RevealFetchRefusedError(
+                CONSOLE_ONLY, f"{REVEAL_IN_CONSOLE_TEXT} {value_page_link(request.id)}"
+            )
         _check_fetch(request, now=now or datetime.now(UTC), way=way)
     except RevealFetchRefusedError as refusal:
         await _write_try_row(operator, request, way, refusal.code)
         raise
 
-    result = await _run_and_write_try_row(operator, request, way)
+    result = await _run_and_write_try_row(
+        operator, request, way, console_value_page=console_value_page
+    )
     if way == "call":
         too_large = await _refuse_answer_over_limit(operator, request, result)
         if too_large is not None:
@@ -496,7 +516,11 @@ async def run_once_for_requester(
 
 
 async def _run_and_write_try_row(
-    operator: Operator, request: ApprovalRequest, way: RequesterRun
+    operator: Operator,
+    request: ApprovalRequest,
+    way: RequesterRun,
+    *,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run *request* once; the try that wins the claim writes its row with it.
 
@@ -525,6 +549,7 @@ async def _run_and_write_try_row(
             params=None,
             requester_fetch=True,
             on_claim=write_claim_row,
+            console_value_page=console_value_page,
         )
     except BaseException as exc:
         if claimed is not None:
@@ -608,26 +633,9 @@ def _claim_outcome(result: OperationResult) -> str:
     return "run"
 
 
-#: The one operation whose value the command line and the console fetch.
-_CLI_CONSOLE_OP: Final[str] = "vault.kv.read"
-
-
 def _reveal_ways(request: ApprovalRequest) -> str:
-    """The ways that give the answer of *request*, a request stored with ``reveal_secret``.
-
-    The REST route for every operation, the MCP input while
-    ``MCP_REVEAL_FETCH`` is on, and the command line and the console button
-    for ``vault.kv.read`` only. The answer of an approve and the refusal of
-    ``run_approved_request`` both name these ways.
-    """
-    ways = [f"`POST /api/v1/approvals/{request.id}/reveal`"]
-    if request.op_id == _CLI_CONSOLE_OP:
-        ways.append(f"`meho secret read --approval {request.id}`")
-    if get_settings().mcp_reveal_fetch:
-        ways.append(f"`call_operation` with `approval_request_id: {request.id}` on MCP")
-    if request.op_id == _CLI_CONSOLE_OP:
-        ways.append("the 'Show value' button in the console")
-    return ways[0] if len(ways) == 1 else ", ".join(ways[:-1]) + ", or " + ways[-1]
+    """Where the person who asked gets the value of *request*: the console's value page."""
+    return f"the value page in the web console, {value_page_link(request.id)}"
 
 
 def _is_a_reveal_text(request: ApprovalRequest) -> str:

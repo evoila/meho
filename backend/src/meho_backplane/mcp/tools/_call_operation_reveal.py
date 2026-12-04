@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A person on MCP gets the value of an approved secret reveal (``MCP_REVEAL_FETCH``).
+"""A person on MCP gets the link to an approved secret reveal (``MCP_REVEAL_FETCH``).
 
-A call with ``reveal_secret: true`` on a secret read waits for a second
-person's approval. Approving runs nothing: the operation runs once, when the
-person who asked fetches the value
-(:mod:`meho_backplane.operations.approved_reveal`). On the command line,
-in the console and over REST that person has a way to fetch it. This module
-gives the same way to a person who works through an AI tool over MCP:
+An approved request with ``reveal_secret: true`` runs once, when the person
+who asked fetches the value on the console's value page
+(:mod:`meho_backplane.operations.approved_reveal`). This module answers the
+same fetch from a person who works through an AI tool over MCP; like REST
+and the command line, it gets the link to that page and runs nothing:
 
 ``call_operation(connector_id, op_id, approval_request_id)``
 
@@ -29,11 +28,9 @@ gives the same way to a person who works through an AI tool over MCP:
 * The rest is :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`:
   same person and tenant, once, within the fetch window after the approval.
   Each try writes an ``approval.reveal`` audit row.
-* When the answer holds the value, the HTTP answer says ``Cache-Control:
-  no-store`` (:mod:`meho_backplane.no_store`): the dispatcher or
+* A fetch here does not carry the mark of the console's value page, so
   :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`
-  marks it, and the MCP route sets the headers. A refused or failed run keeps the usual
-  headers.
+  refuses it with ``reveal_console_only``, the fixed sentence and the link.
 
 A refused fetch answers ``status="denied"`` with ``extras.error_code``
 (``approval_request_not_found``, ``not_request_owner``,
@@ -90,10 +87,10 @@ _PROPERTY: Final[dict[str, Any]] = {
     "type": "string",
     "format": "uuid",
     "description": (
-        "Only to get the value of your own approved call with "
-        "`reveal_secret: true`: its `extras.approval_request_id`. Send only "
-        "`connector_id`, `op_id` and this. MEHO runs the approved call once "
-        "and returns the value. A second call is refused."
+        "Only for your own approved request with `reveal_secret: true`: its "
+        "`extras.approval_request_id`. Send only `connector_id`, `op_id` and "
+        "this. Nothing runs: the answer is a link to the value page in the "
+        "web console, where you see the value."
     ),
 }
 
@@ -101,12 +98,11 @@ _PROPERTY: Final[dict[str, Any]] = {
 def _fetch_text() -> str:
     minutes = max(1, int(reveal_fetch_window().total_seconds()) // 60)
     return (
-        "\n\nA call with `reveal_secret: true` on a secret read waits for a "
-        "second person's approval, and the approval runs nothing. After the "
-        "approval, call again with the same `connector_id` and `op_id` and "
-        "`approval_request_id`: the call runs once and returns the value. "
-        f"This works within {minutes} minutes of the approval, only for the "
-        "person who asked."
+        "\n\nA call with the same `connector_id` and `op_id` and the "
+        "`approval_request_id` of your own approved request with "
+        "`reveal_secret: true` runs nothing and uses up nothing. Its answer "
+        "is a link to the value page in the web console. There the person "
+        f"who asked sees the value once, within {minutes} minutes of the approval."
     )
 
 

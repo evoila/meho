@@ -152,6 +152,7 @@ async def _call(
         op_id=op_id,
         target=None,
         params=params or {},
+        console_value_page=web_session,
     )
 
 
@@ -605,7 +606,7 @@ async def test_a_short_row_keeps_the_reveal_choice(demo_op: None) -> None:
     answer["value"] = {"secret": "s"}
     listener = _refuse_audit_inserts(_data_error(), times=1)
     try:
-        # Only a call from the web console runs with ``reveal_secret``.
+        # Only a call from a console value page runs with ``reveal_secret``.
         result = await _call(params={"reveal_secret": True}, web_session=True)
     finally:
         _stop_refusing(listener)

@@ -59,12 +59,10 @@ func defaultStdoutIsTTY() bool {
 	return term.IsTerminal(int(os.Stdout.Fd()))
 }
 
-// newReadCmd returns the `meho secret read` command: the pipe-only
-// emergency credential path. It dispatches the audited vault.kv.read op,
-// extracts a single field client-side, and writes ONLY that raw value to
-// stdout — no key name, no envelope, no quoting, no trailing newline — so
-// `$(meho secret read …)` / a piped sshpass-class consumer gets exactly
-// the credential bytes and nothing else.
+// newReadCmd returns the `meho secret read` command. It sends the audited
+// vault.kv.read op with reveal_secret; MEHO shows secret values only in the
+// web console, so the answer is one sentence and the link to the console,
+// printed on stderr, and the command writes no value.
 func newReadCmd() *cobra.Command {
 	var (
 		targetName        string
@@ -74,39 +72,24 @@ func newReadCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "read <mount> <path> | read --approval <id>",
-		Short: "Pipe a single raw secret field to stdout (pipe-only, audited)",
-		Long: "read dispatches the audited op_id=\"vault.kv.read\" against\n" +
-			"connector_id=\"vault-1.x\" (the same op `meho vault kv read` uses),\n" +
-			"extracts the --field value client-side, and writes ONLY that raw\n" +
-			"value to stdout — no key name, no envelope, no quoting, no trailing\n" +
-			"newline. It exists for the emergency credential path: a value fed\n" +
-			"straight into `$(…)` or a pipe (e.g. an sshpass-class consumer)\n" +
-			"without the jq-against-the-envelope dance that, under incident\n" +
-			"pressure, can print the whole secret onto the terminal.\n\n" +
-			"Pipe-only: if stdout is a real terminal the command refuses,\n" +
-			"prints the refusal to stderr, and emits NO value — a fat-fingered\n" +
-			"invocation yields a refusal, not a password. Redirect or pipe\n" +
-			"stdout to use it.\n\n" +
-			"All diagnostics and errors go to stderr, so a piped consumer never\n" +
-			"consumes an error string as a secret; on any failure stdout stays\n" +
-			"empty. The read is audited server-side by vault.kv.read's standard\n" +
-			"/api/v1/operations/call audit row (mount + path); the --field name\n" +
-			"is NOT recorded (extraction is client-side).\n\n" +
-			"A read that shows a secret value waits for a second person's\n" +
-			"approval. Then the command writes no value, prints the request id\n" +
-			"on stderr and exits 4. After the approval, run\n" +
-			"`meho secret read --approval <id> --field <name>`: it runs the\n" +
-			"approved read and writes the value to stdout the same way. Only\n" +
-			"the person who sent the request can, once, and only within a short\n" +
-			"time after the approval (15 minutes by default). MEHO keeps no\n" +
-			"value. Do not run the first command again: that sends a new\n" +
-			"request.\n\n" +
+		Short: "Print the web console link for a secret field (writes no value)",
+		Long: "read sends the audited op_id=\"vault.kv.read\" with reveal_secret\n" +
+			"to connector_id=\"vault-1.x\" (the same op `meho vault kv read` uses).\n" +
+			"MEHO shows secret values only in the web console, so the read does\n" +
+			"not run: the command writes no value, prints one sentence and the\n" +
+			"link to the web console on stderr, and exits 1. The person opens\n" +
+			"the link and sees the value there.\n\n" +
+			"The command refuses to start when stdout is a real terminal, and\n" +
+			"every message goes to stderr; stdout stays empty.\n\n" +
+			"MEHO shows secret values only in the web console. With\n" +
+			"`--approval <id>` the command writes no value: it prints one\n" +
+			"sentence and the link to the value page of the request in the web\n" +
+			"console on stderr, and exits 4. Nothing runs and the approval stays\n" +
+			"usable: the person who sent the request sees the value on that page.\n\n" +
 			"Exit codes mirror meho operation call: 0=ok, 1=error/denied,\n" +
 			"2=auth_expired, 3=unreachable, 4=unexpected or still waiting,\n" +
 			"5=not the person who sent the request.",
-		Example: "  meho secret read --target vault-lab secret app/db --field password | sshpass -f /dev/stdin ssh root@host\n" +
-			"  PW=$(meho secret read --target vault-lab secret app/db --field password)\n" +
-			"  PW=$(meho secret read --approval 3f2b9c1e-0000-4000-8000-000000000000 --field password)",
+		Example: "  meho secret read --target vault-lab secret app/db --field password > /dev/null",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if approvalID != "" {
 				return cobra.NoArgs(cmd, args)
@@ -125,11 +108,11 @@ func newReadCmd() *cobra.Command {
 	cmd.Flags().StringVar(&targetName, "target", "",
 		"Vault target slug to dispatch against (resolved server-side)")
 	cmd.Flags().StringVar(&field, "field", "",
-		"key within the secret's data map whose raw value is written to stdout (required)")
+		"key within the secret's data map (required); no value is written")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL (defaults to the URL from the most recent `meho login`)")
 	cmd.Flags().StringVar(&approvalID, "approval", "",
-		"id of an approved read request: run it once and write its --field value instead of sending a new read")
+		"id of an approved read request: prints the link to its value page in the web console; writes no value")
 	if err := cmd.MarkFlagRequired("field"); err != nil {
 		panic(err) // programmer error: the flag is defined directly above
 	}
@@ -213,17 +196,16 @@ func writeFieldValue(cmd *cobra.Command, r *dispatch.CallResult, field string) e
 // then maps the status to an exit code the same way dispatch.Render does.
 func renderNonOKToStderr(cmd *cobra.Command, r *dispatch.CallResult) error {
 	if r.Status == dispatch.StatusAwaitingApproval {
-		// vault.kv.read with reveal_secret waits for a second person's
-		// approval, so a read lands here until someone approves it. Parked
-		// = no value, exit non-zero. After the approval, --approval runs the
-		// read once for the requester.
+		// A read that waits for approval writes no value and exits
+		// non-zero. After the approval, the person who asked sees the
+		// value on the value page in the web console.
 		fmt.Fprintf(cmd.ErrOrStderr(),
 			"meho: read parked at status=%s; no value written (%s)\n",
 			r.Status, dispatch.ParkedHint)
 		if id := dispatch.ParkedApprovalID(r.Extras); id != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(),
-				"meho: after the approval, get the value with: "+
-					"meho secret read --approval %s --field <name>\n", id)
+				"meho: after the approval, the person who asked sees the value on "+
+					"the value page in the web console: /ui/secret-values/%s\n", output.SafeText(id))
 		}
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected("read dispatch parked awaiting approval; no value available"), false)
@@ -240,12 +222,11 @@ func renderNonOKToStderr(cmd *cobra.Command, r *dispatch.CallResult) error {
 	}
 }
 
-// runReadApproved writes the --field value of an approved read request.
-// It calls POST /api/v1/approvals/{id}/reveal: the backplane runs the
-// approved read once, for the person who sent the request only, and
-// within a short time after the approval. MEHO keeps no value, so the
-// command works once per approval. The pipe-only guard and the
-// stdout/stderr split are the same as runRead.
+// runReadApproved calls POST /api/v1/approvals/{id}/reveal for an approved
+// read request. The backplane answers 409 reveal_console_only with one
+// sentence and the link to the value page in the web console, so the
+// command writes no value and prints that answer on stderr. The pipe-only
+// guard and the stdout/stderr split are the same as runRead.
 func runReadApproved(cmd *cobra.Command, idArg, field, backplaneOverride string) error {
 	if stdoutIsTTY() {
 		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(

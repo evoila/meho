@@ -555,7 +555,10 @@ from meho_backplane.operations.required_fields import (
     required_fields,
 )
 from meho_backplane.operations.result_document import json_text_bytes
-from meho_backplane.operations.reveal_in_console import result_reveal_in_console
+from meho_backplane.operations.reveal_in_console import (
+    gets_console_link,
+    result_reveal_in_console,
+)
 from meho_backplane.operations.rights_change_console import (
     CONSOLE_RUN_AUDIT_VALUE,
     CONSOLE_RUN_POLICY_RULE,
@@ -1385,17 +1388,21 @@ async def _reveal_in_console_only(
     result = result_reveal_in_console(
         op_id=op_id, connector_id=connector_id, target=target, duration_ms=duration_ms
     )
-    receipt = await audit_safe(
-        audit_id=uuid.uuid4(),
-        event_class=AuditEventClass.POLICY_DECISION,
-        operator=operator,
-        descriptor=descriptor,
-        target=target,
-        params_hash=params_hash,
-        result_status="denied",
-        duration_ms=duration_ms,
-        error_extras=_error_extras_for_audit(result),
-    )
+    reveal_token = reveal_secret_var.set(True)  # the row says the call asked for values
+    try:
+        receipt = await audit_safe(
+            audit_id=uuid.uuid4(),
+            event_class=AuditEventClass.POLICY_DECISION,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params_hash=params_hash,
+            result_status="denied",
+            duration_ms=duration_ms,
+            error_extras=_error_extras_for_audit(result),
+        )
+    finally:
+        reveal_secret_var.reset(reveal_token)
     return with_audit_receipt(result, receipt)
 
 
@@ -4436,6 +4443,7 @@ async def dispatch(
     _approved: bool = False,
     preview_hash: str | None = None,
     idempotency_key: str | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Single entry point for every MEHO operation.
 
@@ -4458,6 +4466,10 @@ async def dispatch(
     identical call by the same principal returns the existing live
     approval request instead of a second one (see
     :func:`_handle_needs_approval`). Ignored on every other path.
+
+    ``console_value_page`` marks a call from a console value page; only such
+    a call gets ``reveal_secret`` values (:mod:`.reveal_in_console`). A step
+    of a multi-step operation never gets it.
 
     ``_approved`` is an **internal** flag set only by the approval-queue
     resume path (:mod:`meho_backplane.api.v1.approvals`) after a human
@@ -4553,6 +4565,7 @@ async def dispatch(
                         _approved=_approved,
                         preview_hash=preview_hash,
                         idempotency_key=idempotency_key,
+                        console_value_page=console_value_page,
                     )
     finally:
         policy_rule_var.reset(rule_token)
@@ -4568,6 +4581,7 @@ async def _dispatch_now(
     _approved: bool = False,
     preview_hash: str | None = None,
     idempotency_key: str | None = None,
+    console_value_page: bool = False,
 ) -> OperationResult:
     """Run one operation call: the body of :func:`dispatch`."""
     started = time.monotonic()
@@ -4618,6 +4632,20 @@ async def _dispatch_now(
             ),
             target=target,
             params_hash=params_hash,
+        )
+    # A reveal without the console value page mark gets the link, before
+    # every other check but a blocked person, a stopping pod and the target name.
+    if gets_console_link(
+        operator, reveal_secret=reveal_secret, console_value_page=console_value_page
+    ):
+        return await _reveal_in_console_only(
+            op_id=op_id,
+            connector_id=connector_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params_hash=params_hash,
+            started=started,
         )
     # An ingested read of licence keys never runs: the ingest would give it
     # the safe level of its HTTP method, and its answer carries the keys in
@@ -4857,19 +4885,6 @@ async def _dispatch_now(
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
     try:
-        # A run after an approval (``_approved``) runs a request that the
-        # console made; every other call with ``reveal_secret`` that does not
-        # come from a console session gets the link to the console.
-        if reveal_secret and not operator.web_session and not _approved:
-            return await _reveal_in_console_only(
-                op_id=op_id,
-                connector_id=connector_id,
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params_hash=params_hash,
-                started=started,
-            )
         # A credential read that shows the hidden values only on request
         # (vault.kv.read) waits for approval when the call asks for them.
         raise_descriptor_for_reveal(descriptor, reveal_secret=reveal_secret)
@@ -5298,9 +5313,7 @@ async def _dispatch_now(
             # fingerprints in place of the hidden values either way.
             secret_view=(
                 "revealed"
-                if reveal_secret
-                and (operator.web_session or _approved)
-                and op_class != "credential_mint"
+                if reveal_secret and console_value_page and op_class != "credential_mint"
                 else "hidden"
             ),
         )

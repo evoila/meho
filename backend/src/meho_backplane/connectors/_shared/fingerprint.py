@@ -41,6 +41,7 @@ from fastapi import HTTPException
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+from meho_backplane.auth.store_errors import log_store_error
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.credential_backend import (
     CredentialsReadError,
@@ -290,6 +291,9 @@ class CaughtSecretReadError(Exception):
 
     def __init__(self, failure: SecretReadFailure) -> None:
         super().__init__(SECRET_READ_CAUGHT_MESSAGE)
+        # Logged once here, before this error replaces it (the probe's log
+        # guard keeps the store's text out of the line).
+        log_store_error(failure.error, op_id="targets.probe")
         self.fault = failure.fault
         self.kind = type(failure.error).__name__
         self.status_code = store_error_status(failure.error)
@@ -316,16 +320,27 @@ def secret_read_answer(
 ) -> Exception | None:
     """The answer of every probe way when *exc* ended it after a failed read at the store.
 
-    Built from the record, never from the error's text: the store's status
-    (:class:`SecretReadAnswer`), else the :class:`CaughtSecretReadError` that
-    the caller answers as every failed secret read. Any other error: ``None``.
+    Built from the record of the newest failed read at the store, whatever
+    error the connector raised, never from an error's text: the store's
+    status (:class:`SecretReadAnswer`), else the :class:`CaughtSecretReadError`
+    that the caller answers as every failed secret read. ``None`` (the error
+    keeps its own answer) when no failed read at the store is on record, or
+    when *exc* is MEHO's own error of a read that failed before the store.
     """
-    caught = exc if isinstance(exc, CaughtSecretReadError) else None
-    for failure in failed_reads:
-        if failure.error is exc and failure.fault == "store_error":
-            caught = CaughtSecretReadError(failure)
-    if caught is None or isinstance(exc, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
-        return None
+    if isinstance(exc, CaughtSecretReadError):
+        caught = exc
+    else:
+        own = (TargetSecretNotFoundError, TargetSecretForbiddenError)
+        if isinstance(exc, own) or any(
+            f.error is exc and f.fault != "store_error" for f in failed_reads
+        ):
+            return None
+        store_reads = [f for f in failed_reads if f.fault == "store_error"]
+        if not store_reads:
+            return None
+        if isinstance(store_reads[-1].error, own):
+            return store_reads[-1].error
+        caught = CaughtSecretReadError(store_reads[-1])
     return SecretReadAnswer(caught, caught.status_code) if caught.status_code else caught
 
 
@@ -388,16 +403,17 @@ async def fingerprint_or_unreachable(
     *failed_reads* gets the record of each failed secret read that no later
     read repaired, also when the call raises. The caller answers from it.
     *check_first*, MEHO's own check that reads the secret too (the field
-    map), runs first under the same watch; its errors pass unchanged.
+    map), runs first under the same watch, for every kind; its errors pass
+    unchanged.
     """
-    if getattr(connector, "probes_meho_secret_store", False):
-        return await connector.fingerprint(target, operator=operator)
     released: list[Exception] = []
     token = _released_as_errors.set(released)
     try:
         with watch_secret_reads() as secret_read_failures:
             if check_first is not None:
                 await check_first()
+            if getattr(connector, "probes_meho_secret_store", False):
+                return await connector.fingerprint(target, operator=operator)
             try:
                 result = await connector.fingerprint(target, operator=operator)
             except Exception as exc:

@@ -858,15 +858,19 @@ A probe that cannot detect the system stores `reachable: false` and a
   - **The REST probe, `targets.probe` and the console re-probe** read the
     same records: `fingerprint_or_unreachable` gives them to its caller.
     The read of the target's field map (`check_secret_field_map_sources`)
-    runs first, under the same watch. When the error that ended the probe
-    is the noted error of a read at the store, of any class, caught or let
-    out by the connector, one function (`secret_read_answer`) builds the
-    answer from the record, never from the error's text: the store's HTTP
-    status (`store_error_status`, for FastAPI's and Starlette's
-    `HTTPException`) and the fixed message; else MEHO's usual
-    `fingerprint_failed` 500 with the error's class and the fixed message.
-    The `targets.probe` error starts with the store's status. An error
-    that the connector raised itself keeps its usual answer.
+    runs first, under the same watch, for every kind, also for the Vault
+    and OpenBao kinds. When a probe ends with an error and a failed read at
+    the store is on record, one function (`secret_read_answer`) builds the
+    answer from the newest such record, whatever error the connector
+    raises (also its own error that repeats the store's text), never from
+    an error's text: the store's HTTP status (`store_error_status`, for
+    FastAPI's and Starlette's `HTTPException`) and the fixed message; else
+    MEHO's usual `fingerprint_failed` 500 with the class of the store's
+    error and the fixed message. The `targets.probe` error starts with the
+    store's status. A connector's own message is used only when no failed
+    read at the store is on record. Before MEHO's answer replaces the
+    store's error, that error is logged once as `vault_request_failed`,
+    with the store's request ID and, during a probe, no store text.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the

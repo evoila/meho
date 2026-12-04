@@ -20,11 +20,13 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
+import hvac.exceptions
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from structlog.testing import capture_logs
 
 from meho_backplane.api.v1 import targets as targets_api
 from meho_backplane.auth.jwt import clear_jwks_cache
@@ -605,46 +607,165 @@ class _OwnHttpError(_CatchesEverything):
     """Reads the secret; when the read fails, raises an HTTP error of its own."""
 
     error: Exception = HTTPException(404, detail="made-up connector answer")
+    #: Wrap the store's error: its own HTTP 503 with the error's text.
+    wraps = False
 
     async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
         assert operator is not None
         try:
             await load_vault_secret_data(target, operator)
-        except Exception:
+        except Exception as exc:
+            if self.wraps:
+                raise HTTPException(503, detail=str(exc)) from exc
             raise self.error from None
+        if self.read_works:
+            raise self.error
         raise AssertionError("the made-up store fails every read")
+
+    #: The store read works; the connector's own error follows.
+    read_works = False
 
 
 @pytest.mark.parametrize(
-    ("error", "expected_status"),
+    "connector_error",
     [
-        (HTTPException(404, detail="made-up connector answer"), 404),
-        (StarletteHTTPException(404, detail="made-up connector answer"), 500),
+        {"error": HTTPException(404, detail="made-up connector answer")},
+        {"error": StarletteHTTPException(404, detail="made-up connector answer")},
+        {"wraps": True},
     ],
-    ids=["fastapi", "starlette"],
+    ids=["own-fastapi", "own-starlette", "wraps-the-store-error"],
 )
-async def test_an_http_error_that_is_not_the_stores_keeps_its_answer(
-    monkeypatch: pytest.MonkeyPatch, error: Exception, expected_status: int
+async def test_a_connector_error_after_a_failed_store_read_answers_from_the_record(
+    monkeypatch: pytest.MonkeyPatch, connector_error: dict[str, Any]
 ) -> None:
-    # The secret read failed at the store, but the connector raised its own
-    # HTTP error: it is not the noted error, so the answer is the usual one.
-    connector = type("_Own", (_OwnHttpError,), {"error": error})
+    # A failed read at the store is on record: the answer is built from the
+    # record, whatever error the connector raises, also one that repeats the
+    # store's text.
+    connector = type("_Own", (_OwnHttpError,), connector_error)
     monkeypatch.setattr(
         targets_api,
         "resolve_connector_or_label",
         lambda t, for_probe=False: (connector, None, None),
     )
-    _use_store(monkeypatch, httpx.ConnectError("made-up store failure"))
+    _use_store(monkeypatch, ValueError(f"made-up store failure {_PASSWORD}"))
+    await _target("rest-t")
+    await _target("op-t")
+
+    with marker_check(_PASSWORD) as hits:
+        status, detail = await _rest("rest-t")
+        answer = await _operation("op-t")
+
+    assert status == 500
+    assert detail["error"] == "fingerprint_failed"
+    assert detail["exception_class"] == "ValueError"
+    assert detail["exception_message"] == _FIXED
+    assert _PASSWORD not in str(detail)
+    assert _PASSWORD not in str(answer)
+    assert not hits, [hit[:40] for hit in hits]
+    assert await _stored("rest-t") == _GOOD
+
+
+async def test_a_connector_error_with_no_failed_read_keeps_its_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No failed secret read is on record: the connector's own message stays.
+    connector = type("_Own", (_OwnHttpError,), {"read_works": True})
+    monkeypatch.setattr(
+        targets_api,
+        "resolve_connector_or_label",
+        lambda t, for_probe=False: (connector, None, None),
+    )
+    _use_store(monkeypatch, None)
     await _target("rest-t")
 
     status, detail = await _rest("rest-t")
 
-    assert status == expected_status
-    if expected_status == 404:
-        assert detail == "made-up connector answer"
-    else:
-        assert detail["error"] == "fingerprint_failed"
-        assert detail["exception_class"] == "HTTPException"
+    assert status == 404
+    assert detail == "made-up connector answer"
+    assert await _stored("rest-t") == _GOOD
+
+
+class _VaultKind(_CatchesEverything):
+    """A kind whose probe checks MEHO's own secret store; it reads no target secret."""
+
+    probes_meho_secret_store = True
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        return FingerprintResult(
+            vendor="hashicorp",
+            product="vault",
+            version="1.17",
+            reachable=True,
+            probed_at=datetime.now(UTC),
+            probe_method="made-up health",
+        )
+
+
+async def test_the_field_map_check_runs_for_a_kind_that_probes_meho_secret_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The real field map check: a mapped source field the secret lacks.
+    monkeypatch.setattr(
+        targets_api, "check_secret_field_map_sources", check_secret_field_map_sources
+    )
+    monkeypatch.setattr(
+        targets_api,
+        "resolve_connector_or_label",
+        lambda t, for_probe=False: (_VaultKind, None, None),
+    )
+    _use_store(monkeypatch, None)
+    await _insert_target(
+        tenant_id=_TENANT_ID,
+        name="rest-t",
+        product="caughtprod",
+        host="up.test",
+        secret_ref="made-up:tenants/x/t",
+        secret_field_map={"username": "login"},
+        fingerprint=dict(_GOOD),
+    )
+
+    status, detail = await _rest("rest-t")
+
+    assert status == 422
+    assert detail["kind"] == "secret_field_map_source_missing"
+    assert await _stored("rest-t") == _GOOD
+
+
+async def test_a_failed_field_map_read_logs_the_store_error_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The real field map read fails at the store: one log line with the
+    # store's request ID and no text of the store.
+    monkeypatch.setattr(
+        targets_api, "check_secret_field_map_sources", check_secret_field_map_sources
+    )
+    error = hvac.exceptions.InternalServerError(
+        f"made-up store failure {_PASSWORD}",
+        method="GET",
+        url="https://vault.test/v1/secret/data/tenants/x/t",
+        json={"request_id": "made-up-request-id"},
+    )
+    _use_store(monkeypatch, error)
+    await _insert_target(
+        tenant_id=_TENANT_ID,
+        name="rest-t",
+        product="caughtprod",
+        host="up.test",
+        secret_ref="made-up:tenants/x/t",
+        secret_field_map={"username": "user"},
+        fingerprint=dict(_GOOD),
+    )
+
+    with marker_check(_PASSWORD) as hits, capture_logs() as logs:
+        status, detail = await _rest("rest-t")
+
+    lines = [line for line in logs if line.get("event") == "vault_request_failed"]
+    assert len(lines) == 1, lines
+    assert lines[0]["store_request_id"] == "made-up-request-id"
+    assert not lines[0]["store_text"]
+    assert status == 500
+    assert _PASSWORD not in str(detail)
+    assert not hits, [hit[:40] for hit in hits]
     assert await _stored("rest-t") == _GOOD
 
 

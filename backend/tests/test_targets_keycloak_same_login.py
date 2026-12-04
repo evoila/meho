@@ -15,6 +15,7 @@ The register and change routes run as the web console runs them (at once).
 
 from __future__ import annotations
 
+import base64
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -190,6 +191,15 @@ def _one_key(**changed: Any) -> Answer:
     return _body(200, json={"keys": [{**_OTHER_JWK, **changed}]})
 
 
+def _with_leading_zero(jwk: dict[str, Any]) -> dict[str, Any]:
+    """The same RSA key, its modulus written with one more leading zero byte."""
+    raw = base64.urlsafe_b64decode(jwk["n"] + "=" * (-len(jwk["n"]) % 4))
+    return {**jwk, "n": base64.urlsafe_b64encode(b"\x00" + raw).rstrip(b"=").decode()}
+
+
+_LOGIN_JWK = public_jwks(_LOGIN_KEY)["keys"][0]
+
+
 #: (what the target answered at the root and at ``/auth``, the result).
 #: Only ``other_login_keys`` is low risk; every other row is high risk.
 _ANSWERS: dict[str, tuple[tuple[Answer, Answer], str]] = {
@@ -213,6 +223,14 @@ _ANSWERS: dict[str, tuple[tuple[Answer, Answer], str]] = {
     ),
     "same-keys-at-root-no-connection-under-auth": (
         (_keys(_LOGIN_KEY), _unreachable),
+        "same_login_keys",
+    ),
+    "same-key-in-another-encoding": (
+        (_body(200, json={"keys": [_with_leading_zero(_LOGIN_JWK)]}), _NO_REALM),
+        "same_login_keys",
+    ),
+    "same-key-next-to-an-entry-without-id": (
+        (_body(200, json={"keys": [_LOGIN_JWK, {**_OTHER_JWK, "kid": ""}]}), _NO_REALM),
         "same_login_keys",
     ),
     "key-that-cannot-be-decoded": ((_one_key(n="!!not-base64!!"), _NO_REALM), "not_checked"),

@@ -264,7 +264,9 @@ async def test_an_agent_probes_a_target_and_the_version_is_stored() -> None:
 
 #: SHA-256 of the sorted JSON of what v0.49.0 registers for ``targets.probe``.
 _V0_49_RESPONSE_SCHEMA = "5635174552da83fb555f8f6fe158bee51b901a2b05025b55c8829301d85feaba"
-_V0_49_LLM_INSTRUCTIONS = "17bef3678818cb684b5351c653e7f1cfc38e899a6cb97fcf2d123618e00e27b3"
+#: The text differs from v0.49.0 in one sentence only: an error stores no
+#: product and version, and for a Keycloak target the login key result can be.
+_V0_49_LLM_INSTRUCTIONS = "1832ac2ca99da9a7cfa911158369659e7beb1d2316f184f5abd6aa13ae20fc6d"
 _V0_49_DESCRIPTION = "b727528ceb9d0dbdbcbcdc6ccfa8c4d6b8ee7d251c00cfd899ee48d16fb73c91"
 
 
@@ -853,12 +855,12 @@ async def test_a_failed_store_read_in_a_probe_shows_no_store_text(
 async def test_the_agents_sentence_about_an_error_is_true(
     monkeypatch: pytest.MonkeyPatch, switch: bool
 ) -> None:
-    """The text for the agent says an error stores nothing: true in both switch states."""
+    """The text for the agent says an error stores no product and version: true in both states."""
     monkeypatch.setenv("TARGETS_PROBE_REASON", "true" if switch else "false")
     get_settings.cache_clear()
     await _registered_op_again()
     next_step = (await _descriptor()).llm_instructions["next_step"]
-    assert "An error means nothing was stored." in next_step
+    assert "An error means the product and version were not stored" in next_step
     last = _fingerprint().model_dump(mode="json")
     _use_connector(ConnectionError("connection refused"))
     row = await _seed("sentence", fingerprint=last)

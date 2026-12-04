@@ -384,16 +384,18 @@ Keycloak target by its login keys (`targets/keycloak_same_login.py`):
    Keycloak connector's client, so the address check and the target's
    TLS settings (`verify_tls`, `tls_ca_pin`, `tls_server_name`) hold. It
    sends no credential.
-3. A key counts only when it is well formed (the key id, the key type
-   and each public part are text; the public parts use base64url
-   characters only) and the login library loads it as a public key. Two
-   keys are the same when their key id and their RFC 7638 thumbprint are
-   the same.
+3. An entry of a key list is readable when it is well formed (the key
+   id, the key type and each public part are text; the public parts use
+   base64url characters only) and the login library loads it as a public
+   key. MEHO compares the key id and the loaded public key written out
+   again in one fixed form (DER), so another encoding of the same key is
+   the same key.
 4. Each path gets a verdict:
-   - `same`: a key of MEHO's is in the list;
-   - `other`: a well-formed list without MEHO's keys, or Keycloak's own
-     answer that the realm does not exist (404 with exactly
-     `{"error": "Realm does not exist"}`);
+   - `same`: a readable entry is one of MEHO's keys, also when another
+     entry of the list cannot be read;
+   - `other`: every entry is readable and none is one of MEHO's keys, or
+     Keycloak's own answer that the realm does not exist (404 with
+     exactly `{"error": "Realm does not exist"}`);
    - `absent`: any other 404 (for example a path Keycloak does not serve);
    - `unknown`: everything else (an error, a timeout, a 5xx, a body that
      cannot be read, a key that cannot be loaded, a wrong type).
@@ -438,7 +440,11 @@ check, before connector selection and the credential check. So a refused
 caller changes nothing, and a 409 or a 422 still has the key result. It
 works in its own committed steps:
 
-1. Start: it reads the row fresh, clears `login_keys_other_address` and
+1. Start: it reads the row fresh and holds it. If the row is no longer a
+   live Keycloak target, or the path's permission check now refuses it,
+   the probe ends with a 409 ("The target changed while the probe
+   started. Run the probe again."), before it clears or contacts
+   anything. Else it clears `login_keys_other_address` and
    `login_keys_checked_at`, and raises the check number. If this step
    fails, the probe ends with a 503: MEHO could not start the login key
    check, and the probe proves nothing.

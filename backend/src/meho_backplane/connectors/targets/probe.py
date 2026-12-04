@@ -45,6 +45,7 @@ added while the request waited still stops it.
 from __future__ import annotations
 
 import os
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final, get_args
 
 from fastapi import HTTPException
@@ -206,7 +207,8 @@ _LLM_INSTRUCTIONS: dict[str, Any] = {
     "next_step": (
         "If `reachable` is false, check the target's host and network, then "
         "call again. Otherwise call operations against the target: MEHO now "
-        "uses the detected version. An error means nothing was stored."
+        "uses the detected version. An error means the product and version "
+        "were not stored; for a Keycloak target the login key result can be."
     ),
 }
 
@@ -225,7 +227,8 @@ _LLM_INSTRUCTIONS_WITH_REASON: dict[str, Any] = {
         "to read the product and version; for `tls_failed` fix the target's "
         "certificate settings. Then call again. Otherwise call operations "
         "against the target: MEHO now uses the detected version. An error "
-        "means nothing was stored."
+        "means the product and version were not stored; for a Keycloak "
+        "target the login key result can be."
     ),
 }
 
@@ -279,7 +282,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
             refusal = await probe_policy_refusal(operator, row)
             if refusal is not None:
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
-            await probe_login_keys(row)
+            await probe_login_keys(row, partial(probe_policy_refusal, operator))
             # With the switch off, an error of the target that v0.49.0
             # answered as an error is that error, and nothing is stored.
             fp = await probe_and_store_fingerprint(

@@ -155,6 +155,7 @@ import hashlib
 import sys
 import uuid
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Final, NoReturn
 
 import structlog
@@ -1607,6 +1608,7 @@ async def probe_target(
     ``targets.probe`` operation calls too.
     """
     t = await resolve_route_target(session, operator.tenant_id, name)
+    still_allowed = None
     if not is_human_principal(operator):
         # Imported here: the targets connector package imports this module.
         from meho_backplane.connectors.targets.probe import (
@@ -1624,7 +1626,8 @@ async def probe_target(
                     "message": f"{refusal}. Nothing was probed or stored.",
                 },
             )
-    await probe_login_keys(t)
+        still_allowed = partial(probe_policy_refusal, operator)
+    await probe_login_keys(t, still_allowed)
     # Imported here: the targets connector package imports this module.
     from meho_backplane.connectors.targets.probe import probe_reason_on
 

@@ -37,7 +37,7 @@ import respx
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from httpx import ASGITransport
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -392,3 +392,41 @@ async def test_a_409_still_names_the_key_result_in_the_audit_row(_setup: _Setup,
     row = await _row(_setup.name)
     assert await _audit_login_keys(row.id) == ["same_login_keys"]
     assert row.high_risk is True
+
+
+async def _lock_waits() -> bool:
+    """Whether a database session waits for a row lock now."""
+    query = text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+    async with get_sessionmaker()() as session:
+        return bool((await session.execute(query)).scalar_one())
+
+
+@pytest.mark.parametrize("path", list(_PATHS))
+async def test_a_product_edit_while_the_probe_starts_clears_and_contacts_nothing(
+    _setup: _Setup, path: str
+) -> None:
+    _setup.serve(_setup.meho_keys, _plain_404)
+    await _register_probe_op()
+    before = await _row(_setup.name)
+    # The edit holds the row until it commits; the probe passes its
+    # permission check, then waits for the row in its start step.
+    async with get_sessionmaker()() as edit, edit.begin():
+        changed = update(TargetORM).where(TargetORM.id == before.id).values(product="linux")
+        await edit.execute(changed)
+        probe = asyncio.create_task(_PATHS[path](_setup))
+        for _ in range(200):
+            if await _lock_waits():
+                break
+            await asyncio.sleep(0.05)
+        assert await _lock_waits()
+    answer = await asyncio.wait_for(probe, _WAIT_SECONDS)
+
+    if path != "operation":
+        assert answer.status_code == 409, answer.text
+        assert "The target changed while the probe started" in answer.text
+    else:
+        assert answer != "ok"
+    after = await _row(_setup.name)
+    assert after.product == "linux"
+    assert _state(after) == _state(before)
+    assert [call for call in _setup.router.calls if call.request.url.host == _HOST] == []

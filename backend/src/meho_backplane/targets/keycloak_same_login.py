@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -76,6 +76,8 @@ _BASE64URL: Final = re.compile(r"[A-Za-z0-9_-]+")
 #: Keycloak's own answer (with a 404) for a realm it does not have.
 _NO_SUCH_REALM: Final = {"error": "Realm does not exist"}
 
+_TARGET_CHANGED: Final = "The target changed while the probe started. Run the probe again."
+
 _NOT_FOUND: Final = 404
 _OK: Final = 200
 
@@ -83,40 +85,44 @@ _OK: Final = 200
 _checked_for: ContextVar[uuid.UUID | None] = ContextVar("login_keys_checked_for", default=None)
 
 
-def _key_set(jwks: object) -> set[tuple[str, ...]] | None:
-    """The keys of a well-formed public key list, each as its key id and thumbprint.
+def _key_set(jwks: object) -> tuple[set[tuple[str, bytes]], bool] | None:
+    """The readable keys of a public key list, and whether every entry was readable.
 
-    ``None`` unless the list has at least one key and every entry is a key
-    with a key id, a known type and all its public parts, which load.
+    A key is its key id and the loaded public key written out again in one
+    fixed form (DER), so another encoding of the same key is the same key.
+    ``None`` unless the list has at least one entry.
     """
     from authlib.jose import JsonWebKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
     keys = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(keys, list) or not keys:
         return None
-    found: set[tuple[str, ...]] = set()
+    found: set[tuple[str, bytes]] = set()
+    readable = 0
     for key in keys:
         kid, kty = (key.get("kid"), key.get("kty")) if isinstance(key, dict) else (None, None)
         if not isinstance(kid, str) or not kid or not isinstance(kty, str):
-            return None
+            continue
         values = [key.get(name) for name in _PUBLIC_PARTS.get(kty, ("",))]
         if not all(isinstance(value, str) and _BASE64URL.fullmatch(value) for value in values):
-            return None
+            continue
         try:
-            loaded = JsonWebKey.import_key(key)
-            loaded.get_public_key()
-            found.add((kid, loaded.thumbprint()))
+            public = JsonWebKey.import_key(key).get_public_key()
+            found.add((kid, public.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)))
         except Exception:
-            return None
-    return found
+            continue
+        readable += 1
+    return found, readable == len(keys)
 
 
-async def _own_login_keys() -> set[tuple[str, ...]] | None:
+async def _own_login_keys() -> set[tuple[str, bytes]] | None:
     """The keys of MEHO's own login realm, read fresh from MEHO's own login address."""
     from meho_backplane.auth.jwt import _http_get_json, _resolve_jwks_uri
     from meho_backplane.settings import get_settings
 
-    return _key_set(await _http_get_json(await _resolve_jwks_uri(get_settings())))
+    found = _key_set(await _http_get_json(await _resolve_jwks_uri(get_settings())))
+    return found[0] if found else None
 
 
 def login_address(target: Any) -> str | None:
@@ -174,10 +180,12 @@ async def _path_verdict(target: Any, realm: str, path: str, own: set[Any]) -> Pa
         return "unknown"
     if status == _NOT_FOUND:
         return "other" if body == _NO_SUCH_REALM else "absent"
-    keys = _key_set(body) if status == _OK else None
-    if keys is None:
+    found = _key_set(body) if status == _OK else None
+    if found is None:
         return "unknown"
-    return "same" if own & keys else "other"
+    if own & found[0]:
+        return "same"
+    return "other" if found[1] else "unknown"
 
 
 def _combined(verdicts: Sequence[PathVerdict]) -> bool | None:
@@ -237,11 +245,15 @@ async def check_login_keys(row: TargetORM) -> LoginKeysResult | None:
     return _result(same)
 
 
-async def probe_login_keys(row: TargetORM) -> LoginKeysResult | None:
+async def probe_login_keys(
+    row: TargetORM, refusal: Callable[[Any], Awaitable[str | None]] | None = None
+) -> LoginKeysResult | None:
     """The key check of a probe in own committed steps, run right after the permission check.
 
     Start (clear, new check number), then the mark, or the address and time
     only while the number is still this one. A failed start ends with a 503.
+    Before it clears or contacts anything, it stops with a 409 when the locked
+    row is no live Keycloak target any more or *refusal* now refuses it.
     """
     from fastapi import HTTPException
     from sqlalchemy import update
@@ -255,11 +267,16 @@ async def probe_login_keys(row: TargetORM) -> LoginKeysResult | None:
     try:
         async with get_sessionmaker()() as session, session.begin():
             now = await session.get(Target, row.id, with_for_update=True)
+            live = now is not None and now.deleted_at is None and is_keycloak(now)
+            if not live or (refusal is not None and await refusal(now) is not None):
+                raise HTTPException(status_code=409, detail=_TARGET_CHANGED)
             assert now is not None
             now.login_keys_other_address = None
             now.login_keys_checked_at = None
             now.login_keys_check_number += 1
             mine = now.login_keys_check_number
+    except HTTPException:
+        raise
     except Exception as exc:
         detail = "MEHO could not start the login key check, so the probe proved nothing."
         raise HTTPException(status_code=503, detail=detail) from exc

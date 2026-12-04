@@ -477,7 +477,7 @@ async def test_issue_view_of_a_missing_issue_raises_the_404() -> None:
 async def test_issue_create_returns_the_ids_and_sub_issue_add_takes_the_number() -> None:
     created = _issue(200, id=555, node_id="I_child", labels=[{"name": "bug"}], assignees=[])
     connector = _RecordingConnector(
-        get={f"{_ISSUES_PATH}/200": created},
+        get={f"{_ISSUES_PATH}/200": created, f"{_ISSUES_PATH}/200/parent": _http_error(404)},
         post={
             _ISSUES_PATH: created,
             f"{_ISSUES_PATH}/100/sub_issues": {"number": 100},

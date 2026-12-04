@@ -20,14 +20,15 @@ handles upsert, body-hash dedupe, embedding pipeline, and
 Scope
 -----
 
-Fourteen composites ship. ``gh.composite.pr_status_summary`` (T4 #1224) and
+Fifteen composites ship. ``gh.composite.pr_status_summary`` (T4 #1224) and
 ``gh.composite.repo_view`` (one repository, read) are read-only.
 ``gh.composite.repo_create`` (one repository in an organization) is a
 ``caution`` write that waits for approval (``requires_approval=True``). #2081
 adds four more: ``gh.composite.project_view`` (read),
 ``gh.composite.project_item_add`` /
 ``gh.composite.project_item_set_field`` (Projects-v2 GraphQL writes),
-and ``gh.composite.sub_issue_add`` (sub-issue linkage REST write) --
+and ``gh.composite.sub_issue_add`` (sub-issue linkage REST write;
+``gh.composite.sub_issue_move`` moves a child that has a parent) --
 together the "file a board-complete ticket without a gh CLI fallback"
 surface. The ``git`` group adds ``gh.composite.git_ref_view`` and
 ``gh.composite.git_tree_view`` (reads) and
@@ -39,9 +40,10 @@ see :mod:`._issues`).
 
 The composite-helper's defaults are ``safety_level="dangerous"`` +
 ``requires_approval=True`` (suited to high-blast-radius write
-composites). The reads override to ``safe``. The five ticket writes
+composites). The reads override to ``safe``. The six ticket writes
 (``issue_create``, ``issue_comment``, ``sub_issue_add``,
-``project_item_add``, ``project_item_set_field``) are ``safe`` with
+``sub_issue_move``, ``project_item_add``, ``project_item_set_field``)
+are ``safe`` with
 ``requires_approval=False`` too: they run at once for every caller, but
 only inside the repository and board the target names (:mod:`._scope`).
 ``connectors/github/op_classes.py`` declares them ``write``, so no health
@@ -91,7 +93,9 @@ from meho_backplane.connectors.github.composites._repos import (
     repo_create_composite,
 )
 from meho_backplane.connectors.github.composites._sub_issues import (
+    replace_parent_params_problem,
     sub_issue_add_composite,
+    sub_issue_move_composite,
 )
 from meho_backplane.connectors.github.composites.schemas import (
     PR_STATUS_SUMMARY_PARAMETER_SCHEMA,
@@ -106,8 +110,6 @@ from meho_backplane.connectors.github.composites.schemas import (
     REPO_CREATE_RESPONSE_SCHEMA,
     REPO_VIEW_PARAMETER_SCHEMA,
     REPO_VIEW_RESPONSE_SCHEMA,
-    SUB_ISSUE_ADD_PARAMETER_SCHEMA,
-    SUB_ISSUE_ADD_RESPONSE_SCHEMA,
 )
 from meho_backplane.connectors.github.composites.schemas_git import (
     BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
@@ -133,6 +135,13 @@ from meho_backplane.connectors.github.composites.schemas_issues import (
     ISSUE_VIEW_LLM_INSTRUCTIONS,
     ISSUE_VIEW_PARAMETER_SCHEMA,
     ISSUE_VIEW_RESPONSE_SCHEMA,
+)
+from meho_backplane.connectors.github.composites.schemas_sub_issues import (
+    SUB_ISSUE_ADD_PARAMETER_SCHEMA,
+    SUB_ISSUE_ADD_RESPONSE_SCHEMA,
+    SUB_ISSUE_MOVE_LLM_INSTRUCTIONS,
+    SUB_ISSUE_MOVE_PARAMETER_SCHEMA,
+    SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
 )
 from meho_backplane.operations._validate import register_params_check
 from meho_backplane.operations.governed_subops import declare_no_governed_subops
@@ -186,8 +195,10 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "its parent, sub-issues and comments (issue_view), file an issue "
         "(issue_create), add a comment (issue_comment), and link a task "
         "under its parent as a sub-issue (sub_issue_add, by the child's "
-        "number). The writes run at once, but only in the target's own "
-        "repository. Search before you file, so you do not file twice."
+        "number). sub_issue_add refuses a child that has a parent; "
+        "sub_issue_move moves it. The writes run at once, but only in the "
+        "target's own repository. Search before you file, so you do not "
+        "file twice."
     ),
     "repos": (
         "Use for questions about one repository as a whole: does it "
@@ -359,8 +370,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
             "Links an issue under its parent as a GitHub sub-issue "
             "(POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues). "
             "Parent and child are named by number and must both be in the "
-            "target's own repository. Set replace_parent=true to move a child "
-            "that has a parent. A ticket write: runs at once, no approval."
+            "target's own repository. A child that has a parent is refused; "
+            "gh.composite.sub_issue_move moves it. A ticket write: runs at once, "
+            "no approval."
         ),
         parameter_schema=SUB_ISSUE_ADD_PARAMETER_SCHEMA,
         response_schema=SUB_ISSUE_ADD_RESPONSE_SCHEMA,
@@ -369,14 +381,41 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         safety_level="safe",
         requires_approval=False,
         effect="change",
-        # replace_parent=true takes the child out of its old parent. That parent
-        # can be in another repository, and sub_issue_add links only inside one
-        # repository, so it cannot always link the child back.
+        deletes=False,
+        cannot_be_undone=False,
+        runs_caller_code=False,
+        turns_off_safeguard=False,
+        interrupts_service=False,
+    ),
+    _CompositeSpec(
+        op_id="gh.composite.sub_issue_move",
+        handler=sub_issue_move_composite,
+        summary="Move an issue that has a parent under another parent issue.",
+        description=(
+            "Moves a sub-issue under a new parent (POST .../sub_issues with "
+            "replace_parent=true). The new parent and the child must be in the "
+            "target's own repository; the old parent can be in another one. The "
+            "child leaves its old parent, and MEHO cannot always link it back."
+        ),
+        parameter_schema=SUB_ISSUE_MOVE_PARAMETER_SCHEMA,
+        response_schema=SUB_ISSUE_MOVE_RESPONSE_SCHEMA,
+        group_key="issues",
+        tags=["composite", "write", "issues", "sub_issue"],
+        # The level stays what a move with sub_issue_add was until now. The
+        # registration step that moves every level up to the rule table makes
+        # it destructive.
+        safety_level="safe",
+        requires_approval=False,
+        effect="change",
+        # The move removes the link to the old parent. That parent can be in
+        # another repository, and MEHO links only inside one repository, so it
+        # cannot always link the child back.
         deletes=True,
         cannot_be_undone=True,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        llm_instructions=SUB_ISSUE_MOVE_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
         op_id="gh.composite.issue_search",
@@ -659,6 +698,7 @@ _WRITES_WITHOUT_CHECKED_STEPS: tuple[str, ...] = (
     "gh.composite.issue_create",
     "gh.composite.issue_comment",
     "gh.composite.sub_issue_add",
+    "gh.composite.sub_issue_move",
     "gh.composite.project_item_add",
     "gh.composite.project_item_set_field",
 )
@@ -676,6 +716,11 @@ NAME_CHECKED_OP_IDS: tuple[str, ...] = tuple(
 
 for _op_id in NAME_CHECKED_OP_IDS:
     register_params_check(_op_id, owner_repo_params_problem)
+
+register_params_check(
+    "gh.composite.sub_issue_add",
+    lambda params: replace_parent_params_problem(params) or owner_repo_params_problem(params),
+)
 
 
 async def register_github_composite_operations(

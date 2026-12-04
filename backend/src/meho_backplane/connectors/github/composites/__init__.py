@@ -23,16 +23,17 @@ implementations; ``_repos.py`` carries the repository write;
 ``_issues.py`` carries the issue search, read, file and comment
 handlers; ``_graphql.py`` carries the shared GraphQL transport helper;
 ``schemas.py`` carries the JSON Schema 2020-12 parameter + response
-contracts.
+contracts (``schemas_sub_issues.py`` those of the sub-issue writes).
 
-Scope (14 composites): ``gh.composite.pr_status_summary`` (T4 #1224,
+Scope (15 composites): ``gh.composite.pr_status_summary`` (T4 #1224,
 read); ``gh.composite.repo_view`` (one repository, read);
 ``gh.composite.repo_create`` (one repository in an organization, write,
 waits for approval); and the #2081
 board + sub-issue set -- ``gh.composite.project_view``
 (read), ``gh.composite.project_item_add`` /
 ``gh.composite.project_item_set_field`` (Projects-v2 GraphQL writes), and
-``gh.composite.sub_issue_add`` (sub-issue linkage REST write). Together
+``gh.composite.sub_issue_add`` (sub-issue linkage REST write;
+``gh.composite.sub_issue_move`` moves a child that has a parent). Together
 the #2081 set makes a board-complete ticket filable through MEHO without
 a ``gh`` CLI fallback. The ``git`` group (``gh.composite.git_ref_view``,
 ``gh.composite.git_tree_view``, ``gh.composite.branch_commit_files``)
@@ -71,6 +72,7 @@ from meho_backplane.connectors.github.composites._repos import (
 )
 from meho_backplane.connectors.github.composites._sub_issues import (
     sub_issue_add_composite,
+    sub_issue_move_composite,
 )
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
@@ -99,4 +101,5 @@ __all__ = [
     "repo_create_composite",
     "repo_view_composite",
     "sub_issue_add_composite",
+    "sub_issue_move_composite",
 ]

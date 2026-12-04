@@ -2315,21 +2315,76 @@ def test_reprobe_refuses_a_secret_field_map_that_names_a_missing_field(
     assert _stored_fingerprint("bad-map") == _REPROBE_STORED
 
 
-class _RaisesA422(_FakeConnector):
-    """Refuses the probe with a 422 of its own."""
+class _FakeConnectorAlt(_FakeConnector):
+    """A second connector for the same product, so the choice is ambiguous."""
 
-    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
-        raise HTTPException(422, detail="invalid version")
+    impl_id = "fakeprod-alt"
 
 
-def test_reprobe_shows_another_422_with_its_own_text() -> None:
-    """A connector's own 422 is not the field-map alert: it keeps its status and text."""
-    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=_RaisesA422)
-    response = _reprobe_target("own-422", f"tenants/{_TENANT_A}/own-422")
-    assert response.status_code == 422, response.text
-    assert "invalid version" in response.text
-    assert "The secret field map does not match the secret" not in response.text
-    assert _stored_fingerprint("own-422") == _REPROBE_STORED
+def _raises_own_error(status_code: int) -> type[_FakeConnector]:
+    """A connector that refuses the probe with an HTTP error of its own."""
+
+    class _RaisesOwnError(_FakeConnector):
+        async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+            raise HTTPException(status_code, detail={"reason": "system is busy"})
+
+    return _RaisesOwnError
+
+
+#: The alert titles of the shared probe's own refusals.
+_REFUSAL_TITLES = {
+    "no_connector": "No matching connector",
+    "ambiguous_connector": "Connector resolution ambiguous",
+    "field_map": "The secret field map does not match the secret",
+}
+
+
+@pytest.mark.parametrize(
+    ("case", "status_code", "title", "text"),
+    [
+        ("no_connector", 501, _REFUSAL_TITLES["no_connector"], "fakeprod"),
+        ("ambiguous_connector", 409, _REFUSAL_TITLES["ambiguous_connector"], "fakeprod-alt"),
+        ("field_map", 422, _REFUSAL_TITLES["field_map"], "no-such-field"),
+        ("connector_409", 409, None, "system is busy"),
+        ("connector_422", 422, None, "system is busy"),
+        ("connector_501", 501, None, "system is busy"),
+    ],
+)
+def test_reprobe_alert_comes_from_the_refusal_not_the_status(
+    monkeypatch: pytest.MonkeyPatch, case: str, status_code: int, title: str | None, text: str
+) -> None:
+    """Each refusal of the shared probe gets its alert; a connector's own error keeps its detail."""
+    monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
+    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+    get_settings.cache_clear()
+    install_fake_client(monkeypatch, secret={"user": "made-up-user"})
+    field_map = None
+    if case == "ambiguous_connector":
+        register_connector_v2(
+            product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FakeConnector
+        )
+        register_connector_v2(
+            product="fakeprod", version="1.0", impl_id="fakeprod-alt", cls=_FakeConnectorAlt
+        )
+    elif case == "field_map":
+        register_connector_v2(
+            product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
+        )
+        field_map = {"username": "no-such-field"}
+    elif case.startswith("connector_"):
+        register_connector_v2(
+            product="fakeprod",
+            version="1.0",
+            impl_id="fakeprod",
+            cls=_raises_own_error(status_code),
+        )
+    name = case.replace("_", "-")
+    response = _reprobe_target(name, f"tenants/{_TENANT_A}/{name}", field_map)
+    assert response.status_code == status_code, response.text
+    assert text in response.text
+    shown = [t for t in _REFUSAL_TITLES.values() if t in response.text]
+    assert shown == ([title] if title else []), response.text
+    assert _stored_fingerprint(name) == _REPROBE_STORED
 
 
 def test_reprobe_returns_404_for_unknown_target() -> None:

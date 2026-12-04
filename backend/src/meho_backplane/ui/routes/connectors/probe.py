@@ -28,19 +28,23 @@ posts here via HTMX (``hx-post`` + ``hx-target="#fingerprint-card"``
    become alert HTML fragments, which HTMX swaps into the fingerprint
    card slot without a full-page reload:
 
-   * ``no_connector`` (501) -> an alert naming the missing
+   * no connector fits (:class:`ConnectorChoiceRefused`, reason
+     ``no_connector``, 501) -> an alert naming the missing
      ``(product, version)`` pair.
-   * ``ambiguous_connector`` (409) -> an alert naming the candidate
-     set and the fix (set ``target.preferred_impl_id`` to one of
-     them).
+   * more than one connector fits (:class:`ConnectorChoiceRefused`,
+     reason ``ambiguous_connector``, 409) -> an alert naming the
+     candidate set and the fix (set ``target.preferred_impl_id`` to one
+     of them).
    * a secret field map that names a field the secret does not have
-     (422 with ``kind`` ``secret_field_map_source_missing``) -> an alert
-     naming the missing fields. Any other 422, for example one a
-     connector raises, leaves with its own status and text.
+     (``kind`` ``secret_field_map_source_missing``) -> an alert naming
+     the missing fields.
    * a target secret MEHO cannot read (422) -> an alert with the
      answer a call gets, with no Vault text and no Vault address.
 
    None of these writes to the row, so the stored fingerprint stays.
+   The route tells these refusals apart by their type or reason code,
+   never by the HTTP status. Any other error a connector raises, with
+   any status, leaves with its own status and detail.
 
 4. On success the shared function has stored the new
    :class:`FingerprintResult` in ``targets.fingerprint`` and bumped
@@ -73,7 +77,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.api.v1.targets import FingerprintFailed, probe_and_store_fingerprint
+from meho_backplane.api.v1.targets import (
+    ConnectorChoiceRefused,
+    FingerprintFailed,
+    probe_and_store_fingerprint,
+)
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.fingerprint import SecretReadAnswer
@@ -138,10 +146,10 @@ class TargetProbeFailedError(RuntimeError):
         super().__init__(f"the probe of the target failed: {exception_class}: {reason}")
 
 
-#: The alert title for each answer of the shared probe that the card shows.
-_ALERT_TITLES: dict[int, str] = {
-    501: "No matching connector",
-    409: "Connector resolution ambiguous",
+#: The alert title for each reason of the shared probe's connector-choice refusal.
+_CHOICE_ALERT_TITLES: dict[str, str] = {
+    "no_connector": "No matching connector",
+    "ambiguous_connector": "Connector resolution ambiguous",
 }
 
 #: The ``kind`` of the shared probe's refusal of a secret field map.
@@ -151,16 +159,16 @@ _FIELD_MAP_REFUSAL = "secret_field_map_source_missing"
 def _alert_title(exc: HTTPException) -> str | None:
     """The alert title for *exc*, or ``None`` when the card shows no alert for it.
 
-    A 422 gets the field-map alert only when it is the field-map refusal
-    itself (its ``kind``). Any other 422, for example one of a connector,
-    leaves with its own text.
+    Only the shared probe's own refusals get an alert, told apart by their
+    type or reason code, never by the HTTP status. Any other error, for
+    example one a connector raises, leaves with its own status and detail.
     """
-    if exc.status_code == 422:
-        detail = exc.detail
-        if isinstance(detail, dict) and detail.get("kind") == _FIELD_MAP_REFUSAL:
-            return "The secret field map does not match the secret"
-        return None
-    return _ALERT_TITLES.get(exc.status_code)
+    if isinstance(exc, ConnectorChoiceRefused):
+        return _CHOICE_ALERT_TITLES.get(exc.reason)
+    detail = exc.detail
+    if isinstance(detail, dict) and detail.get("kind") == _FIELD_MAP_REFUSAL:
+        return "The secret field map does not match the secret"
+    return None
 
 
 #: Module-level :class:`fastapi.Depends` closures -- ruff B008 idiom.

@@ -253,6 +253,7 @@ from meho_backplane.targets.ssrf_guard import (
 from meho_backplane.targets.vault_login_extras import enforce_vault_login_extras_platform_admin
 
 __all__ = [
+    "ConnectorChoiceRefused",
     "count_graph_node_refs",
     "probe_and_store_fingerprint",
     "resolve_route_target",
@@ -1500,6 +1501,20 @@ class FingerprintFailed(HTTPException):
         self.probe_result = probe_result
 
 
+class ConnectorChoiceRefused(HTTPException):
+    """The probe found no connector for the target, or more than one.
+
+    ``reason`` is the resolver's label: ``no_connector`` (501) or
+    ``ambiguous_connector`` (409). The status and the detail are the ones
+    of a plain :class:`HTTPException`, so the answer stays the same. A
+    caller tells this refusal from an error a connector raises by its type.
+    """
+
+    def __init__(self, reason: str, *, status_code: int, detail: str) -> None:
+        super().__init__(status_code=status_code, detail=detail)
+        self.reason = reason
+
+
 def _raise_fingerprint_failed(
     exc: Exception,
     *,
@@ -1654,6 +1669,30 @@ async def probe_target(
     return fp.model_copy(update={"reason": None, "refusal": None})
 
 
+def _probe_connector(t: TargetORM) -> type[Connector]:
+    """The connector class that probes *t*; :class:`ConnectorChoiceRefused` when none fits."""
+    cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
+    if label == "no_connector":
+        raise ConnectorChoiceRefused(
+            label,
+            status_code=501,
+            detail=exception_message or f"no connector registered for product={t.product!r}",
+        )
+    if label == "ambiguous_connector":
+        raise ConnectorChoiceRefused(
+            label,
+            status_code=409,
+            detail=exception_message
+            or (
+                f"connector resolution ambiguous for product={t.product!r}; "
+                f"set target.preferred_impl_id to disambiguate"
+            ),
+        )
+    # label is None ⇒ cls is set (contract of resolve_connector_or_label).
+    assert cls is not None
+    return cls
+
+
 async def probe_and_store_fingerprint(
     session: AsyncSession,
     t: TargetORM,
@@ -1687,23 +1726,7 @@ async def probe_and_store_fingerprint(
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
     """
-    cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
-    if label == "no_connector":
-        raise HTTPException(
-            status_code=501,
-            detail=exception_message or f"no connector registered for product={t.product!r}",
-        )
-    if label == "ambiguous_connector":
-        raise HTTPException(
-            status_code=409,
-            detail=exception_message
-            or (
-                f"connector resolution ambiguous for product={t.product!r}; "
-                f"set target.preferred_impl_id to disambiguate"
-            ),
-        )
-    # label is None ⇒ cls is set (contract of resolve_connector_or_label).
-    assert cls is not None
+    cls = _probe_connector(t)
     try:
         # Forward the route operator so the connector's fingerprint reads
         # per-target Vault credentials under the operator's identity, the

@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Behaviour tests for the docs deploy of a tag (#3860).
+"""Behaviour tests for the docs deploy of a tag (#3860) and of main.
 
 ``.github/workflows/docs-site.yml`` runs ``scripts/ci/docs_deploy.sh`` on
 every ``v*`` tag. A final tag publishes under its minor and moves ``latest``
 there. A release candidate (rc) tag must never change what readers of
 ``latest`` see: before its minor has a final tag it publishes under the
 minor, after that under its own name.
+
+A push to main runs ``scripts/ci/docs_publish_dev.sh``. It publishes main as
+the version ``dev`` and never moves ``latest``, so the pages behind
+``latest`` always come from the newest release tag.
 
 The tests run the real script with the real mike against a bare ``origin``
 repo in ``tmp_path``, with a tiny mkdocs site whose page names its tag. They
@@ -30,7 +34,7 @@ import pytest
 # backend/tests/<this> -> parents[2] == repo root
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SCRIPT = _REPO_ROOT / "scripts" / "ci" / "docs_deploy.sh"
-_REPUBLISH = _REPO_ROOT / "scripts" / "ci" / "docs_republish.sh"
+_PUBLISH_DEV = _REPO_ROOT / "scripts" / "ci" / "docs_publish_dev.sh"
 _MIKE = Path(sys.executable).parent / "mike"
 # Git without the machine's own config (hooks, signing, default branch), so
 # the test sees only what it sets up.
@@ -150,23 +154,23 @@ def test_malformed_tag_publishes_nothing(site: Path) -> None:
     assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
 
 
-def _republish(
+def _publish_dev(
     site: Path, page: str | None, mike: Path = _MIKE
 ) -> subprocess.CompletedProcess[str]:
-    """Commit a page that names ``page`` on main (when given), run the republish."""
+    """Commit a page that names ``page`` on main (when given), run the main publish."""
     if page is not None:
         (site / "docs" / "index.md").write_text(f"Docs of {page} end.\n")
         _git(site, "add", "-A")
         _git(site, "commit", "-q", "-m", page)
         _git(site, "push", "-q", "origin", "main")
-    return _run(site, mike, str(_REPUBLISH))
+    return _run(site, mike, str(_PUBLISH_DEV))
 
 
 def _racing_mike(site: Path, before_first_deploy: str) -> Path:
     """A mike that runs ``before_first_deploy`` (bash) once, before its first deploy.
 
     The bash lines can push gh-pages from another clone, so the script's own
-    push is refused, like when a tag deploy and a main republish overlap.
+    push is refused, like when a tag deploy and a main publish overlap.
     """
     wrapper = site.parent / "mike-race"
     wrapper.write_text(
@@ -199,61 +203,74 @@ def _pages_head(site: Path) -> str:
     return _git(site, "ls-remote", "origin", "refs/heads/gh-pages").split()[0]
 
 
-def test_republish_publishes_main_under_the_newest_final_release(site: Path) -> None:
+def _versions(pages: Path) -> dict[str, dict[str, object]]:
+    return {v["version"]: v for v in json.loads((pages / "versions.json").read_text())}
+
+
+def test_main_publishes_under_dev_and_latest_stays_on_the_tag(site: Path) -> None:
     assert _deploy(site, "v0.9.0").returncode == 0
     assert _deploy(site, "v1.0.0").returncode == 0
-    # A release candidate is not the newest final release.
-    assert _deploy(site, "v1.1.0-rc.1").returncode == 0
 
-    result = _republish(site, "main-fix")
+    result = _publish_dev(site, "main-fix")
     assert result.returncode == 0, result.stderr
-    assert _output_version(site) == "version=1.0"
+    assert _output_version(site) == "version=dev"
     pages = _published(site)
-    assert _shows(pages, "latest", "main-fix")
-    assert _shows(pages, "1.0", "main-fix")
-    # The other versions are untouched.
+    # The pages behind latest and the release versions are the tags' pages.
+    assert _shows(pages, "latest", "v1.0.0")
+    assert _shows(pages, "1.0", "v1.0.0")
     assert _shows(pages, "0.9", "v0.9.0")
-    assert _shows(pages, "1.1", "v1.1.0-rc.1")
-    versions = {
-        v["version"]: v["aliases"] for v in json.loads((pages / "versions.json").read_text())
-    }
-    assert versions["1.0"] == ["latest"]
+    # Main is its own version, never the default.
+    assert _shows(pages, "dev", "main-fix")
+    versions = _versions(pages)
+    assert versions["dev"]["aliases"] == []
+    assert versions["dev"]["title"] == "next release (not released yet)"
+    assert versions["1.0"]["aliases"] == ["latest"]
+    assert 'href="latest/"' in (pages / "index.html").read_text()
 
 
-def test_republish_pushes_nothing_when_the_site_is_the_same(site: Path) -> None:
+def test_a_later_tag_moves_latest_and_dev_keeps_main(site: Path) -> None:
     assert _deploy(site, "v1.0.0").returncode == 0
-    assert _republish(site, "main-fix").returncode == 0
+    assert _publish_dev(site, "main-fix").returncode == 0
+
+    assert _deploy(site, "v1.1.0").returncode == 0
+    pages = _published(site)
+    assert _shows(pages, "latest", "v1.1.0")
+    assert _shows(pages, "dev", "main-fix")
+    assert _versions(pages)["1.1"]["aliases"] == ["latest"]
+
+
+def test_main_publish_without_a_release_publishes_nothing(site: Path) -> None:
+    result = _publish_dev(site, "main-fix")
+    assert result.returncode == 1
+    assert "a tag deploy makes it first" in result.stderr
+    assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
+
+
+def test_main_publish_pushes_nothing_when_the_site_is_the_same(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _publish_dev(site, "main-fix").returncode == 0
     head = _pages_head(site)
 
-    result = _republish(site, None)
+    result = _publish_dev(site, None)
     assert result.returncode == 0, result.stderr
     assert "nothing to push" in result.stdout
     assert _pages_head(site) == head
     assert _output_version(site) == ""
 
 
-def test_republish_without_a_final_release_publishes_nothing(site: Path) -> None:
-    assert _deploy(site, "v1.0.0-rc.1").returncode == 0
-    head = _pages_head(site)
-
-    result = _republish(site, "main-fix")
-    assert result.returncode == 1
-    assert "No final release tag" in result.stderr
-    assert _pages_head(site) == head
-
-
-def test_republish_tries_again_when_the_push_is_refused(site: Path) -> None:
+def test_main_publish_tries_again_when_the_push_is_refused(site: Path) -> None:
     assert _deploy(site, "v1.0.0").returncode == 0
 
-    result = _republish(site, "main-fix", _racing_mike(site, _other_run(site)))
+    result = _publish_dev(site, "main-fix", _racing_mike(site, _other_run(site)))
     assert result.returncode == 0, result.stderr
     assert "refused (attempt 1 of 3)" in result.stderr
     pages = _published(site)
     assert (pages / "extra.txt").exists()
-    assert _shows(pages, "latest", "main-fix")
+    assert _shows(pages, "dev", "main-fix")
+    assert _shows(pages, "latest", "v1.0.0")
 
 
-def test_tag_deploy_tries_again_when_a_main_republish_pushed_first(site: Path) -> None:
+def test_tag_deploy_tries_again_when_a_main_publish_pushed_first(site: Path) -> None:
     assert _deploy(site, "v1.0.0").returncode == 0
 
     result = _deploy(site, "v1.1.0", _racing_mike(site, _other_run(site)))
@@ -281,31 +298,35 @@ def test_rc_deploy_checks_the_final_tag_again_after_a_refused_push(site: Path) -
     assert _shows(pages, "latest", "v0.9.0")
 
 
-def test_republish_follows_a_newer_release_that_arrives_during_the_run(site: Path) -> None:
+def test_main_publish_follows_a_release_that_arrives_during_the_run(site: Path) -> None:
     assert _deploy(site, "v1.0.0").returncode == 0
-    # While the republish runs, a newer final release is tagged and deployed.
-    race = f"{_other_run(site)}\ngit tag v1.1.0\ngit push -q origin v1.1.0"
+    # While the main publish runs, a newer release is tagged and deployed.
+    other = site.parent / "tagger"
+    _git(site.parent, "clone", "-q", str(site.parent / "origin.git"), "tagger")
+    race = (
+        f"(cd {other} && git config user.name test && git config user.email t@example.com"
+        f" && echo 'Docs of v1.1.0 end.' > docs/index.md && git commit -qam v1.1.0"
+        f" && git tag v1.1.0 && git push -q origin v1.1.0"
+        f" && MIKE={_MIKE} bash {_SCRIPT} v1.1.0 >/dev/null 2>&1)"
+    )
 
-    result = _republish(site, "main-fix", _racing_mike(site, race))
+    result = _publish_dev(site, "main-fix", _racing_mike(site, race))
     assert result.returncode == 0, result.stderr
     assert "refused (attempt 1 of 3)" in result.stderr
-    assert _output_version(site) == "version=1.1"
     pages = _published(site)
-    assert _shows(pages, "latest", "main-fix")
-    assert _shows(pages, "1.1", "main-fix")
-    assert _shows(pages, "1.0", "v1.0.0")
-    versions = {
-        v["version"]: v["aliases"] for v in json.loads((pages / "versions.json").read_text())
-    }
-    assert versions == {"1.1": ["latest"], "1.0": []}
+    assert _shows(pages, "latest", "v1.1.0")
+    assert _shows(pages, "dev", "main-fix")
+    versions = _versions(pages)
+    assert versions["1.1"]["aliases"] == ["latest"]
+    assert versions["dev"]["aliases"] == []
 
 
-def test_republish_refuses_to_delete_a_file_of_another_version(site: Path) -> None:
+def test_main_publish_refuses_to_delete_a_file_of_a_release(site: Path) -> None:
     assert _deploy(site, "v0.9.0").returncode == 0
     assert _deploy(site, "v1.0.0").returncode == 0
     head = _pages_head(site)
-    # A mike whose deploy also swaps a page of 0.9 for a new one, so the
-    # file count stays the same.
+    # A mike whose deploy also swaps a page of the newest release for a new
+    # one, so the file count stays the same.
     index = site.parent / "index"
     wrapper = site.parent / "mike-swap"
     wrapper.write_text(
@@ -315,33 +336,37 @@ def test_republish_refuses_to_delete_a_file_of_another_version(site: Path) -> No
         'if [ "$1" = deploy ]; then\n'
         f"  export GIT_INDEX_FILE={index}\n"
         "  git read-tree gh-pages\n"
-        "  git rm -q --cached 0.9/index.html\n"
+        "  git rm -q --cached 1.0/index.html\n"
         "  blob=$(echo new | git hash-object -w --stdin)\n"
-        '  git update-index --add --cacheinfo "100644,${blob},0.9/new.html"\n'
+        '  git update-index --add --cacheinfo "100644,${blob},1.0/new.html"\n'
         "  tree=$(git write-tree)\n"
         '  git update-ref refs/heads/gh-pages "$(git commit-tree "$tree" -p gh-pages -m swap)"\n'
         "fi\n"
     )
     wrapper.chmod(0o755)
 
-    result = _republish(site, "main-fix", wrapper)
+    result = _publish_dev(site, "main-fix", wrapper)
     assert result.returncode == 1
-    assert "would lose files outside 1.0/" in result.stderr
-    assert "0.9/index.html" in result.stderr
+    assert "would lose files outside dev/" in result.stderr
+    assert "1.0/index.html" in result.stderr
     assert _pages_head(site) == head
     assert _output_version(site) == ""
 
 
-def test_republish_removes_a_page_that_main_removed(site: Path) -> None:
+def test_main_publish_removes_a_page_that_main_removed(site: Path) -> None:
     (site / "docs" / "old.md").write_text("Old page.\n")
     assert _deploy(site, "v1.0.0").returncode == 0
+    assert _publish_dev(site, "main-before").returncode == 0
     _git(site, "rm", "-q", "docs/old.md")
     (site / "docs" / "new.md").write_text("New page.\n")
 
-    result = _republish(site, "main-fix")
+    result = _publish_dev(site, "main-fix")
     assert result.returncode == 0, result.stderr
-    assert "1.0/old/index.html" in result.stdout
+    assert "dev/old/index.html" in result.stdout
     pages = _published(site)
-    assert not (pages / "1.0" / "old").exists()
-    assert (pages / "1.0" / "new" / "index.html").exists()
-    assert _shows(pages, "latest", "main-fix")
+    assert not (pages / "dev" / "old").exists()
+    assert (pages / "dev" / "new" / "index.html").exists()
+    assert _shows(pages, "dev", "main-fix")
+    # The release keeps its own pages.
+    assert (pages / "1.0" / "old" / "index.html").exists()
+    assert _shows(pages, "latest", "v1.0.0")

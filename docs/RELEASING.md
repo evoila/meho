@@ -23,7 +23,7 @@ automatically on the tag push:
 | Claude Desktop `.mcpb` bundle | [releases](https://github.com/evoila/meho/releases) | [`cli-release.yml`](../.github/workflows/cli-release.yml) | `clients/claude-desktop-mcpb/build.sh` stamps the tag version |
 | Form-2 download `meho-linux-X.Y.Z-amd64.tar` (Linux server, no internet), with `SHA256SUMS-linux` and its `.cosign.bundle` | [releases](https://github.com/evoila/meho/releases) | [`linux-download.yml`](../.github/workflows/linux-download.yml), called by `cli-release.yml` | `deploy/linux-server/build-download.sh` takes the tag's chart, image and CLI, and writes `VERSION` |
 | Operation catalog `operation-catalog.json` and `operation-catalog-changes.json`, each with its `.cosign.bundle` | [releases](https://github.com/evoila/meho/releases) | [`operation-catalog.yml`](../.github/workflows/operation-catalog.yml), called by `cli-release.yml` | `backend/scripts/operation_catalog.py` writes the tag into the file |
-| Docs site version | <https://evoila.github.io/meho/> | [`docs-site.yml`](../.github/workflows/docs-site.yml) | mike publishes the tag's `MAJOR.MINOR` + moves `latest`; a docs merge on main publishes the newest release's version again |
+| Docs site version | <https://evoila.github.io/meho/> | [`docs-site.yml`](../.github/workflows/docs-site.yml) | mike publishes the tag's `MAJOR.MINOR` + moves `latest`; a docs merge on main publishes the `dev` version only |
 
 The Desktop `.mcpb` bundle rides `cli-release.yml`, attached to the same
 GitHub Release as the CLI tarballs. Four workflows fire on the tag
@@ -34,6 +34,15 @@ four fire on `tags: ['v*']` (image/chart have **no** path filter
 on tags — a tag always publishes). `cli-release.yml` is **tag-only**: a
 main push never cuts a release. Docs versions are cut **per minor** — a
 patch tag republishes its minor's docs in place.
+
+Only a tag moves the default docs page (`latest`). So the guide a
+person reads comes from the same commit as the release they install. A
+docs merge on main goes to the version `dev` ("next release (not
+released yet)"), which is never the default. So a guide fix for a
+released version goes public with the next release, or with a patch
+tag. To publish a released version again from its tag, run
+`docs-site.yml` by hand on that tag (Actions → docs-site → Run
+workflow → pick the tag).
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until

@@ -21,17 +21,18 @@
 #                      scripts/ci/docs_deploy.sh. The docs join
 #                      the image / chart / CLI as the fourth artefact a
 #                      `v*` tag publishes (docs/RELEASING.md).
-#   push to main     : when the push changes docs-site/ or mkdocs.yml, the
-#                      docs of the newest final release are published
-#                      again from main under that release's MAJOR.MINOR,
-#                      and `latest` points at it. A docs fix that merges
-#                      on Monday is on the public site the same week, with
-#                      no hand step. The newest final tag is found by
-#                      scripts/ci/docs_republish.sh. It pushes nothing
+#   push to main     : when the push changes docs-site/ or mkdocs.yml,
+#                      main is published as its own docs version `dev`,
+#                      titled "next release (not released yet)". It never
+#                      gets `latest` and is never the site default, so the
+#                      pages behind `latest` always come from the newest
+#                      release tag and fit what a reader installs
+#                      (scripts/ci/docs_publish_dev.sh). It pushes nothing
 #                      when the site is the same as on gh-pages, and it
-#                      refuses a push that would remove files outside the
-#                      version it publishes. A manual run of this workflow
-#                      on main does the same publish.
+#                      refuses a push that would remove files outside
+#                      `dev/`. A manual run of this workflow on main does
+#                      the same publish. A guide fix for a released version
+#                      goes out with the next release or a patch tag.
 #
 # One-time setup (mirrors image.yml's GHCR-visibility precedent — a
 # maintainer does this once, CI cannot safely mutate repo settings):
@@ -87,9 +88,9 @@ on:
     # artefacts. Pre-release tags (v1.0.0-rc.1) publish too, but never
     # move `latest` (see the deploy step).
     tags: ['v*']
-    # A push to main that changes the docs publishes them again under
-    # the newest final release's version (see the deploy step). The
-    # `paths` filter applies to branch pushes only, not to tags.
+    # A push to main that changes the docs publishes them as the `dev`
+    # version (see the deploy step). The `paths` filter applies to
+    # branch pushes only, not to tags.
     branches: [main]
     paths:
       - 'mkdocs.yml'
@@ -167,8 +168,8 @@ jobs:
     # Covers the tag push AND a manual workflow_dispatch pointed at a
     # tag ref (re-publish after a transient failure). It also covers a
     # push to main (docs changes only, see `on.push.paths`) and a manual
-    # run on main: those publish the newest release's version again from
-    # main. A dispatch on any other branch only runs the build job above.
+    # run on main: those publish main as the `dev` version. A dispatch on
+    # any other branch only runs the build job above.
     if: >-
       startsWith(github.ref, 'refs/tags/v')
       || (github.ref == 'refs/heads/main'
@@ -184,10 +185,10 @@ jobs:
       # Serialise gh-pages pushes across tags — two near-simultaneous
       # tag pushes would otherwise race mike's branch update. Never
       # cancel a publish in flight. GitHub keeps one waiting run per
-      # group, so a main republish has its own group: a waiting tag
+      # group, so a main publish has its own group: a waiting tag
       # deploy is never replaced by it. A main run and a tag run can
       # overlap: then the second push is refused, and both
-      # docs_deploy.sh and docs_republish.sh fetch gh-pages again,
+      # docs_deploy.sh and docs_publish_dev.sh fetch gh-pages again,
       # build again and push again (scripts/ci/docs_pages.sh).
       group: ${{ github.ref_type == 'tag' && 'docs-site-gh-pages' || 'docs-site-gh-pages-main' }}
       cancel-in-progress: false
@@ -222,15 +223,14 @@ jobs:
         # (#3860). The script header lists the cases; it fails on a ref
         # that is not a vMAJOR.MINOR tag, and hands the published
         # version to the reachability check below.
-        # On main, scripts/ci/docs_republish.sh publishes the docs of main
-        # under the version of the newest final release tag, moves
-        # `latest` there (`mike --update-aliases`), and pushes nothing
-        # when the site is unchanged.
+        # On main, scripts/ci/docs_publish_dev.sh publishes the docs of
+        # main as the version `dev`. It never moves `latest` or the site
+        # root, and pushes nothing when the site is unchanged.
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             bash scripts/ci/docs_deploy.sh "${GITHUB_REF_NAME}"
           else
-            bash scripts/ci/docs_republish.sh
+            bash scripts/ci/docs_publish_dev.sh
           fi
 
       - name: Verify published docs are reachable

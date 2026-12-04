@@ -4,10 +4,10 @@
 """Behaviour tests for the docs deploy of a tag (#3860) and of main.
 
 ``.github/workflows/docs-site.yml`` runs ``scripts/ci/docs_deploy.sh`` on
-every ``v*`` tag. A final tag publishes under its minor and moves ``latest``
-there. A release candidate (rc) tag must never change what readers of
-``latest`` see: before its minor has a final tag it publishes under the
-minor, after that under its own name.
+every ``v*`` tag. A release tag (exactly ``vMAJOR.MINOR`` or
+``vMAJOR.MINOR.PATCH``) publishes under its minor and, when it is the newest
+release, moves ``latest`` there. Any other tag, such as a release candidate,
+publishes nothing.
 
 A push to main runs ``scripts/ci/docs_publish_dev.sh``. It publishes main as
 the version ``dev`` and never moves ``latest``, so the pages behind
@@ -119,40 +119,39 @@ def _output_version(site: Path) -> str:
     return "".join(line for line in _outputs(site) if line.startswith("version="))
 
 
-def test_rc_never_changes_the_pages_of_latest(site: Path) -> None:
-    result = _deploy(site, "v0.9.0")
+def test_only_a_release_tag_publishes_into_its_line(site: Path) -> None:
+    result = _deploy(site, "v1.0")
     assert result.returncode == 0, result.stderr
-    assert _shows(_published(site), "latest", "v0.9.0")
+    assert _outputs(site) == ["published=true", "version=1.0", "default_page=moved"]
+    assert _shows(_published(site), "latest", "v1.0")
+    head = _pages_head(site)
 
-    # rc of a minor with no final tag yet: publishes under the minor.
-    result = _deploy(site, "v1.0.0-rc.1")
-    assert result.returncode == 0, result.stderr
-    assert _output_version(site) == "version=1.0"
-    pages = _published(site)
-    assert _shows(pages, "1.0", "v1.0.0-rc.1")
-    assert _shows(pages, "latest", "v0.9.0")
-
-    # The final tag moves latest to the minor.
-    result = _deploy(site, "v1.0.0")
-    assert result.returncode == 0, result.stderr
-    assert _output_version(site) == "version=1.0"
-    pages = _published(site)
-    assert _shows(pages, "latest", "v1.0.0")
-    assert json.loads((pages / "versions.json").read_text())[0]["aliases"] == ["latest"]
-
-    # rc of a minor that already has a final tag: its own folder, and the
-    # pages behind latest stay the final ones.
+    # A release candidate is not a release tag: it publishes nothing.
     result = _deploy(site, "v1.0.1-rc.1")
     assert result.returncode == 0, result.stderr
+    assert "not a release tag" in result.stdout
+    assert _outputs(site) == ["published=false", "default_page=kept"]
+    assert _pages_head(site) == head
     pages = _published(site)
-    assert _shows(pages, "latest", "v1.0.0")
-    assert _shows(pages, "1.0", "v1.0.0")
-    assert _shows(pages, "1.0.1-rc.1", "v1.0.1-rc.1")
-    assert _output_version(site) == "version=1.0.1-rc.1"
+    assert _shows(pages, "1.0", "v1.0")
+    assert _shows(pages, "latest", "v1.0")
+    assert set(_versions(pages)) == {"1.0"}
 
-    # The next final tag of the minor moves latest on.
+    # The next release of the line writes the folder 1.0, and the default
+    # page stays on that line.
     result = _deploy(site, "v1.0.1")
     assert result.returncode == 0, result.stderr
+    assert _outputs(site) == ["published=true", "version=1.0", "default_page=moved"]
+    pages = _published(site)
+    assert _shows(pages, "1.0", "v1.0.1")
+    assert _shows(pages, "latest", "v1.0.1")
+    assert _versions(pages)["1.0"]["aliases"] == ["latest"]
+
+    # With v1.0 and v1.0.1 present, the newest release of the line is v1.0.1.
+    result = _redeploy(site, "v1.0")
+    assert result.returncode == 0, result.stderr
+    assert "v1.0.1 is newer than v1.0 " in result.stdout
+    assert _outputs(site) == ["published=false", "default_page=kept"]
     assert _shows(_published(site), "latest", "v1.0.1")
 
 
@@ -284,14 +283,6 @@ def test_a_tag_with_four_numbers_is_not_a_release(site: Path) -> None:
     assert _shows(pages, "latest", "v1.0.0")
     assert _outputs(site) == ["published=true", "version=1.0", "default_page=moved"]
 
-    # An rc counts the minor as final only for a release tag of that minor.
-    _git(site, "commit", "-q", "--allow-empty", "-m", "v1.1.0.1")
-    _git(site, "tag", "v1.1.0.1")
-    _git(site, "push", "-q", "origin", "v1.1.0.1")
-    result = _deploy(site, "v1.1.0-rc.1")
-    assert result.returncode == 0, result.stderr
-    assert _output_version(site) == "version=1.1"
-
     # As input, a name with four numbers is refused.
     result = _deploy(site, "v2.0.0.2")
     assert result.returncode == 1
@@ -399,19 +390,11 @@ def test_main_publish_without_a_release_publishes_nothing(site: Path) -> None:
     assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
 
 
-def test_main_publish_after_only_a_release_candidate(site: Path) -> None:
-    assert _deploy(site, "v1.0.0-rc.1").returncode == 0
-
-    result = _publish_dev(site, "main-fix")
+def test_a_release_candidate_before_any_release_publishes_nothing(site: Path) -> None:
+    result = _deploy(site, "v1.0.0-rc.1")
     assert result.returncode == 0, result.stderr
-    assert _output_version(site) == "version=dev"
-    pages = _published(site)
-    assert _shows(pages, "dev", "main-fix")
-    assert _shows(pages, "1.0", "v1.0.0-rc.1")
-    # No release yet, so nothing is the default page.
-    assert not (pages / "latest").exists()
-    assert not (pages / "index.html").exists()
-    assert all(v["aliases"] == [] for v in _versions(pages).values())
+    assert _outputs(site) == ["published=false", "default_page=kept"]
+    assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
 
 
 def test_main_publish_pushes_nothing_when_the_site_is_the_same(site: Path) -> None:
@@ -493,21 +476,6 @@ def test_tag_deploy_tries_again_when_a_main_publish_pushed_first(site: Path) -> 
     assert (pages / "extra.txt").exists()
     assert _shows(pages, "latest", "v1.1.0")
     assert _shows(pages, "1.0", "v1.0.0")
-
-
-def test_rc_deploy_checks_the_final_tag_again_after_a_refused_push(site: Path) -> None:
-    assert _deploy(site, "v0.9.0").returncode == 0
-    # While the rc deploy runs, the final tag of its minor is pushed.
-    race = f"{_other_run(site)}\ngit tag v1.0.0\ngit push -q origin v1.0.0"
-
-    result = _deploy(site, "v1.0.0-rc.1", _racing_mike(site, race))
-    assert result.returncode == 0, result.stderr
-    assert "refused (attempt 1 of 3)" in result.stderr
-    assert _output_version(site) == "version=1.0.0-rc.1"
-    pages = _published(site)
-    assert not (pages / "1.0").exists()
-    assert _shows(pages, "1.0.0-rc.1", "v1.0.0-rc.1")
-    assert _shows(pages, "latest", "v0.9.0")
 
 
 def test_main_publish_follows_a_release_that_arrives_during_the_run(site: Path) -> None:

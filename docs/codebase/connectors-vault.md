@@ -900,28 +900,27 @@ cannot be undone, it is in the `destructive` tier (`requires_approval=True`):
 wholesale (KV v2 does not merge — omitted keys are dropped). `kv.patch`
 is the partial-write counterpart (G3.15-T1 #1409): hvac's
 `secrets.kv.v2.patch` reads the current version, JSON-merges the
-supplied `data` over it, and writes the result as a new version, so
-keys absent from the request are preserved. The secret must already
-exist (patching a missing path fails). `patch` exposes no `cas` guard
+supplied `data` over its top-level keys (`dict.update`), and writes the
+result as a new version, so top-level keys absent from the request are
+kept. A value that is an object replaces the whole stored object, so keys
+inside it that are not sent are removed. That is why `kv.patch` declares
+`deletes` (pinned by
+`test_patch_with_an_object_value_removes_the_keys_it_does_not_send`). The
+secret must already exist (patching a missing path fails). `patch` exposes no `cas` guard
 (it issues its own internal read+write), so the `kv.patch` schema —
 unlike `kv.put` — has no `cas` property and `additionalProperties=False`
 rejects a stray one.
 
-`kv.patch` is **add/overwrite-only at every depth**: its `data` schema
+`kv.patch` rejects a `null` at every depth: its `data` schema
 constrains each value to a *recursive* non-null JSON subschema
 (`$defs/nonNullJsonValue`) — a scalar (`string`/`number`/`boolean`), or
 an `object` whose values recurse the same constraint, or an `array`
-whose items recurse it, but never `null` at any nesting level. This is
-deliberate. hvac's `secrets.kv.v2.patch` speaks JSON Merge Patch
-(RFC 7396), whose merge algorithm is **recursive**: a `null` value
-**deletes** its key whether it sits at the top level or nested inside a
-merged object. A top-level-only guard would still let
-`{"data": {"creds": {"old": null}}}` reach Vault and delete the nested
-`old` key, contradicting the additive contract — so the schema rejects a
-`null` at any depth at validation time (`invalid_params`) before it
-reaches Vault. Field removal is an explicit operation: use `kv.put` to
-replace the version wholesale (omitted keys drop) or `kv.delete` to
-soft-delete a version — never a side effect of `patch`.
+whose items recurse it, but never `null` at any nesting level. In a
+native JSON Merge Patch (RFC 7396) a `null` means "delete this key", so
+the schema rejects it at validation time (`invalid_params`) before it
+reaches Vault. A `null` never removes a key. Removing a field on purpose
+is an explicit operation: use `kv.put` to replace the version wholesale
+(omitted keys drop) or `kv.delete` to soft-delete a version.
 
 **Mount handling.** Every handler — including `vault.kv.read` —
 accepts an optional `mount` param (JSON Schema default `"secret"`,

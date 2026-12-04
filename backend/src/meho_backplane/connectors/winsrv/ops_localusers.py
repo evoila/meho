@@ -378,7 +378,7 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
             "when_to_use": (
                 "Update a local account's display name, description, "
                 "password-never-expires flag, or enabled state. Never touches "
-                "the password. Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "the password. safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The local account name.",

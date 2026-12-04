@@ -3,9 +3,11 @@
 
 """winsrv service ops — reads (``list`` / ``get`` safe) + lifecycle writes.
 
-``start`` / ``stop`` / ``restart`` are ``caution`` (recoverable service-state
-changes — satellite-executable only through the Stage-3 composed write gate,
-per the Initiative #3259 satellite table). Windows services are driven by the
+``start`` / ``stop`` / ``restart`` are ``caution`` (service-state changes —
+satellite-executable only through the Stage-3 composed write gate, per the
+Initiative #3259 satellite table). ``start`` and ``restart`` can be undone.
+``stop`` declares ``cannot_be_undone``: stopping the SSH service cuts MEHO's
+own way into the host, and then MEHO cannot start it again. Windows services are driven by the
 ``Microsoft.PowerShell.Management`` cmdlets (``Get-Service`` /
 ``Start-Service`` / ``Stop-Service`` / ``Restart-Service``) over the shared
 PowerShell-over-SSH transport.
@@ -212,6 +214,9 @@ def _action_op(
     interrupts_service: bool,
 ) -> WinsrvOp:
     """Build one caution-tier service lifecycle op (start / stop / restart)."""
+    # Only ``stop`` cannot be undone; ``start`` and ``restart`` keep their released texts.
+    change = "a service-state change" if cannot_be_undone else "a recoverable service-state change"
+    undo_text = "MEHO cannot always undo this change." if cannot_be_undone else "Recoverable;"
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
@@ -219,9 +224,8 @@ def _action_op(
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            f"service status. safety_level=caution (a recoverable service-state "
-            "change; the production-path gate is policy territory keyed on this "
-            "value)."
+            f"service status. safety_level=caution ({change}; the production-path "
+            "gate is policy territory keyed on this value)."
         ),
         parameter_schema={
             "type": "object",
@@ -243,7 +247,7 @@ def _action_op(
         llm_instructions={
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
-                "``MSSQLSERVER`` after a config change). Recoverable; "
+                f"``MSSQLSERVER`` after a config change). {undo_text} "
                 "safety_level=caution. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"name": "Required. The service short name."},

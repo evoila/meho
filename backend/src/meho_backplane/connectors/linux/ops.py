@@ -568,10 +568,9 @@ LINUX_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "``is-enabled`` / the sub-state for one unit WITHOUT changing it (the "
         "day-0 signal: confirm each unit the first-boot config declared -- "
         "DNS, DHCP, NTP -- is actually active and enabled, not merely "
-        "installed), and ``linux.service.control`` performs one recoverable "
+        "installed), and ``linux.service.control`` performs one "
         "action (start / stop / restart / reload / enable / disable). The "
-        "control verb is ``caution`` and runs immediately -- it does not park "
-        "for approval, because the action is reversible. " + SSH_TRANSPORT_NOTE
+        "control verb is ``caution``. MEHO cannot always undo this change. " + SSH_TRANSPORT_NOTE
     ),
     "exec": (
         "Use to run an operator-declared remediation script on the host: "

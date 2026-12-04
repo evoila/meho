@@ -343,9 +343,15 @@ def test_notes_name_the_parts_the_one_time_secrets_and_the_checks(tmp_path: Path
     assert result.returncode == 0, result.stderr
     notes: str = yaml.safe_load(result.stdout)["data"]["notes"]
     assert "Parts: PostgreSQL, Keycloak, OpenBao, wired to MEHO by the chart." in notes
-    for secret in ("test-core-first-login", "test-core-vault-unseal", "test-core-tls"):
+    for secret in ("test-core-first-login", "test-core-vault-unseal"):
         assert f"- {secret}:" in notes
-    assert "meho login https://meho.test" in notes
+    # The CA is public: the notes read it from the ConfigMap, never from the Secret.
+    assert "- test-core-tls" not in notes
+    assert (
+        "kubectl -n default get configmap test-core-ca -o jsonpath='{.data.ca\\.crt}' > meho-ca.crt"
+    ) in notes
+    # The CLI has its own trust store, so the login command names the CA file.
+    assert "meho login --ca-file meho-ca.crt https://meho.test" in notes
     assert "meho status" in notes
     assert "https://meho.test/ready" in notes
     assert "MEHO logs in at http://test-vault:8200 with the role meho-mcp on jwt/." in notes

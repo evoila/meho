@@ -2035,6 +2035,19 @@ data:
       }
     }
 ---
+# Source: meho-chart/templates/core-ca-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: golden-core-ca
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca
+---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -3981,6 +3994,14 @@ rules:
       - "golden-core-first-login"
       - "golden-core-console-admin"
       - "golden-core-ci-login"
+  # Write the public CA certificate of the made TLS Secret into the one
+  # ConfigMap the chart makes for it. No create, no delete: Helm makes and
+  # removes that ConfigMap.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["patch"]
+    resourceNames:
+      - "golden-core-ca"
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4325,7 +4346,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-secrets
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
     helm.sh/hook-weight: "-30"
     # Same policy as the migration Job: a re-run replaces the old Job, a
     # successful one is removed, a failed one stays for `kubectl logs`.
@@ -4370,7 +4391,7 @@ spec:
                   fieldPath: metadata.namespace
             # Names, kinds and hosts only; the values are made in the Job.
             - name: MEHO_CORE_SECRETS_PLAN
-              value: "{\"check\":[],\"make\":[{\"kind\":\"postgres-superuser\",\"name\":\"golden-core-postgres-superuser\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho\",\"name\":\"golden-core-postgres-meho\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho-app\",\"name\":\"golden-core-postgres-meho-app\"},{\"kind\":\"postgres-keycloak\",\"name\":\"golden-core-postgres-keycloak\"},{\"kind\":\"keycloak-bootstrap\",\"name\":\"golden-core-keycloak-bootstrap\"},{\"kind\":\"keycloak-admin\",\"name\":\"golden-core-keycloak-admin\"},{\"kind\":\"ui-auth\",\"name\":\"golden-core-ui-auth\"},{\"kind\":\"check-runner\",\"name\":\"golden-core-check-runner\"},{\"kind\":\"approval-handoff\",\"name\":\"golden-core-approval-handoff\"},{\"kind\":\"params-hash\",\"name\":\"golden-core-params-hash\"},{\"kind\":\"broadcast-auth\",\"name\":\"golden-core-broadcast-auth\"},{\"host\":\"meho.test\",\"kind\":\"tls\",\"name\":\"golden-core-tls\"}]}"
+              value: "{\"check\":[],\"make\":[{\"kind\":\"postgres-superuser\",\"name\":\"golden-core-postgres-superuser\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho\",\"name\":\"golden-core-postgres-meho\"},{\"host\":\"golden-postgres\",\"kind\":\"postgres-meho-app\",\"name\":\"golden-core-postgres-meho-app\"},{\"kind\":\"postgres-keycloak\",\"name\":\"golden-core-postgres-keycloak\"},{\"kind\":\"keycloak-bootstrap\",\"name\":\"golden-core-keycloak-bootstrap\"},{\"kind\":\"keycloak-admin\",\"name\":\"golden-core-keycloak-admin\"},{\"kind\":\"ui-auth\",\"name\":\"golden-core-ui-auth\"},{\"kind\":\"check-runner\",\"name\":\"golden-core-check-runner\"},{\"kind\":\"approval-handoff\",\"name\":\"golden-core-approval-handoff\"},{\"kind\":\"params-hash\",\"name\":\"golden-core-params-hash\"},{\"kind\":\"broadcast-auth\",\"name\":\"golden-core-broadcast-auth\"},{\"ca_config_map\":\"golden-core-ca\",\"host\":\"meho.test\",\"kind\":\"tls\",\"name\":\"golden-core-tls\"}]}"
           resources:
             limits:
               cpu: 500m

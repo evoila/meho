@@ -145,13 +145,14 @@ def test_core_off_renders_no_core_object() -> None:
     assert not [d for d in docs if "-core-" in d["metadata"]["name"]]
 
 
-def test_secrets_job_is_a_pre_install_hook_after_the_rights() -> None:
+def test_secrets_job_is_a_hook_before_and_after_the_release_after_the_rights() -> None:
+    """After the install it runs again, to fill the chart's CA ConfigMap."""
     objects = _core_objects(_render(*_CORE_ON))
 
     job = objects["Job"]
     assert job["metadata"]["name"] == f"{_RELEASE}-core-secrets"
     annotations = job["metadata"]["annotations"]
-    assert annotations["helm.sh/hook"] == "pre-install,pre-upgrade"
+    assert annotations["helm.sh/hook"] == _HOOK_PHASES
     assert annotations["helm.sh/hook-weight"] == "-30"
     assert annotations["helm.sh/hook-delete-policy"] == "before-hook-creation,hook-succeeded"
     assert job["spec"]["backoffLimit"] == 3
@@ -196,6 +197,51 @@ def test_role_grants_exactly_the_designed_rights() -> None:
     assert not any(
         kind in {"ClusterRole", "ClusterRoleBinding"} for kind in [d["kind"] for d in docs]
     )
+
+
+_MADE_TLS = ["--set", f"ingress.tls.secretName={_RELEASE}-core-tls"]
+
+
+def test_role_may_only_patch_the_one_ca_config_map_when_it_makes_the_tls() -> None:
+    """Making the certificate adds exactly one rule to the Role."""
+    own_tls = _core_objects(_render(*_CORE_ON))["Role"]["rules"]
+    made_tls = _core_objects(_render(*_CORE_ON, *_MADE_TLS))["Role"]["rules"]
+
+    assert made_tls == [
+        *own_tls,
+        {
+            "apiGroups": [""],
+            "resources": ["configmaps"],
+            "verbs": ["patch"],
+            "resourceNames": [f"{_RELEASE}-core-ca"],
+        },
+    ]
+    assert not [rule for rule in own_tls if "configmaps" in rule["resources"]]
+
+
+def _ca_config_maps(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        d for d in docs if d["kind"] == "ConfigMap" and d["metadata"]["name"].endswith("-core-ca")
+    ]
+
+
+def test_chart_makes_the_ca_config_map_empty_as_a_release_object() -> None:
+    """Not a hook, so Helm removes it when the install stops making the certificate."""
+    (config_map,) = _ca_config_maps(_render(*_CORE_ON, *_MADE_TLS))
+
+    meta = config_map["metadata"]
+    assert meta["name"] == f"{_RELEASE}-core-ca"
+    assert "annotations" not in meta or not any(
+        key.startswith("helm.sh/hook") for key in meta["annotations"]
+    )
+    # No data in the chart, so an upgrade keeps what the Job wrote.
+    assert "data" not in config_map
+    assert meta["labels"]["app.kubernetes.io/instance"] == _RELEASE
+
+
+def test_own_tls_secret_makes_no_ca_config_map() -> None:
+    assert _ca_config_maps(_render(*_CORE_ON)) == []
+    assert _ca_config_maps(_render(*_CORE_ON, "--set", "ingress.tls.enabled=false")) == []
 
 
 def test_role_has_no_operator_rule_when_nothing_is_named() -> None:
@@ -290,10 +336,12 @@ def test_tls_secret_is_made_only_when_the_core_name_is_used() -> None:
     named = _plan(_render(*_CORE_ON))
     assert "tls" not in _made(named).values()
     assert all(entry.name != "meho-tls" for entry in named.check)
+    assert all(entry.ca_config_map is None for entry in named.make)
 
-    core = _plan(_render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls"))
+    core = _plan(_render(*_CORE_ON, *_MADE_TLS))
     tls = next(e for e in core.make if e.kind == "tls")
     assert (tls.name, tls.host) == (f"{_RELEASE}-core-tls", "meho.test")
+    assert tls.ca_config_map == f"{_RELEASE}-core-ca"
 
     no_tls = _plan(
         _render(*_CORE_ON, "--set", "ingress.tls.enabled=false", "--set", "ingress.tls.secretName=")

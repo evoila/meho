@@ -51,10 +51,18 @@ ingress:
 
 With the built-in parts and an empty `ingress.tls.secretName`, the
 install makes a certificate for `ingress.host` and a small CA that
-signs it, in the Secret `<release>-core-tls`. The CA is the `ca.crt`
-key of that Secret. Install
-that CA on each operator workstation
+signs it, in the Secret `<release>-core-tls`. The install also puts the
+CA certificate into the ConfigMap `<release>-core-ca` (key `ca.crt`),
+because a CA certificate is not secret. Get it from there:
+
+```bash
+kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
+```
+
+Install that CA on each operator workstation
 ([Your workstation: OS trust store](#your-workstation-os-trust-store)).
+With your own TLS Secret, you hand out your own CA: the install makes no
+`<release>-core-ca` then.
 
 A **publicly-trusted** certificate here keeps workstation trust simple
 — operator machines, and the local MCP shims they run, trust it out of

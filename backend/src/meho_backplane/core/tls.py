@@ -8,18 +8,24 @@ exists yet. It makes a small CA and one server certificate for the Ingress
 host. The CA private key is thrown away after signing, so the CA can never
 sign a second certificate. The customer replaces the pair with their own
 certificate later.
+
+:func:`install_ca` gives the Job the CA certificate it may publish in a
+ConfigMap: only the one self-signed CA that signed the server certificate
+directly, the shape :func:`self_signed_tls` makes.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-__all__ = ["VALIDITY_DAYS", "self_signed_tls"]
+__all__ = ["VALIDITY_DAYS", "install_ca", "self_signed_tls"]
 
 # Apple platforms refuse TLS server certificates valid for more than 825 days
 # (https://support.apple.com/en-us/103769). The CA gets the same lifetime: its
@@ -101,3 +107,30 @@ def self_signed_tls(host: str, *, now: datetime | None = None) -> dict[str, str]
         serialization.NoEncryption(),
     ).decode("ascii")
     return {"tls.crt": _pem(leaf_cert), "tls.key": leaf_key_pem, "ca.crt": _pem(ca_cert)}
+
+
+def install_ca(data: Mapping[str, str]) -> str | None:
+    """Return the CA certificate of a TLS Secret's values, as new PEM, or ``None``.
+
+    Only one shape counts: ``ca.crt`` holds exactly one certificate, it is a
+    self-signed CA, and it signed the first certificate of ``tls.crt``
+    directly. Any other content (a chain, another CA, no CA) gives ``None``.
+    The certificate is parsed and written again, so nothing else from
+    ``ca.crt`` (for example a private key) is ever in the result.
+    """
+    try:
+        cas = x509.load_pem_x509_certificates(data.get("ca.crt", "").encode("ascii"))
+        server = x509.load_pem_x509_certificates(data.get("tls.crt", "").encode("ascii"))[0]
+    except ValueError:
+        return None
+    if len(cas) != 1:
+        return None
+    (ca,) = cas
+    try:
+        if not ca.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+            return None
+        ca.verify_directly_issued_by(ca)
+        server.verify_directly_issued_by(ca)
+    except (x509.ExtensionNotFound, ValueError, TypeError, InvalidSignature):
+        return None
+    return _pem(ca)

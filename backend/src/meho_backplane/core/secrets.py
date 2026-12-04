@@ -4,8 +4,8 @@
 """Make every Secret the built-in core needs, if it is missing.
 
 The chart runs this module as the ``secrets`` Helm hook Job
-(``deploy/charts/meho/templates/core-secrets-job.yaml``) before every install
-and upgrade. The chart renders a plan into ``MEHO_CORE_SECRETS_PLAN``:
+(``deploy/charts/meho/templates/core-secrets-job.yaml``) before and after every
+install and upgrade. The chart renders a plan into ``MEHO_CORE_SECRETS_PLAN``:
 
 * ``make``: the ``<release>-core-…`` Secrets this Job makes when they are
   missing, each with a ``kind`` that fixes its keys and their format;
@@ -22,6 +22,12 @@ Rules (docs/codebase/core-secrets.md):
   key stops the Job with one sentence that names the Secret and the key.
 * The output names Secrets and ``created``, ``kept`` or ``checked``. It never
   holds a value.
+* The ``tls`` entry names a ConfigMap of the chart (``ca_config_map``). The Job
+  writes into it the CA certificate of the TLS Secret, which is public, when
+  the Secret holds the one self-signed CA that signed the server certificate
+  (:func:`meho_backplane.core.tls.install_ca`). Else it writes no CA there and
+  says why. Before an install the ConfigMap does not exist yet; the run after
+  the install fills it.
 
 Exit code ``0`` on success, ``1`` on any failure, with the reason on stderr as
 ``core_secrets_failed: <sentence>``.
@@ -46,7 +52,7 @@ from kubernetes_asyncio import client, config
 from kubernetes_asyncio.client.exceptions import ApiException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from meho_backplane.core.tls import self_signed_tls
+from meho_backplane.core.tls import install_ca, self_signed_tls
 from meho_backplane.web_push.keys import new_private_key
 
 __all__ = [
@@ -133,11 +139,15 @@ class MakeEntry(BaseModel):
     # The database host for ``postgres-meho`` and ``postgres-meho-app``, the
     # Ingress host for ``tls``.
     host: str | None = None
+    # ``tls`` only: the chart's ConfigMap that gets the CA certificate.
+    ca_config_map: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _host_when_needed(self) -> MakeEntry:
         if _KINDS[self.kind].needs_host and not self.host:
             raise ValueError(f"kind {self.kind} needs a host")
+        if self.ca_config_map and self.kind != "tls":
+            raise ValueError(f"kind {self.kind} has no CA")
         return self
 
 
@@ -159,7 +169,7 @@ class Plan(BaseModel):
 
 
 class SecretStore(Protocol):
-    """The two Secret calls the Job needs, in one namespace."""
+    """The Secret and ConfigMap calls the Job needs, in one namespace."""
 
     async def read_keys(self, name: str) -> frozenset[str] | None:
         """Return the Secret's key names, or ``None`` if it does not exist.
@@ -172,6 +182,18 @@ class SecretStore(Protocol):
         """Create the Secret: ``True`` if created, ``False`` if it already existed.
 
         Any other failure raises :class:`CoreSecretsError`.
+        """
+        ...
+
+    async def read_data(self, name: str) -> dict[str, str] | None:
+        """Return the Secret's decoded values, or ``None`` if it does not exist."""
+        ...
+
+    async def fill_config_map(self, name: str, data: Mapping[str, str | None]) -> bool:
+        """Set these keys of an existing ConfigMap; ``None`` removes a key.
+
+        ``False`` if the ConfigMap does not exist. Any other failure raises
+        :class:`CoreSecretsError`.
         """
         ...
 
@@ -229,8 +251,30 @@ def _require_keys(name: str, present: frozenset[str], required: tuple[str, ...],
             raise CoreSecretsError(f'Secret "{name}" has no key "{key}"; {fix}.')
 
 
-def _say(name: str, result: str) -> None:
-    print(f"secret {name}: {result}", flush=True)
+def _say(name: str, result: str, what: str = "secret") -> None:
+    print(f"{what} {name}: {result}", flush=True)
+
+
+async def _publish_cas(plan: Plan, store: SecretStore) -> None:
+    for entry in plan.make:
+        if entry.ca_config_map:
+            await _publish_ca(entry, entry.ca_config_map, store)
+
+
+async def _publish_ca(entry: MakeEntry, config_map: str, store: SecretStore) -> None:
+    """Write the CA of the TLS Secret into the chart's ConfigMap, or no CA."""
+    ca = install_ca(await store.read_data(entry.name) or {})
+    if not await store.fill_config_map(config_map, {"ca.crt": ca}):
+        _say(config_map, "not there yet; the run after the install fills it", "configmap")
+    elif ca:
+        _say(config_map, f'holds the CA of Secret "{entry.name}"', "configmap")
+    else:
+        _say(
+            config_map,
+            f'holds no CA; Secret "{entry.name}" does not hold one self-signed CA in '
+            '"ca.crt" that signed "tls.crt"',
+            "configmap",
+        )
 
 
 async def reconcile(plan: Plan, store: SecretStore) -> None:
@@ -265,6 +309,7 @@ async def reconcile(plan: Plan, store: SecretStore) -> None:
     for entry in missing:
         created = await store.create(entry.name, build_data(entry), _KINDS[entry.kind].secret_type)
         _say(entry.name, "created" if created else "kept")
+    await _publish_cas(plan, store)
 
 
 def _describe(exc: ApiException) -> str:
@@ -330,6 +375,17 @@ class KubernetesSecretStore:
             if exc.status == 409:
                 return False
             raise CoreSecretsError(f'cannot create Secret "{name}": {_describe(exc)}') from None
+        return True
+
+    async def fill_config_map(self, name: str, data: Mapping[str, str | None]) -> bool:
+        try:
+            await self._api.patch_namespaced_config_map(
+                name, self._namespace, {"data": dict(data)}, _request_timeout=_API_TIMEOUT_S
+            )
+        except ApiException as exc:
+            if exc.status == 404:
+                return False
+            raise CoreSecretsError(f'cannot fill ConfigMap "{name}": {_describe(exc)}') from None
         return True
 
     async def put(self, name: str, data: Mapping[str, str]) -> None:

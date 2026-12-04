@@ -34,9 +34,29 @@ per line: the Secrets this Job makes, then the ones the realm stage (#4043:
 {{- end }}
 
 {{/*
+"true" when the chart makes the TLS Secret `<release>-core-tls` itself: the
+Ingress has TLS on and `ingress.tls.secretName` is empty or that name.
+*/}}
+{{- define "meho.core.makesTls" -}}
+{{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName (printf "%s-core-tls" .Release.Name))) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the ConfigMap with the CA certificate (`ca.crt`) of the made TLS
+Secret. A CA certificate is public, so a person reads it without rights on
+Secrets. The chart makes the ConfigMap empty (core-ca-configmap.yaml); the
+`secrets` Job fills it.
+*/}}
+{{- define "meho.core.caConfigMap" -}}
+{{- printf "%s-core-ca" .Release.Name -}}
+{{- end }}
+
+{{/*
 The Job's plan as JSON: `make` lists the core Secrets to make when missing,
 `check` lists Secrets the operator named in values instead, with the keys
-MEHO reads from them. A values key that is empty, or that holds the
+MEHO reads from them. The `tls` entry names the CA ConfigMap. A values key that is empty, or that holds the
 `<release>-core-<kind>` name itself, means "make it". A TLS Secret named in
 `ingress.tls.secretName` is never checked: cert-manager may create it after
 the install.
@@ -72,9 +92,8 @@ the install.
 {{- if and .Values.broadcast.enabled .Values.broadcast.auth.enabled -}}
 {{- $want = append $want (dict "kind" "broadcast-auth" "named" .Values.broadcast.auth.existingSecret "valuesKey" "broadcast.auth.existingSecret" "keys" (list .Values.broadcast.auth.existingSecretPasswordKey)) -}}
 {{- end -}}
-{{- $tlsName := printf "%s-core-tls" $rel -}}
-{{- if and .Values.ingress.enabled .Values.ingress.tls.enabled (or (not .Values.ingress.tls.secretName) (eq .Values.ingress.tls.secretName $tlsName)) -}}
-{{- $want = append $want (dict "kind" "tls" "host" .Values.ingress.host) -}}
+{{- if include "meho.core.makesTls" . -}}
+{{- $want = append $want (dict "kind" "tls" "host" .Values.ingress.host "caConfigMap" (include "meho.core.caConfigMap" .)) -}}
 {{- end -}}
 {{- $make := list -}}
 {{- $check := list -}}
@@ -86,6 +105,9 @@ the install.
 {{- $entry := dict "name" $coreName "kind" .kind -}}
 {{- with .host -}}
 {{- $_ := set $entry "host" . -}}
+{{- end -}}
+{{- with .caConfigMap -}}
+{{- $_ := set $entry "ca_config_map" . -}}
 {{- end -}}
 {{- $make = append $make $entry -}}
 {{- end -}}

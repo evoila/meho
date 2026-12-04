@@ -1668,15 +1668,19 @@ Each entry must be complete, and the list is unique on `(method, path)`;
 otherwise the catalog is refused, like a bad `safety_overlay`. At import,
 a row the overlay names gets these attributes (also on a new import). An
 entry whose credential class or caller-address mark differs from the
-floors stops the import with the op id. An import of several files checks
-the entries of all its files before the first file writes anything
-(`check_declared_attributes` in `ingest/register_ingested.py`, called by
-the pipeline's register phase). So a bad entry in any file refuses the
-whole import (422 `attributes_not_confirmable`), and the import wrote
-nothing: no row, no cleared mark, no audit row. After the grouping step, a group
+floors stops the import with the op id. After the grouping step, a group
 whose imported operations are all named counts as confirmed by
 `pack:<product>/<version>` (`refresh_group_marks` in
 `ingest/group_attributes.py`, called by the pipeline's grouping phase).
+
+**An import of several files is one whole.** The pipeline parses every
+file first. Then it writes the rows of all files in one transaction, which
+commits once after the last file (the pipeline's register phase). So a
+refusal of any file rolls back every file: no row, no cleared mark, and no
+audit row of a cleared mark. The provenance of each file is written after
+that commit. A refusal names its true cause: the import checks that no
+other file owns the op id (`OpIdCollision`) before it checks the overlay
+entry of the row (`attributes_not_confirmable`).
 
 **A new import.** A row whose method, path and parameter schema did not
 change keeps its stored attributes. Any other existing row gets empty
@@ -1701,6 +1705,15 @@ answers would be an answer that nobody gave. An overlay entry with the
 same answers as the person leaves the mark as it is, and so does a change
 in a group the same pack confirmed. An overlay that names every row of
 the group gives the group the pack's mark in place of the person's.
+
+This holds for all nine answers. The credential class and the
+caller-address mark come from the connector's code, not from the stored
+attributes. When a new import changes one of them for an operation of a
+group a person confirmed, the group loses the person's mark too, also
+when the overlay declares the new value. One comparison does this for
+every import: `answer_changes` in `ingest/group_attributes.py` compares
+the nine answers of the row before the import (`stored_answers`) with
+the answers after it.
 
 Each import that clears a person's mark on a group, or replaces it with
 the pack's mark, writes one audit row
@@ -3038,9 +3051,9 @@ the REST/MCP/CLI entry points:
   `uri="spec:<resource>"`, #1975).
 - `content` set under any other label → `inline` (an operator upload).
 
-The register phase (`IngestionPipeline._register_one_spec`) upserts one
-`spec_provenance` row per accepted spec after its descriptor rows land —
-in its **own** transaction, because provenance is record-and-surface
+The register phase (`IngestionPipeline._run_register_phase`) upserts one
+`spec_provenance` row per accepted spec after the descriptor rows of all
+specs commit — each in its **own** transaction, because provenance is record-and-surface
 metadata and must not roll back the operations it describes. The row is
 keyed on `(tenant_id, product, version, impl_id, uri)` (two partial
 unique indexes, `tenant_id IS NULL` = global, mirroring the descriptor

@@ -33,7 +33,9 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts, facts_of, lowest_level
+from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.ingest import catalog as catalog_module
+from meho_backplane.operations.ingest import safety_floors
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.attribute_suggestion import FloorMarks, suggest_attributes
 from meho_backplane.operations.ingest.catalog import CatalogError, parse_catalog
@@ -41,6 +43,7 @@ from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
     DeclaredAttributes,
 )
+from meho_backplane.operations.ingest.exceptions import OpIdCollision
 from meho_backplane.operations.ingest.group_attributes import (
     OP_IMPORT_CHANGED_CONFIRMED_ANSWERS,
     AnswerChange,
@@ -52,6 +55,7 @@ from meho_backplane.operations.ingest.group_attributes import (
 from meho_backplane.operations.ingest.openapi import parse_openapi
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
 from meho_backplane.operations.ingest.register_ingested import register_ingested_operations
+from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.operations.op_policy import OpKey, effective_policy_map
 from meho_backplane.policy.fixed_rules import fixed_rule_of_operation
@@ -855,6 +859,13 @@ async def test_confirmation_between_register_and_grouping_is_cleared_by_the_grou
 ) -> None:
     _serve_catalog(monkeypatch, _CATALOG_HEAD)
     await _import(embedding, _spec())
+    # The joining operation has declared answers, so only its joining clears the mark.
+    _serve_catalog(
+        monkeypatch,
+        _CATALOG_HEAD
+        + "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items/{id}", effect="read"),
+    )
 
     class _ConfirmFirst(_StubLlm):
         async def generate_json(
@@ -945,6 +956,137 @@ async def test_refused_second_file_leaves_the_first_file_unwritten(
     assert rows[_DROP].parameter_schema == rows_before[_DROP].parameter_schema
     assert rows[_DROP].cannot_be_undone is True
     assert await _changed_answers_audit() == []
+
+
+def _serve_floor(monkeypatch: pytest.MonkeyPatch, path: str, **changes: Any) -> None:
+    """Make the connector's code set *changes* on the operations of *path* at import."""
+
+    def floor(version: str, proto: EndpointDescriptorProto) -> EndpointDescriptorProto:
+        return proto.model_copy(update=changes) if proto.path == path else proto
+
+    monkeypatch.setitem(safety_floors._FLOORS, (_PRODUCT, _IMPL_ID), floor)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declared", [True, False])
+async def test_second_file_that_another_file_owns_names_the_owner_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock, declared: bool
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    _serve_floor(monkeypatch, "/tags", op_class="credential_write")
+    await _import(embedding, _TAGS_SPEC, llm=[_PROPOSE, json.dumps({"GET:/tags": "items"})])
+    await _import(
+        embedding, _spec(), llm=[json.dumps({_LIST: "items", _ADD: "items", _DROP: "items"})]
+    )
+    await _confirm()
+    rows_before = await _rows()
+
+    # The second file brings GET /tags too, with or without an answer that fits it alone.
+    monkeypatch.delitem(safety_floors._FLOORS, (_PRODUCT, _IMPL_ID))
+    if declared:
+        _serve_catalog(
+            monkeypatch,
+            _CATALOG_HEAD
+            + "    attributes_overlay:\n"
+            + _overlay_entry("GET", "/tags", effect="read"),
+        )
+    with pytest.raises(OpIdCollision):
+        await IngestionPipelineService(
+            _operator(),
+            sessionmaker=get_sessionmaker(),
+            embedding_service=embedding,
+            llm_client_factory=lambda: _StubLlm([]),
+        ).ingest(
+            product=_PRODUCT,
+            version=_VERSION,
+            impl_id=_IMPL_ID,
+            specs=[
+                SpecSource(uri="items.yaml", content=_spec("item_id")),
+                SpecSource(uri="more-tags.yaml", content=_TAGS_SPEC),
+            ],
+            tenant_id=_TENANT,
+        )
+
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+    rows = await _rows()
+    assert rows[_DROP].parameter_schema == rows_before[_DROP].parameter_schema
+    assert rows["GET:/tags"].op_class == "credential_write"
+    assert await _changed_answers_audit() == []
+
+
+async def _import_again_and_read_changes(embedding: AsyncMock) -> list[dict[str, Any]]:
+    """Import the same file again; return the changes of the one audit row of the cleared mark."""
+    await _import(embedding, _spec(), llm=[])
+    group = await _group()
+    assert group.attributes_confirmed_by is None
+    assert group.attributes_confirmed_at is None
+    [audit] = await _changed_answers_audit()
+    assert audit.payload["cleared_confirmed_by"] == "person-7327"
+    changes: list[dict[str, Any]] = audit.payload["changes"]
+    return changes
+
+
+@pytest.mark.asyncio
+async def test_new_credential_class_with_the_pack_declaring_it_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    _serve_floor(monkeypatch, "/items", op_class="credential_write")
+    # The pack declares the new class for this operation and the confirmed answers for the rest.
+    _serve_catalog(
+        monkeypatch,
+        _CATALOG_HEAD
+        + "    attributes_overlay:\n"
+        + _overlay_entry("GET", "/items", effect="read", credential="write"),
+    )
+
+    changes = await _import_again_and_read_changes(embedding)
+
+    assert {(c["op_id"], c["fact"]) for c in changes} == {
+        (_LIST, "credential"),
+        (_ADD, "credential"),
+    }
+    assert {c["value_after"] for c in changes} == {"write"}
+
+
+@pytest.mark.asyncio
+async def test_new_credential_class_from_the_code_alone_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    _serve_floor(monkeypatch, "/items/{id}", op_class="credential_write")
+
+    changes = await _import_again_and_read_changes(embedding)
+
+    assert changes == [
+        {"op_id": _DROP, "fact": "credential", "value_before": None, "value_after": "write"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_new_caller_address_mark_from_the_code_clears_a_persons_mark(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _confirm()
+    stored = (await _rows())[_DROP].parameter_schema
+    _serve_floor(
+        monkeypatch, "/items/{id}", parameter_schema={**stored, CALLER_ADDRESS_MARKER: True}
+    )
+
+    changes = await _import_again_and_read_changes(embedding)
+
+    assert {
+        "op_id": _DROP,
+        "fact": "caller_address",
+        "value_before": False,
+        "value_after": True,
+    } in changes
 
 
 # ---------------------------------------------------------------------------

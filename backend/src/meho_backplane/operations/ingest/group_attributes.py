@@ -88,7 +88,7 @@ class GroupConfirmation:
 
 @dataclass(frozen=True)
 class AnswerChange:
-    """One stored answer of an imported row that the pack's overlay changed at import."""
+    """One answer of an imported row that an import changed."""
 
     group_id: UUID
     op_id: str
@@ -200,27 +200,41 @@ _STORED_ANSWERS = (
 
 
 def stored_answers(row: EndpointDescriptor) -> dict[str, object]:
-    """The stored answers of *row*, by fact name."""
-    return {name: getattr(row, name) for name in _STORED_ANSWERS}
+    """The nine answers of *row* a person confirms, by fact name.
+
+    Seven are stored on the row. The credential class and the caller-address
+    mark come from the connector's code and its spec corrections (the floors).
+    """
+    from meho_backplane.operations.ingest.attribute_suggestion import floor_marks_of
+
+    floors = floor_marks_of(row)
+    answers: dict[str, object] = {name: getattr(row, name) for name in _STORED_ANSWERS}
+    answers["credential"] = floors.credential
+    answers["caller_address"] = floors.caller_address
+    return answers
 
 
 def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> list[AnswerChange]:
-    """List each stored answer of *row* that differs from *before*.
+    """List each of the nine answers of *row* that differs from *before*.
 
-    A row with no group gives no change to report.
+    *before* is :func:`stored_answers` of the row before the import changed
+    it. This is the one comparison of an import: a change of any answer
+    clears the mark of a group a person confirmed. A row with no group gives
+    no change to report.
     """
     if row.group_id is None:
         return []
+    after = stored_answers(row)
     return [
         AnswerChange(
             group_id=row.group_id,
             op_id=row.op_id,
             fact=name,
             value_before=before[name],
-            value_after=getattr(row, name),
+            value_after=value,
         )
-        for name in _STORED_ANSWERS
-        if getattr(row, name) != before[name]
+        for name, value in after.items()
+        if value != before[name]
     ]
 
 

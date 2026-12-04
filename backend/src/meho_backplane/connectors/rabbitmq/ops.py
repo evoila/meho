@@ -141,13 +141,12 @@ RABBITMQ_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "redacted. Needs the 'administrator' user tag."
     ),
     "rabbitmq-raw": (
-        "Use to GET (or HEAD) a RabbitMQ Management API path the curated "
-        "ops do not cover (rabbitmq.request) — e.g. a per-object detail "
-        "endpoint like '/api/queues/{vhost}/{name}'. A GET of this API can "
-        "change the broker (on RabbitMQ 3.x the aliveness test declares a "
-        "queue and sends a message), so MEHO declares this op as a change, "
-        "not a read: a policy that makes changes wait for approval holds an "
-        "agent's call for a person. Use the curated ops for reads. The "
+        "Use as an escape hatch to GET (or HEAD) an arbitrary "
+        "RabbitMQ Management API path the curated ops do not cover "
+        "(rabbitmq.request) — e.g. a per-object detail endpoint like "
+        "'/api/queues/{vhost}/{name}'. A GET of this API can change the "
+        "broker (on RabbitMQ 3.x the aliveness test declares a queue and "
+        "sends a message), so MEHO declares this op as a change. The "
         "connector refuses any method other than GET/HEAD before the "
         "request leaves the process. The required user tag depends on the "
         "path."
@@ -654,19 +653,16 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
     _op(
         op_id="rabbitmq.request",
         handler_attr="request_passthrough",
-        summary="GET/HEAD a Management API path the curated ops do not cover (redacted).",
+        summary="GET/HEAD an arbitrary Management API path (redacted).",
         description=(
-            "Sends a GET or HEAD to a Management API path the curated ops do "
-            "not cover — e.g. a per-object detail endpoint "
-            "'/api/queues/%2F/my-queue'. A GET of this API can change the "
-            "broker: on RabbitMQ 3.x the aliveness test declares a queue and "
-            "sends a message. So MEHO declares this op as a change, not a "
-            "read: a policy that makes changes wait for approval holds an "
-            "agent's call for a person. Use the curated ops for reads. Only "
-            "GET and HEAD are permitted; the connector refuses any other "
-            "method before the request leaves the process. The response is "
-            "passed through the same credential redaction as the "
-            "shovel/definitions ops."
+            "Sends a GET or HEAD to an arbitrary Management API path the "
+            "curated ops do not cover — e.g. a per-object detail endpoint "
+            "'/api/queues/%2F/my-queue'. Only GET and HEAD are permitted; the "
+            "connector refuses any other method before the request leaves the "
+            "process. The response is passed through the same credential "
+            "redaction as the shovel/definitions ops. A GET of this API can "
+            "change the broker: on RabbitMQ 3.x the aliveness test declares a "
+            "queue and sends a message. So MEHO declares this op as a change."
         ),
         group_key="rabbitmq-raw",
         user_tag="monitoring",
@@ -682,9 +678,7 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         interrupts_service=False,
         when_to_use=(
             "Call only when no curated op covers the needed path; supply the full "
-            "'/api/...' path. Use the curated ops for reads: a GET of this API "
-            "can change the broker, so this op is declared as a change. "
-            "Non-GET/HEAD methods are refused."
+            "'/api/...' path. Non-GET/HEAD methods are refused."
         ),
         output_shape="The endpoint's JSON (object or array) for GET; a status summary for HEAD.",
         parameter_schema=_PASSTHROUGH_PARAMS,

@@ -445,7 +445,6 @@ def test_passthrough_is_declared_as_a_change_and_no_text_says_read_only() -> Non
         if (match := _PASSTHROUGH_FORBIDDEN_TEXT.search(text))
     }
     assert offending == {}
-    assert "Use the curated ops for reads" in op.description
     assert "aliveness test" in op.description
 
 

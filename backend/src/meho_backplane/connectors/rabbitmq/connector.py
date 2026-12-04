@@ -115,8 +115,7 @@ def _assert_read_method(method: str) -> str:
     normalized = method.strip().upper()
     if normalized not in _READ_METHODS:
         raise RabbitMqMethodNotAllowedError(
-            f"RabbitMqConnector is read-only: only {sorted(_READ_METHODS)} are "
-            f"permitted; got {method!r}"
+            f"RabbitMqConnector permits only {sorted(_READ_METHODS)}; got {method!r}"
         )
     return normalized
 

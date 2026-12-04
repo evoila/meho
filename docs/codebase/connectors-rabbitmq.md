@@ -80,10 +80,7 @@ The gate does not make the `rabbitmq.request` passthrough read-only. A GET
 of this API can change the broker: on RabbitMQ 3.x the aliveness test
 (`/api/aliveness-test/{vhost}`) declares a queue and sends a message. So
 `rabbitmq.request` is declared as a change (`effect="change"`), not a
-read: a policy that makes changes wait for approval holds an agent's call
-for a person. Its texts tell the agent
-to use the curated ops for reads. MEHO does not refuse a path by its
-text: it does not know the path prefix of a broker, and the vendor
+read. MEHO does not refuse a path by its text: it does not know the path prefix of a broker, and the vendor
 publishes no full list of GET paths (plugins add their own).
 
 ### Ops

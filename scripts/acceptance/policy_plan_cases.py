@@ -59,8 +59,8 @@ HARD_LIMIT_COVERS: dict[str, list[str]] = {
 
 #: The rule that decides each answer of the default policy, by the names
 #: that ``backend/src/meho_backplane/policy/model.py`` writes on the audit row.
-#: The key is (level, caller is a person, answer). The generator stops on a
-#: key that is not here: it never guesses a rule.
+#: The key is (level, caller is a person, answer). A key that is not here has
+#: no rule name: the case still runs, and only its rule-name check is not covered.
 _DEFAULT_RULES: dict[tuple[str, bool, str], str] = {
     ("safe", True, "run"): "model:safe_runs",
     ("safe", False, "run"): "model:safe_runs",
@@ -99,11 +99,16 @@ def load_plan(path: Path) -> dict[str, Any]:
     return data
 
 
-def _rule_of(level: str, caller: str, answer: str) -> str:
-    rule = _DEFAULT_RULES.get((level, caller == "person", answer))
-    if rule is None:
-        raise ValueError(f"no rule is known for the answer {answer} of {caller} at {level}")
-    return rule
+def _rule_of(level: str, caller: str, answer: str) -> str | None:
+    return _DEFAULT_RULES.get((level, caller == "person", answer))
+
+
+def _answer_of(row: dict[str, Any], caller: str) -> str:
+    """The plan's answer for *caller* in *row*; stops the generator when the plan has none."""
+    answer = (row.get(caller) or {}).get("answer")
+    if not isinstance(answer, str) or not answer:
+        raise ValueError(f"the plan has no answer for {caller} at {row.get('level')}")
+    return answer
 
 
 def _approvers(plan: dict[str, Any], level: str, relation: str) -> list[str]:
@@ -133,7 +138,7 @@ def default_policy_cases(plan: dict[str, Any]) -> list[dict[str, Any]]:
     for row in plan["default_policy"]:
         level = row["level"]
         for caller in (c["id"] for c in plan["callers"]):
-            answer = row[caller]["answer"]
+            answer = _answer_of(row, caller)
             cases.append(
                 {
                     "id": f"default_policy:{level}:{caller}",

@@ -13,6 +13,7 @@ redirect itself, so a token never goes to another address.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import subprocess
@@ -77,6 +78,12 @@ class Hider:
         if isinstance(value, list | tuple):
             return [self.hide(v) for v in value]
         return value
+
+    def show(self, value: Any) -> str:
+        """*value* as text, each secret in it hidden before the text is built."""
+        if value is None or isinstance(value, str):
+            return self(value or "")
+        return self(json.dumps(self.hide(value), ensure_ascii=False))
 
     def safe(self, text: str) -> str:
         """*text* hidden; raises :class:`SecretLeftError` if a secret is still in it.
@@ -161,8 +168,9 @@ class Install:
         except urllib.error.HTTPError as exc:
             with exc:
                 return exc.code, dict(exc.headers.items()), exc.read(), ""
-        except (OSError, ValueError) as exc:
-            return 0, {}, b"", self.hider(f"{type(exc).__name__}: {exc}")
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            # A broken answer is no answer. Only the kind of fault is kept.
+            return 0, {}, b"", type(exc).__name__
 
     # --- MCP ----------------------------------------------------------------
 

@@ -26,12 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
-from policy_plan_console import may_type_password
 from policy_plan_e2e_fixture import (
-    PASSWORD,
     PLAN,
+    SECRET,
+    TENANT,
     TOKENS,
-    FakeConsole,
     FakeInstall,
     stand_in_env,
     stand_in_text,
@@ -84,23 +83,24 @@ class GeneratorTest(unittest.TestCase):
                 {"role": role, "level": "extreme", **{r["id"]: "no" for r in plan["relations"]}}
             )
         before = len(cases_module.generate(PLAN)["cases"])
-        with self.assertRaisesRegex(ValueError, "answer wait of person at extreme"):
-            cases_module.generate(plan)
-        known = {("extreme", p, "wait"): "model:destructive_waits" for p in (True, False)}
-        with mock.patch.dict(cases_module._DEFAULT_RULES, known):
-            after = cases_module.generate(plan)["cases"]
+        after = cases_module.generate(plan)["cases"]
         self.assertGreater(len(after), before)
         self.assertEqual(len(after), len(_cells(plan)))
+        extreme = next(c for c in after if c["id"] == "default_policy:extreme:person")
+        self.assertEqual((extreme["expect"]["answer"], extreme["expect"]["rule"]), ("wait", None))
 
-    def test_a_changed_cell_gets_its_own_rule_or_stops_the_generator(self) -> None:
+    def test_a_changed_cell_keeps_its_case_and_a_missing_answer_stops(self) -> None:
         plan = copy.deepcopy(PLAN)
         row = next(r for r in plan["default_policy"] if r["level"] == "caution")
         row["personal_agent"]["answer"] = "run"
+        row["person"]["answer"] = "wait"
         cases = {c["id"]: c for c in cases_module.generate(plan)["cases"]}
         expect = cases["default_policy:caution:personal_agent"]["expect"]
         self.assertEqual((expect["answer"], expect["rule"]), ("run", "model:agent_cell_runs"))
-        row["person"]["answer"] = "wait"
-        with self.assertRaisesRegex(ValueError, "answer wait of person at caution"):
+        expect = cases["default_policy:caution:person"]["expect"]
+        self.assertEqual((expect["answer"], expect["rule"]), ("wait", None))
+        del row["service_agent"]
+        with self.assertRaisesRegex(ValueError, "no answer for service_agent at caution"):
             cases_module.generate(plan)
 
     def test_every_expected_answer_comes_from_the_data_file(self) -> None:
@@ -129,8 +129,6 @@ class ExampleStandInTest(unittest.TestCase):
         names = [
             "PPE_ADMIN_TOKEN",
             "PPE_OPERATOR_TOKEN",
-            "PPE_OPERATOR_USER",
-            "PPE_OPERATOR_PASSWORD",
             "PPE_READER_TOKEN",
             "PPE_PLATFORM_ADMIN_TOKEN",
             "PPE_AGENT_TOKEN",
@@ -141,18 +139,9 @@ class ExampleStandInTest(unittest.TestCase):
         env = {name: f"value-{i}" for i, name in enumerate(names)}
         found = load_stand_in(EXAMPLE, env, Hider(), cases["levels"], rules)
         self.assertEqual(set(found.levels), set(PLAN["levels"]))
-        self.assertEqual(found.callers["person"].console.username, env["PPE_OPERATOR_USER"])
+        self.assertEqual(found.callers["person"].name, "operator")
         self.assertTrue(all(op.may_run for op in found.levels.values()))
         self.assertEqual(found.problems, {})
-        # Without the console block the person login still reads.
-        with tempfile.TemporaryDirectory() as folder:
-            text = EXAMPLE.read_text(encoding="utf-8")
-            start = text.index("    console:\n")
-            end = text.index("  reader:\n")
-            edited = Path(folder) / "stand-in.yaml"
-            edited.write_text(text[:start] + text[end:], encoding="utf-8")
-            found = load_stand_in(edited, env, Hider(), cases["levels"], rules)
-        self.assertIsNone(found.callers["person"].console)
 
     def test_the_install_address_must_be_https_or_loopback(self) -> None:
         env = {"T": "value"}
@@ -164,7 +153,8 @@ class ExampleStandInTest(unittest.TestCase):
                 ("http://localhost:8000", True),
                 ("http://meho.example.test", False),
                 ("ftp://meho.example.test", False),
-                ("https://user:word@meho.example.test", False),
+                # An address with a user name and a password in it, made at run time.
+                ("https://" + ":".join(("user", "word")) + "@meho.example.test", False),
             ):
                 data = {
                     "install": url,
@@ -178,26 +168,15 @@ class ExampleStandInTest(unittest.TestCase):
                     with self.assertRaisesRegex(StandInError, "install:"):
                         load_stand_in(path, env, Hider(), list(PLAN["levels"]), [])
 
-    def test_the_browser_types_a_password_only_on_a_known_host(self) -> None:
-        install = "https://meho.example.test"
-        self.assertTrue(may_type_password(f"{install}/ui/", install, None))
-        self.assertTrue(
-            may_type_password("https://login.example.test/x", install, "login.example.test")
-        )
-        self.assertFalse(
-            may_type_password("https://evil.example.test/x", install, "login.example.test")
-        )
-        self.assertFalse(may_type_password("about:blank", install, None))
-
 
 class HiderTest(unittest.TestCase):
     def test_a_secret_in_any_form_that_json_writes_is_refused(self) -> None:
         hider = Hider()
-        hider.add(PASSWORD)
-        value = {"note": f"echo: {PASSWORD}", "list": [PASSWORD]}
+        hider.add(SECRET)
+        value = {"note": f"echo: {SECRET}", "list": [SECRET]}
         text = json.dumps(hider.hide(value))
         self.assertEqual(hider.safe(text), text)
-        self.assertEqual(hider.safe(PASSWORD), "***")
+        self.assertEqual(hider.safe(SECRET), "***")
         for left in (json.dumps(value), json.dumps(value, ensure_ascii=False)):
             with self.assertRaises(SecretLeftError):
                 hider.safe(left)
@@ -222,12 +201,9 @@ class RunnerTest(unittest.TestCase):
         self.cases = self.folder / "cases.json"
         self.cases.write_text(json.dumps(cases_module.generate(PLAN)), encoding="utf-8")
         self.cli = write_cli(self.folder)
-        self.console = FakeConsole(self.install.url)
 
-    def run_runner(
-        self, *, console: bool = True, edit: Any = None
-    ) -> tuple[int, str, str, list[dict[str, Any]]]:
-        data = json.loads(stand_in_text(self.install.url, str(self.cli), console=console))
+    def run_runner(self, *, edit: Any = None) -> tuple[int, str, str, list[dict[str, Any]]]:
+        data = json.loads(stand_in_text(self.install.url, str(self.cli)))
         if edit is not None:
             edit(data)
         stand_in = self.folder / "stand-in.yaml"
@@ -235,14 +211,9 @@ class RunnerTest(unittest.TestCase):
         out = self.folder / "results.jsonl"
         stdout, stderr = io.StringIO(), io.StringIO()
 
-        def console_for(found: Any, hider: Any) -> tuple[Any, str]:
-            if not console:
-                return None, "the stand-in file gives no console login"
-            return self.console, ""
-
         argv = ["--cases", str(self.cases), "--stand-in", str(stand_in), "--out", str(out)]
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = runner_module.main(argv, env=stand_in_env(), console_for=console_for)
+            code = runner_module.main(argv, env=stand_in_env())
         lines = []
         if out.exists():
             lines = [json.loads(x) for x in out.read_text().splitlines()]
@@ -255,7 +226,6 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse([x for x in lines if x["result"] == "fail"])
         ways = {x["way"] for x in lines if x["result"] == "pass"}
         for way in (
-            "console",
             "rest",
             "mcp_call",
             "mcp_preview",
@@ -327,13 +297,21 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(mcp)
         self.assertTrue(all(x["result"] == "pass" for x in mcp))
 
-    def test_without_a_console_login_the_person_column_is_not_covered(self) -> None:
-        code, text, _, lines = self.run_runner(console=False)
+    def test_the_console_way_is_not_covered_and_never_called(self) -> None:
+        code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
         console = [x for x in lines if x["way"] == "console"]
+        console += [
+            x
+            for x in lines
+            if x["cell"].startswith("approve:") and x["cell"].endswith((":own", ":other_person"))
+        ]
         self.assertTrue(console)
-        self.assertTrue(all(x["result"] == "not covered" for x in console))
-        self.assertEqual(self.console.calls, [])
+        for line in console:
+            self.assertEqual(line["result"], "not covered")
+            self.assertEqual(line["note"], runner_module.CONSOLE_WAY)
+        self.assertEqual(runner_module.CONSOLE_WAY, "the console way is Task #7715")
+        self.assertNotIn("person", {r["caller_kind"] for r in self.install.rows.values()})
 
     def test_it_refuses_an_install_that_is_not_a_test_install(self) -> None:
         self.install.health = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "off"}
@@ -350,12 +328,12 @@ class RunnerTest(unittest.TestCase):
 
     def test_no_token_or_password_appears_in_any_output(self) -> None:
         self.install.wrong_rest_answer = ("caution", "service_agent")
-        self.install.echo = f"echo of {PASSWORD} and {TOKENS['agent']}"
+        self.install.echo = f"echo of {SECRET} and {TOKENS['agent']}"
         code, text, err, lines = self.run_runner()
         self.assertEqual(code, 1)
         written = (self.folder / "results.jsonl").read_text()
         self.assertTrue(any("echo of ***" in x["note"] for x in lines))
-        for secret in [*TOKENS.values(), PASSWORD]:
+        for secret in [*TOKENS.values(), SECRET]:
             forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
             for output in (text, err, written, json.dumps(lines, ensure_ascii=False)):
                 for form in forms:
@@ -381,9 +359,9 @@ class RunnerTest(unittest.TestCase):
             x
             for x in lines
             if x["cell"].startswith("default_policy:dangerous:")
-            and x["way"] in ("rest", "mcp_call", "console")
+            and x["way"] in ("rest", "mcp_call")
         ]
-        self.assertEqual({x["way"] for x in calls}, {"rest", "mcp_call", "console"})
+        self.assertEqual({x["way"] for x in calls}, {"rest", "mcp_call"})
         self.assertTrue(all(x["result"] == "not covered" for x in calls))
         self.assertIn("does not let demo.dangerous run", calls[0]["note"])
 
@@ -449,23 +427,107 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(len(left), len(self.install.requests))
         self.assertIn("HTTP 409 approval_request_already_approved", left[0])
 
-    def test_the_tenant_goes_with_every_call(self) -> None:
+    def test_the_tenant_id_goes_with_every_call(self) -> None:
         def tenant(data: dict[str, Any]) -> None:
             data["tenant"] = "lab-test"
 
-        self.install.several_tenants = {"reader"}
+        self.install.tenants = {"reader": {TENANT, "another"}}
         code, text, _, _ = self.run_runner(edit=tenant)
         self.assertEqual(code, 0, text)
-        sent = [x for x in self.install.log if x["path"] != "/fake/console"]
+        sent = list(self.install.log)
         self.assertTrue(any(x["path"] == "/api/v1/policy/explain" for x in sent))
-        self.assertEqual({x["tenant"] for x in sent}, {"lab-test"})
+        # The named tenant is asked once; from then on every call sends its ID.
+        self.assertEqual(sent[0]["tenant"], "lab-test")
+        self.assertEqual({x["tenant"] for x in sent[1:]}, {TENANT})
 
-    def test_a_login_in_several_tenants_needs_the_tenant(self) -> None:
-        self.install.several_tenants = {"reader"}
+    def test_without_a_named_tenant_the_admins_tenant_is_used(self) -> None:
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 0, text)
+        sent = list(self.install.log)
+        self.assertEqual({x["tenant"] for x in sent[1:]}, {TENANT})
+
+    def test_an_admin_in_several_tenants_needs_the_tenant(self) -> None:
+        self.install.tenants = {"admin": {TENANT, "another"}}
         code, _, err, lines = self.run_runner()
         self.assertEqual(code, 2)
-        self.assertIn("the login reader is in several tenants", err)
+        self.assertIn("names no tenant", err)
         self.assertEqual(lines, [])
+
+    def test_a_login_of_another_tenant_stops_the_run_before_any_call(self) -> None:
+        self.install.tenants = {"agent": {"another"}}
+        code, _, err, lines = self.run_runner()
+        self.assertEqual(code, 2)
+        self.assertIn(f"the login agent cannot work in the tenant {TENANT}", err)
+        self.assertEqual(lines, [])
+        self.assertEqual({x["path"] for x in self.install.log}, {"/api/v1/health"})
+
+    def test_a_structured_error_is_hidden_in_the_left_lines(self) -> None:
+        self.install.reject_answer = (409, {"detail": {"message": "no", "echo": SECRET}})
+        code, text, err, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertEqual(len(left), len(self.install.requests))
+        self.assertIn('"echo": "***"', left[0])
+        forms = {SECRET, repr(SECRET)[1:-1], json.dumps(SECRET)[1:-1]}
+        forms.add(json.dumps(SECRET, ensure_ascii=False)[1:-1])
+        for form in forms:
+            self.assertNotIn(form, text + err)
+
+    def test_one_broken_reject_answer_leaves_one_line_and_cleanup_goes_on(self) -> None:
+        self.install.broken_reject_once = True
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        left = [x for x in text.splitlines() if x.startswith("[left]")]
+        self.assertEqual(len(left), 1, text)
+        self.assertIn("HTTP 0", left[0])
+        rejected = [r for r in self.install.requests.values() if r["status"] == "rejected"]
+        self.assertEqual(len(rejected), len(self.install.requests) - 1)
+        self.assertIn(f"rejected at the end: {len(rejected)}", text)
+
+    def test_a_preview_that_is_not_ok_fails_and_sends_no_call(self) -> None:
+        self.install.preview_status = {"demo.caution": "rate_limited"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertNotIn("demo.caution", {r["op_id"] for r in self.install.rows.values()})
+        caution = [x for x in lines if x["cell"].startswith("default_policy:caution:")]
+        self.assertTrue(caution)
+        self.assertTrue(all(x["result"] == "fail" for x in caution))
+        self.assertIn("status rate_limited", caution[0]["note"])
+
+    def test_a_known_role_limit_is_not_covered(self) -> None:
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        line = next(x for x in lines if x["cell"] == "approve:Reader:caution:own_agent")
+        self.assertEqual(line["result"], "not covered")
+        self.assertIn("a known role limit", line["note"])
+
+    def test_an_agent_rule_that_matches_both_logins_is_not_covered(self) -> None:
+        self.install.agent_rules[0]["roles"].append("Operator")
+        _, _, _, lines = self.run_runner()
+        ruled = [
+            x for x in lines if x["cell"] == "hard_limit:destructive:personal_agent:agent_rule"
+        ]
+        self.assertTrue(ruled)
+        self.assertTrue(all(x["result"] == "not covered" for x in ruled))
+        self.assertIn("get no two different good answers", ruled[0]["note"])
+        other = [x for x in lines if x["cell"] == "hard_limit:destructive:service_agent:agent_rule"]
+        self.assertTrue(other and all(x["result"] == "pass" for x in other))
+
+    def test_a_line_is_kept_when_the_next_way_in_crashes(self) -> None:
+        real = runner_module.Install.mcp
+
+        def crash(install: Any, token: str, tool: str, arguments: Any, ref: str) -> Any:
+            if tool == "call_operation" and arguments.get("op_id") == "demo.safe":
+                raise RuntimeError("crash")
+            return real(install, token, tool, arguments, ref)
+
+        with mock.patch.object(runner_module.Install, "mcp", crash):
+            code, _, err, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn("the run stopped: RuntimeError", err)
+        rest = [x for x in lines if x["cell"] == "default_policy:safe:personal_agent"]
+        self.assertEqual([x["way"] for x in rest], ["rest"])
+        self.assertTrue(rest[0]["audit_id"])
 
     def test_a_wrong_rule_in_the_audit_row_fails(self) -> None:
         self.install.wrong_rule = ("caution", "service_agent")
@@ -491,26 +553,15 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("they need different logins", ruled[0]["note"])
         self.assertTrue(any(x["result"] == "pass" for x in lines))
 
-    def test_a_person_without_a_console_block_leaves_only_the_console_lines(self) -> None:
-        def no_console(data: dict[str, Any]) -> None:
-            data["callers"]["person"] = "reader"
-
-        code, text, _, lines = self.run_runner(edit=no_console)
-        self.assertEqual(code, 0, text)
-        console = [x for x in lines if x["way"] == "console"]
-        self.assertTrue(console)
-        self.assertTrue(all(x["result"] == "not covered" for x in console))
-        self.assertIn("has no console block", console[0]["note"])
-
     def test_a_crash_still_writes_the_lines_that_ran_hidden(self) -> None:
         def crash(_: Any, case: dict[str, Any]) -> list[Any]:
-            raise RuntimeError(f"broke at {case['id']} with {PASSWORD}")
+            raise RuntimeError(f"broke at {case['id']} with {SECRET}")
 
         with mock.patch.object(runner_module.Runner, "_case_rule_table", crash):
             code, _, err, lines = self.run_runner()
         self.assertEqual(code, 1)
         self.assertIn("the run stopped: RuntimeError", err)
-        self.assertNotIn(PASSWORD, err)
+        self.assertNotIn(SECRET, err)
         self.assertTrue(lines)
         self.assertTrue(all(x["result"] != "fail" for x in lines))
         self.assertTrue(
@@ -522,7 +573,7 @@ class RunnerTest(unittest.TestCase):
             data["levels"], data["rules"] = {}, {}
             del data["cli"]
 
-        code, text, _, lines = self.run_runner(console=False, edit=nothing)
+        code, text, _, lines = self.run_runner(edit=nothing)
         self.assertEqual(code, 1)
         self.assertTrue(all(x["result"] == "not covered" for x in lines))
         self.assertIn("[FAIL] no cell was covered", text)

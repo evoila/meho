@@ -12,21 +12,19 @@
 # It must be https://; plain http:// only for localhost or the loopback address.
 install: https://meho.example.test
 
-# The tenant to test in. Every REST and MCP call and the web console use it.
-# A login that is in several tenants needs it: without it, the runner stops.
+# The tenant to test in, by name or ID. Leave it out, and the runner takes
+# the tenant of the admin login. It fixes the tenant's ID at the start, and
+# every REST and MCP call and the command line use that ID.
+# A login that cannot work in it stops the run before any call.
 tenant: lab-test
-
-# The host of the web console's sign-in page, when it is not the install's
-# host. The browser types a password only on one of these two hosts.
-sign_in_host: login.example.test
 
 # The meho command line, signed in (meho login) to this install as an Admin.
 # Leave it out, and the "explain" lines are "not covered".
 cli: meho
 
 # The logins. kind: person, agent or service. role: Reader, Operator, Admin
-# or Platform Admin. A person with a console block can sign in to the web
-# console; only such a person makes the console calls of the person column.
+# or Platform Admin. The runner uses REST and MCP. The console way is
+# Task #7715: the console lines of the person column are "not covered".
 logins:
   admin:
     kind: person
@@ -36,9 +34,6 @@ logins:
     kind: person
     role: Operator
     token_env: PPE_OPERATOR_TOKEN
-    console:
-      username_env: PPE_OPERATOR_USER
-      password_env: PPE_OPERATOR_PASSWORD
   reader:
     kind: person
     role: Reader
@@ -53,11 +48,11 @@ logins:
     token_env: PPE_AGENT_TOKEN
   ruled-person:
     kind: person
-    role: Operator
+    role: Admin
     token_env: PPE_RULED_PERSON_TOKEN
   ruled-agent:
     kind: agent
-    role: Operator
+    role: Admin
     token_env: PPE_RULED_AGENT_TOKEN
   granted-service:
     kind: service
@@ -76,9 +71,12 @@ callers:
   service_agent: demo-agent
   # Logins whose calls an agent rule lets run up to `dangerous`, and a
   # service login with a standing grant for the destructive operation.
-  # The hard limit must still hold for them. A login with the agent rule
-  # must differ from the login of personal_agent and of service_agent:
-  # with the same login, the runner leaves those cases not covered.
+  # The hard limit must still hold for them. An agent rule matches by role,
+  # kind of caller and connector. Here the tenant's rules name the role
+  # Admin, one rule for personal_agent and one for service_agent, so they
+  # match ruled-person and ruled-agent and not the Operator logins above.
+  # The runner checks at the start that the two logins of each pair get
+  # different answers; if not, the agent rule cases are not covered.
   personal_agent_with_agent_rule: ruled-person
   service_agent_with_agent_rule: ruled-agent
   service_agent_with_standing_grant: granted-service

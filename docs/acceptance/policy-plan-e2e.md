@@ -45,12 +45,17 @@ The ways in, for each kind of caller:
 
 | Kind of caller | Ways in |
 | --- | --- |
-| a person | a click in the web console; `meho policy explain` |
+| a person | `meho policy explain` (the console way is Task #7715) |
 | a personal agent (a person's token) | REST; MCP `call_operation`; MCP `preview_operation`; `meho policy explain` |
 | a service agent (an agent or service login) | REST; MCP `call_operation`; MCP `preview_operation`; `meho policy explain` |
 
 Only the web console makes a person. A person's token used by REST, MCP
 or the command line is a personal agent.
+
+The runner uses REST and MCP. The console way is Task #7715. So every
+console line, and every "who approves" case whose request a person makes
+in the console (own request, another person's request), is "not
+covered", with the note "the console way is Task #7715".
 
 The "who approves" cases read a request of the run as the login of each
 role (`GET /api/v1/approvals/{id}`, the field `may_approve`). A role
@@ -68,14 +73,13 @@ the test process. This test runs them on a whole running install.
   `localhost` and the loopback address.
 - No call follows a redirect. A redirect is the answer, so a token never
   goes to another address.
-- It works in the tenant of the stand-in file (`tenant`): REST and MCP
-  calls send it, `meho policy explain` gets it in `MEHO_TENANT`, and the
-  browser chooses it. A login that is in several tenants, with no
-  `tenant` in the stand-in file, stops the run with exit code 2.
-- The browser types a password only on a page of the install's host, or
-  of the `sign_in_host` of the stand-in file.
+- The run has one tenant ID, fixed at the start. It comes from `tenant`
+  in the stand-in file, or from the admin login's health answer. Every
+  login must be able to work in it; if one cannot, the run stops with
+  exit code 2 before any call. REST and MCP calls send the ID, and
+  `meho policy explain` gets it in `MEHO_TENANT`.
 - It never approves a request.
-- It sends a call that can run (REST, MCP `call_operation`, the console)
+- It sends a call that can run (REST or MCP `call_operation`)
   only when the stand-in file marks the operation with `may_run: true`.
   One check decides this for every way in. Else that line is "not
   covered". So the person who writes the stand-in file picks, for each
@@ -87,13 +91,22 @@ the test process. This test runs them on a whole running install.
   reject, or a lookup that fails, is a `[left]` line, and the exit code
   is 1. A reject that answers HTTP 409 is a `[left]` line too: someone
   may have approved the request.
-- It never prints or writes a token or a password. It hides every one it
-  read in every text value before it writes the result. Then it checks
-  the written text for each one, as it is and as JSON writes it. If one
-  is still there, it writes nothing and ends with exit code 1.
-- A case that the install cannot run is "not covered", never passed. A
-  failed preview, at the start or before a call, is a failed line.
-- If the run stops early, it still writes the lines that ran.
+- Each lookup and each reject at the end stands alone: a fault, also a
+  broken answer, is a `[left]` line for that request, and the cleanup
+  goes on.
+- It never prints or writes a token or a password. Everything it prints
+  or writes goes through one writer. Each value is hidden before a text
+  is made from it. Then the writer checks the text for each secret, as
+  it is and as JSON writes it. If one is still there, it writes nothing
+  and ends with exit code 1.
+- A case that the install cannot run is "not covered", never passed.
+- A preview is good only with HTTP 200 and the status `ok`. Any other
+  preview, at the start or before a call, is a failed line, and no call
+  follows it. Only a level that differs on this install, or a known role
+  limit (HTTP 403 `insufficient_role`, for example a Reader who may not
+  make the request of an approval case), makes a case "not covered".
+- Each line is saved as soon as its way in finishes. If the run stops
+  early, it still writes the lines that ran, with only the kind of fault.
 
 ## Write the stand-in file
 
@@ -106,12 +119,11 @@ holds its token. An example with made-up names:
 | Key | What it holds |
 | --- | --- |
 | `install` | The address of the test install: `https://`, or `http://` for `localhost` and the loopback address. |
-| `tenant` | The tenant to test in. Needed when a login is in several tenants. |
-| `sign_in_host` | The host of the web console's sign-in page, when it is not the install's host. |
+| `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
-| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. A person can have a `console` block with `username_env` and `password_env`. |
+| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
-| `callers` | The login of each kind of caller: `person` (a person; its `console` block makes the console lines), `personal_agent` (a person), `service_agent`. For the hard limit also `personal_agent_with_agent_rule`, `service_agent_with_agent_rule` and `service_agent_with_standing_grant`. A login with the agent rule must differ from the login of `personal_agent` and of `service_agent`; with the same login, those cases are not covered. |
+| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. For the hard limit also `personal_agent_with_agent_rule`, `service_agent_with_agent_rule` and `service_agent_with_standing_grant`. A login with the agent rule must differ from the login of `personal_agent` and of `service_agent`; with the same login, those cases are not covered. |
 | `roles` | The login of each role, for the "who approves" cases. |
 | `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. |
 | `rules` | One operation for each rule of the rule table. The runner only asks its level. |
@@ -121,7 +133,11 @@ rule that lets the login of `..._with_agent_rule` run up to `dangerous`,
 and a standing grant of the login of `service_agent_with_standing_grant`
 for the `destructive` operation. Keep the agent rule away from the logins
 of `personal_agent` and `service_agent`: their cases test the default
-policy.
+policy. An agent rule matches by role, kind of caller and connector, so
+give the logins with the rule a role that the plain logins do not have.
+At the start the runner previews one operation as both logins of each
+pair. If they get the same answer, the agent rule cases are "not
+covered", and the note says why.
 
 The runner checks the level of each operation of `levels` first. An
 operation with another level on this install makes its cases "not
@@ -129,9 +145,8 @@ covered". A preview that fails makes its cases fail.
 
 ## Run it
 
-The scripts need Python 3.12 or newer and PyYAML. The console click also
-needs Playwright with Chromium (`pip install playwright` and
-`playwright install chromium`). From the root of the repo:
+The scripts need Python 3.12 or newer and PyYAML. From the root of the
+repo:
 
 ```bash
 python3 scripts/acceptance/policy_plan_cases.py --out cases.json
@@ -146,7 +161,7 @@ Exit codes:
 - `1`: a case failed, a request of the run may still wait, no cell was
   covered, or the run stopped early.
 - `2`: wrong use, a variable is not set, the install is not a test
-  install, or a login is in several tenants and no tenant is named.
+  install, or a login cannot work in the run's tenant.
 
 ## Read the result
 
@@ -178,12 +193,14 @@ The result file (`--out`) has one JSON line per case and way in:
 | `note` | Why it failed, or why it is not covered. |
 
 Some cells are never covered by this runner: a request with nobody known
-behind it, and a request of a call that runs at once (no request waits).
-A person's own request needs that person's `console` block.
+behind it, a request of a call that runs at once (no request waits), and
+the console way, which is Task #7715.
 
 The expected rule ids of the audit row are the ids that
 `backend/src/meho_backplane/policy/model.py` writes, for example
-`model:destructive_waits`. While parts of MEHO still decide by the older
+`model:destructive_waits`. A cell whose answer has no known rule id is
+still a case: only its rule check is not covered, and its note says so.
+While parts of MEHO still decide by the older
 rules, some lines fail. The result then shows which cells differ from the
 plan.
 

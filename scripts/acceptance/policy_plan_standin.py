@@ -36,7 +36,7 @@ CALLER_KEYS = (
 )
 
 #: Callers whose logins must differ: an agent rule changes the answer.
-_APART = (
+APART = (
     ("personal_agent", "personal_agent_with_agent_rule"),
     ("service_agent", "service_agent_with_agent_rule"),
 )
@@ -50,20 +50,11 @@ class StandInError(ValueError):
 
 
 @dataclass(frozen=True)
-class Console:
-    """A person's user name and password for the web console."""
-
-    username: str
-    password: str
-
-
-@dataclass(frozen=True)
 class Login:
     name: str
     kind: str
     role: str
     token: str
-    console: Console | None = None
 
 
 @dataclass(frozen=True)
@@ -91,7 +82,6 @@ class StandIn:
     install: str
     cli: str | None
     tenant: str | None
-    sign_in_host: str | None
     admin: Login
     callers: dict[str, Login]
     roles: dict[str, Login]
@@ -128,21 +118,7 @@ def _login(name: str, data: Any, env: Mapping[str, str], hider: Hider) -> Login:
     if role not in ROLES:
         raise StandInError(f"{where}.role: one of {', '.join(ROLES)}")
     token = _secret(env, data.get("token_env"), f"{where}.token_env", hider)
-    console = None
-    if data.get("console") is not None:
-        if kind != "person":
-            raise StandInError(f"{where}.console: only a person signs in to the web console")
-        block = data["console"]
-        if not isinstance(block, dict):
-            raise StandInError(f"{where}.console: must be a mapping")
-        user_env = _text(block.get("username_env"), f"{where}.console.username_env")
-        console = Console(
-            username=_text(env.get(user_env, ""), f"{where}.console: the variable {user_env}"),
-            password=_secret(
-                env, block.get("password_env"), f"{where}.console.password_env", hider
-            ),
-        )
-    return Login(name=name, kind=kind, role=role, token=token, console=console)
+    return Login(name=name, kind=kind, role=role, token=token)
 
 
 def _operation(where: str, data: Any) -> Operation:
@@ -191,7 +167,7 @@ def _check_callers(callers: dict[str, Login]) -> dict[str, str]:
         if key.startswith("service_agent") and login.kind == "person":
             raise StandInError(f"callers.{key}: an agent or service login")
     problems = {}
-    for plain, ruled in _APART:
+    for plain, ruled in APART:
         if plain in callers and ruled in callers and callers[plain].name == callers[ruled].name:
             del callers[ruled]
             problems[ruled] = (
@@ -261,12 +237,11 @@ def load_stand_in(
     logins = {str(n): _login(str(n), d, env, hider) for n, d in raw_logins.items()}
     callers = _pick(logins, data.get("callers"), "callers", CALLER_KEYS)
     problems = _check_callers(callers)
-    cli, tenant, host = data.get("cli"), data.get("tenant"), data.get("sign_in_host")
+    cli, tenant = data.get("cli"), data.get("tenant")
     return StandIn(
         install=_install(data.get("install")),
         cli=_text(cli, "cli") if cli is not None else None,
         tenant=_text(tenant, "tenant") if tenant is not None else None,
-        sign_in_host=_text(host, "sign_in_host") if host is not None else None,
         admin=_admin(logins, data.get("admin")),
         callers=callers,
         roles=_roles(logins, data.get("roles")),

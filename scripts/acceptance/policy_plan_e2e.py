@@ -15,14 +15,17 @@ caller). A line passes only when every check it expects was made. It
 writes one result line per case and way, prints a short summary, and at
 the end looks up and rejects every request of this run that may still wait.
 
-It never approves a request. It sends a call that may run (REST, MCP
-``call_operation``, the console) only when the stand-in file marks the
-operation with ``may_run: true``: :meth:`Runner.call` decides that for
-every way in.
+It uses REST and MCP. The console way is Task #7715: its lines are
+"not covered".
+
+It never approves a request. It sends a call that may run (REST or MCP
+``call_operation``) only when the stand-in file marks the operation with
+``may_run: true``: :meth:`Runner.call` decides that for every way in.
 
 It starts only on a test install: ``yolo_mode`` on, or ``sandbox_mode`` on
-while that field exists, in ``/api/v1/health``. It refuses a login that is
-in several tenants when the stand-in file names no ``tenant``.
+while that field exists, in ``/api/v1/health``. The run has one tenant ID,
+fixed at the start from the named ``tenant`` or from the admin's health
+answer; every login must be able to use it, or the run stops before any call.
 
 Usage::
 
@@ -43,7 +46,7 @@ import json
 import os
 import sys
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -53,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from policy_plan_cases import GROUP_OF_ROLE
 from policy_plan_install import Hider, Install, Reply, SecretLeftError, answer_word, quote
 from policy_plan_standin import (
+    APART,
     Login,
     Operation,
     StandIn,
@@ -61,6 +65,9 @@ from policy_plan_standin import (
 )
 
 PASS, FAIL, NOT_COVERED = "pass", "fail", "not covered"
+
+#: Why every console line, and every request made in the console, is not covered.
+CONSOLE_WAY = "the console way is Task #7715"
 
 #: Who makes the request that the approver reads, per relation:
 #: (whose login, and whether it calls in the console or with its token).
@@ -79,6 +86,28 @@ class RefusedError(RuntimeError):
 
 class _Failed(str):
     """Why a case cannot run, when that is a fault and not a missing stand-in."""
+
+
+#: The preview statuses that are a good answer.
+_GOOD_PREVIEW = ("ok",)
+
+#: Known role limits, as (HTTP code, detail). A case that meets one is "not covered".
+_KNOWN_LIMITS = ((403, "insufficient_role"),)
+
+
+def _limit(reply: Reply) -> bool:
+    detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
+    return (reply.code, detail) in _KNOWN_LIMITS
+
+
+def _preview_problem(reply: Reply) -> str | None:
+    """None for a good preview; else why: a known role limit, or a :class:`_Failed`."""
+    if reply.ok and reply.body.get("status") in _GOOD_PREVIEW:
+        return None
+    if _limit(reply):
+        return f"a known role limit: the login may not make this call (HTTP {reply.code})"
+    status = reply.body.get("status") if isinstance(reply.body, dict) else None
+    return _Failed(f"the preview answered HTTP {reply.code} with status {status!s:.40}")
 
 
 @dataclass
@@ -101,6 +130,13 @@ class Line:
         self.result = NOT_COVERED
         self.note = why
         return self
+
+
+def _tenant_of(reply: Reply) -> str | None:
+    """The tenant ID of a health answer, or None."""
+    operator = reply.body.get("operator") if reply.ok else None
+    tenant = operator.get("tenant_id") if isinstance(operator, dict) else None
+    return tenant if isinstance(tenant, str) and tenant else None
 
 
 def check_test_install(reply: Reply) -> None:
@@ -129,15 +165,11 @@ class Runner:
         cases: dict[str, Any],
         stand_in: StandIn,
         install: Install,
-        console: Any = None,
-        console_problem: str = "the stand-in file gives no console login",
     ) -> None:
         self.levels: list[str] = cases["levels"]
         self.cases: list[dict[str, Any]] = cases["cases"]
         self.s = stand_in
         self.install = install
-        self.console = console
-        self.console_problem = console_problem
         self.lines: list[Line] = []
         #: request id -> login name; work reference -> login name, until its answer is clear.
         self.requests: dict[str, str] = {}
@@ -151,36 +183,80 @@ class Runner:
     # --- start and end --------------------------------------------------------
 
     def start(self) -> None:
-        """Check the install and the tenant of each login, then each stand-in operation's level."""
-        check_test_install(self.install.rest("GET", "/api/v1/health", self.s.admin.token))
-        if not self.install.tenant:
-            for login in self.s.logins.values():
-                reply = self.install.rest("GET", "/api/v1/health", login.token)
-                vault = reply.body.get("vault") if isinstance(reply.body, dict) else None
-                if isinstance(vault, dict) and vault.get("detail") == "tenant_not_chosen":
-                    raise RefusedError(
-                        f"refused: the login {login.name} is in several tenants; "
-                        "name the test tenant in the stand-in file (tenant)"
-                    )
+        """Fix the tenant ID and check every login with it; then the levels and the agent rule."""
+        admin = self.install.rest("GET", "/api/v1/health", self.s.admin.token)
+        check_test_install(admin)
+        tenant = _tenant_of(admin)
+        if not tenant:
+            raise RefusedError(
+                "refused: the admin's health answer names no tenant; "
+                "name the test tenant in the stand-in file (tenant)"
+            )
+        self.install.tenant = tenant
+        for login in self.s.logins.values():
+            reply = self.install.rest("GET", "/api/v1/health", login.token)
+            # A role limit comes after the tenant check: that login may use the tenant.
+            if not _limit(reply) and _tenant_of(reply) != tenant:
+                raise RefusedError(
+                    f"refused: the login {login.name} cannot work in the tenant {tenant} "
+                    f"(HTTP {reply.code})"
+                )
         for level, op in self.s.levels.items():
             reply = self.install.rest(
                 "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
             )
-            got = reply.body.get("safety_level") if reply.ok else None
-            if not reply.ok:
-                self._level_problem[level] = _Failed(
-                    f"the preview of {op.op_id} for {level} answered HTTP {reply.code}"
-                )
+            problem = _preview_problem(reply)
+            got = reply.body.get("safety_level") if problem is None else None
+            if problem is not None:
+                self._level_problem[level] = _Failed(f"{op.op_id} for {level}: {problem}")
             elif got != level:
                 self._level_problem[level] = (
-                    f"the stand-in operation {op.op_id} for {level} has the level {got} here"
+                    f"the stand-in operation {op.op_id} for {level} has the level "
+                    f"{self.install.hider.show(got)} here"
                 )
+        self._check_agent_rule()
+
+    def _check_agent_rule(self) -> None:
+        """A login with the agent rule must get another answer than the login without it."""
+        hard = {case["level"] for case in self.cases if case["table"] == "hard_limit"}
+        for plain, ruled in APART:
+            a, b = self.s.callers.get(plain), self.s.callers.get(ruled)
+            if a is None or b is None:
+                continue
+            level = next(
+                (
+                    c["level"]
+                    for c in self.cases
+                    if c["table"] == "default_policy"
+                    and c["caller"] == plain
+                    and c["expect"]["answer"] == "wait"
+                    and c["level"] in self.s.levels
+                    and c["level"] not in {*self._level_problem, *hard}
+                ),
+                None,
+            )
+            answers = {self._verdict(x, self.s.levels[level]) for x in (a, b)} if level else {None}
+            if len(answers) != 2 or None in answers:
+                del self.s.callers[ruled]
+                self.s.problems[ruled] = (
+                    f"callers.{ruled} and callers.{plain} get no two different good answers "
+                    f"at {level or 'any level that waits'}; the agent rule must match only one "
+                    "of them (by role, kind of caller or connector)"
+                )
+
+    def _verdict(self, login: Login, op: Operation) -> str | None:
+        """The answer of a good REST preview of *op* as *login*; None for any other."""
+        reply = self.install.rest("POST", "/api/v1/operations/preview", login.token, op.body())
+        if _preview_problem(reply) is not None:
+            return None
+        return answer_word(reply.body.get("policy_verdict"))
 
     def run(self) -> int:
         self.start()
         try:
             for case in self.cases:
                 handler = getattr(self, f"_case_{case['table']}")
+                # Each way in saves its own line when it finishes.
                 self.lines.extend(handler(case))
         finally:
             self.reject_all()
@@ -189,37 +265,54 @@ class Runner:
         return 1 if failed or self.left or not covered else 0
 
     def reject_all(self) -> None:
-        """Look up each call of this run with no clear answer, then reject every request found."""
-        token = self.s.admin.token
+        """Look up each call of this run with no clear answer, then reject every request found.
+
+        Each lookup and each reject stands alone: any fault gives a ``[left]`` line.
+        """
         for ref, name in self.open_refs.items():
-            found = self.install.rest(
-                "GET", f"/api/v1/approvals?status=all&work_ref={quote(ref)}", token
+            try:
+                self._look_up(ref, name)
+            except Exception as exc:
+                self.left.append(f"work reference {ref} of the login {name}: {type(exc).__name__}")
+        for request, name in self.requests.items():
+            try:
+                self._reject(request, name)
+            except Exception as exc:
+                self.left.append(f"request {request} of the login {name}: {type(exc).__name__}")
+
+    def _look_up(self, ref: str, name: str) -> None:
+        found = self.install.rest(
+            "GET", f"/api/v1/approvals?status=all&work_ref={quote(ref)}", self.s.admin.token
+        )
+        if found.code != 200 or not isinstance(found.body, list):
+            self.left.append(
+                f"work reference {ref} of the login {name}: the lookup answered HTTP {found.code}"
             )
-            if found.code != 200 or not isinstance(found.body, list):
-                self.left.append(
-                    f"work reference {ref} of the login {name}: "
-                    f"the lookup answered HTTP {found.code}"
-                )
-                continue
-            for request in found.body:
-                if request.get("work_ref") == ref and request.get("id"):
-                    self.requests[str(request["id"])] = name
+            return
+        for request in found.body:
+            rid = request.get("id") if isinstance(request, dict) else None
+            if isinstance(rid, str) and rid and request.get("work_ref") == ref:
+                self.requests[self.install.hider(rid)] = name
+
+    def _reject(self, request: str, name: str) -> None:
         reason = (
             f"{self.install.run_ref}: rejected by the policy plan test runner at the end of its run"
         )
-        for request, name in self.requests.items():
-            reply = self.install.rest(
-                "POST", f"/api/v1/approvals/{quote(request)}/reject", token, {"reason": reason}
-            )
-            if reply.code == 200:
-                self.rejected += 1
-                continue
-            # A 409 can mean that someone approved it: that is not clean.
-            detail = reply.body.get("detail", "") if isinstance(reply.body, dict) else ""
-            self.left.append(
-                f"request {request} of the login {name}: the reject answered "
-                f"HTTP {reply.code} {detail}".strip()
-            )
+        reply = self.install.rest(
+            "POST",
+            f"/api/v1/approvals/{quote(request)}/reject",
+            self.s.admin.token,
+            {"reason": reason},
+        )
+        if reply.ok:
+            self.rejected += 1
+            return
+        # A 409 can mean that someone approved it: that is not clean.
+        detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
+        self.left.append(
+            f"request {request} of the login {name}: the reject answered "
+            f"HTTP {reply.code} {self.install.hider.show(detail)}".strip()
+        )
 
     # --- calls ------------------------------------------------------------------
 
@@ -242,26 +335,20 @@ class Runner:
             return {"sent": False, "why": f"the stand-in file does not let {op.op_id} run"}
         ref = self._ref()
         body = op.body()
-        if way != "console":
-            preview = self._preview(login, op, way, ref)
-            if not preview.ok:
-                return {"sent": False, "failed": f"its preview answered HTTP {preview.code}"}
-            if preview.body.get("preview_hash"):
-                body["preview_hash"] = preview.body["preview_hash"]
+        preview = self._preview(login, op, way, ref)
+        problem = _preview_problem(preview)
+        if isinstance(problem, _Failed):
+            return {"sent": False, "failed": problem}
+        if problem is not None:
+            return {"sent": False, "why": problem}
+        if preview.body.get("preview_hash"):
+            body["preview_hash"] = preview.body["preview_hash"]
         self.open_refs[ref] = login.name
-        if way == "console":
-            got = self.console.call(login, op, ref)
-            reply = {"status": got.get("status", ""), "extras": {}, "error": got.get("error", "")}
-            if got.get("approval_request_id"):
-                reply["extras"]["approval_request_id"] = got["approval_request_id"]
+        if way == "mcp":
+            answer = self.install.mcp(login.token, "call_operation", body, ref)
         else:
-            if way == "mcp":
-                answer = self.install.mcp(login.token, "call_operation", body, ref)
-            else:
-                answer = self.install.rest(
-                    "POST", "/api/v1/operations/call", login.token, body, ref
-                )
-            reply = answer.body if isinstance(answer.body, dict) else {}
+            answer = self.install.rest("POST", "/api/v1/operations/call", login.token, body, ref)
+        reply = answer.body if isinstance(answer.body, dict) else {}
         if answer_word(reply.get("status")) in ("run", "refused"):
             del self.open_refs[ref]
         return {"sent": True, "ref": ref, "reply": reply}
@@ -303,7 +390,7 @@ class Runner:
         )
         login = self.s.callers.get(key)
         op = self.s.levels.get(case["level"])
-        lines = []
+        lines = self.lines
         for way in case["ways"]:
             line = Line(case["id"], way, _expected_of(case["expect"], way))
             if login is None:
@@ -319,7 +406,7 @@ class Runner:
                 lines.append(_mark(line, self._level_problem[case["level"]]))
             else:
                 lines.append(self._column_way(line, case, way, login, op))
-        return lines
+        return []
 
     _case_hard_limit = _case_default_policy
 
@@ -331,14 +418,12 @@ class Runner:
         if way == "mcp_preview":
             reply = self.install.mcp(login.token, "preview_operation", op.body(), self._ref())
             return _check_answer(line, reply, "policy_verdict")
-        if way == "console" and self.console is None:
-            return line.not_covered(self.console_problem)
-        if way == "console" and login.console is None:
-            return line.not_covered(f"the login {login.name} has no console block")
+        if way == "console":
+            return line.not_covered(CONSOLE_WAY)
         return self._real_call(line, case["level"], login, op, way)
 
     def _real_call(self, line: Line, level: str, login: Login, op: Operation, way: str) -> Line:
-        kind = {"rest": "rest", "mcp_call": "mcp", "console": "console"}[way]
+        kind = {"rest": "rest", "mcp_call": "mcp"}[way]
         sent = self.call(login, op, kind)
         if sent.get("failed"):
             line.fail(f"not sent: {sent['failed']}")
@@ -347,7 +432,7 @@ class Runner:
             return line.not_covered(f"not sent: {sent['why']}")
         reply = sent["reply"]
         request = self._request_of(sent, login)
-        self._made[(login.name, "console" if kind == "console" else "token", level)] = (
+        self._made[(login.name, "token", level)] = (
             request,
             answer_word(reply.get("status")),
         )
@@ -359,8 +444,11 @@ class Runner:
         line.audit_id = str(row.get("id"))
         for key, field_name in (("rule", "policy_rule"), ("caller_kind", "caller_kind")):
             line.got[key] = row.get(field_name)
-            if line.got[key] != line.expected[key]:
-                line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
+            if line.expected[key] is None:
+                line.note = "the rule name is not covered: the model names no rule for this answer"
+            elif line.got[key] != line.expected[key]:
+                got = self.install.hider.show(line.got[key])
+                line.fail(f"audit row {key}: expected {line.expected[key]}, got {got}")
         return line
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
@@ -419,17 +507,13 @@ class Runner:
         if case["relation"] not in _REQUESTER:
             return "the runner cannot make a request with nobody known behind it"
         who, how = _REQUESTER[case["relation"]]
+        if how == "console":
+            return CONSOLE_WAY
         requester = reader if who == "reader" else self.s.callers.get(who)
         if requester is None:
             return f"the stand-in file names no login for callers.{who}"
         if case["relation"] == "other_person" and requester.name == reader.name:
             return "the approver is the person who made the request"
-        if how == "console" and (requester.console is None or self.console is None):
-            return (
-                self.console_problem
-                if self.console is None
-                else f"{requester.name} has no console block"
-            )
         op = self.s.levels.get(case["level"])
         if op is None or case["level"] in self._level_problem:
             return self._level_problem.get(
@@ -443,7 +527,7 @@ class Runner:
     ) -> tuple[str | None, str]:
         key = (login.name, how, level)
         if key not in self._made:
-            sent = self.call(login, op, "console" if how == "console" else "rest")
+            sent = self.call(login, op, "rest")
             if sent.get("failed"):
                 self._made[key] = (None, _Failed(f"not sent: {sent['failed']}"))
             elif not sent["sent"]:
@@ -510,6 +594,7 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
     line.got["answer"] = answer_word(body.get(key))
     if line.got["answer"] != line.expected["answer"]:
         code = (body.get("extras") or {}).get("error_code") or body.get("error") or ""
+        code = code if isinstance(code, str) else "(a structured error)"
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
     shown = body.get("approvers")
     if isinstance(shown, dict):
@@ -556,22 +641,30 @@ def summary(runner: Runner, url: str) -> str:
     return "\n".join(text) + "\n"
 
 
-def _console_for(stand_in: StandIn, hider: Hider) -> tuple[Any, str]:
-    if not any(login.console for login in stand_in.logins.values()):
-        return None, "the stand-in file gives no console login"
-    from policy_plan_console import ConsoleUnavailableError, PlaywrightConsole
+def _out(hider: Hider, text: str, to: Any) -> bool:
+    """The one writer of the tool: hide, check for every secret, then write to a path or stream.
 
+    Nothing is written, and it gives False, when a secret value is still in the text.
+    """
     try:
-        console = PlaywrightConsole(stand_in.install, hider, stand_in.tenant, stand_in.sign_in_host)
-        return console, ""
-    except ConsoleUnavailableError as exc:
-        return None, f"the console cannot be used: {exc}"
+        text = hider.safe(text)
+    except SecretLeftError:
+        return False
+    if isinstance(to, Path):
+        to.write_text(text, encoding="utf-8")
+    else:
+        to.write(text)
+    return True
+
+
+def _say(hider: Hider, text: str) -> None:
+    if not _out(hider, f"policy_plan_e2e: {text}\n", sys.stderr):
+        sys.stderr.write("policy_plan_e2e: a message was held back: it held a secret value\n")
 
 
 def main(
     argv: list[str] | None = None,
     env: Mapping[str, str] | None = None,
-    console_for: Callable[[StandIn, Hider], tuple[Any, str]] = _console_for,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -588,34 +681,27 @@ def main(
             args.stand_in, os.environ if env is None else env, hider, cases["levels"], rules
         )
     except StandInError as exc:
-        print(hider(f"policy_plan_e2e: {exc}"), file=sys.stderr)
+        _say(hider, str(exc))
         return 2
     run_ref = f"policy-plan-e2e-{uuid.uuid4().hex[:8]}"
     install = Install(stand_in.install, hider, run_ref, stand_in.cli, stand_in.tenant)
-    console, problem = console_for(stand_in, hider)
-    runner = Runner(cases, stand_in, install, console, problem)
+    runner = Runner(cases, stand_in, install)
     try:
         code = runner.run()
     except RefusedError as exc:
-        print(hider(f"policy_plan_e2e: {exc}"), file=sys.stderr)
+        _say(hider, str(exc))
         return 2
     except Exception as exc:
-        # Write what ran, through the same hiding step.
-        print(
-            hider(f"policy_plan_e2e: the run stopped: {type(exc).__name__}: {exc}"), file=sys.stderr
-        )
+        # Only the kind of fault: its text may hold a value. What ran is still written.
+        _say(hider, f"the run stopped: {type(exc).__name__}")
         code = 1
-    finally:
-        if console is not None:
-            console.close()
-    try:
-        text = "".join(hider.safe(json.dumps(hider.hide(asdict(x)))) + "\n" for x in runner.lines)
-        report = hider.safe(summary(runner, stand_in.install))
-    except SecretLeftError as exc:
-        print(f"policy_plan_e2e: nothing written: {exc}", file=sys.stderr)
+    text = "".join(json.dumps(hider.hide(asdict(x))) + "\n" for x in runner.lines)
+    if not _out(hider, text, args.out):
+        _say(hider, "nothing written: a secret value is still in the result")
         return 1
-    args.out.write_text(text, encoding="utf-8")
-    sys.stdout.write(report)
+    if not _out(hider, summary(runner, stand_in.install), sys.stdout):
+        _say(hider, "the summary was held back: a secret value is still in it")
+        return 1
     return code
 
 

@@ -131,7 +131,6 @@ a terminal "decided" fragment), so they leave the cookie untouched.
 
 from __future__ import annotations
 
-import re
 import uuid
 from typing import Final
 
@@ -305,10 +304,14 @@ _HISTORY_ORDERS: Final[frozenset[str]] = frozenset({"", "oldest", "newest"})
 #: bodies so both surfaces accept the same reasons (#3692).
 _MAX_REASON_LENGTH: Final[int] = MAX_REASON_LENGTH
 
+#: The known codes a refusal text can start with (``code: text``). Only
+#: these go to the ``error_code`` on the audit row of a refused click.
+REFUSAL_CODES: Final[frozenset[str]] = frozenset(
+    {"fresh_sign_in_required", "fresh_sign_in_already_used"}
+)
 #: The ``error_code`` on the audit row of a refused click whose text does
-#: not start with a code (``code: text``).
+#: not start with a known code and a colon.
 REFUSED_CLICK_CODE: Final[str] = "approval_refused"
-_ERROR_CODE = re.compile(r"[a-z][a-z0-9_]*")
 
 #: Where a new sign-in for an approval brings the person back to.
 _APPROVALS_PATH: Final[str] = "/ui/approvals"
@@ -1151,9 +1154,9 @@ async def _render_detail_modal(
 
 
 def _refusal_code(detail: object) -> str:
-    """The code that starts *detail* (``code: text``), else :data:`REFUSED_CLICK_CODE`."""
-    code = str(detail).split(":", 1)[0]
-    return code if _ERROR_CODE.fullmatch(code) else REFUSED_CLICK_CODE
+    """The known code that starts *detail* (``code: text``), else :data:`REFUSED_CLICK_CODE`."""
+    code, colon, _text = str(detail).partition(":")
+    return code if colon and code in REFUSAL_CODES else REFUSED_CLICK_CODE
 
 
 async def _decide(

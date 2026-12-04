@@ -56,8 +56,8 @@ that MEHO refused the click: `payload["outcome"]` is `refused`, and
 (for example `RightsChangeApprovalError`), or `error_code`
 `fresh_sign_in_required` when the console's own sign-in check refused it
 (`ui/routes/approvals/routes.py`, `_decide`). A refusal whose text does
-not start with a code gets the `error_code` `approval_refused`, never the
-text.
+not start with a known code (`REFUSAL_CODES`) and a colon gets the
+`error_code` `approval_refused`, never the text.
 
 A refused call's row says why (#5773). `payload["error"]` holds the
 `error_code` the caller got, a `reason_code`, and the `reason` text. The

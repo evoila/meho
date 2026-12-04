@@ -1843,8 +1843,9 @@ answers a refused click on Approve or Reject with a page, often with HTTP
 and the kind of reason in `error`: `exception_class` (for example
 `RightsChangeApprovalError`), or `error_code` `fresh_sign_in_required`
 when the sign-in of the session cannot approve. `error_code` always holds
-a code, never a sentence: a refusal whose text does not start with a code
-(`code: text`) gets `approval_refused`.
+a code, never a sentence. It is a known code (`REFUSAL_CODES`:
+`fresh_sign_in_required`, `fresh_sign_in_already_used`) when the text
+starts with that code and a colon. Every other text gets `approval_refused`.
 
 Run approvals (`RunApprovalService.approve`): a list with a rights-change
 operation is refused for everyone (`rights_change_required`): a run

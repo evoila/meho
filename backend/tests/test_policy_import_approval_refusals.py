@@ -137,8 +137,11 @@ async def test_a_refused_click_over_rest_records_nothing(
         ("Your sign-in cannot approve this request.", approval_routes.REFUSED_CLICK_CODE),
         ("The mistakes: one, two.", approval_routes.REFUSED_CLICK_CODE),
         ("fresh_sign_in_required: Sign in again.", "fresh_sign_in_required"),
+        ("denied", approval_routes.REFUSED_CLICK_CODE),
+        ("unknown_word: Sign in again.", approval_routes.REFUSED_CLICK_CODE),
+        ("", approval_routes.REFUSED_CLICK_CODE),
     ],
-    ids=["sentence", "sentence-with-colon", "code"],
+    ids=["sentence", "sentence-with-colon", "code", "one-word", "unknown-code", "empty"],
 )
 async def test_the_audit_row_of_a_refused_console_click_holds_a_code(
     client: TestClient,
@@ -147,7 +150,7 @@ async def test_the_audit_row_of_a_refused_console_click_holds_a_code(
     detail: str,
     code: str,
 ) -> None:
-    """A refusal text that does not start with a code gets the fixed code, never the text."""
+    """Only a known code and a colon give the code; every other text gets the fixed code."""
     request = await _install_request(embedding)
 
     async def _refuse(*_args: Any, **_kwargs: Any) -> Any:

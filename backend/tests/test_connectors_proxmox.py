@@ -27,7 +27,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -45,6 +45,8 @@ from meho_backplane.connectors.proxmox.ops import (
     PROXMOX_READ_OPS,
     ProxmoxMethodError,
     ProxmoxPathError,
+    check_api_get_path,
+    state_changing_read,
     validate_api_path,
     validate_method,
 )
@@ -682,3 +684,78 @@ async def test_approved_write_trace_and_agent_copy_hold_no_body(
     assert rows[0]["attributes"]["response_body"] == SECRET_FAMILY_OMITTED_MARKER
     assert _MADE_UP_ANSWER_VALUE not in json.dumps(window)
     assert _MADE_UP_ANSWER_VALUE not in json.dumps(handle_json)
+
+
+@pytest.mark.asyncio
+async def test_api_get_refuses_exec_status_before_any_request(
+    proxmox_dispatch: ProxmoxConnector,
+) -> None:
+    """Reading exec-status removes a finished command's output, so it is refused."""
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"data": {}})
+        result = await _dispatch(
+            "proxmox.api.get",
+            {"path": "nodes/pve/qemu/100/agent/exec-status", "query": {"pid": 42}},
+        )
+    assert result["status"] != "ok", result
+    assert result["extras"]["error_code"] == "invalid_params", result
+    assert route.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "nodes/pve/qemu/100/agent/exec-status",
+        "nodes/pve/qemu/100/agent/./exec-status/",
+        "NODES/pve/QEMU/100/AGENT/EXEC-STATUS",
+    ],
+)
+def test_state_changing_read_names_exec_status(path: str) -> None:
+    assert state_changing_read(path) is not None
+    assert check_api_get_path({"path": path}) is not None
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["cluster/resources", "nodes/pve/qemu/100/agent/info", "nodes/pve/qemu/100/status/current"],
+)
+def test_state_changing_read_lets_plain_reads_pass(path: str) -> None:
+    assert state_changing_read(path) is None
+    assert check_api_get_path({"path": path}) is None
+
+
+@pytest.mark.asyncio
+async def test_api_get_handler_refuses_exec_status_too() -> None:
+    """The handler checks the path again, so a direct call sends nothing either."""
+    connector = ProxmoxConnector(credentials_loader=_token_loader)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"data": {}})
+        with pytest.raises(ProxmoxPathError):
+            # The path check runs before the target is used.
+            await connector.api_get(
+                _OPERATOR, cast(Any, None), {"path": "nodes/pve/qemu/100/agent/exec-status"}
+            )
+    assert route.call_count == 0
+    await connector.aclose()
+
+
+def test_api_get_declares_a_read() -> None:
+    op = next(o for o in PROXMOX_READ_OPS if o.op_id == "proxmox.api.get")
+    assert (op.effect, op.deletes, op.cannot_be_undone) == ("read", False, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leaf", ["list", "download"])
+async def test_api_get_refuses_file_restore_before_any_request(
+    proxmox_dispatch: ProxmoxConnector, leaf: str
+) -> None:
+    """Reading files from a backup can start a restore VM, so it is refused."""
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"data": []})
+        result = await _dispatch(
+            "proxmox.api.get",
+            {"path": f"nodes/pve/storage/backup/file-restore/{leaf}", "query": {"filepath": "/"}},
+        )
+    assert result["status"] != "ok", result
+    assert result["extras"]["error_code"] == "invalid_params", result
+    assert route.call_count == 0

@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.13",
+  "kit_version": "1.14",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -152,6 +152,9 @@
       "kind": "class"
     },
     "Operator": {
+      "kind": "class"
+    },
+    "OperatorTokenRequiredError": {
       "kind": "class"
     },
     "PermissionPreflight": {

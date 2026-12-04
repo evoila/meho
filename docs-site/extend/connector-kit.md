@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.13**.
+The kit version this page describes: **1.14**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -101,6 +101,7 @@ part that starts with an underscore is private by its name too.
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
 | Errors | `VaultClientError` | MEHO could not log in to Vault for the caller. |
+| Errors | `OperatorTokenRequiredError` | A call needs a person's sign-in and has none. Raise it when your connector needs the target's secret and the caller is MEHO's own caller, for example a scheduled run. It is a `VaultCredentialsReadError`, for any secret store. Needs kit 1.14 or higher. |
 | Caller | `Operator` | The person or agent who called. Pass it on. |
 | Caller | `synthesise_system_operator` | MEHO's own caller, for checks that run without a person. |
 | Caller | `is_system_operator` | Check if the caller is MEHO's own caller. |

@@ -3385,7 +3385,13 @@ result of an operation.</p>
 <li><strong>REST, for every operation:</strong> <code>POST /api/v1/approvals/&lt;id&gt;/reveal</code>.</li>
 <li><strong>Command line, for a Vault secret read (<code>vault.kv.read</code>):</strong>
   <code>meho secret read --approval &lt;id&gt; --field &lt;name&gt;</code>.</li>
-<li><strong>Console, for a Vault secret read:</strong> "Show value" in the Vault view.</li>
+<li><strong>Console, for every operation:</strong> the value page,
+  <code>/ui/secret-values/&lt;id&gt;</code>. The Vault view and the approval page link
+  to it. The console shows the value only when you signed in again
+  in the last 5 minutes; otherwise it shows a link to sign in again.
+  One sign-in covers every value you open in those 5 minutes. Each
+  shown value writes an audit row that says it was shown in the web
+  console.</li>
 <li><strong>MCP (an AI tool such as Claude Code):</strong> call <code>call_operation</code>
   again with the same <code>connector_id</code> and <code>op_id</code>, and
   <code>approval_request_id: &lt;id&gt;</code>. Send nothing else. This needs the

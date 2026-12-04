@@ -4473,6 +4473,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The web console shows a secret value only when the person signed in again in the last 5 minutes (the console's second sign-in at <code>/ui/auth/approval-sign-in</code>, with the console approval client <code>UI_KEYCLOAK_APPROVE_CLIENT_ID</code>, default <code>meho-web-approve</code>). This holds for the Vault read, a call with <code>reveal_secret</code> on the Operations page, and the new value page <code>/ui/secret-values/&lt;id&gt;</code>, which shows the value of an approved request for every operation. Without the fresh sign-in nothing runs and the console shows a link to sign in again. The route <code>POST /ui/vault/read/reveal</code> is gone: the Vault "Show value" link opens the value page. Each shown value, and each try refused for the sign-in, writes one <code>secret_value.web_console</code> audit row with <code>shown_in: "web_console"</code>, <code>outcome</code> (<code>shown</code>, <code>refused</code> or <code>failed</code>), <code>reason</code>, and no value. On the value page every try writes exactly one such row.</td>
+<td>Check that the console approval client exists in Keycloak and its redirect URI <code>&lt;BACKPLANE_URL&gt;/ui/auth/approval-callback</code> is set, so people can sign in again before they see a value. No other action.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td><code>APPROVAL_ALLOW_DELEGATED_DECISION</code> is gone. A delegated decision (an approve or reject whose reason ends with an <code>Instructed-by:</code> block) is allowed only while test mode <code>YOLO_MODE</code> is on. The chart key <code>config.approvalAllowDelegatedDecision</code> is refused by Helm. <code>features.approval_queue.delegated_decision_posture</code> on <code>GET /ready</code> is gone; <code>features.approval_queue.yolo_mode</code> shows test mode instead. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.</td>
 <td>Remove <code>config.approvalAllowDelegatedDecision</code> from your Helm values before the upgrade, else <code>helm upgrade</code> fails. An install that needs delegated decisions must be a test install with test mode on.</td>
 </tr>

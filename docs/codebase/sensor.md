@@ -468,7 +468,9 @@ again after the same number of refused logins.
 - the target refused the sign-in, or the connector answered with an error
   (`reason: dispatch_not_ok`),
 - the call ran out of time (`reason: evaluation_timeout`),
-- the call raised an error (`reason: dispatch_error`).
+- the call raised an error (`reason: dispatch_error`),
+
+and in each case the call reached the connector.
 
 MEHO stores such a result as `unknown` by default. A Sensor with
 `failed_call_state` set to `degraded` or `critical` stores that state
@@ -481,19 +483,24 @@ mail a Dashboard that mails only at `critical`, when a sign-in is refused.
   `failed_call_state=critical` stores `critical` and adds `degraded`. The
   re-check window (`retry_times`), the `for_seconds` hold, the mails and
   the investigator read the stored state as before.
-- Only a dispatch status of `error` or `not_found` counts as a failed
-  call. MEHO's own refusal before it calls the target (its rate limit
-  `rate_limited`, a policy denial `denied`, a wait for approval) stays
-  `unknown`, whatever the setting says.
+- The setting applies only when the call reached the connector. The
+  dispatcher marks this in one place, right before the connector's handler
+  starts (`operations/connector_ran.py`). Every end before that point is
+  MEHO's own decision and stays `unknown`, whatever the setting says: a
+  rate limit, a policy refusal, a call that waits for a person, parameters
+  that do not fit the operation (`invalid_params`), a stop while MEHO
+  shuts down, an unknown operation or target. An end that is added later
+  stays `unknown` too, because it does not set the mark.
 - Other `unknown` results stay `unknown`: a target that does not resolve,
   an operation that is no longer a safe read, a rule that cannot read the
   answer, an answer too large to check.
 - A Sensor on a satellite runner (`runner_name`) uses the same setting for
   a result with `status=error` (`reason: runner_error`). A result the runner
   refused to run (`runner_refused`) stays `unknown`.
-- The setting is set at create and at edit (REST and the console), in the
-  Dashboard file and with `meho sensor create|edit --failed-call-state`. A
-  Sensor without it keeps `unknown`. The MCP tools do not take or show it.
+- The setting is set at create and at edit through REST, in the Dashboard
+  file and with `meho sensor create|edit --failed-call-state`. The
+  console's sensor page only shows Sensors; it does not set it. A Sensor
+  without it keeps `unknown`. The MCP tools do not take or show it.
 - The Dashboard file export leaves the field out when it is `unknown`, so
   the file still imports on a site whose importer does not know the field.
   The import reads a missing field as `unknown`.

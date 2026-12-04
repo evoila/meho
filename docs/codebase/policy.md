@@ -948,7 +948,9 @@ nine attribute rules. Do not edit the tables below by hand. Change the file,
 then write the docs again from `backend/`:
 `uv run python -m scripts.write_policy_plan_tables`.
 `backend/tests/test_policy_plan_tables.py` fails when a table here differs
-from the file, and names the table, the row and the cell.
+from the file, and names the table, the row and the cell. The same file
+gives the test cases that run on a test install
+([policy-plan-e2e.md](../acceptance/policy-plan-e2e.md)).
 
 **The default policy.** The answer by risk level and kind of caller. A cell
 marked "an admin may change it" is one that an admin may set to `run`.

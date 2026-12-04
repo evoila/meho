@@ -83,8 +83,8 @@ CALL_FLOW_STEPS: Final[tuple[tuple[frozenset[str], str], ...]] = (
         "`params`. Use only the parameters of the contract. If the answer "
         "says `invalid_params`, fix `params` before you call again. A call "
         "with `reveal_secret: true` does not run: it gets a link to the web "
-        "console, where a person sees the value. MEHO never sends a secret "
-        "value here.",
+        "console, where a person sees the value. A call with "
+        "`reveal_secret: true` never returns a value here.",
     ),
     (
         frozenset({"result_query"}),

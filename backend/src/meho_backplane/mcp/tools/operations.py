@@ -889,7 +889,8 @@ register_mcp_tool(
                         "and a secret read hides every value. A call with "
                         "`reveal_secret: true` does not run: it gets a link "
                         "to the web console, where a person sees the value. "
-                        "MEHO never sends a secret value here."
+                        "A call with `reveal_secret: true` never returns a "
+                        "value here."
                     ),
                 },
                 "work_ref": {

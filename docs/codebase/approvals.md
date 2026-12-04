@@ -2851,7 +2851,10 @@ link are in `operations/reveal_in_console.py`).
   the command line, REST and MCP. An approval does not change this.
 - **Where.** Right after the operation lookup, before every other check.
   Only a blocked person, a stopping pod and the target name lookup answer
-  before it. The preview asks the same function and answers the same.
+  before it. The preview asks the same function at the same place. It
+  answers `status: "error"` with the same `error` and `extras` (the form
+  of a preview refused before it would wait), which the REST preview model
+  and the MCP output schema accept.
 - **What happens.** The call does not run and MEHO makes no approval
   request, also at a level that would run at once. The policy gate is
   not asked. `_protect_secret_values` never builds the `"revealed"` view
@@ -2882,7 +2885,7 @@ link are in `operations/reveal_in_console.py`).
 Tests: `tests/test_reveal_in_console_only.py` (REST and MCP),
 `tests/test_reveal_console_value_page.py` (hosted agent runs, the token
 fetch of an approved request, every check after the link, the preview),
-`tests/test_console_value_page_mark_source.py` (only the three pages set
+`tests/cross/test_console_value_page_mark_source.py` (only the three pages set
 the mark),
 `tests/test_secret_values_hidden.py` (every kind of login, both levels,
 the link), `cli/internal/cmd/operation/call_reveal_link_test.go`.
@@ -2935,7 +2938,9 @@ for the person who asked, not a run. The code is in
   `meho secret read --approval <id>` and, with `MCP_REVEAL_FETCH` on,
   `call_operation` with `approval_request_id` on MCP
   ([mcp.md](mcp.md#getting-an-approved-secret-value-on-mcp-mcp_reveal_fetch-off-by-default))
-  carry no mark: they are refused with `console_only` (REST: `409
+  carry no mark. The state of the request is answered first, read only:
+  not approved yet, `already_used`, `window_passed`. A fetch that would
+  get the value is refused with `console_only` (REST: `409
   reveal_console_only`), the fixed sentence and the link to the value
   page. Nothing runs and nothing is used up. The try writes its one
   `approval.reveal` row.

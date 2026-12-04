@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Final
 
 _MARK: Final[str] = "console_value_page"
-_SOURCE: Final[Path] = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SOURCE: Final[Path] = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 #: The modules that may set the mark: one line each.
 _CONSOLE_VALUE_PAGES: Final[frozenset[str]] = frozenset(

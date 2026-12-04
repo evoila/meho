@@ -486,6 +486,9 @@ async def run_once_for_requester(
             )
         if way == "call" and is_secret_reveal(request):
             raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
+        # The state of the request is answered first (read only); only a
+        # fetch that would get the value gets the console link instead.
+        _check_fetch(request, now=now or datetime.now(UTC), way=way)
         if (
             way == "reveal"
             and is_secret_reveal(request)
@@ -496,7 +499,6 @@ async def run_once_for_requester(
             raise RevealFetchRefusedError(
                 CONSOLE_ONLY, f"{REVEAL_IN_CONSOLE_TEXT} {value_page_link(request.id)}"
             )
-        _check_fetch(request, now=now or datetime.now(UTC), way=way)
     except RevealFetchRefusedError as refusal:
         await _write_try_row(operator, request, way, refusal.code)
         raise

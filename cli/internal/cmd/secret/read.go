@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -100,9 +102,9 @@ func newReadCmd() *cobra.Command {
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if approvalID != "" {
-				return runReadApproved(cmd, approvalID, field, backplaneOverride)
+				return runReadApproved(cmd, approvalID, backplaneOverride)
 			}
-			return runRead(cmd, targetName, args[0], args[1], field, backplaneOverride)
+			return runRead(cmd, targetName, args[0], args[1], backplaneOverride)
 		},
 	}
 	cmd.Flags().StringVar(&targetName, "target", "",
@@ -128,7 +130,7 @@ func newReadCmd() *cobra.Command {
 // the envelope uses `meho vault kv read --json`.
 func runRead(
 	cmd *cobra.Command,
-	targetName, mount, path, field, backplaneOverride string,
+	targetName, mount, path, backplaneOverride string,
 ) error {
 	// Guardrail 1 — pipe-only. Refuse before dispatching so a
 	// fat-fingered interactive invocation never even fetches the
@@ -147,46 +149,41 @@ func runRead(
 		return output.RenderError(cmd.ErrOrStderr(), classifyBackplaneError(err), false)
 	}
 
-	// mount + path, plus reveal_secret: this verb's whole contract is to
-	// pipe the raw credential value onward, so it opts out of the
-	// dispatcher's default credential_read response scrub (#2467). Without
-	// it the backplane returns a key-name-scrubbed envelope and --field
-	// would extract the redaction sentinel instead of the secret. The
-	// dispatcher strips reveal_secret before validating against the op
-	// schema and stamps the reveal on the audit row (the field name is
-	// still extracted client-side, so it never crosses the wire).
+	// mount + path, plus reveal_secret: the read asks for the values, so
+	// the backplane answers with the console link. The dispatcher strips
+	// reveal_secret before validating against the op schema and stamps
+	// the reveal on the audit row.
 	params := map[string]any{"mount": mount, "path": path, "reveal_secret": true}
 	r, err := vaultConn.Call(cmd.Context(), backplaneURL, opKVRead, targetName, params)
 	if err != nil {
 		return renderRequestError(cmd, backplaneURL, err, false)
 	}
 
-	// A non-ok dispatch (error / denied / awaiting_approval / invalid
-	// status) never yields a value. Route it through the shared render so
-	// the diagnostic lands on stderr and the exit code matches the rest of
-	// the CLI — but pin the output writer to stderr so no envelope text
-	// leaks onto the value channel.
-	return writeFieldValue(cmd, r, field)
-}
-
-// writeFieldValue writes the --field value of an ok read result to
-// stdout, or routes a non-ok result to stderr. It is the one place both
-// a direct read and the read of an approved request write the value.
-func writeFieldValue(cmd *cobra.Command, r *dispatch.CallResult, field string) error {
 	if r.Status != "ok" {
 		return renderNonOKToStderr(cmd, r)
 	}
-
-	value, err := extractField(r.Result, field)
-	if err != nil {
-		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), false)
+	query := url.Values{"connector_id": {vaultConnectorID}, "op": {opKVRead}}
+	if targetName != "" {
+		query.Set("target", targetName)
 	}
+	printConsoleLink(cmd, consoleBase(backplaneURL)+"/ui/operations?"+query.Encode())
+	return dispatch.ErrOpError
+}
 
-	// The one and only thing this verb ever writes to stdout: the raw
-	// value bytes, nothing added. No key, no envelope, no quoting, no
-	// trailing newline — a piped consumer gets exactly the credential.
-	fmt.Fprint(cmd.OutOrStdout(), value)
-	return nil
+// consoleOnlyText is the sentence the backplane sends with the console link.
+const consoleOnlyText = "MEHO shows secret values only in the web console. " +
+	"A person opens this link, runs the read there and sees the value:"
+
+// printConsoleLink writes the sentence and link on stderr. The command
+// writes no value: an answer that holds one is thrown away, also when a
+// backplane sends it.
+func printConsoleLink(cmd *cobra.Command, link string) {
+	fmt.Fprintf(cmd.ErrOrStderr(), "meho: %s %s\n", consoleOnlyText, link)
+}
+
+// consoleBase is the backplane URL without a trailing slash.
+func consoleBase(backplaneURL string) string {
+	return strings.TrimRight(backplaneURL, "/")
 }
 
 // renderNonOKToStderr surfaces a non-ok dispatch result on stderr and
@@ -227,7 +224,7 @@ func renderNonOKToStderr(cmd *cobra.Command, r *dispatch.CallResult) error {
 // sentence and the link to the value page in the web console, so the
 // command writes no value and prints that answer on stderr. The pipe-only
 // guard and the stdout/stderr split are the same as runRead.
-func runReadApproved(cmd *cobra.Command, idArg, field, backplaneOverride string) error {
+func runReadApproved(cmd *cobra.Command, idArg, backplaneOverride string) error {
 	if stdoutIsTTY() {
 		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(
 			"refusing to write a raw secret to a terminal; `meho secret read` is "+
@@ -266,7 +263,11 @@ func runReadApproved(cmd *cobra.Command, idArg, field, backplaneOverride string)
 	if serr != nil {
 		return output.RenderError(cmd.ErrOrStderr(), serr, false)
 	}
-	return writeFieldValue(cmd, r, field)
+	if r.Status != "ok" {
+		return renderNonOKToStderr(cmd, r)
+	}
+	printConsoleLink(cmd, consoleBase(backplaneURL)+"/ui/secret-values/"+requestID.String())
+	return output.RenderError(cmd.ErrOrStderr(), output.Unexpected("no value written"), false)
 }
 
 // statusTokenExpired is HTTP 401: the stored token has expired, so the
@@ -326,61 +327,4 @@ func approvedReadResult(v *api.ApprovalRevealResult) (*dispatch.CallResult, *out
 			"request %s is not a secret read (op_id=%q)", v.ApprovalRequestId, r.OpID))
 	}
 	return &r, nil
-}
-
-// extractField decodes the vault.kv.read result envelope ({data: {...},
-// version: N}) and returns the raw string value at data[field]. It fails
-// closed: a missing field, a null value, or a non-string/non-scalar value
-// is an error (written to stderr by the caller), never a partial or coerced
-// value on stdout.
-func extractField(raw json.RawMessage, field string) (string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", fmt.Errorf("read returned an empty result envelope; no %q field to extract", field)
-	}
-	var env struct {
-		Data map[string]json.RawMessage `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return "", fmt.Errorf("decode read result envelope: %w", err)
-	}
-	if env.Data == nil {
-		return "", fmt.Errorf("read result has no data map; cannot extract field %q", field)
-	}
-	rawVal, ok := env.Data[field]
-	if !ok {
-		return "", fmt.Errorf("field %q not present in the secret at this path", field)
-	}
-	return scalarToString(rawVal, field)
-}
-
-// scalarToString renders a single JSON scalar (string, number, or bool)
-// as its raw string form for stdout. A string yields its unquoted bytes; a
-// number or bool yields its literal JSON text (which is already the raw
-// form). A null, object, or array is rejected — those are not a single
-// credential value and must not be silently stringified onto the value
-// channel.
-func scalarToString(raw json.RawMessage, field string) (string, error) {
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return "", fmt.Errorf("decode field %q: %w", field, err)
-	}
-	switch tv := v.(type) {
-	case string:
-		return tv, nil
-	case bool:
-		if tv {
-			return "true", nil
-		}
-		return "false", nil
-	case float64:
-		// json.Number-free path: re-render the original raw bytes rather
-		// than the float64 round-trip, so integers and large / precise
-		// numbers keep their exact source text (e.g. "12345678901234567").
-		return string(raw), nil
-	case nil:
-		return "", fmt.Errorf("field %q is null; no value to write", field)
-	default:
-		return "", fmt.Errorf("field %q is not a scalar value (got a JSON object/array); "+
-			"secret read writes single credential fields only", field)
-	}
 }

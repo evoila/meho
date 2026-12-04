@@ -151,6 +151,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_yolo_mode.py",
     # The import lines of every module in tests/ and scripts/ (the light test list).
     "tests/cross/test_light_tests.py",
+    # Who sets the mark of a console value page, read from every module in the package.
+    "tests/cross/test_console_value_page_mark_source.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

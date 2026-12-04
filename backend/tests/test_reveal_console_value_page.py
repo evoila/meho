@@ -16,7 +16,9 @@ in to the console with no agent acting for them. These tests check:
 * a copied or delegated caller has no way to carry the mark;
 * a reveal call without the mark gets the link before every check that
   could refuse it, and writes its row;
-* the preview says the same as the call.
+* a fetch of a used or expired request gets that state first, with no link;
+* the preview says the same as the call, at the same place, in a form the
+  REST preview model and the MCP output schema accept.
 """
 
 from __future__ import annotations
@@ -24,9 +26,11 @@ from __future__ import annotations
 import contextvars
 import types
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+import jsonschema
 import pytest
 import structlog
 from fastapi.testclient import TestClient
@@ -39,6 +43,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.registry import get_tool
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import dispatch, dispatcher, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_denied
@@ -262,6 +267,42 @@ async def test_a_rest_fetch_of_a_console_request_writes_one_row_per_try(
     ]
 
 
+async def _decided_a_day_ago(request_id: UUID) -> None:
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        row.decided_at = datetime.now(UTC) - timedelta(days=1)
+        await session.commit()
+
+
+@pytest.mark.usefixtures("vault_ops")
+@pytest.mark.parametrize(
+    ("state", "code"),
+    [("used", "reveal_already_used"), ("expired", "reveal_window_passed")],
+)
+async def test_a_rest_fetch_gets_the_state_of_the_request_first(
+    client: TestClient, state: str, code: str
+) -> None:
+    """A used or expired request: the answer says so, with no link, and claims nothing."""
+    request_id = await approved_reveal(_PERSON)
+    if state == "used":
+        await fetch_on_value_page(_PERSON, request_id)
+    else:
+        await _decided_a_day_ago(request_id)
+    before = await _all_rows()
+
+    answer = client.post(f"/api/v1/approvals/{request_id}/reveal")
+
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["detail"].startswith(f"{code}: ")
+    assert "/ui/secret-values/" not in answer.text
+    assert SECRET_VALUE not in answer.text
+    assert await _rows_since(before) == [
+        ("APPROVAL", "approval.reveal"),
+        ("POST", f"/api/v1/approvals/{request_id}/reveal"),
+    ]
+
+
 @pytest.mark.usefixtures("vault_ops")
 async def test_an_mcp_fetch_of_a_console_request_writes_one_row(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -442,15 +483,61 @@ async def test_the_preview_of_a_reveal_without_the_mark_says_the_link(op_id: str
     preview = await preview_operation(_PERSON, {**arguments, "params": _params(op_id)})
     call = await call_operation(_PERSON, {**arguments, "params": _params(op_id)})
 
-    assert preview["status"] == call["status"] == "denied"
-    assert preview["policy_verdict"] == "deny"
+    # The preview answers in the form of a refusal before the wait: an error
+    # with the same text and the same extras as the call.
+    assert call["status"] == "denied"
+    assert preview["status"] == "error"
     assert preview["error"] == call["error"]
-    for key in ("reveal", "console_link", "reason_code"):
+    for key in ("reveal", "console_link", "reason_code", "error_code"):
         assert preview["extras"][key] == call["extras"][key]
 
     # With the mark, the console's preview of the same call says what the call does.
     marked = await preview_operation(
         _IN_CONSOLE, {**arguments, "params": _params(op_id)}, console_value_page=True
     )
-    assert marked["status"] != "denied", marked
-    assert "console_link" not in marked.get("extras", {})
+    assert "console_link" not in marked.get("extras", {}), marked
+
+
+@pytest.mark.usefixtures("vault_ops")
+async def test_the_preview_link_passes_the_rest_model_and_the_mcp_output_schema(
+    client: TestClient,
+) -> None:
+    arguments = {"connector_id": CONNECTOR_ID, "op_id": READ_OP, "params": _params(READ_OP)}
+
+    rest = client.post("/api/v1/operations/preview", json=arguments)
+    mcp = post_mcp(
+        client,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "preview_operation", "arguments": arguments},
+        },
+    )
+
+    assert rest.status_code == 200, rest.text
+    assert rest.json()["status"] == "error"
+    assert rest.json()["extras"]["reveal"] == "console_only"
+    structured = mcp.json()["result"]["structuredContent"]
+    tool = get_tool("preview_operation")
+    assert tool is not None
+    jsonschema.validate(structured, tool[0].outputSchema)
+    assert structured["extras"]["console_link"] == rest.json()["extras"]["console_link"]
+
+
+@pytest.mark.usefixtures("vault_ops")
+async def test_with_the_target_left_out_preview_and_call_both_give_the_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An operation that needs a target: the link comes before ``target_required``."""
+    monkeypatch.setattr(dispatcher, "descriptor_requires_target", lambda *_args: True)
+    arguments = {"connector_id": CONNECTOR_ID, "op_id": READ_OP, "target": None}
+
+    call = await call_operation(_PERSON, {**arguments, "params": _params(READ_OP)})
+    preview = await preview_operation(_PERSON, {**arguments, "params": _params(READ_OP)})
+    without_reveal = await preview_operation(_PERSON, {**arguments, "params": {"path": "app/db"}})
+
+    assert call["extras"]["reveal"] == "console_only"
+    assert preview["extras"]["reveal"] == "console_only"
+    assert preview["error"] == call["error"]
+    assert without_reveal["extras"]["error_code"] == "target_required"

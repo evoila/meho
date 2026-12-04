@@ -81,13 +81,12 @@ func TestReadFieldRequired(t *testing.T) {
 	}
 }
 
-// ---------- raw-value-only contract ----------
+// ---------- no value on stdout ----------
 
-// TestSecretRead — the load-bearing acceptance criterion. With a mock
-// backplane returning status=ok and result.data.<field>=<v>, stdout must
-// equal EXACTLY <v>: no key name, no envelope, no quoting, no trailing
-// newline.
-func TestSecretRead(t *testing.T) {
+// TestSecretReadWritesNoValue — a backplane that still answers a read
+// with the value: the command throws the value away, stdout stays empty,
+// and stderr holds the sentence and the link to the web console.
+func TestSecretReadWritesNoValue(t *testing.T) {
 	const field = "password"
 	const value = "s3cr3t-p@ss"
 
@@ -117,13 +116,18 @@ func TestSecretRead(t *testing.T) {
 		"--target", "vault-lab", "--field", field,
 		"--backplane", srv.URL, "secret", "app/db",
 	})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("execute: %v (stderr=%s)", err, errBuf.String())
+	if err := cmd.Execute(); !errors.Is(err, dispatch.ErrOpError) {
+		t.Fatalf("a read must exit 1 via dispatch.ErrOpError; got %v (stderr=%s)", err, errBuf.String())
 	}
-
-	// Exact-match: no added bytes whatsoever.
-	if got := out.String(); got != value {
-		t.Errorf("stdout must equal exactly %q with no decoration; got %q", value, got)
+	if out.Len() != 0 {
+		t.Errorf("stdout must be empty; got %q", out.String())
+	}
+	link := srv.URL + "/ui/operations?connector_id=vault-1.x&op=vault.kv.read&target=vault-lab"
+	if !strings.Contains(errBuf.String(), consoleOnlyText+" "+link) {
+		t.Errorf("stderr must hold the sentence and the link; got %q", errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), value) {
+		t.Errorf("stderr must hold no value; got %q", errBuf.String())
 	}
 	// The verb dispatches vault.kv.read against vault-1.x, not the broker.
 	if captured.ConnectorID != vaultConnectorID {
@@ -140,43 +144,12 @@ func TestSecretRead(t *testing.T) {
 	if captured.Params["mount"] != "secret" || captured.Params["path"] != "app/db" {
 		t.Errorf("params should carry mount+path; got %v", captured.Params)
 	}
-	// reveal_secret opts out of the default credential_read response scrub
-	// (#2467); without it the piped value would be the redaction sentinel.
+	// The read asks for the values, so the backplane answers with the link.
 	if captured.Params["reveal_secret"] != true {
-		t.Errorf("params should carry reveal_secret=true (#2467); got %v", captured.Params)
+		t.Errorf("params should carry reveal_secret=true; got %v", captured.Params)
 	}
 	if _, leaked := captured.Params["field"]; leaked {
 		t.Errorf("field must NOT cross the wire (client-side extraction); got %v", captured.Params)
-	}
-}
-
-// TestSecretReadNumericField — a numeric field renders as its exact
-// source text (no float64 round-trip, no trailing newline).
-func TestSecretReadNumericField(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: "ok", OpID: opKVRead,
-				Result: json.RawMessage(`{"data":{"port":5432},"version":1}`),
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	cmd := newReadCmd()
-	var out, errBuf bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{
-		"--target", "v", "--field", "port", "--backplane", srv.URL, "secret", "p",
-	})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("execute: %v (stderr=%s)", err, errBuf.String())
-	}
-	if got := out.String(); got != "5432" {
-		t.Errorf("numeric field: got %q want %q", got, "5432")
 	}
 }
 
@@ -224,39 +197,6 @@ func TestSecretReadRefusesTTY(t *testing.T) {
 
 // ---------- error isolation ----------
 
-// TestSecretReadMissingField — a field absent from result.data writes
-// NOTHING to stdout, a structured error to stderr, and exits non-zero.
-func TestSecretReadMissingField(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: "ok", OpID: opKVRead,
-				Result: json.RawMessage(`{"data":{"username":"admin"},"version":1}`),
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	cmd := newReadCmd()
-	var out, errBuf bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{
-		"--target", "v", "--field", "password", "--backplane", srv.URL, "secret", "p",
-	})
-	if err := cmd.Execute(); err == nil {
-		t.Fatalf("a missing field must be a non-zero exit")
-	}
-	if out.Len() != 0 {
-		t.Errorf("stdout must be empty when the field is missing; got %q", out.String())
-	}
-	if !strings.Contains(errBuf.String(), "password") {
-		t.Errorf("stderr should name the missing field; got %q", errBuf.String())
-	}
-}
-
 // TestSecretReadDispatchError — a status=error dispatch writes NOTHING to
 // stdout, the connector error to stderr, and exits non-zero. A piped
 // consumer must never receive the error string as a secret.
@@ -291,97 +231,6 @@ func TestSecretReadDispatchError(t *testing.T) {
 	}
 }
 
-// TestSecretReadObjectFieldRejected — a field whose value is a JSON
-// object/array is not a single credential; the verb rejects it with an
-// empty stdout and a stderr error rather than stringifying it.
-func TestSecretReadObjectFieldRejected(t *testing.T) {
-	srv := mockBackplane(t, map[string]mockHandler{
-		"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
-			writeJSON(t, w, 200, dispatch.CallResult{
-				Status: "ok", OpID: opKVRead,
-				Result: json.RawMessage(`{"data":{"nested":{"k":"v"}},"version":1}`),
-			})
-		},
-	})
-	defer srv.Close()
-	primeToken(t, srv.URL)
-	withStdoutTTY(t, false)
-
-	cmd := newReadCmd()
-	var out, errBuf bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&errBuf)
-	cmd.SetArgs([]string{
-		"--target", "v", "--field", "nested", "--backplane", srv.URL, "secret", "p",
-	})
-	if err := cmd.Execute(); err == nil {
-		t.Fatalf("a non-scalar field must be a non-zero exit")
-	}
-	if out.Len() != 0 {
-		t.Errorf("stdout must be empty for a non-scalar field; got %q", out.String())
-	}
-	if !strings.Contains(errBuf.String(), "scalar") {
-		t.Errorf("stderr should explain the non-scalar rejection; got %q", errBuf.String())
-	}
-}
-
-// ---------- unit: extractField / scalarToString directly ----------
-
-// TestExtractFieldScalars pins the field-extraction helper's scalar
-// rendering across string / int / bool without the cobra + HTTP scaffold.
-func TestExtractFieldScalars(t *testing.T) {
-	cases := []struct {
-		name  string
-		env   string
-		field string
-		want  string
-	}{
-		{"string", `{"data":{"k":"hunter2"}}`, "k", "hunter2"},
-		{"empty-string", `{"data":{"k":""}}`, "k", ""},
-		{"int", `{"data":{"k":42}}`, "k", "42"},
-		{"bigint", `{"data":{"k":12345678901234567}}`, "k", "12345678901234567"},
-		{"bool-true", `{"data":{"k":true}}`, "k", "true"},
-		{"bool-false", `{"data":{"k":false}}`, "k", "false"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := extractField(json.RawMessage(tc.env), tc.field)
-			if err != nil {
-				t.Fatalf("extractField: %v", err)
-			}
-			if got != tc.want {
-				t.Errorf("got %q want %q", got, tc.want)
-			}
-		})
-	}
-}
-
-// TestExtractFieldErrors pins the failure modes: missing field, null
-// value, non-scalar value, empty envelope.
-func TestExtractFieldErrors(t *testing.T) {
-	cases := []struct {
-		name  string
-		env   string
-		field string
-	}{
-		{"missing", `{"data":{"a":"b"}}`, "k"},
-		{"null", `{"data":{"k":null}}`, "k"},
-		{"object", `{"data":{"k":{"x":1}}}`, "k"},
-		{"array", `{"data":{"k":[1,2]}}`, "k"},
-		{"no-data", `{"version":1}`, "k"},
-		{"empty", `null`, "k"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := extractField(json.RawMessage(tc.env), tc.field); err == nil {
-				t.Errorf("expected an error for %s; got nil", tc.name)
-			}
-		})
-	}
-}
-
-// TestVaultConnectorFrozen pins the read verb's connector_id to the KV
-// read op's registered connector — a drift here would dispatch against
 // the wrong (or a non-existent) connector.
 func TestVaultConnectorFrozen(t *testing.T) {
 	if vaultConnectorID != "vault-1.x" {
@@ -491,10 +340,11 @@ func TestSecretReadParkedNamesTheValuePage(t *testing.T) {
 	}
 }
 
-// TestSecretReadApprovedWritesTheValue — after the approval, --approval
-// runs the approved read once through the reveal route and writes only
-// the field value. It sends no new read.
-func TestSecretReadApprovedWritesTheValue(t *testing.T) {
+// TestSecretReadApprovedWritesNoValue — a backplane that still answers
+// an approved read with the value: the command throws the value away,
+// stdout stays empty, and stderr holds the sentence and the link to the
+// value page of the request.
+func TestSecretReadApprovedWritesNoValue(t *testing.T) {
 	srv := mockBackplane(t, map[string]mockHandler{
 		"POST /api/v1/approvals/" + approvalStubID + "/reveal": func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(t, w, 200, map[string]any{
@@ -516,11 +366,17 @@ func TestSecretReadApprovedWritesTheValue(t *testing.T) {
 
 	out, errOut, err := runReadCmd(t,
 		"--approval", approvalStubID, "--field", "password", "--backplane", srv.URL)
-	if err != nil {
-		t.Fatalf("approved read: %v (stderr %q)", err, errOut)
+	if exitCodeOf(err) != 4 {
+		t.Fatalf("an approved read must exit 4; got %v (stderr %q)", err, errOut)
 	}
-	if out != "s3cr3t-p@ss" {
-		t.Errorf("stdout = %q, want exactly the value", out)
+	if out != "" {
+		t.Errorf("stdout must be empty; got %q", out)
+	}
+	if !strings.Contains(errOut, consoleOnlyText+" "+srv.URL+"/ui/secret-values/"+approvalStubID) {
+		t.Errorf("stderr must hold the sentence and the link; got %q", errOut)
+	}
+	if strings.Contains(errOut, "s3cr3t-p@ss") {
+		t.Errorf("stderr must hold no value; got %q", errOut)
 	}
 }
 

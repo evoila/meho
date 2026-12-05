@@ -36,9 +36,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from meho_backplane.checks.assertions import CheckState
-from meho_backplane.checks.dashboard_schemas import NotifyMinState
+from meho_backplane.checks.dashboard_schemas import NoAnswerState, NotifyMinState
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    _CHECK_DASHBOARD_NO_ANSWER_STATES,
     _CHECK_DASHBOARD_NOTIFY_MIN_STATES,
     _CHECK_DASHBOARD_ROLLUP_STATES,
     CheckDashboard,
@@ -246,6 +247,12 @@ def test_notify_min_states_are_the_two_actionable_states() -> None:
 def test_wire_notify_min_state_literal_matches_model() -> None:
     """The wire ``NotifyMinState`` Literal equals the model's vocabulary."""
     assert set(get_args(NotifyMinState)) == set(_CHECK_DASHBOARD_NOTIFY_MIN_STATES)
+
+
+def test_wire_no_answer_state_literal_matches_model() -> None:
+    """The wire ``NoAnswerState`` Literal equals the model's vocabulary."""
+    assert set(get_args(NoAnswerState)) == set(_CHECK_DASHBOARD_NO_ANSWER_STATES)
+    assert set(_CHECK_DASHBOARD_NO_ANSWER_STATES) == {"degraded", "critical"}
 
 
 def test_notify_migration_literal_matches_model() -> None:

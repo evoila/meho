@@ -49,6 +49,7 @@ from meho_backplane.ui.auth.approval_token_store import approval_operator
 from meho_backplane.ui.routes.secret_values.sign_in import is_fresh_secret_sign_in
 
 __all__ = [
+    "FAILED",
     "REASONS",
     "RELEASED",
     "SECRET_VALUE_AUDIT_PATH",
@@ -58,6 +59,7 @@ __all__ = [
     "SIGN_IN_TOO_OLD_DURING_READ",
     "run_reason",
     "shown_field_names",
+    "unmarked_run_reason",
     "write_secret_value_row",
 ]
 
@@ -75,6 +77,7 @@ FAILED: Final[str] = "failed"
 SIGN_IN_TOO_OLD: Final[str] = "sign_in_too_old"
 SIGN_IN_TOO_OLD_DURING_READ: Final[str] = "sign_in_too_old_during_read"
 SIGN_IN_TOO_OLD_AFTER_WRITE: Final[str] = "sign_in_too_old_after_write"
+RUN_OK_NOTHING_RELEASED: Final[str] = "run_ok_nothing_released"
 
 #: Every reason of a try that showed no value: its outcome and the status
 #: code of its row. ``docs/codebase/ui.md`` has the same list.
@@ -102,6 +105,8 @@ REASONS: Final[dict[str, tuple[str, int]]] = {
     "run_error": (FAILED, 502),
     # The run ended ``ok`` with no hidden field; the page shows no field.
     "no_value": (FAILED, 502),
+    # The run ended ``ok``, and MEHO put no secret value back into its answer.
+    RUN_OK_NOTHING_RELEASED: (FAILED, 502),
     # The read stopped on an error, for example a store error.
     "error": (FAILED, 500),
 }
@@ -116,6 +121,24 @@ def run_reason(status: str, fields: list[str]) -> str | None:
     if status != "ok":
         return f"run_{status}"
     return None if fields else "no_value"
+
+
+#: The reason of a run whose answer has no mark, by the status of the run.
+_UNMARKED_RUN_REASONS: Final[dict[str, str]] = {
+    "ok": RUN_OK_NOTHING_RELEASED,
+    "error": "run_error",
+    "denied": "run_denied",
+    "awaiting_approval": "run_awaiting_approval",
+}
+
+
+def unmarked_run_reason(status: object) -> str:
+    """Why a run released no value, when its answer has no mark.
+
+    The Vault and Operations pages use it. It reads only the run *status*,
+    never the result. An unknown status gives ``run_error``.
+    """
+    return _UNMARKED_RUN_REASONS.get(str(status), "run_error")
 
 
 def shown_field_names(op_id: str, answer: Any) -> list[str]:
@@ -152,6 +175,7 @@ async def write_secret_value_row(
     approval_request_id: uuid.UUID | None = None,
     try_id: uuid.UUID | None = None,
     late_answer: Callable[[], Response] | None = None,
+    outcome: str | None = None,
 ) -> str | None:
     """Write and commit the ``secret_value.web_console`` row of a try.
 
@@ -171,7 +195,9 @@ async def write_secret_value_row(
 
     Returns the reason of the last row, ``None`` for ``released``: the
     caller puts the value into its answer only then. A reason missing from
-    :data:`REASONS` is a refusal with status code ``409``.
+    :data:`REASONS` is a refusal with status code ``409``. *outcome*, when
+    given, replaces the outcome of a row with a *reason*; the Vault and
+    Operations pages pass ``failed`` for a direct run that released nothing.
     """
     try_id = try_id or uuid.uuid4()
     again = partial(
@@ -185,9 +211,11 @@ async def write_secret_value_row(
         approval_request_id=approval_request_id,
         try_id=try_id,
     )
-    outcome, status_code = (
+    listed_outcome, status_code = (
         (RELEASED, 200) if reason is None else REASONS.get(reason, (REFUSED, 409))
     )
+    if reason is None or outcome is None:
+        outcome = listed_outcome
     payload: dict[str, Any] = {
         "shown_in": SHOWN_IN_WEB_CONSOLE,
         "outcome": outcome,

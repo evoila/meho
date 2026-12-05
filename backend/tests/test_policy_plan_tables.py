@@ -21,6 +21,7 @@ from scripts.write_policy_plan_tables import (
     DEFAULT_POLICY,
     HIGH_RISK,
     IMPORTED_LEVEL,
+    IMPORTED_NO_PREVIEW,
     WHO_APPROVES,
     PlanTablesError,
     load_plan,
@@ -72,7 +73,13 @@ _KNOWLEDGE_RULES = ["knowledge_write", "memory_and_broadcast"]
 #: The high-risk rules: the reasons that policy/level.py gives.
 _HIGH_RISK_RULES = ["high_risk_target", "inside_meho"]
 #: The columns that name a row of each table.
-_KEY_COLUMNS = {DEFAULT_POLICY: 1, WHO_APPROVES: 2, HIGH_RISK: 1, IMPORTED_LEVEL: 1}
+_KEY_COLUMNS = {
+    DEFAULT_POLICY: 1,
+    WHO_APPROVES: 2,
+    HIGH_RISK: 1,
+    IMPORTED_LEVEL: 1,
+    IMPORTED_NO_PREVIEW: 2,
+}
 
 
 def _cells(line: str) -> list[str]:
@@ -330,12 +337,36 @@ def _check_shape(plan: dict[str, Any]) -> None:
                 "lower than the stored level"
             )
 
+    _check_imported_no_preview(plan["imported_no_preview"]["rows"])
+
     missing = plan["missing_attribute"]
     assert missing["own_code"] == "refused"
     assert missing["package_or_import"] == "destructive"
     for row in plan["rule_table"]:
         if row["rule"].endswith("_not_declared"):
             assert row["level"] == "destructive", row["rule"]
+
+
+def _check_imported_no_preview(rows: list[dict[str, Any]]) -> None:
+    """Stored below ``destructive``: one row with a preview, one without; each waits.
+
+    Stored as ``destructive`` (the stored level is a floor): no preview,
+    ``destructive``, and the call is refused. No grant lets any row run.
+    """
+    keys = [f"{row['stored']}, {row['preview']}" for row in rows]
+    expected = ["below destructive, True", "below destructive, False", "destructive, False"]
+    _assert_once(keys, expected, "imported no-preview rows")
+    for row in rows:
+        name = f"imported, stored {row['stored']}, preview {row['preview']}"
+        assert set(row) == {"stored", "preview", "level", "answer", "rule", "grant_runs"}, row
+        assert row["grant_runs"] is False, f"{name}: a grant runs it"
+        if row["stored"] == "destructive":
+            assert row["level"] == "destructive", f"{name}: below the stored level"
+            assert row["answer"] == "refused", f"{name}: not refused"
+        else:
+            assert row["answer"] == "wait", f"{name}: does not wait"
+    (with_preview,) = [row for row in rows if row["preview"]]
+    assert with_preview["level"] == "destructive"
 
 
 def test_policy_plan_tables_shape() -> None:
@@ -382,6 +413,8 @@ _NOT_DECLARED = [
 
 def test_a_missing_attribute_is_the_strictest_case() -> None:
     plan = load_plan()
+    _check_imported_no_preview(plan["imported_no_preview"]["rows"])
+
     missing = plan["missing_attribute"]
     assert missing["own_code"] == "refused"
     assert missing["package_or_import"] == "destructive"
@@ -486,4 +519,27 @@ def test_the_shape_check_fails_on_a_removed_or_doubled_imported_level_row(change
     rows = plan["imported_level"]["rows"]
     plan["imported_level"]["rows"] = rows[1:] if change == "remove" else [*rows, rows[0]]
     with pytest.raises(AssertionError):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize(("key", "value"), [("answer", "run"), ("grant_runs", True)])
+def test_the_shape_check_fails_when_an_imported_row_with_no_preview_can_run(
+    key: str, value: object
+) -> None:
+    plan = load_plan()
+    rows = plan["imported_no_preview"]["rows"]
+    (row,) = [r for r in rows if not r["preview"] and r["stored"] == "below destructive"]
+    row[key] = value
+    with pytest.raises(AssertionError, match="imported, stored below destructive, preview False"):
+        _check_shape(plan)
+
+
+@pytest.mark.parametrize(("key", "value"), [("level", "dangerous"), ("answer", "wait")])
+def test_the_shape_check_fails_when_a_row_stored_as_destructive_goes_below_the_floor(
+    key: str, value: object
+) -> None:
+    plan = load_plan()
+    (row,) = [r for r in plan["imported_no_preview"]["rows"] if r["stored"] == "destructive"]
+    row[key] = value
+    with pytest.raises(AssertionError, match="imported, stored destructive, preview False"):
         _check_shape(plan)

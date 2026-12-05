@@ -119,7 +119,9 @@ def redirect_status_text(exc: BaseException) -> str | None:
 
     ``exc`` is an :exc:`httpx.HTTPStatusError` of a 3xx answer; for any other
     error the result is ``None``. The text holds only the status code and the
-    host names of the request address and of the ``Location`` header.
+    host names of the request address and of the ``Location`` header. A
+    relative ``Location`` is read against the request address first, so it
+    names the host of the request.
     """
     if not isinstance(exc, httpx.HTTPStatusError) or not is_redirect_status(
         exc.response.status_code
@@ -130,7 +132,11 @@ def redirect_status_text(exc: BaseException) -> str | None:
     location = response.headers.get("Location")
     if location is None:
         return f"{text}, with no Location header."
-    return f"{text} to {host_for_log(location)}, not followed."
+    try:
+        address = exc.request.url.join(location)
+    except (httpx.InvalidURL, UnicodeError):
+        return f"{text} to {UNPARSEABLE_ADDRESS}, not followed."
+    return f"{text} to {host_for_log(address)}, not followed."
 
 
 def followed_redirect_status_text(exc: BaseException) -> str | None:

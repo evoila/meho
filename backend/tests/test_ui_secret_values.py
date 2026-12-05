@@ -493,6 +493,13 @@ async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
     )
 
 
+async def _run_denied(*args: Any, **kwargs: Any) -> OperationResult:
+    """A run that policy denied: no mark and no result."""
+    return OperationResult(
+        status="denied", op_id="vault.kv.read", error="denied by policy", duration_ms=1.0
+    )
+
+
 @pytest.mark.parametrize(
     ("case", "status_code", "outcome", "reason"),
     [
@@ -504,6 +511,9 @@ async def _run_error(*args: Any, **kwargs: Any) -> OperationResult:
         ("store-error", 500, "failed", "error"),
         ("run-error", 200, "failed", "run_error"),
         ("empty-result", 200, "failed", "no_value"),
+        # The value page keeps ``refused`` for a denied run; only the Vault
+        # and Operations pages write ``failed`` for it.
+        ("run-denied", 200, "refused", "run_denied"),
     ],
 )
 def test_each_try_writes_exactly_one_row_that_says_what_happened(
@@ -522,7 +532,12 @@ def test_each_try_writes_exactly_one_row_that_says_what_happened(
     console.client = TestClient(_build_app(), follow_redirects=False, raise_server_exceptions=False)
     console.client.cookies.set(SESSION_COOKIE_NAME, str(console.session_id))
     console.client.cookies.set(CSRF_COOKIE_NAME, console.csrf)
-    fetch = {"store-error": _store_error, "run-error": _run_error, "empty-result": _empty_result}
+    fetch = {
+        "store-error": _store_error,
+        "run-error": _run_error,
+        "empty-result": _empty_result,
+        "run-denied": _run_denied,
+    }
     if case in fetch:
         monkeypatch.setattr(page_routes, "fetch_approved_reveal", fetch[case])
     if case == "lookup-error":

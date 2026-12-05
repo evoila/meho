@@ -329,8 +329,7 @@ async def test_ticket_in_the_redirect_address_stays_out_of_result_and_audit_row(
     else:
         assert result.error == "connector_error: HTTPStatusError"
         assert message == (
-            "Redirect response 303 from vcfops.example.test to <unparseable-location>, "
-            "not followed."
+            "Redirect response 303 from vcfops.example.test to vcfops.example.test, not followed."
         )
     for text in (result.error, message):
         assert "one-time-ticket-123" not in text

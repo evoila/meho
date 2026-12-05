@@ -304,7 +304,7 @@ by cell.
 
 ### The level in force
 
-`level_in_force(row, *, high_risk, overrides, steps)` in `policy/level.py`
+`level_in_force(row, *, high_risk, overrides, steps, has_preview)` in `policy/level.py`
 gives the level of one operation in one tenant, and the short ids of the
 rules that set it (`reasons`). `high_risk` is true when the call runs on a
 high-risk target. It has no default, so every caller must say it. No caller
@@ -321,6 +321,14 @@ passes a real mark yet.
    `destructive`. An empty `changes_rights` of such a row counts as not
    declared, so the row is `destructive`. A stored level that is not one of the four counts as
    `destructive` (`unknown_is_destructive`), for every row.
+   The stored level is a floor. An imported operation whose stored level is
+   below `destructive`, whose facts raise it to `destructive`, and that has
+   no preview (`has_preview=False`), is `dangerous` (`imported_no_preview`),
+   and every call of it waits for a person (`always_waits`); with a preview
+   it stays `destructive`. A row stored as `destructive` stays
+   `destructive`, with or without a preview. `has_preview` defaults to true, so a caller that
+   does not say it gets the stricter `destructive`. A step keeps its own
+   level.
 2. Each raise of the install (`raised_by_install`) and of the tenant
    (`raised_by_tenant`). A raise never lowers. An override that turns
    approval off changes nothing: there is no lowering.
@@ -351,11 +359,11 @@ passes a real mark yet.
 Two other parts of the policy read `changes_rights` too: the fixed rules
 (`policy/fixed_rules.py`, with the switch `CUSTOM_POLICY` on) and the rules
 for personal agents (`policy/agent_rules.py`). `level_in_force` reads it as
-well, with `credential`, to give the level. `decide()` does not change.
+well, with `credential`, to give the level.
 
 ### The default policy
 
-`decide(level, column, role, cells, limits, op_rule, cover)` in
+`decide(level, column, role, cells, limits, op_rule, cover, *, always_waits)` in
 `policy/model.py` answers `run` or `wait` for one call and names the rule.
 The caller column is `person` (the web console), `personal_agent` or
 `service_agent` (`column_of`: the kind `system` reads `personal_agent`; a
@@ -374,6 +382,9 @@ The steps, in order; the first that fits decides:
 
 1. `destructive` waits (`model:destructive_waits`). Nothing below changes
    it: no cell, no cover.
+   A call whose level in force always waits (`always_waits` of
+   `level_in_force`) waits too (`model:always_waits`): no cell, no cover.
+   `always_waits` has no default, so every caller must say it.
 2. An operation rule (`approvals.operations`) waits
    (`model:operation_waits`).
 3. `safe` runs (`model:safe_runs`).
@@ -957,7 +968,9 @@ from the file, and names the table, the row and the cell. The same file
 gives the test cases that run on a test install
 ([policy-plan-e2e.md](../acceptance/policy-plan-e2e.md)).
 `backend/tests/test_policy_level.py` runs each cell of the table of the
-level of an imported operation through `level_in_force`.
+level of an imported operation through `level_in_force`, and each row of the
+table of an imported operation with no preview through `level_in_force` and
+`decide`.
 
 **The default policy.** The answer by risk level and kind of caller. A cell
 marked "an admin may change it" is one that an admin may set to `run`.
@@ -1039,6 +1052,25 @@ who confirms the facts can raise the level, never lower it.
 The stored level comes from the import (the HTTP verb, the import's rule for delete names, the connector's floors and its corrections) or from a later edit of the operation. The raises in "The level in force" still count on top: the install, the tenant, the steps and the high-risk raise.
 
 <!-- end policy-plan:imported-level -->
+
+**An imported operation with no preview.** MEHO refuses a `destructive`
+call that has no preview. The stored level is a floor. So an imported
+operation whose stored level is below `destructive`, whose facts raise it to
+`destructive`, and that has no preview, is `dangerous` instead, and every
+call of it waits for a person. A row stored as `destructive` stays
+`destructive`.
+
+<!-- policy-plan:imported-no-preview -->
+
+| Stored level | Has a preview | Level in force | Every caller | A grant lets it run |
+| --- | --- | --- | --- | --- |
+| below destructive | yes | `destructive` | `wait` (`model:destructive_waits`) | no |
+| below destructive | no | `dangerous` | `wait` (`model:always_waits`) | no |
+| destructive | no | `destructive` | `refused` (`preview_binding_required`) | no |
+
+Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview.
+
+<!-- end policy-plan:imported-no-preview -->
 
 ## Endpoints and CLI
 

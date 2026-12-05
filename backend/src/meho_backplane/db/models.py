@@ -10008,6 +10008,8 @@ _CHECK_DASHBOARD_ROLLUP_STATES: tuple[str, ...] = get_args(CheckState)
 #: ``skip`` / ``unknown`` are not severities a threshold is meaningful at.
 #: Only the two actionable states qualify.
 _CHECK_DASHBOARD_NOTIFY_MIN_STATES: tuple[str, ...] = ("degraded", "critical")
+#: What a member check without an answer counts as on a Dashboard.
+_CHECK_DASHBOARD_NO_ANSWER_STATES: tuple[str, ...] = ("degraded", "critical")
 
 
 class CheckDashboard(Base):
@@ -10063,6 +10065,15 @@ class CheckDashboard(Base):
         default="critical",
         server_default="critical",
     )
+    # What a member check without an answer counts as on this Dashboard:
+    # ``degraded`` (the default) or ``critical``. Read by the rollup
+    # (``checks.rollup.evaluate_member``).
+    no_answer_state: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="degraded",
+        server_default="degraded",
+    )
     # Operator-authored context appended to the investigator's briefing
     # (#2721), read by ``checks.investigate._build_briefing``. NULL means the
     # briefing is built exactly as it was pre-#2721. Length is bounded at the
@@ -10117,6 +10128,10 @@ class CheckDashboard(Base):
         sa.CheckConstraint(
             _ck_in("notify_min_state", _CHECK_DASHBOARD_NOTIFY_MIN_STATES),
             name="ck_check_dashboards_notify_min_state",
+        ),
+        sa.CheckConstraint(
+            _ck_in("no_answer_state", _CHECK_DASHBOARD_NO_ANSWER_STATES),
+            name="ck_check_dashboards_no_answer_state",
         ),
     )
 

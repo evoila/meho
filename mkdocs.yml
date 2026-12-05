@@ -33,6 +33,9 @@ hooks:
 
 theme:
   name: material
+  # Template overrides: the line at the top of the `dev` pages
+  # (docs-site-overrides/main.html).
+  custom_dir: docs-site-overrides
   palette:
     # Light / dark toggle, following the OS preference on first visit.
     - media: "(prefers-color-scheme: light)"
@@ -176,10 +179,19 @@ markdown_extensions:
 
 plugins:
   - search
-  - mike
+  - mike:
+      # Every version built with this setting tells search engines that
+      # the page of the newest release (`latest`) is the main one: the
+      # canonical link of each page and the sitemap point there. So `dev`
+      # pages do not compete with the release pages in search results.
+      canonical_version: latest
 
 extra:
   version:
     # Renders Material's version selector, fed by mike's version index
     # on the gh-pages branch.
     provider: mike
+  # The version mike is building (`dev`, `0.49`, ...). Empty in a plain
+  # `mkdocs build`. docs-site-overrides/main.html shows the line of the
+  # `dev` pages only when it is `dev`.
+  docs_version: !ENV [MIKE_DOCS_VERSION, ""]

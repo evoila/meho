@@ -29,6 +29,7 @@ import httpx
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
+from meho_backplane.connectors.adapters.http import follow_no_redirect
 
 if TYPE_CHECKING:
     # These attributes are provided by the concrete PrometheusConnector the
@@ -381,4 +382,9 @@ class PrometheusReadOps(_Base):
         """
         path = params["path"]
         query = params.get("query")
-        return await self._api_get(target, path, operator=operator, params=query if query else None)
+        # The call reads only the path it was given: a redirect answer
+        # ends it with an error that names host names only.
+        with follow_no_redirect():
+            return await self._api_get(
+                target, path, operator=operator, params=query if query else None
+            )

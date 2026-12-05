@@ -153,6 +153,9 @@ def _job_is_safe(job: dict[str, Any], triggers: set[str]) -> bool:
     return _PUSH_ONLY in job_if
 
 
+_TURNED_OFF_WORKFLOWS = frozenset({"pr-smoke.yml"})
+
+
 def _workflow_files() -> list[Path]:
     files = sorted(_WORKFLOWS_DIR.glob("*.yml")) + sorted(_WORKFLOWS_DIR.glob("*.yaml"))
     return files
@@ -166,6 +169,13 @@ def test_workflows_directory_present() -> None:
 @pytest.mark.parametrize("path", _workflow_files(), ids=lambda p: p.name)
 def test_no_fork_reachable_job_schedules_internal_pool(path: Path) -> None:
     wf = _load_workflow(path)
+    if path.name in _TURNED_OFF_WORKFLOWS:
+        # Turned off until its cluster is ready: no pull request may start it.
+        assert not _is_fork_reachable_workflow(wf), (
+            f"{path.name} is turned off and must have no pull_request trigger. "
+            "See docs/codebase/devops.md 'Turned off for now'."
+        )
+        return
     if not _is_fork_reachable_workflow(wf):
         pytest.skip(f"{path.name} has no pull_request trigger")
 

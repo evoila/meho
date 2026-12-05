@@ -108,7 +108,14 @@ async def test_with_the_mark_on_an_operators_agent_waits_and_only_an_admin_appro
     assert answer == LevelInForce("destructive", ("code_level", "inside_meho"))
 
     waits = decide(
-        answer.level, "personal_agent", "Operator", _ALL_RUN, _HIGHEST_LIMITS, None, None
+        answer.level,
+        "personal_agent",
+        "Operator",
+        _ALL_RUN,
+        _HIGHEST_LIMITS,
+        None,
+        None,
+        always_waits=answer.always_waits,
     )
     assert (waits.answer, waits.rule) == ("wait", "model:destructive_waits")
 

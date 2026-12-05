@@ -6462,7 +6462,8 @@ of the steps each run went through (`operations/composite_steps.py`):
     that hides its values) is `run_again` only when both hold:
     - the read is on the short list of reads that only read, and change and
       store nothing on any system (`_READS_SAFE_TO_SEND_AGAIN`:
-      `vault.kv.read`, `vault.kv.list`, `vault.kv.compare`);
+      `vault.kv.read`, `vault.kv.list`, `vault.kv.compare`,
+      `vault.kv.read_hidden`);
     - its policy let it go ahead with no person: the verdict was "go
       ahead", and no person's approval cleared it (its own, or the approval
       of the run). For a `dispatch_child` read the dispatcher tells the

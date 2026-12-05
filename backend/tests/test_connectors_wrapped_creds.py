@@ -109,6 +109,7 @@ class _FakeVaultClient:
         self.wrap_payload: dict[str, object] | None = None
         self.wrap_ttl: int | None = None
         self.sys = _FakeSys(self)
+        self.session = requests.Session()
 
 
 # ---------------------------------------------------------------------------

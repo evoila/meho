@@ -10,6 +10,7 @@ checks that the table in ``docs/codebase/policy.md`` says the same.
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -70,6 +71,7 @@ def _default(level: str, column: CallerColumn, role: Any, **changes: Any) -> Mod
         "limits": AgentLimits(),
         "op_rule": None,
         "cover": None,
+        "always_waits": False,
     }
     values.update(changes)
     return decide(level, column, role, **values)
@@ -170,6 +172,29 @@ def test_a_cover_counts_only_for_a_service_agent() -> None:
     for column in ("person", "personal_agent"):
         answer = _default("dangerous", column, "Admin", cover="standing_grant")  # type: ignore[arg-type]
         assert answer == _WAIT
+
+
+@pytest.mark.parametrize("cover", [None, "standing_grant", "run_approval"])
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("column", _COLUMNS)
+@pytest.mark.parametrize("level", _LEVELS[:3])
+def test_a_call_that_always_waits_waits_for_every_cell_and_cover(
+    level: str, column: CallerColumn, role: Any, cover: Any
+) -> None:
+    answer = _default(
+        level, column, role, cells=_ALL_RUN, limits=_WIDE, cover=cover, always_waits=True
+    )
+    assert answer == ModelAnswer("wait", "model:always_waits")
+
+
+def test_always_waits_has_no_default_and_is_keyword_only() -> None:
+    parameter = inspect.signature(decide).parameters["always_waits"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default is inspect.Parameter.empty
+
+
+def test_a_destructive_call_that_always_waits_names_the_destructive_rule() -> None:
+    assert _default("destructive", "person", "Admin", always_waits=True) == _DESTRUCTIVE
 
 
 def test_stricter_takes_the_wait() -> None:

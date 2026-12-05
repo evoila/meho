@@ -143,6 +143,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_custom_policy_switch.py",
     # Imports of the new policy model, read from every module in the package.
     "tests/cross/test_policy_approvals_part.py",
+    # Calls of the level code, read from every module in the package.
+    "tests/cross/test_policy_level_callers.py",
     # Core inserts into the audit table, read from every module in the package.
     "tests/cross/test_audit_rows_are_orm_objects.py",
     # Kubeconfig loader calls of the Kubernetes library, read from every module in the package.

@@ -11,19 +11,24 @@ https://get.rke2.io):
 
 The lookup tries ``PATH`` first, then each known place. ``PATH`` alone is not
 enough: sudo's ``PATH`` on RHEL has no ``/usr/local/bin``. The shell text is
-POSIX ``sh`` and runs the same way plain, under ``sh -c`` and inside the
-``set -euo pipefail`` sudo scripts.
+POSIX ``sh``. MEHO runs it under ``sh -c`` or ``bash`` that it starts itself,
+so the login shell of the target does not matter.
 """
 
 from __future__ import annotations
 
 import shlex
+from typing import Any
 
 __all__ = [
     "RKE2_BIN_NOT_FOUND_EXIT",
     "RKE2_BIN_NOT_FOUND_MESSAGE",
     "RKE2_BIN_PLACES",
+    "RKE2_FIND_SCRIPT",
     "RKE2_VERSION_CMD",
+    "RKE2_VERSION_SCRIPT",
+    "command_not_found_message",
+    "rke2_bin_missing",
     "rke2_command",
 ]
 
@@ -45,8 +50,8 @@ RKE2_BIN_NOT_FOUND_MESSAGE: str = (
     + ", ".join(RKE2_BIN_PLACES)
 )
 
-# Sets ``RKE2_BIN`` to the first ``rke2`` found, or to "" when there is none.
-_FIND_RKE2_BIN: str = (
+#: Sets ``RKE2_BIN`` to the first ``rke2`` found, or to "" when there is none.
+RKE2_FIND_SCRIPT: str = (
     "RKE2_BIN=$(command -v rke2 2>/dev/null || true); "
     'if [ -z "$RKE2_BIN" ]; then for p in '
     + " ".join(shlex.quote(place) for place in RKE2_BIN_PLACES)
@@ -55,9 +60,12 @@ _FIND_RKE2_BIN: str = (
 
 #: Prints ``rke2 --version``, or nothing when there is no ``rke2``. Never fails:
 #: an agent node without the program is still a reachable node.
-RKE2_VERSION_CMD: str = (
-    f'{_FIND_RKE2_BIN}; if [ -n "$RKE2_BIN" ]; then "$RKE2_BIN" --version 2>/dev/null || true; fi'
+RKE2_VERSION_SCRIPT: str = (
+    f'{RKE2_FIND_SCRIPT}; if [ -n "$RKE2_BIN" ]; then "$RKE2_BIN" --version 2>/dev/null || true; fi'
 )
+
+#: :data:`RKE2_VERSION_SCRIPT` as one SSH command, run by ``sh -c``.
+RKE2_VERSION_CMD: str = "sh -c " + shlex.quote(RKE2_VERSION_SCRIPT)
 
 
 def rke2_command(*args: str) -> str:
@@ -75,8 +83,33 @@ def rke2_command(*args: str) -> str:
     """
     quoted = " ".join(shlex.quote(arg) for arg in args)
     return (
-        f"{_FIND_RKE2_BIN}; "
+        f"{RKE2_FIND_SCRIPT}; "
         f'if [ -z "$RKE2_BIN" ]; then echo {shlex.quote(RKE2_BIN_NOT_FOUND_MESSAGE)} >&2; '
         f"exit {RKE2_BIN_NOT_FOUND_EXIT}; fi; "
         f'"$RKE2_BIN" {quoted}'
     )
+
+
+def rke2_bin_missing(proc: Any) -> bool:
+    """Return ``True`` when the :func:`rke2_command` lookup found no ``rke2``.
+
+    Exit 127 alone is not enough: a missing ``sudo`` or ``sh`` also exits 127.
+    So the lookup's own message must be on stderr too.
+    """
+    stderr = getattr(proc, "stderr", "")
+    return (
+        getattr(proc, "exit_status", None) == RKE2_BIN_NOT_FOUND_EXIT
+        and isinstance(stderr, str)
+        and RKE2_BIN_NOT_FOUND_MESSAGE in stderr
+    )
+
+
+def command_not_found_message(*, with_sudo: bool) -> str:
+    """The plain error for an exit 127 that is not a missing ``rke2``."""
+    message = (
+        "the command on the node ended with exit 127 (a command was not found), "
+        "and the rke2 lookup did not report a missing rke2"
+    )
+    if with_sudo:
+        message += "; check that sudo is installed on the node"
+    return message

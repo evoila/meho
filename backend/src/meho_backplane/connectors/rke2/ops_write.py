@@ -90,8 +90,8 @@ from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.rke2._rke2_bin import (
     RKE2_BIN_NOT_FOUND_EXIT,
     RKE2_BIN_NOT_FOUND_MESSAGE,
-    RKE2_VERSION_CMD,
-    rke2_command,
+    RKE2_FIND_SCRIPT,
+    command_not_found_message,
 )
 from meho_backplane.connectors.rke2._sudo import run_remote_bash_with_sudo
 from meho_backplane.connectors.rke2.ops import SSH_TRANSPORT_NOTE, Rke2Op
@@ -195,13 +195,23 @@ _RKE2_KNOWN_BAD_BUILD: tuple[tuple[int, int, int], int] = ((1, 27, 10), 1)
 #: A parsed RKE2 release: ``v1.28.3+rke2r2`` -> ``((1, 28, 3), 2)``.
 _RKE2_RELEASE_RE: re.Pattern[str] = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)\+rke2r(\d+)$")
 
-_VERSION_PREFLIGHT_CMD: str = (
+#: The read-only check before a rotation, run as root through the safe-sudo
+#: primitive. It finds ``rke2`` once (as root, so with root's ``PATH``),
+#: prints that full path as ``RKE2_BIN`` and the version of exactly that
+#: program. The rotation then runs this same path; it never looks again.
+_VERSION_PREFLIGHT_SCRIPT: str = (
     "printf 'ACTIVE=%s\\n' \"$(systemctl is-active rke2-server 2>/dev/null || true)\"; "
     "printf 'UNIT=%s\\n' "
     '"$(systemctl list-unit-files rke2-server.service --no-legend 2>/dev/null '
     "| awk '{print $1}' | head -n1)\"; "
-    f"printf 'VERSION=%s\\n' \"$({RKE2_VERSION_CMD} | head -n1)\""
+    f"{RKE2_FIND_SCRIPT}; "
+    "printf 'RKE2_BIN=%s\\n' \"$RKE2_BIN\"; "
+    'if [ -n "$RKE2_BIN" ]; then '
+    'printf \'VERSION=%s\\n\' "$("$RKE2_BIN" --version 2>/dev/null | head -n1)"; fi\n'
 )
+
+#: A full ``rke2`` path the rotation script may run: absolute, plain characters.
+_RKE2_BIN_PATH_RE: re.Pattern[str] = re.compile(r"^/[A-Za-z0-9._+/-]+$")
 
 #: Non-word characters collapse to ``-`` when deriving the Vault path segment
 #: from the target name -- keeps the KV path to a safe ``[A-Za-z0-9._-]`` set.
@@ -327,15 +337,33 @@ def _parse_preflight(stdout: str) -> dict[str, str]:
 
 
 async def _fingerprint_gate(
-    connector: Rke2SshConnector, target: Any, operator: Operator
-) -> dict[str, Any] | None:
-    """Read-only pre-rotate gate. Return an error envelope on refusal, else ``None``.
+    connector: Rke2SshConnector, target: Any, operator: Operator, sudo_password: str
+) -> dict[str, Any] | str:
+    """Read-only pre-rotate gate. Return an error envelope on refusal, else the rke2 path.
 
-    Runs one read-only SSH round-trip and refuses a node that is not an RKE2
-    server, whose ``rke2-server`` is not active, or whose RKE2 version cannot
-    safely rotate -- **before** any mutation.
+    Runs one read-only round-trip as root and refuses a node that is not an
+    RKE2 server, whose ``rke2-server`` is not active, that has no ``rke2``, or
+    whose RKE2 version cannot safely rotate -- **before** any mutation. On
+    success it returns the full path of the ``rke2`` whose version passed.
     """
-    proc = await connector._run_command(target, _VERSION_PREFLIGHT_CMD, operator=operator)
+    proc = await run_remote_bash_with_sudo(
+        connector, target, _VERSION_PREFLIGHT_SCRIPT, operator=operator, sudo_password=sudo_password
+    )
+    exit_status = getattr(proc, "exit_status", None)
+    if exit_status == RKE2_BIN_NOT_FOUND_EXIT:
+        return {
+            "rotated": False,
+            "error": "fingerprint gate: " + command_not_found_message(with_sudo=True),
+            "exit_status": exit_status,
+            "gate": "preflight",
+        }
+    if exit_status not in (0, None):
+        return {
+            "rotated": False,
+            "error": f"fingerprint gate: the check as root did not run (exit {exit_status})",
+            "exit_status": exit_status,
+            "gate": "preflight",
+        }
     pre_raw = proc.stdout if hasattr(proc, "stdout") else ""
     fields = _parse_preflight(pre_raw if isinstance(pre_raw, str) else "")
 
@@ -355,6 +383,19 @@ async def _fingerprint_gate(
             "error": f"fingerprint gate: rke2-server is not active (state={active!r})",
             "gate": "service",
         }
+    rke2_bin = fields.get("RKE2_BIN", "")
+    if not rke2_bin:
+        return {
+            "rotated": False,
+            "error": f"fingerprint gate: {RKE2_BIN_NOT_FOUND_MESSAGE}",
+            "gate": "version",
+        }
+    if not _RKE2_BIN_PATH_RE.match(rke2_bin):
+        return {
+            "rotated": False,
+            "error": "fingerprint gate: the rke2 path on the node is not a plain absolute path",
+            "gate": "version",
+        }
     # Lazy import avoids a connector <-> ops_write import cycle (connector
     # imports this module's when_to_use table at its own import time).
     from meho_backplane.connectors.rke2.connector import parse_rke2_version
@@ -368,7 +409,7 @@ async def _fingerprint_gate(
             "gate": "version",
             "version": version,
         }
-    return None
+    return rke2_bin
 
 
 async def _stash_token_in_vault(
@@ -422,8 +463,11 @@ async def _stash_token_in_vault(
     }
 
 
-def _build_rotate_script() -> str:
+def _build_rotate_script(rke2_bin: str) -> str:
     """Build the sudo script that rotates the server token off the rke2 argv.
+
+    *rke2_bin* is the full path the fingerprint gate found and checked. The
+    script runs exactly that program; it does not look for ``rke2`` again.
 
     Neither token value reaches the world-readable ``/proc/<pid>/cmdline`` of
     the ``rke2`` process (S12):
@@ -452,7 +496,7 @@ def _build_rotate_script() -> str:
         'if [ ! -r "$TOKENFILE" ]; then echo "old-token-unreadable" >&2; exit 3; fi\n'
         'OLD=$(cat "$TOKENFILE")\n'
         'export RKE2_TOKEN="$OLD"\n'
-        f"{rke2_command('token', 'rotate')} 1>&2\n"
+        f"{shlex.quote(rke2_bin)} token rotate 1>&2\n"
         'NEW=$(cat "$TOKENFILE")\n'
         'if [ -z "$NEW" ] || [ "$NEW" = "$OLD" ]; then '
         'echo "new-token-not-observed" >&2; exit 4; fi\n'
@@ -487,9 +531,10 @@ async def rke2_token_rotate(
 
     Runs only on the ``_approved=True`` resume path. Flow: fail closed
     without an operator (no Vault sink) -> resolve the sudo credential ->
-    read-only fingerprint gate (server role + active service + safe version)
-    -> one sudo script that hands the OLD token to ``rke2`` via ``RKE2_TOKEN``
-    and runs ``rke2 token rotate`` (which mints the NEW token node-side, off
+    read-only fingerprint gate as root (server role + active service + the
+    full ``rke2`` path + safe version of that program) -> one sudo script
+    that hands the OLD token to ``rke2`` via ``RKE2_TOKEN`` and runs
+    ``<that path> token rotate`` (which mints the NEW token node-side, off
     argv) -> read the new token back over the same governed SSH channel ->
     stash it in Vault -> return a pointer + non-secret metadata. The token
     value (old or new) never appears in the returned dict.
@@ -511,9 +556,10 @@ async def rke2_token_rotate(
     # caught here: the dispatcher records an error and shows its fixed sentence.
     sudo_password = await _resolve_sudo_password(connector, target, operator)
 
-    gate_error = await _fingerprint_gate(connector, target, operator)
-    if gate_error is not None:
-        return gate_error
+    gate = await _fingerprint_gate(connector, target, operator, sudo_password)
+    if not isinstance(gate, str):
+        return gate
+    rke2_bin = gate
 
     # Rotate. The OLD token is read on-disk as root inside the script and handed
     # to rke2 via the RKE2_TOKEN env; the NEW token is minted node-side by rke2
@@ -523,7 +569,7 @@ async def rke2_token_rotate(
     result = await run_remote_bash_with_sudo(
         connector,
         target,
-        _build_rotate_script(),
+        _build_rotate_script(rke2_bin),
         operator=operator,
         sudo_password=sudo_password,
     )
@@ -531,7 +577,10 @@ async def rke2_token_rotate(
     if exit_status == RKE2_BIN_NOT_FOUND_EXIT:
         return {
             "rotated": False,
-            "error": RKE2_BIN_NOT_FOUND_MESSAGE,
+            "error": (
+                "the rotation ended with exit 127 (a command was not found); "
+                f"the check before it found rke2 at {rke2_bin}"
+            ),
             "exit_status": exit_status,
             "node": node,
             "gate": "rotate",

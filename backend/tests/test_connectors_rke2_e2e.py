@@ -162,13 +162,6 @@ async def _fake_shell_process_factory(process: Any) -> None:
     elif cmd.startswith("if [ -e "):
         # rke2.node.config.get -- the bounded `cat` of config.yaml (#2854).
         response = _CONFIG_YAML_FIXTURE
-    elif cmd.startswith("printf 'ACTIVE="):
-        # rke2.token.rotate fingerprint preflight: server node, active,
-        # patched version (1.29 is above the CVE-fix range).
-        response = (
-            "ACTIVE=active\nUNIT=rke2-server.service\n"
-            "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
-        )
     elif cmd.startswith("sh -c ") and "etcd-snapshot save" in cmd:
         # rke2.etcd-snapshot.save -- run as root over plain SSH (no sudo argv).
         # rke2 logs the saved-snapshot line to stderr; stdout stays empty.
@@ -191,8 +184,18 @@ async def _fake_shell_process_factory(process: Any) -> None:
         # back behind the read-back marker on stdout (rke2's own chatter would
         # ride stderr). The handler stashes that value in Vault; the audit-row
         # assertions below prove it never lands on the row.
+        stdin = ""
         with contextlib.suppress(Exception):
-            await process.stdin.read()
+            stdin = await process.stdin.read()
+        if stdin.startswith("printf 'ACTIVE="):
+            # rke2.token.rotate check before the rotation, run as root: server
+            # node, active, rke2 found once, and a version that may rotate.
+            process.stdout.write(
+                "ACTIVE=active\nUNIT=rke2-server.service\nRKE2_BIN=/usr/local/bin/rke2\n"
+                "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
+            )
+            process.exit(0)
+            return
         process.stdout.write(f"{_ROTATED_TOKEN_MARKER}={_MINTED_TOKEN_CANARY}\n")
         process.exit(0)
         return

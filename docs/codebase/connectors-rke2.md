@@ -64,9 +64,11 @@ T2 (#2429) adds the **first approval-gated write op** (in the
   would land on argv), read back over the SSH channel, and written to Vault —
   only a **pointer** to the Vault location plus non-secret metadata (`rotated`
   / `node` / `exit_status`) is returned. Neither token value ever reaches the
-  world-readable `/proc/<pid>/cmdline` of the rke2 process. A read-only fingerprint gate refuses a non-server node,
-  an inactive `rke2-server`, or a below-floor / known-bad (`v1.27.10+rke2r1`)
-  RKE2 version before any mutation. When the target's Vault secret has no
+  world-readable `/proc/<pid>/cmdline` of the rke2 process. A read-only fingerprint gate runs as root (through the
+  sudo primitive) and refuses a non-server node, an inactive `rke2-server`, a
+  node without `rke2`, or a below-floor / known-bad (`v1.27.10+rke2r1`) RKE2
+  version before any mutation. The gate finds `rke2` once and returns its full
+  path; the rotate script runs exactly that path. When the target's Vault secret has no
   `sudo_password` or `password`, the op fails with an error before any
   mutation. The error is `Rke2WriteOwnMessageError`, a fixed sentence of MEHO,
   so the caller sees why it failed. The rotate cannot be undone, so once it
@@ -441,9 +443,9 @@ full detail) and its park-time preview carries no token value.
 ## Finding the rke2 program
 
 Every operation that runs `rke2` finds it with one lookup in `_rke2_bin.py`:
-`rke2.about` and the probe (`rke2 --version`), the version check before a
-token rotation, `rke2.etcd-snapshot.list`, `rke2.etcd-snapshot.save` and
-`rke2.token.rotate`.
+`rke2.about` and `fingerprint()` (`rke2 --version`), `rke2.etcd-snapshot.list`,
+`rke2.etcd-snapshot.save` and `rke2.token.rotate`. Each operation looks only
+once, and then runs exactly the path it found.
 
 - It tries `PATH` first. `PATH` alone is not enough: sudo's `PATH` on RHEL has
   no `/usr/local/bin`.
@@ -451,12 +453,20 @@ token rotation, `rke2.etcd-snapshot.list`, `rke2.etcd-snapshot.save` and
   `/opt/rke2/bin/rke2` (the install script when `/usr/local` is read-only),
   `/usr/bin/rke2` (the RPM install) and `/var/lib/rancher/rke2/bin/rke2` (the
   place older MEHO code used).
-- The lookup is shell text that runs on the node, in the same command as
-  `rke2`, so it runs as the same user (root for the snapshot and token
-  operations).
-- When `rke2` is in none of these places, the command exits 127. The snapshot
-  operations then fail with a plain error, and the token rotation returns it
-  in `error`. The error names `PATH` and each place.
+- The lookup is POSIX shell text. MEHO runs it under `sh -c` (or `bash` under
+  sudo), so the login shell of the target user does not matter.
+- Snapshots: the lookup runs in the same command as `rke2`, as root.
+- Token rotation: the check before the rotation runs as root. It finds `rke2`,
+  prints the full path (`RKE2_BIN=`) and the version of exactly that program.
+  MEHO checks that version, then the rotate script runs that same path. A path
+  that is not a plain absolute path is refused.
+- When `rke2` is in none of these places, the snapshot command exits 127 and
+  prints a fixed message; the rotation check prints an empty `RKE2_BIN=`. The
+  snapshot operations then fail with a plain error, and the token rotation
+  returns it in `error` (gate `version`). The error names `PATH` and each place.
+- Exit 127 alone does not mean `rke2` is missing: a missing `sudo` also exits
+  127. Without the fixed message, MEHO says that a command was not found and,
+  under sudo, that sudo may be missing (the rotation check: gate `preflight`).
 - The version reads never fail: without `rke2` they print nothing.
 
 ## Root access (etcd-snapshot.save)
@@ -548,7 +558,7 @@ log line.
 - The rotate is a **single-node atomic op**: multi-node token-propagation /
   restart choreography is an operator-composed runbook of T2+T3 ops, not part
   of this op (per the Initiative DoD).
-- The RKE2 version probe is best-effort: `version` is `null` when the `rke2`
+- The RKE2 version read of `fingerprint()` is best-effort: `version` is `null` when the `rke2`
   binary is in none of the places of [Finding the rke2 program](#finding-the-rke2-program);
   reachability is not affected.
 

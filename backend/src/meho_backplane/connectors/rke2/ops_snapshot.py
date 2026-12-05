@@ -92,6 +92,8 @@ from meho_backplane.connectors.base import ConnectorOwnMessage
 from meho_backplane.connectors.rke2._rke2_bin import (
     RKE2_BIN_NOT_FOUND_EXIT,
     RKE2_BIN_NOT_FOUND_MESSAGE,
+    command_not_found_message,
+    rke2_bin_missing,
     rke2_command,
 )
 from meho_backplane.connectors.rke2._sudo import run_remote_bash_with_sudo
@@ -378,7 +380,8 @@ async def _run_snapshot_command(
 
     *script* is the :func:`rke2_command` text. Plain, it runs under ``sh -c``,
     so the login shell of the target does not matter. A missing ``rke2`` raises
-    :class:`Rke2SnapshotError` with the places the lookup checked.
+    :class:`Rke2SnapshotError` with the places the lookup checked. Another
+    exit 127 (for example no ``sudo``) raises it with its own plain line.
     """
     if sudo_password is None:
         proc = await connector._run_command(
@@ -393,8 +396,10 @@ async def _run_snapshot_command(
             sudo_password=sudo_password,
             timeout=timeout,
         )
-    if getattr(proc, "exit_status", None) == RKE2_BIN_NOT_FOUND_EXIT:
+    if rke2_bin_missing(proc):
         raise Rke2SnapshotError(RKE2_BIN_NOT_FOUND_MESSAGE)
+    if getattr(proc, "exit_status", None) == RKE2_BIN_NOT_FOUND_EXIT:
+        raise Rke2SnapshotError(command_not_found_message(with_sudo=sudo_password is not None))
     return proc
 
 

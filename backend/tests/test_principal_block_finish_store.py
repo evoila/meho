@@ -129,10 +129,13 @@ class _Node:
         self.rotated = False
         self.closed = False
 
-    def _answer(self, cmd: str) -> str:
-        if cmd.startswith("printf 'ACTIVE="):
+    def _answer(self, cmd: str, stdin: bytes | None) -> str:
+        if cmd.startswith("set -e; umask 077; f=$(mktemp)") and (stdin or b"").startswith(
+            b"printf 'ACTIVE="
+        ):
+            # The check before the rotation, run as root.
             return (
-                "ACTIVE=active\nUNIT=rke2-server.service\n"
+                "ACTIVE=active\nUNIT=rke2-server.service\nRKE2_BIN=/usr/local/bin/rke2\n"
                 "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
             )
         if cmd.startswith("set -e; umask 077; f=$(mktemp)"):
@@ -149,9 +152,11 @@ class _Node:
     async def wait_closed(self) -> None:
         return None
 
-    def create_process(self, cmd: str, **_kwargs: object) -> FakeSshProcess:
+    def create_process(self, cmd: str, **kwargs: object) -> FakeSshProcess:
         self.commands.append(cmd)
-        return FakeSshProcess(command=cmd, stdout=self._answer(cmd), exit_status=0)
+        stdin = kwargs.get("input")
+        answer = self._answer(cmd, stdin if isinstance(stdin, bytes) else None)
+        return FakeSshProcess(command=cmd, stdout=answer, exit_status=0)
 
 
 class _ScriptedRke2(Rke2SshConnector):
@@ -201,12 +206,14 @@ async def _rotate() -> OperationResult:
     )
 
 
-def _block_after(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+def _block_after(monkeypatch: pytest.MonkeyPatch, name: str, only_if: str = "") -> None:
+    """Block the caller after *name* ran; with *only_if*, only after a call with that text."""
     real = getattr(rke2_write, name)
 
     async def _run_then_block(*args: Any, **kwargs: Any) -> Any:
         answer = await real(*args, **kwargs)
-        await block_the_caller(_caller())
+        if only_if in repr(args):
+            await block_the_caller(_caller())
         return answer
 
     monkeypatch.setattr(rke2_write, name, _run_then_block)
@@ -216,7 +223,7 @@ async def test_token_store_finishes_when_the_caller_is_blocked_after_the_rotate(
     vault: VaultStandIn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     node = await _node()
-    _block_after(monkeypatch, "run_remote_bash_with_sudo")
+    _block_after(monkeypatch, "run_remote_bash_with_sudo", only_if="token rotate")
 
     result = await _rotate()
 
@@ -244,7 +251,8 @@ async def test_nothing_is_rotated_or_stored_when_the_caller_is_blocked_before_th
 
     assert _is_block_refusal(result), (result.status, result.error)
     assert not node.rotated
-    assert not any(c.startswith("set -e; umask 077") for c in node.commands)
+    # Only the read-only check before the rotation ran as root.
+    assert sum(c.startswith("set -e; umask 077") for c in node.commands) == 1
     assert vault.requests == []
 
 

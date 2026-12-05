@@ -48,7 +48,14 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors.kubernetes.ops_core import namespace_row, node_row
-from meho_backplane.connectors.schemas import EdgeHint, NodeHint, TopologyHints
+from meho_backplane.connectors.schemas import EdgeHint, IdentityHint, NodeHint, TopologyHints
+from meho_backplane.topology.declarative import (
+    DeclarativeProjectionRule,
+    EdgeProjectionSpec,
+    IdentityProjectionSpec,
+    NodeProjectionSpec,
+    register_declarative_rule,
+)
 
 if TYPE_CHECKING:
     from kubernetes_asyncio.client.models import V1Namespace, V1Node, VersionInfo
@@ -122,11 +129,47 @@ def node_node_hint(node: V1Node, *, now: datetime | None = None) -> NodeHint:
     op share their wire shape. ``roles`` / ``version`` (kubelet) /
     ``kernel`` are the load-bearing fields per the issue body's
     desired-state spec; the rest of the projection rides along.
+
+    Also attaches canonical :class:`IdentityHint` entries (``bios-uuid``
+    from ``status.nodeInfo.systemUUID`` and ``spec.providerID``, plus
+    internal/external IPs) so K8s nodes auto-stitch ``runs-on`` onto
+    their backing vSphere VMs or bare-metal servers.
     """
     row = node_row(node, now=now)
     name = row["name"] or ""
     properties = {k: v for k, v in row.items() if k != "name"}
-    return NodeHint(kind="node", name=name, properties=properties)
+
+    idents: list[IdentityHint] = []
+    sys_uuid = properties.get("system_uuid")
+    if isinstance(sys_uuid, str) and sys_uuid.strip():
+        idents.append(IdentityHint(key_type="bios-uuid", key_value=sys_uuid.strip()))
+
+    spec = getattr(node, "spec", None)
+    provider_id = getattr(spec, "provider_id", None) if spec is not None else None
+    if isinstance(provider_id, str) and provider_id.strip():
+        pid = provider_id.strip()
+        properties["provider_id"] = pid
+        idents.append(IdentityHint(key_type="cloud-id", key_value=pid))
+        if pid.lower().startswith("vsphere://"):
+            idents.append(IdentityHint(key_type="bios-uuid", key_value=pid.split("://", 1)[1]))
+
+    internal_ip = properties.get("internal_ip")
+    if isinstance(internal_ip, str) and internal_ip.strip():
+        idents.append(IdentityHint(key_type="ip", key_value=internal_ip.strip()))
+
+    status = getattr(node, "status", None)
+    for addr in (getattr(status, "addresses", None) or []) if status is not None else []:
+        atype = getattr(addr, "type", None)
+        aval = getattr(addr, "address", None)
+        if not isinstance(aval, str) or not aval.strip():
+            continue
+        if atype == "ExternalIP":
+            properties["external_ip"] = aval.strip()
+            idents.append(IdentityHint(key_type="ip", key_value=aval.strip()))
+        elif atype == "Hostname" and "." in aval:
+            idents.append(IdentityHint(key_type="fqdn", key_value=aval.strip()))
+
+    return NodeHint(kind="node", name=name, properties=properties, identities=tuple(idents))
 
 
 def namespace_to_target_edge(namespace_name: str, target_name: str) -> EdgeHint:
@@ -202,3 +245,33 @@ def build_topology_hints(
         edges=tuple(edge_hints),
         discovered_at=discovered_at,
     )
+
+
+register_declarative_rule(
+    DeclarativeProjectionRule(
+        product="kubernetes",
+        op_id_prefix="k8s.node.list",
+        items_path="rows",
+        node=NodeProjectionSpec(
+            kind="node",
+            name_path="name",
+            properties={
+                "status": "status",
+                "roles": "roles",
+                "version": "version",
+                "kernel": "kernel",
+                "os_image": "os_image",
+                "internal_ip": "internal_ip",
+                "system_uuid": "system_uuid",
+                "cpu_capacity": "cpu_capacity",
+                "memory_capacity": "memory_capacity",
+            },
+            identities=(
+                IdentityProjectionSpec(key_type="bios-uuid", path="system_uuid"),
+                IdentityProjectionSpec(key_type="ip", path="internal_ip"),
+                IdentityProjectionSpec(key_type="fqdn", path="name"),
+            ),
+            edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
+        ),
+    )
+)

@@ -59,20 +59,27 @@ Then use the row of your controller:
 | Traefik that you installed yourself, for example from its Helm chart | Use the values of [Traefik that you installed](#traefik-that-you-installed) below. |
 | Traefik on VKS | Use the example file of [VKS](#vks-vsphere-kubernetes-service). |
 | The router of OpenShift | Use [Install MEHO on OpenShift by hand](form-3-openshift.md). |
-| Any other controller, or ingress-nginx in another namespace | Set `ingress.className` to the class name from `kubectl get ingressclass`, and `networkPolicy.ingressControllerNamespace` to the namespace of the controller pods. In the `networkPolicy` block of Step 3, put the labels and the HTTPS port of your controller pods in place of those of ingress-nginx (for ingress-nginx in another namespace, they stay). See [Tell the chart where your ingress controller runs](#tell-the-chart-where-your-ingress-controller-runs). |
+| Any other controller, or ingress-nginx in another namespace | Set `ingress.className` to the class name from `kubectl get ingressclass`, and `networkPolicy.ingressControllerNamespace` to the namespace of the controller pods. In the `networkPolicy` block of Step 3, put the labels and the HTTPS port of your controller pods in place of those of ingress-nginx (for ingress-nginx in another namespace, they stay). If the controller is Traefik under another class name than `traefik`, or Traefik is the default class of the cluster and `ingress.className` is empty, also set the annotation `traefik.ingress.kubernetes.io/router.entrypoints: websecure` as in [Traefik that you installed](#traefik-that-you-installed). See [Tell the chart where your ingress controller runs](#tell-the-chart-where-your-ingress-controller-runs). |
 
 #### Traefik that you installed
 
-Put these values in your `values.yaml` of Step 3. They take the place of
-its line `className: nginx` and of its `networkPolicy` block:
+In your `values.yaml` of Step 3, these two blocks take the place of its
+`ingress:` block and of its `networkPolicy:` block. A file has each key
+only once: do not add a second `ingress:` or `networkPolicy:` line.
 
 ```yaml
 ingress:
+  enabled: true
   className: traefik
   annotations:
     # HTTPS only. Without it, Traefik also serves MEHO and its login page
     # on plain HTTP, with no redirect.
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+  host: meho.example.com
+  tls:
+    enabled: true
+    secretName: ""
+
 networkPolicy:
   # The namespace where the Traefik pods run.
   ingressControllerNamespace: traefik
@@ -84,8 +91,11 @@ networkPolicy:
     port: 8443
 ```
 
-Keep the other lines of Step 3. If your Traefik runs in another
-namespace, put that namespace in place of `traefik`.
+Keep the other lines of Step 3. Put your own host name and TLS Secret
+in the `ingress:` block, as in Step 3. If your Traefik runs in another
+namespace, put that namespace in place of `traefik`. The rules of
+[Let MEHO reach the systems it manages](#let-meho-reach-the-systems-it-manages)
+go under this `networkPolicy:` key too.
 
 #### No ingress controller yet
 
@@ -215,8 +225,19 @@ networks MEHO must reach in `networkPolicy.extraEgress`. Each item is a
 normal Kubernetes egress rule. Open only the networks and ports MEHO
 needs.
 
+Put `extraEgress` under the `networkPolicy:` key that your file has
+from Step 3, next to `ingressControllerEgress`. Do not add a second
+`networkPolicy:` line: Helm then keeps only the last one, and the rule
+for your ingress controller is lost. With the values of Step 3, the
+block is:
+
 ```yaml
 networkPolicy:
+  ingressControllerEgress:
+    podLabels:
+      app.kubernetes.io/name: ingress-nginx
+      app.kubernetes.io/component: controller
+    port: 443
   extraEgress:
     # The systems MEHO manages. Replace the range with yours, and list
     # only the ports your connectors use.
@@ -655,13 +676,19 @@ It sets:
   `coreVault.persistence.storageClass`, empty. The disks use the default
   class of k3s, `local-path`.
 
-In your own `values.yaml` from Step 3, remove only the line
-`className: nginx` and the `networkPolicy` block. The example file sets
-the class and the network rule for Traefik. Keep the `uiConsole`
-and `config` lines: they set the same values as the example file. If you
-remove them, an empty `config:` is left, Helm reads it as no value, and
-the install fails. Then pass both files in Step 4, the example file
-first:
+In your own `values.yaml` from Step 3, remove only these lines:
+
+- the line `className: nginx`;
+- under `networkPolicy:`, the key `ingressControllerEgress` with its
+  `podLabels` and `port` lines.
+
+The example file sets the class and the network rule for Traefik. Keep
+`networkPolicy.extraEgress` with the rules for the systems MEHO
+manages. If no line is left under `networkPolicy:`, remove that line
+too. Keep the `uiConsole` and `config` lines: they set the same values
+as the example file. If you remove them, or leave an empty
+`networkPolicy:` line, Helm reads the empty key as no value, and the
+install fails. Then pass both files in Step 4, the example file first:
 
 ```bash
 helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \
@@ -720,8 +747,21 @@ steps above stay the same, with these differences:
   console, and turns on the network rules of the built-in OpenBao and
   Keycloak. Without these two rules, every pod in the cluster can reach
   OpenBao and Keycloak. In your own `values.yaml` from Step 3, remove
-  the line `className: nginx` and the `networkPolicy` block. Then pass both files in Step 4, the
-  example file first:
+  the line `className: nginx`. Under `networkPolicy:`, put the
+  `ingressControllerEgress` lines of
+  [Traefik that you installed](#traefik-that-you-installed) in place of
+  those of ingress-nginx. Keep `extraEgress` with the rules for the
+  systems MEHO manages. The `networkPolicy:` block then starts with:
+
+    ```yaml
+    networkPolicy:
+      ingressControllerEgress:
+        podLabels:
+          app.kubernetes.io/name: traefik
+        port: 8443
+    ```
+
+    Then pass both files in Step 4, the example file first:
 
     ```bash
     helm upgrade --install meho oci://ghcr.io/evoila/meho-chart \

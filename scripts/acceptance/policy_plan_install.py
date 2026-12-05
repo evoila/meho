@@ -173,6 +173,10 @@ class Key:
         #: When the next renewal is due; None: only on HTTP 401.
         self._renew_at: float | None = 0.0 if self._renewal else None
         self.renewals = 0
+        #: A due renewal that fails keeps the token in hand (:meth:`keep_token_on_failure`).
+        self._keep_on_failure = False
+        #: Why a due renewal failed while the token in hand was kept (None: none failed).
+        self.failed_renewal: RenewalError | None = None
 
     @property
     def can_renew(self) -> bool:
@@ -181,8 +185,22 @@ class Key:
     def token(self) -> str:
         """The token to send now; renewed first when its renewal is due."""
         if self._renew_at is not None and _now() >= self._renew_at:
-            self.renew()
+            try:
+                self.renew()
+            except RenewalError as exc:
+                if not self._keep_on_failure:
+                    raise
+                self.failed_renewal = exc
+                self._renew_at = None
         return self._token
+
+    def keep_token_on_failure(self) -> None:
+        """From now on, a due renewal that fails keeps the token in hand, which may still work.
+
+        The error is kept in :attr:`failed_renewal`. Later calls renew only
+        when MEHO answers HTTP 401.
+        """
+        self._keep_on_failure = True
 
     def renew_only_on_401(self) -> None:
         """Send the token in hand from now on; renew it only when MEHO answers HTTP 401."""

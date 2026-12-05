@@ -1248,6 +1248,42 @@ class RenewalTest(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("could not be renewed (HTTP 503)", err)
 
+    def test_a_later_failed_renewal_in_the_cleanup_still_rejects_with_the_token_in_hand(
+        self,
+    ) -> None:
+        # Each token lives 300 seconds. The clean-up's first renewal works. Then the
+        # next renewal falls due, the token address answers HTTP 503, and the token
+        # in hand still works.
+        clock = [0.0]
+        self.install.expires_in = 300
+        real_reject = runner_module.Runner._reject
+        fake = self.install
+
+        def reject(runner: Any, request: str, name: str) -> None:
+            clock[0] = 400.0
+            fake.token_answer = (503, {"error": "temporarily_unavailable"})
+            real_reject(runner, request, name)
+
+        with (
+            unittest.mock.patch("policy_plan_install._now", lambda: clock[0]),
+            unittest.mock.patch.object(runner_module.Runner, "_reject", reject),
+        ):
+            code, text, err, _ = self.renewing_run()
+        # One renewal per login at its first use, and the clean-up's first renewal.
+        self.assertEqual(self.install.renewals[-1], "admin")
+        self.assertEqual(len(self.install.renewals), len(LOGINS) + 1)
+        self.assertTrue(self.install.requests)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn(f"rejected at the end: {len(self.install.requests)}; may still wait: 0", text)
+        self.assertNotIn("[left]", text)
+        self.assertEqual(code, 1, text)
+        self.assertIn(
+            "the clean-up could not renew a token: "
+            "the token of the login admin could not be renewed (HTTP 503)",
+            err,
+        )
+
     def test_a_reject_with_http_401_and_a_broken_body_renews_and_retries_once(self) -> None:
         self.install.broken_reject_401_once = True
         code, text, _, _ = self.renewing_run()

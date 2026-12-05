@@ -224,7 +224,8 @@ says which login's token could not be renewed, and ends with exit code
 
 - A token answer that breaks off counts as a failed renewal.
 - When only the clean-up's renewal fails, the clean-up still makes every
-  call, with the token it has: that token may still work. The run ends
+  call, with the token it has: that token may still work. This also holds
+  for a later renewal that falls due during the clean-up. The run ends
   with exit code 1, also when every request was rejected.
 - When MEHO answers HTTP 401, the runner renews the token once and sends
   the call once more, also when the body of that answer breaks off.

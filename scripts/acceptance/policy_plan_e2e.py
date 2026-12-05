@@ -365,16 +365,19 @@ class Runner:
         gives a ``[left]`` line.
 
         It renews the admin's token first, so it can reject also after a long
-        run. When that fails, it keeps the error in :attr:`cleanup_renewal`
-        and still makes every call below with the token in hand, which may
-        still work; a call that fails is a ``[left]`` line.
+        run. When that renewal, or a later one that falls due, fails, it keeps
+        the error in :attr:`cleanup_renewal` and still makes every call below
+        with the token in hand, which may still work; a call that fails is a
+        ``[left]`` line.
         """
-        if self.s.admin.key.can_renew:
+        key = self.s.admin.key
+        if key.can_renew:
+            key.keep_token_on_failure()
             try:
-                self.s.admin.key.renew()
+                key.renew()
             except RenewalError as exc:
                 self.cleanup_renewal = exc
-                self.s.admin.key.renew_only_on_401()
+                key.renew_only_on_401()
         for ref, name in self.open_refs.items():
             try:
                 self._look_up(ref, name)
@@ -385,6 +388,8 @@ class Runner:
                 self._reject(request, name)
             except Exception as exc:
                 self.left.append(f"request {request} of the login {name}: {type(exc).__name__}")
+        if self.cleanup_renewal is None:
+            self.cleanup_renewal = key.failed_renewal
 
     def _look_up(self, ref: str, name: str) -> None:
         """One ``[left]`` line for *ref*, with the requests the lookup finds now."""

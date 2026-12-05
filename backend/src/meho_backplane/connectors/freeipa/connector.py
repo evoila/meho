@@ -23,8 +23,9 @@ Login
    every request also sends it as the HTTP ``Host``, because FreeIPA answers
    a foreign ``Host`` with a redirect to its own name. The connection still
    goes to ``host``.
-4. The session is cached per credential (``credential_cache_key``: tenant,
-   secret and login host), with one lock per credential, so a login that
+4. The session is cached per credential and server name
+   (``credential_cache_key``: tenant, secret and login host, plus
+   ``tls_server_name``), with one lock per key, so a login that
    hangs never holds up another credential. A cached session is handed to
    a caller only after that caller's own Vault read of the target's secret
    passed once (:class:`~meho_backplane.connectors._shared.secret_readers.SecretReaders`).
@@ -141,6 +142,11 @@ class _FreeipaSession:
         return headers
 
 
+def session_key(target: FreeipaTargetLike) -> tuple[str, ...]:
+    """The key of a kept session and its lock: the credential and the server name."""
+    return (*credential_cache_key(target), getattr(target, "tls_server_name", None) or "")
+
+
 def referer_for(target: FreeipaTargetLike) -> str:
     """The ``Referer`` FreeIPA accepts: ``https://<server name>/ipa``."""
     server_name = getattr(target, "tls_server_name", None) or target.host
@@ -241,7 +247,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         their own login, and a refused read raises. Many calls at the same
         moment start one login.
         """
-        cache_key = credential_cache_key(target)
+        cache_key = session_key(target)
         use_cache = not is_system_operator(operator)
         cached = self._sessions.get(cache_key)
         if use_cache and cached is not None and self._readers.has_read(target, operator):
@@ -328,7 +334,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         cookie jar for this target is cleared too, and the next call logs in
         again with credentials read again through the loader.
         """
-        cache_key = credential_cache_key(target)
+        cache_key = session_key(target)
         async with self._session_locks.setdefault(cache_key, asyncio.Lock()):
             dropped = drop_rejected_token(
                 self._sessions, cache_key, rejected, lambda session: session.headers()
@@ -345,7 +351,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         login.
         """
         await self.invalidate_session(target)
-        async with self._session_locks.setdefault(credential_cache_key(target), asyncio.Lock()):
+        async with self._session_locks.setdefault(session_key(target), asyncio.Lock()):
             self._readers.forget(target)
 
     # ------------------------------------------------------------------

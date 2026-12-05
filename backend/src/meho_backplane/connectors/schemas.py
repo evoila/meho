@@ -27,16 +27,26 @@ documented public path (``from meho_backplane.operations import ResultHandle``)
 keeps working.
 """
 
+import re
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
 __all__ = [
+    "WELL_KNOWN_CONNECTOR_EDGE_KINDS",
+    "WELL_KNOWN_CONNECTOR_NODE_KINDS",
     "AuthModel",
     "CandidateHint",
     "DrillInUnavailableReason",
@@ -46,6 +56,7 @@ __all__ = [
     "FetchMoreDrillIn",
     "FetchMoreNativePagination",
     "FingerprintResult",
+    "IdentityHint",
     "LinkHint",
     "NodeHint",
     "NodeKind",
@@ -75,11 +86,32 @@ DrillInUnavailableReason = Literal[
 ]
 
 
-NodeKind = Literal[
+_SLUG_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
+
+
+def _validate_kind_slug(value: str) -> str:
+    if not isinstance(value, str) or not (2 <= len(value) <= 63) or not _SLUG_RE.match(value):
+        raise ValueError(
+            f"Invalid topology kind slug {value!r}: must match ^[a-z0-9]+(?:[._-][a-z0-9]+)*$ "
+            "(2-63 lowercase chars)"
+        )
+    return value
+
+
+WELL_KNOWN_CONNECTOR_NODE_KINDS: tuple[str, ...] = (
     "target",
+    "datacenter",
+    "cluster",
+    "resource-pool",
     "vm",
     "host",
     "network",
+    "portgroup",
+    "vswitch",
+    "segment",
+    "transport-zone",
+    "gateway",
+    "edge-node",
     "datastore",
     "namespace",
     "pod",
@@ -91,27 +123,30 @@ NodeKind = Literal[
     "vault-mount",
     "volume",
     "dns-record",
-]
-"""Closed enum of node kinds the v0.2 graph supports.
+)
 
-The vocabulary is the auto-discoverable subset agreed in G9.1 (#363) —
-the curated cross-system kinds (e.g. ``"workload"``, ``"deployment"``)
-land in G9.2 once operator annotation flows ship. ``dns-record`` is one
-DNS name and the A / AAAA / CNAME records a DNS server holds for it.
+WELL_KNOWN_CONNECTOR_EDGE_KINDS: tuple[str, ...] = (
+    "runs-on",
+    "mounts",
+    "routes-through",
+    "belongs-to",
+    "resolves-to",
+    "same-as",
+    "depends-on",
+    "manages",
+    "connects-to",
+)
+
+NodeKind = Annotated[str, AfterValidator(_validate_kind_slug)]
+"""Open slug-validated node kind for connector topology hints.
+
+Matches the database ``KIND_SLUG_PATTERN`` so connectors can emit true domain
+kinds (``datacenter``, ``cluster``, ``gateway``, ``segment``, ``portgroup``,
+``workload-domain``, etc.) without forcing unrelated objects into ``node``.
 """
 
-
-EdgeKind = Literal["runs-on", "mounts", "routes-through", "belongs-to", "resolves-to"]
-"""The edge kinds high-confidence probes can derive.
-
-``resolves-to`` links a ``dns-record`` node to the system its name or
-address points at (see :class:`LinkHint`).
-
-Cross-system semantic edges (``"authenticates-via"``, ``"depends-on"``,
-``"replicates-to"``, ``"backed-up-by"``) need explicit operator
-assertion and land in G9.2 — auto-inferring them from probes is the
-failure mode this split guards against (per Initiative #363).
-"""
+EdgeKind = Annotated[str, AfterValidator(_validate_kind_slug)]
+"""Open slug-validated edge kind for connector topology hints."""
 
 
 class AuthModel(StrEnum):
@@ -568,6 +603,30 @@ class ResultHandle(BaseModel):
         return [dict(row) for row in value]
 
 
+class IdentityHint(BaseModel):
+    """A canonical identity key observed on a topology node.
+
+    Used by the topology identity index and cross-layer auto-stitcher to
+    correlate the same physical or logical asset across separate connectors
+    and targets (for example: a nested ESXi VM in an outer vCenter sharing
+    ``bios-uuid`` / ``ip`` / ``fqdn`` with an inner vCenter ``HostSystem``
+    and an NSX ``HostNode``).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    key_type: NodeKind
+    key_value: str
+
+    @model_validator(mode="after")
+    def _normalize_value(self) -> "IdentityHint":
+        normalized = self.key_value.strip().lower()
+        if not normalized or len(normalized) > 255:
+            raise ValueError("IdentityHint.key_value must be 1..255 non-blank characters")
+        object.__setattr__(self, "key_value", normalized)
+        return self
+
+
 class NodeHint(BaseModel):
     """One node a connector's :meth:`Connector.discover_topology` returns.
 
@@ -575,7 +634,9 @@ class NodeHint(BaseModel):
     :class:`EdgeHint` entries) into ``graph_node`` rows, scoped to the
     tenant of the seed target. ``properties`` is a free-form bag for
     connector-supplied detail (e.g. a VM's power state, a pod's QoS
-    class) that the refresh service persists as JSONB.
+    class) that the refresh service persists as JSONB. ``identities``
+    carries explicit canonical lookup keys (IP, MAC, FQDN, BIOS UUID,
+    etc.) for cross-connector stitching and agent search.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -583,6 +644,7 @@ class NodeHint(BaseModel):
     kind: NodeKind
     name: str
     properties: Mapping[str, Any] = Field(default_factory=dict)
+    identities: tuple[IdentityHint, ...] = ()
 
     @model_validator(mode="after")
     def _freeze_properties(self) -> "NodeHint":
@@ -645,7 +707,7 @@ class LinkHint(BaseModel):
 
     from_kind: NodeKind
     from_name: str
-    kind: Literal["resolves-to"] = "resolves-to"
+    kind: EdgeKind = "resolves-to"
     to_kinds: tuple[NodeKind, ...]
     match_names: tuple[str, ...]
     properties: Mapping[str, Any] = Field(default_factory=dict)

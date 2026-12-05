@@ -433,7 +433,7 @@ def _awaiting_envelope(op_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_vault_put_confirm_renders_caution_requires_approval_banner(
+def test_vault_put_confirm_renders_dangerous_requires_approval_banner(
     _stub_embedding_service: AsyncMock,
 ) -> None:
     """``GET /ui/vault/put/confirm`` renders the caution / requires-approval banner."""
@@ -452,7 +452,7 @@ def test_vault_put_confirm_renders_caution_requires_approval_banner(
     assert response.status_code == 200, response.text
     body = response.text
     assert 'data-vault-write-gate="confirm"' in body
-    assert 'data-safety-level="caution"' in body
+    assert 'data-safety-level="dangerous"' in body
     assert "data-vault-write-requires-approval" in body
     # The confirm POST carries its own CSRF header echo + disables itself.
     assert 'hx-post="/ui/vault/put"' in body

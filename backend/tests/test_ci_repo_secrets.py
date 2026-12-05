@@ -270,9 +270,9 @@ def test_ci_reads_the_secrets_in_each_job_that_uses_them() -> None:
     }
     text = json.dumps(_ci_jobs())
     for job_id, job in _ci_jobs().items():
-        uses = "MEHO_TEST_" in json.dumps(job.get("steps", [])) or "secrets.CI_IMAGE_PROXY" in (
-            json.dumps(job)
-        )
+        # The model cache seed is a folder on the runner, not a test image.
+        steps = json.dumps(job.get("steps", [])).replace("MEHO_TEST_MODEL_CACHE_SEED", "")
+        uses = "MEHO_TEST_" in steps or "secrets.CI_IMAGE_PROXY" in json.dumps(job)
         # The second-site, third-site and GitHub-hosted shard jobs set the
         # public test images from the same lines with no secret
         # (tests/test_ci_second_runner_site.py).

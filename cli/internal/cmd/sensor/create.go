@@ -253,6 +253,11 @@ func runCreate(cmd *cobra.Command, opts createOptions) error {
 		return output.RenderError(cmd.ErrOrStderr(),
 			output.Unexpected("--assertion is required"), opts.JSONOut)
 	}
+	if err := checkWhereValue(assertionBytes); err != nil {
+		return output.RenderError(cmd.ErrOrStderr(),
+			output.Unexpected(fmt.Sprintf("--assertion is not a valid assertion spec: %v", err)),
+			opts.JSONOut)
+	}
 	var assertion api.AssertionSpec
 	if err := json.Unmarshal(assertionBytes, &assertion); err != nil {
 		return output.RenderError(cmd.ErrOrStderr(),

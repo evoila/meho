@@ -43,6 +43,7 @@ from meho_backplane.checks.assertions import (
     InCompare,
     PathSegment,
     ThresholdCompare,
+    WhereSpec,
     parse_path,
 )
 
@@ -111,6 +112,13 @@ def evaluate_assertion(spec: AssertionSpec, payload: object, *, now: datetime) -
                 f"found {_typename(selected)}",
                 observed=_typename(selected),
             )
+        where = spec.select.where
+        if where is not None:
+            evidence["where"] = where.model_dump(mode="json")
+            evidence["rows_checked"] = len(selected)
+            selected, where_err = _filter_rows(selected, where)
+            if where_err is not None:
+                return _unknown(evidence, where_err)
         value, agg_err = _aggregate(selected, spec.select.aggregate)
         if agg_err is not None:
             return _unknown(evidence, agg_err)
@@ -172,6 +180,27 @@ def _navigate(value: Any, segments: tuple[PathSegment, ...]) -> tuple[Any, str |
         else:  # pragma: no cover - _select consumes the sole wildcard first
             return None, "unexpected wildcard during navigation"
     return current, None
+
+
+# --------------------------------------------------------------------------- #
+# Where (row filter)
+# --------------------------------------------------------------------------- #
+
+
+def _filter_rows(rows: list[Any], where: WhereSpec) -> tuple[list[Any], str | None]:
+    """Keep the rows whose ``where.field`` matches ``where.value`` by ``where.op``.
+
+    A row that is not an object makes the whole check ``unknown``. A row
+    without the field counts as ``null`` there.
+    """
+    kept: list[Any] = []
+    for row_index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return [], f"'where' row {row_index}: expected object, found {_typename(row)}"
+        equal = _strict_eq(row.get(where.field), where.value)
+        if equal == (where.op == "eq"):
+            kept.append(row)
+    return kept, None
 
 
 # --------------------------------------------------------------------------- #

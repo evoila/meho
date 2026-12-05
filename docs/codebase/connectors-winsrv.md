@@ -39,7 +39,8 @@ Source: `backend/src/meho_backplane/connectors/winsrv/`.
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
 = `safe` (ride satellite runners); writes = `caution` (satellite-
-executable only through the Stage-3 composed write gate, #2901); destructive =
+executable only through the Stage-3 composed write gate, #2901) or
+`dangerous` where their declared facts give it (satellite-EXCLUDED); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).
 
@@ -61,24 +62,24 @@ covers it (`operations/caller_address.py`).
 | `winsrv.service.list` | safe | no | `Get-Service` |
 | `winsrv.service.get` | safe | no | `Get-Service -Name` |
 | `winsrv.service.start` | caution | no | `Start-Service` |
-| `winsrv.service.stop` | caution | no | `Stop-Service` |
-| `winsrv.service.restart` | caution | no | `Restart-Service` |
+| `winsrv.service.stop` | dangerous | **yes** | `Stop-Service` |
+| `winsrv.service.restart` | dangerous | no | `Restart-Service` |
 | `winsrv.feature.list` | safe | no | `Get-WindowsFeature` |
 | `winsrv.feature.install` | caution | no | `Install-WindowsFeature` |
 | `winsrv.feature.remove` | **dangerous** | **yes** | `Uninstall-WindowsFeature` |
 | `winsrv.power.reboot` | **dangerous** | **yes** | `shutdown.exe /r /t <delay>` |
 | `winsrv.power.shutdown` | **dangerous** | **yes** | `shutdown.exe /s /t <delay>` |
 | `winsrv.localuser.list` | safe | no | `Get-LocalUser` (+ `PasswordLastSet` / `PasswordExpires` as ISO 8601 text) |
-| `winsrv.localuser.create` | caution | no | `New-LocalUser -NoPassword` |
-| `winsrv.localuser.set` | caution | no | `Set-LocalUser` + `Enable-`/`Disable-LocalUser` |
+| `winsrv.localuser.create` | dangerous | no | `New-LocalUser -NoPassword` |
+| `winsrv.localuser.set` | dangerous | **yes** | `Set-LocalUser` + `Enable-`/`Disable-LocalUser` |
 | `winsrv.localuser.delete` | **dangerous** | **yes** | `Remove-LocalUser` |
 | `winsrv.storage.disk.list` | safe | no | `Get-Disk` |
 | `winsrv.storage.volume.list` | safe | no | `Get-Volume` |
 | `winsrv.storage.iscsi.list` | safe | no | `Get-IscsiTarget` |
-| `winsrv.storage.iscsi.connect` | caution | **yes** | `Connect-IscsiTarget` (the host connects to `target_portal_address`, a caller address: the field carries the caller-address marker) |
-| `winsrv.storage.disk.format` | caution | no | `Initialize-Disk` + `New-Partition` + `Format-Volume` |
+| `winsrv.storage.iscsi.connect` | dangerous | **yes** | `Connect-IscsiTarget` (the host connects to `target_portal_address`, a caller address: the field carries the caller-address marker) |
+| `winsrv.storage.disk.format` | dangerous | **yes** | `Initialize-Disk` + `New-Partition` + `Format-Volume` |
 | `winsrv.time.get` | safe | no | W32Time registry (`NtpServer`, `Type`, `AnnounceFlags`) + `w32tm /query /source` |
-| `winsrv.time.set` | caution | **yes** | `w32tm /config /manualpeerlist:<peers> /syncfromflags:manual [/reliable:yes\|no] /update` |
+| `winsrv.time.set` | dangerous | **yes** | `w32tm /config /manualpeerlist:<peers> /syncfromflags:manual [/reliable:yes\|no] /update` |
 
 ### Time source (`time` group)
 

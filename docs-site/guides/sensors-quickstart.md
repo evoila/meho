@@ -105,6 +105,37 @@ non-green when `value <op> bound` is true — here `degraded` as soon as
 any pod is off-phase (`> 0`), `critical` at three or more (`> 2`).
 The more severe band wins.
 
+### Count only the rows that match: every host is connected
+
+A `count` can keep only the rows where one field has, or has not, a
+given value. Add `where` to the `select`. This check counts the vCenter
+hosts that are not connected:
+
+```bash
+meho sensor create \
+  --name hosts-connected \
+  --connector-id vmware-rest-9.0 \
+  --op-id GET:/vcenter/host \
+  --target '{"name": "<vcenter-target>"}' \
+  --assertion '{"select": {"path": "$[*]", "aggregate": "count",
+                           "where": {"field": "connection_state", "op": "ne", "value": "CONNECTED"}},
+                "compare": {"type": "threshold", "op": "gt", "critical": 0}}' \
+  --cadence-kind interval --interval-seconds 300
+```
+
+- The host list is a plain list of rows, so the path is `$[*]`. Each
+  row has `name` and `connection_state` (`CONNECTED`,
+  `DISCONNECTED`, `NOT_RESPONDING`).
+- `op` is `eq` (keep the rows with the value) or `ne` (keep the rows
+  without it). A row that has no such field counts as `null`.
+- All hosts connected: the count is 0 and the check is `ok`. One host
+  stops answering: the count is 1 and the check is `critical`.
+- When the check fails, its result lists the matching rows (at most 5),
+  so you see which hosts. The result also says how many rows it checked
+  (`rows_checked`).
+- `where` works only with `"aggregate": "count"`. Each selected row must
+  be an object; otherwise the check is `unknown`.
+
 The other knobs:
 
 - `--cadence-kind interval --interval-seconds N` (5–86400) **or**

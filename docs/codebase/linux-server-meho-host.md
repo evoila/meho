@@ -58,8 +58,14 @@ This version has ten commands:
   `meho-core-tls`, after it checks the chain, the key, the host name and
   the dates. When a check fails, it changes nothing and prints one
   `[FAIL]` line. It gives the customer's CA to the `meho` pod and restarts
-  it, so the first-start list trusts the CA (#6698). At the end it prints
-  the certificate line of `check`.
+  it, so the first-start list trusts the CA (#6698). It empties `ca.crt` of
+  the chart's ConfigMap `meho-core-ca`, with a `status` that names
+  `/var/lib/meho/console-ca.crt`, only when Helm made that ConfigMap for
+  the release `meho` in the namespace `meho`. Another ConfigMap of that
+  name keeps its data, and the command prints one warning. It never fills
+  the ConfigMap; the next update does, when the customer's CA signed the
+  server certificate directly. At the end it prints the certificate line
+  of `check`.
 - **`meho-host keyholder on`** and **`meho-host keyholder off`** (#4738)
   switch OpenBao between "a keyholder unseals it after every restart" and
   "it unseals itself". `on` deletes the unseal Secret

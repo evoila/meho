@@ -394,5 +394,5 @@ the exercise + writes the closing artefact.
   - Chart: `oci://ghcr.io/evoila/meho-chart:<version>` ([publish workflow](../../.github/workflows/chart.yml))
   - Migration Job template: [`deploy/charts/meho/templates/migration-job.yaml`](../../deploy/charts/meho/templates/migration-job.yaml)
 - [`helm rollback` reference](https://helm.sh/docs/helm/helm_rollback/)
-- [Helm chart hooks reference](https://helm.sh/docs/topics/charts_hooks/) — `pre-rollback` / `post-rollback` are documented; the chart deliberately ships neither (MEHO forbids down-migrations)
+- [Helm chart hooks reference](https://helm.sh/docs/topics/charts_hooks/) — `pre-rollback` / `post-rollback` are documented; the chart ships no `pre-rollback` hook and no migration on rollback (MEHO forbids down-migrations). Its one `post-rollback` hook is the `ca-publish` Job, which only writes the CA ConfigMap (docs/codebase/core-secrets.md)
 - Deploy surface deep-dive: [`docs/codebase/devops.md`](../codebase/devops.md)

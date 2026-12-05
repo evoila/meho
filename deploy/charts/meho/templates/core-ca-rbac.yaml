@@ -1,0 +1,39 @@
+{{- if include "meho.core.publishesCa" . }}
+{{- /*
+The one right of the `ca-publish` Job (core-ca-publish-job.yaml): `patch` on
+the CA ConfigMap `<release>-core-ca`, for the hook account. A Role and a
+RoleBinding of their own, rendered with the ConfigMap as release objects, not
+hooks. So Helm makes and removes them together with the ConfigMap: on an
+upgrade to your own TLS Secret and on a rollback to a chart without the
+ConfigMap, no right for that name is left. No create, no delete.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-core-ca-publish" .Release.Name | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "meho.labels" . | nindent 4 }}
+    app.kubernetes.io/component: core-ca-publish
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["patch"]
+    resourceNames:
+      - {{ include "meho.core.caConfigMap" . | quote }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-core-ca-publish" .Release.Name | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "meho.labels" . | nindent 4 }}
+    app.kubernetes.io/component: core-ca-publish
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ printf "%s-core-ca-publish" .Release.Name | trunc 63 | trimSuffix "-" }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "meho.core.hookName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

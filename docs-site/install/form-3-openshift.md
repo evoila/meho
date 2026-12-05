@@ -639,6 +639,11 @@ kubectl -n $NS get secret $REL-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -
 CA=(--cacert $W/meho-ca.crt)
 ```
 
+This page installs chart 0.45.0, which keeps the CA only in that Secret.
+From chart 0.50.0 on, the CA is also in the ConfigMap `$REL-core-ca`, and a
+person who may not read Secrets gets it with
+`kubectl -n $NS get configmap $REL-core-ca -o jsonpath='{.data.ca\.crt}' > $W/meho-ca.crt`.
+
 Then add `$W/meho-ca.crt` to the trust store of your laptop. `meho login`
 in Step 6 needs that: `curl` gets `--cacert`, but `meho` uses the
 system's trust store only. The file is a public certificate, not a

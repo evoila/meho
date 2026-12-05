@@ -196,14 +196,15 @@ registered by
 `connectors/topology/ops.py` under the synthetic connector id
 `topology-graph-1.x` (the `secret.move` mold — module-level handlers,
 `target=None`, `parse_connector_id`-compatible identity). The
-descriptors carry `safety_level="caution"` + `requires_approval=False`:
-an AGENT principal's write hits the needs-approval floor in
-`policy_gate` and parks as a durable `ApprovalRequest` (the MCP tool
-returns a `{status: awaiting_approval, approval_request_id, ...}`
-envelope; the write executes with the stored params when a human
-approves from any approvals surface), while a human tenant_admin in
-the web interface executes at once (a call with a token waits, see
-below).
+descriptors carry `safety_level="dangerous"` + `requires_approval=True`
+(their facts give `destructive`, and they have no preview with a
+blast-radius statement, see `operations/level_exceptions.py`): every
+call parks as a durable `ApprovalRequest` in `policy_gate`, also a
+human tenant_admin's call, unless a standing grant or a run approval
+covers it (the MCP tool returns a
+`{status: awaiting_approval, approval_request_id, ...}` envelope; the
+write executes with the stored params when a human approves from any
+approvals surface).
 A person with a lower role is refused: all five writes carry the
 `tenant_admin` **per-op role floor** (`operations/role_floors.py`,
 registered at import by `connectors/topology/ops.py`), which the policy
@@ -216,8 +217,9 @@ routes and MCP tools keep their own
 
 A service login with no standing grant also waits for approval on these
 writes (`_service_safety_gate_reason` in `operations/_validate.py`), and
-so does a person's call made with a token. A person in the web interface
-runs them at once.
+so does every person's call of these operations, with a token or in the
+web interface. The console graph pages do not call these operations; they
+call the topology services directly (see below).
 
 `topology.delete_node` carries `hard_to_undo: deletes`. A node made again
 with the same kind and name gets a new id, and the edges of the old node do
@@ -290,8 +292,8 @@ every row's diagnostic (the REST `422 invalid_bulk` analogue).
 `dry_run=false` dispatches the apply-only typed op `topology.bulk_import`
 (registered with `rows` alone — no `dry_run`, so the parked
 `ApprovalRequest` holds exactly the batch to apply) through the same
-gate: an AGENT parks the whole batch as one request, a human applies
-immediately, and approve-time re-dispatch applies all rows in the
+gate: every apply parks the whole batch as one request (unless a grant
+covers it), and approve-time re-dispatch applies all rows in the
 service's all-or-nothing transaction. The 1000-row cap is enforced at
 the tool boundary via the `inputSchema` `maxItems` (mirroring the REST
 `_BULK_IMPORT_MAX_EDGES` guard); like `query_topology`'s inline edge

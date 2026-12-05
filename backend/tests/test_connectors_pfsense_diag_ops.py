@@ -287,7 +287,7 @@ def test_ping_response_schema_accepts_both_outcomes() -> None:
 
 def test_ping_is_a_read_that_waits_for_approval_in_the_diagnostics_group() -> None:
     op = next(o for o in PFSENSE_OPS if o.op_id == "pfsense.diag.ping")
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
     assert op.parameter_schema["properties"]["host"][CALLER_ADDRESS_MARKER] is True
     assert op.group_key == "diagnostics"

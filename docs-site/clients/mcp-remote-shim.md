@@ -31,6 +31,71 @@ There are two ways to run the shim:
 Runs here, as everywhere in this section, from a machine **on the
 internal network / VPN**.
 
+## Trust the certificate of MEHO
+
+The shim runs on Node.js. Node.js does not use the trust store of the
+system. It trusts only its own list of public authorities. So when MEHO
+has a certificate from an internal or self-signed certificate authority
+(CA), Node.js refuses the connection (for example with
+`UNABLE_TO_VERIFY_LEAF_SIGNATURE` or `SELF_SIGNED_CERT_IN_CHAIN`) until you
+give it that CA. A certificate from a public CA needs nothing here.
+
+1. **Get the CA file.**
+    - The install made its own certificate (the default Kubernetes
+      install, `ingress.tls.secretName` empty): the CA is in the
+      ConfigMap `<release>-core-ca`, key `ca.crt`. A CA certificate is
+      not secret, so you need no right to read Secrets. With the release
+      `meho` in the namespace `meho`:
+
+        ```bash
+        kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > "$HOME/meho-ca.crt"
+        ```
+
+        The ConfigMap `<release>-core-ca` holds the CA only while the
+        certificate in `<release>-core-tls` is one that this CA signed
+        directly for the host of the install. Else `ca.crt` is empty and
+        `status` says why:
+
+        ```bash
+        kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.status}'
+        ```
+
+        The install fills the ConfigMap after an install, an upgrade and
+        a rollback. After a change of the Secret by hand, run
+        `helm upgrade`. An install that runs no Helm hooks has no
+        `status` and an empty file. The ConfigMap comes with chart
+        0.50.0; an older chart has none.
+
+    - Your own TLS Secret: with your own TLS Secret you hand out your own
+      CA. The install makes no ConfigMap. Ask the team that made the
+      certificate for the file of its CA (PEM format), with the root CA
+      in it.
+
+    - The single-server install (form 1 and form 2): the CA file is
+      `/var/lib/meho/console-ca.crt` on the server.
+
+    Copy the file to the machine where the shim runs, for example to
+    `~/meho-ca.crt`. `kubectl` does not have to be on that machine.
+
+2. **Give it to Node.js.** Set `NODE_EXTRA_CA_CERTS` to the full path of
+   the file, in the environment of every shim run: by hand, and in the
+   client's MCP server entry. Set `NODE_EXTRA_CA_CERTS` before Node.js
+   starts. An empty or missing file fails like no file.
+
+    ```bash
+    export NODE_EXTRA_CA_CERTS="$HOME/meho-ca.crt"
+    ```
+
+3. **Check it** before you start the shim. This prints `200`:
+
+    ```bash
+    node -e 'fetch("https://meho.example.com/healthz").then(r => console.log(r.status), e => console.log(e.cause.code))'
+    ```
+
+    Anything else, for example `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, means
+    Node.js does not have the right CA yet. With an empty file, the
+    `status` command above says why.
+
 ## Connect with a login that renews itself
 
 Set the client's MCP server to a local command that runs `mcp-remote` in
@@ -77,8 +142,8 @@ Some Linux systems ship an older Node.js: Ubuntu 24.04, for example,
 ships Node.js 18. Then install a current Node.js from
 [nodejs.org](https://nodejs.org/en/download).
 
-For an internal CA, set `NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem` in
-the environment of the shim.
+With an internal or self-signed CA, set `NODE_EXTRA_CA_CERTS` in the
+environment of the shim, as in [Trust the certificate of MEHO](#trust-the-certificate-of-meho).
 
 The redirect addresses the realm must accept, the CA trust setting for
 Node (`NODE_EXTRA_CA_CERTS`) and the sharp edges of the shim are the same
@@ -96,10 +161,15 @@ headless agent on a jump host. You sign in once from your laptop, through
 an SSH tunnel. After that the shim renews the login by itself.
 
 You need a laptop with a browser and SSH access to the jump host. The
-jump host needs Node.js 20.18.1 or newer, with `npx` (see above). For
-an internal CA, set `NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem` in
-the environment of every shim run on it, by hand (step 2) and from the
-client (step 6).
+jump host needs Node.js 20.18.1 or newer, with `npx` (see above). With
+an internal or self-signed CA, first put the CA file on the jump host
+and set `NODE_EXTRA_CA_CERTS`, as in
+[Trust the certificate of MEHO](#trust-the-certificate-of-meho). Set it
+for every shim run on the jump host: by hand (step 2) and from the client
+(step 6). Without it, the shim fails before it prints a sign-in address.
+Add the same CA file to the trust store of the laptop whose browser signs
+in. How: [Your workstation: OS trust store](../install/tls-ingress.md#your-workstation-os-trust-store).
+Without it, the browser warns at the sign-in in step 4.
 
 1. **Make the login folder private** (on the jump host). The shim stores
    its login in `~/.mcp-auth`. It writes each file readable only by its
@@ -185,7 +255,7 @@ is a list of words. This was run with opencode 1.19.6:
 Start opencode as the same user who did the sign-in in step 2, so the shim
 finds `~/.mcp-auth`. `opencode mcp list` shows `meho` as `connected` when
 the stored login works. For the `NODE_EXTRA_CA_CERTS` setting, add an
-`"environment": {"NODE_EXTRA_CA_CERTS": "/path/to/internal-ca.pem"}`
+`"environment": {"NODE_EXTRA_CA_CERTS": "/home/<user>/meho-ca.crt"}`
 entry to the server.
 
 How long the login lasts:
@@ -231,6 +301,18 @@ error:
 export MEHO_TOKEN="Bearer $(meho login --print-token https://meho.example.com)"
 ```
 
+The CLI does not read `NODE_EXTRA_CA_CERTS`. It trusts the system's
+authorities, plus the CA file you give it with `--ca-file`. So with an
+internal or self-signed CA, give it the same file as Node.js (see
+[Trust the certificate of MEHO](#trust-the-certificate-of-meho)):
+
+```bash
+export MEHO_TOKEN="Bearer $(meho login --print-token --ca-file "$HOME/meho-ca.crt" https://meho.example.com)"
+```
+
+The CLI keeps the path of the file, so later `meho` commands against
+this MEHO trust it too.
+
 To use the token of an existing login without a new login, read it from
 the CLI's credentials file instead; see
 [Reading the raw token](cli.md#reading-the-raw-token).
@@ -261,10 +343,10 @@ token still lives in the shim's environment as a bearer credential, treat
 this static-token stopgap as unsuitable for shared or multi-user
 workstations.
 
-The backplane is HTTPS, so no `--allow-http` is needed. Set
-`NODE_EXTRA_CA_CERTS=/path/to/internal-ca.pem` in the client's
-environment for an internal-CA deploy — by default Node does not read the
-OS trust store. If the root CA is already trusted there, setting
+The backplane is HTTPS, so no `--allow-http` is needed. With an internal
+or self-signed CA, set `NODE_EXTRA_CA_CERTS` in the client's environment,
+as in [Trust the certificate of MEHO](#trust-the-certificate-of-meho) — by
+default Node does not read the OS trust store. If the root CA is already trusted there, setting
 `NODE_USE_SYSTEM_CA=1` instead makes Node read it (Node 22.19+ / 24.6+).
 Because the header carries the token, `mcp-remote` performs no OAuth flow
 and needs no redirect URI on the realm.

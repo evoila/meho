@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""wsfc witness ops — ``get`` (safe) + ``set`` (caution).
+"""wsfc witness ops — ``get`` (safe) + ``set`` (dangerous).
 
 The quorum witness is driven by ``Get-ClusterQuorum`` (read) and
 ``Set-ClusterQuorum`` (reconfigure) over the shared PowerShell-over-SSH
@@ -13,7 +13,7 @@ transport.
   load-bearing on a 2-node cluster where a downed witness is one node failure
   from quorum loss. A node-majority cluster has no witness, so ``online`` reads
   ``false`` there — pin this recipe only where a witness is expected.
-* ``wsfc.witness.set`` reconfigures the witness (``caution``): a **disk**
+* ``wsfc.witness.set`` reconfigures the witness (``dangerous``): a **disk**
   witness (``Set-ClusterQuorum -DiskWitness <resource>``), a **file-share**
   witness (``-FileShareWitness <UNC path>``), or **node majority / no witness**
   (``-NoWitness``). The cluster connects to the file share the caller gives,
@@ -313,7 +313,7 @@ async def wsfc_witness_set(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``wsfc.witness.set`` (caution) — reconfigure the quorum witness.
+    """Handler for ``wsfc.witness.set`` (dangerous) — reconfigure the quorum witness.
 
     ``witness_type`` selects the witness model: ``disk`` (needs ``resource``),
     ``file_share`` (needs ``path``), or ``node_majority`` (no witness). Reads
@@ -400,15 +400,14 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.witness.set",
         handler_attr="wsfc_witness_set",
-        summary="Reconfigure the quorum witness via ``Set-ClusterQuorum`` (caution).",
+        summary="Reconfigure the quorum witness via ``Set-ClusterQuorum``.",
         description=(
             "Reconfigures the cluster quorum witness. ``witness_type`` selects "
             "the model: ``disk`` (``-DiskWitness <resource>``, needs "
             "``resource``), ``file_share`` (``-FileShareWitness <UNC path>``, "
             "needs ``path``), or ``node_majority`` (``-NoWitness``). No cloud "
             "witness — its access key cannot ride the pwsh transport (a "
-            "Vault-brokered flow is a follow-up). safety_level=caution — a "
-            "quorum reconfiguration."
+            "Vault-brokered flow is a follow-up). A quorum reconfiguration."
         ),
         parameter_schema={
             "type": "object",
@@ -445,7 +444,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         },
         group_key="witness",
         tags=("write", "witness", "quorum"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,
@@ -456,7 +455,7 @@ WITNESS_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Reconfigure the quorum witness (disk / file-share / node "
-                "majority). safety_level=caution. Each call waits "
+                "majority). Each call waits "
                 "until a person approves it. No cloud "
                 "witness in this cut. " + SSH_TRANSPORT_NOTE
             ),

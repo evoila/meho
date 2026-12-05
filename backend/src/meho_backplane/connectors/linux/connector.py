@@ -658,7 +658,7 @@ class LinuxSshConnector(SshConnector):
         params: dict[str, Any],
         operator: Operator | None = None,
     ) -> dict[str, Any]:
-        """Bound-method shim for ``linux.service.control`` (group ``service``, caution)."""
+        """Bound-method shim for ``linux.service.control`` (group ``service``, dangerous)."""
         from meho_backplane.connectors.linux.ops_write import linux_service_control
 
         return await linux_service_control(self, target, params, operator)
@@ -702,7 +702,7 @@ class LinuxSshConnector(SshConnector):
         params: dict[str, Any],
         operator: Operator | None = None,
     ) -> dict[str, Any]:
-        """Bound-method shim for ``linux.firewall.confirm`` (group ``firewall``, caution)."""
+        """Bound-method shim for ``linux.firewall.confirm`` (group ``firewall``, dangerous)."""
         from meho_backplane.connectors.linux.ops_firewall_rollback import (
             linux_firewall_confirm,
         )

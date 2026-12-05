@@ -14,8 +14,8 @@ windows_dns connector (identity canary + per-domain op groups on the
 its destructive ops.
 
 Op surface (26 ops across seven groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``,
-destructive ``dangerous`` + ``requires_approval``):
+satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
+their declared facts, destructive ``dangerous`` + ``requires_approval``):
 
 * ``winsrv.about``               [safe]      identity canary (CIM OS + PS version).
 * ``winsrv.system.os-info``      [safe]      Get-CimInstance Win32_OperatingSystem.
@@ -25,24 +25,24 @@ destructive ``dangerous`` + ``requires_approval``):
 * ``winsrv.service.list``        [safe]      Get-Service (list-shaped → JSONFlux).
 * ``winsrv.service.get``         [safe]      Get-Service -Name.
 * ``winsrv.service.start``       [caution]   Start-Service.
-* ``winsrv.service.stop``        [caution]   Stop-Service.
-* ``winsrv.service.restart``     [caution]   Restart-Service.
+* ``winsrv.service.stop``        [dangerous]   Stop-Service.
+* ``winsrv.service.restart``     [dangerous]   Restart-Service.
 * ``winsrv.feature.list``        [safe]      Get-WindowsFeature (list-shaped → JSONFlux).
 * ``winsrv.feature.install``     [caution]   Install-WindowsFeature.
 * ``winsrv.feature.remove``      [caution]   Uninstall-WindowsFeature.
 * ``winsrv.power.reboot``        [dangerous+approval]  Restart-Computer -Force.
 * ``winsrv.power.shutdown``      [dangerous+approval]  Stop-Computer -Force.
 * ``winsrv.localuser.list``      [safe]      Get-LocalUser (list-shaped → JSONFlux).
-* ``winsrv.localuser.create``    [caution]   New-LocalUser -NoPassword.
-* ``winsrv.localuser.set``       [caution]   Set-LocalUser / Enable-/Disable-LocalUser.
+* ``winsrv.localuser.create``    [dangerous]   New-LocalUser -NoPassword.
+* ``winsrv.localuser.set``       [dangerous]   Set-LocalUser / Enable-/Disable-LocalUser.
 * ``winsrv.localuser.delete``    [dangerous+approval]  Remove-LocalUser.
 * ``winsrv.storage.disk.list``   [safe]      Get-Disk (list-shaped → JSONFlux).
 * ``winsrv.storage.volume.list`` [safe]      Get-Volume (list-shaped → JSONFlux).
 * ``winsrv.storage.iscsi.list``  [safe]      Get-IscsiTarget (list-shaped → JSONFlux).
-* ``winsrv.storage.iscsi.connect`` [caution] Connect-IscsiTarget.
-* ``winsrv.storage.disk.format`` [caution]   Initialize-Disk + New-Partition + Format-Volume.
+* ``winsrv.storage.iscsi.connect`` [dangerous] Connect-IscsiTarget.
+* ``winsrv.storage.disk.format`` [dangerous]   Initialize-Disk + New-Partition + Format-Volume.
 * ``winsrv.time.get``            [safe]      W32Time registry settings + current source.
-* ``winsrv.time.set``            [caution+approval]  w32tm /config /manualpeerlist.
+* ``winsrv.time.set``            [dangerous+approval]  w32tm /config /manualpeerlist.
 
 The dataclass + tuple shape mirrors
 :mod:`~meho_backplane.connectors.windows_dns.ops` and
@@ -86,8 +86,8 @@ WINSRV_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
     "services": (
         "Use to inventory and control Windows services: list all "
         "(``winsrv.service.list``) or read one (``winsrv.service.get``) -- "
-        "both read-only -- and start / stop / restart a named service "
-        "(``caution``). The right group to check or bounce a service (e.g. "
+        "both read-only -- and start (``caution``) / stop / restart "
+        "(``dangerous``) a named service. The right group to check or bounce a service (e.g. "
         "``MSSQLSERVER``) around a config change."
     ),
     "features": (
@@ -109,14 +109,14 @@ WINSRV_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
     "localusers": (
         "Use to inventory and manage local user accounts: list "
         "(``winsrv.localuser.list``, read-only, no password material), create "
-        "/ set attributes (``caution`` -- passwordless; a plaintext password "
+        "/ set attributes (``dangerous`` -- passwordless; a plaintext password "
         "cannot ride the pwsh transport), and delete (``dangerous`` + "
         "``requires_approval`` -- irreversible removal parks for approval)."
     ),
     "storage": (
         "Use to inventory and provision storage: list disks / volumes / iSCSI "
         "targets (read-only), connect an iSCSI target, and format a raw disk "
-        "into a volume (both ``caution``). This is the SQL-FCI shared-disk "
+        "into a volume (both ``dangerous``). This is the SQL-FCI shared-disk "
         "path: ``iscsi.connect`` then ``disk.format`` (which refuses a "
         "non-RAW disk unless force=true). No CHAP in this cut."
     ),

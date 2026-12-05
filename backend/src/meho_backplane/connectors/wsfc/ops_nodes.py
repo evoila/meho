@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""wsfc node ops — ``list`` / ``state`` (safe) + ``pause`` / ``resume`` (caution) + ``evict``.
+"""wsfc node ops — ``list`` / ``state`` (safe) + ``pause`` / ``resume`` (dangerous) + ``evict``.
 
 Nodes are driven by the ``FailoverClusters`` cmdlets ``Get-ClusterNode`` /
 ``Suspend-ClusterNode`` / ``Resume-ClusterNode`` / ``Remove-ClusterNode`` over
 the shared PowerShell-over-SSH transport.
 
 * ``pause`` (``Suspend-ClusterNode``) and ``resume`` (``Resume-ClusterNode``)
-  are ``caution`` — a recoverable maintenance action (drain roles off a node,
+  are ``dangerous`` — a recoverable maintenance action (drain roles off a node,
   then bring it back). ``pause -Drain`` moves the node's roles to other nodes
   first, so it is safe on a running cluster.
 * ``evict`` (``Remove-ClusterNode -Force``) is ``dangerous`` +
@@ -111,7 +111,7 @@ async def wsfc_node_pause(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``wsfc.nodes.pause`` (caution) — ``Suspend-ClusterNode``.
+    """Handler for ``wsfc.nodes.pause`` (dangerous) — ``Suspend-ClusterNode``.
 
     Suspends (pauses) the node; ``drain=true`` (the default) moves its roles to
     other nodes first (``-Drain``), the safe maintenance path on a running
@@ -153,7 +153,7 @@ async def wsfc_node_resume(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``wsfc.nodes.resume`` (caution) — ``Resume-ClusterNode``.
+    """Handler for ``wsfc.nodes.resume`` (dangerous) — ``Resume-ClusterNode``.
 
     Resumes a paused node. Optional ``failback`` (``NoFailback`` / ``Immediate``
     / ``Policy``) controls whether roles drained off at pause come back.
@@ -314,13 +314,13 @@ NODE_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.nodes.pause",
         handler_attr="wsfc_node_pause",
-        summary="Pause/drain a cluster node via ``Suspend-ClusterNode`` (caution).",
+        summary="Pause/drain a cluster node via ``Suspend-ClusterNode``.",
         description=(
             "Runs ``Suspend-ClusterNode -Name <name>``; ``drain`` (default "
             "true) adds ``-Drain`` so the node's roles move to other nodes "
             "first (the safe maintenance path), optionally to ``target_node``. "
-            "safety_level=caution — a recoverable maintenance state change "
-            "(resume brings the node back)."
+            "A recoverable maintenance state change (resume brings the node "
+            "back)."
         ),
         parameter_schema={
             "type": "object",
@@ -344,7 +344,7 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         response_schema=_NODE_ACTION_RESPONSE_SCHEMA,
         group_key="nodes",
         tags=("write", "node", "pause"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -355,8 +355,7 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Pause a node for maintenance (e.g. before patching). Drains "
-                "roles to other nodes by default. Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "roles to other nodes by default. Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The node to pause.",
@@ -368,12 +367,11 @@ NODE_OPS: tuple[WsfcOp, ...] = (
     WsfcOp(
         op_id="wsfc.nodes.resume",
         handler_attr="wsfc_node_resume",
-        summary="Resume a paused cluster node via ``Resume-ClusterNode`` (caution).",
+        summary="Resume a paused cluster node via ``Resume-ClusterNode``.",
         description=(
             "Runs ``Resume-ClusterNode -Name <name>``. Optional ``failback`` "
             "(``NoFailback`` / ``Immediate`` / ``Policy``) controls whether "
-            "roles drained off at pause return. safety_level=caution — a "
-            "recoverable state change."
+            "roles drained off at pause return. A recoverable state change."
         ),
         parameter_schema={
             "type": "object",
@@ -391,7 +389,7 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         response_schema=_NODE_ACTION_RESPONSE_SCHEMA,
         group_key="nodes",
         tags=("write", "node", "resume"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -402,7 +400,7 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Bring a paused node back into the cluster (e.g. after "
-                "patching). Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "patching). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The paused node to resume.",

@@ -101,10 +101,10 @@ def test_new_ops_are_safe_read_only_and_grouped() -> None:
     assert {op.op_id for op in DIAGNOSE_OPS} == set(_NEW)
     for op_id, group in _NEW.items():
         op = by_id[op_id]
-        # http.head takes an address the host connects to: MEHO's address floor
-        # makes it caution + approval. The other two stay safe.
+        # http.head takes an address the host connects to: its facts make it
+        # dangerous + approval. The other two stay safe.
         assert (op.safety_level, op.requires_approval) == (
-            ("caution", True) if op_id == "linux.http.head" else ("safe", False)
+            ("dangerous", True) if op_id == "linux.http.head" else ("safe", False)
         )
         assert op.group_key == group
         assert op_id in LINUX_WHEN_TO_USE_BY_GROUP[group]

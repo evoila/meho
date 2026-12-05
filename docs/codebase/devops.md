@@ -2547,16 +2547,28 @@ in its own folder (`_shared_model_cache_dir` in `backend/tests/conftest.py`),
 so the workers never write into one folder at the same time.
 
 In CI the step "Embedding-model drift guard" fills `.fastembed-cache` before
-pytest starts. The pytest steps of the unit shards and the coverage shards
-set `MEHO_TEST_MODEL_CACHE_SEED` to that folder. Each worker then starts with
-a copy of it (about 65 MB), and fastembed loads the model from disk with no
-network call. Before this, each worker downloaded the model from HuggingFace
+pytest starts. These jobs set `MEHO_TEST_MODEL_CACHE_SEED` to that folder in
+their pytest step:
+
+- the unit shards,
+- the coverage shards,
+- `python-outside-backend` (#7734): its test list holds
+  `test_operations_meta_tools.py`, which loads the real model.
+
+Each worker then starts with a copy of the folder (about 65 MB), and
+fastembed loads the model from disk with no network call. Before this, each worker downloaded the model from HuggingFace
 in the setup of its first app test. On busy runners that download took 3 to
 6 minutes, and the test ran past its 180 second limit.
 
-When `MEHO_TEST_MODEL_CACHE_SEED` is set but the folder is missing or empty,
-the tests fail with a clear message, so the slow download cannot come back
-without a sign. On your own machine leave it unset (each worker downloads
+When `MEHO_TEST_MODEL_CACHE_SEED` is set but the folder holds no model file
+(`*.onnx`), the tests fail with a clear message. The
+`python-outside-backend` step also sets `HF_HUB_OFFLINE=1`, because none of
+its tests download anything.
+
+The other jobs do not load the real model today: the integration shards,
+the timing tests and the light tests. A job whose tests start to load it
+needs the same two steps (the model cache and the drift guard) and the
+seed in its pytest step. On your own machine leave it unset (each worker downloads
 the model once), or fill a folder once and point it there:
 
 ```bash

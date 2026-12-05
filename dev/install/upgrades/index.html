@@ -4472,6 +4472,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A new switch <code>CHECKS_FAILED_CALL_DETAILS</code>, off by default. With it on, the stored result of a check run whose call failed also names the HTTP status of the call (for example HTTP 404), or the phase (for example <code>connect</code> or <code>read timeout</code>) when no HTTP answer came. It never stores the path of the call. A check that runs on a remote runner stores <code>reason: runner_error</code>, and the line does not show for it. The dashboard page and the check list show this as one line under the state. The caller's answer and the audit row do not change. With the switch off, nothing changes. See https://github.com/evoila/meho/blob/main/docs/codebase/sensor.md.</td>
+<td>None. To turn it on, set the switch with Helm: <code>extraEnv: [{name: CHECKS_FAILED_CALL_DETAILS, value: "true"}]</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>An operation answer and a trace now hide a password that stands as one plain word on a command line, for example in a log line or a process list: after an option such as <code>--password</code>, <code>sshpass -p</code>, <code>mysql -p</code>, <code>sqlcmd -P</code>, <code>ldapsearch -w</code>, <code>curl -u user:</code> or <code>smbclient -U user%</code>, or after a name such as <code>DB_PASS=</code>. The answer shows <code>[REDACTED:command_line_secret]</code> in place of the password; the option name and the other words stay. This is on for everyone, because it only replaces a secret value with a fixed mark. See https://github.com/evoila/meho/blob/main/docs/codebase/redaction.md.</td>
 <td>None.</td>
 </tr>

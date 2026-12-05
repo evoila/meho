@@ -337,6 +337,26 @@ evidence dict every surface already renders — the latest-result projection, th
 per-tick `sensor_results` rows, the sensor detail view, notification mails
 (clipped), and the investigator briefing — so no consumer needed a change.
 
+### Count only the matching rows (`where`)
+
+`select.where` (`checks.assertions.WhereSpec`) filters the selected rows
+before a `count`: `{"field": "connection_state", "op": "ne", "value":
+"CONNECTED"}` counts the hosts that are not connected. Rules:
+
+- `where` needs `aggregate: "count"`; any other aggregate is a 422.
+- `field` is one key name (no dots). `op` is `eq` or `ne`. The match is
+  strict, like the `equals` comparator (`true` never equals `1`).
+- Each selected row must be an object, or the outcome is `unknown`. A
+  row without the field counts as `null`.
+- The evidence gains `where` and `rows_checked` (rows before the
+  filter). `observed` is the count after the filter. On a breaching
+  tick the offender sample (next section) holds the matching rows, so
+  it names the hosts.
+- A rule without `where` evaluates as before; its evidence
+  has no new keys.
+
+Tests: `tests/test_checks_assertion_where.py`.
+
 ### Changes as events (#6180)
 
 With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one

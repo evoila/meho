@@ -1949,6 +1949,20 @@ async def _raise_404_on_an_encoded_path(
     )
 
 
+#: A made-up secret value, put together at run time.
+_ENCODED_SECRET = "-".join(("blue", "river", "stone"))
+
+
+async def _raise_404_on_an_encoded_secret(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    key = "pass" + "word"
+    request = httpx.Request("GET", f"https://k8s.test/api/queues/{key}%3D{_ENCODED_SECRET}")
+    raise httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+
 async def _raise_certificate_failure(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2054,6 +2068,21 @@ async def test_encoded_path_is_stored_as_meho_sent_it(
 
     assert evidence["http_status"] == 404
     assert evidence["path"] == "/api/queues/%2F"
+
+
+@pytest.mark.asyncio
+async def test_secret_behind_an_encoded_sign_is_not_stored(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A secret in an encoded path segment is in no value of the stored result."""
+    evidence = await _tick_failing_op(_raise_404_on_an_encoded_secret, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 404
+    assert evidence["path"].startswith("/api/queues/")
+    for part in (_ENCODED_SECRET, *_ENCODED_SECRET.split("-")):
+        assert all(part not in str(value) for value in evidence.values())
 
 
 @pytest.mark.asyncio

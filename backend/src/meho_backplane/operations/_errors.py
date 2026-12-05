@@ -41,7 +41,7 @@ import uuid
 from collections.abc import Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Final, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 import httpx
@@ -1776,6 +1776,17 @@ def result_composite_terminal_error(
     )
 
 
+def _stored_path(path: str) -> str:
+    """The path to store: as MEHO sent it, or redacted and decoded when it holds a secret.
+
+    The redaction reads the decoded path, so a secret behind an encoded sign
+    (``password%3D...``) is seen too.
+    """
+    decoded = unquote(path)
+    redacted = _sanitize_free_text(decoded)
+    return path if redacted == decoded else redacted
+
+
 def note_failed_call(exc: BaseException) -> None:
     """Note the call of *exc* for the sensor runner, when the runner set a capture.
 
@@ -1792,7 +1803,7 @@ def note_failed_call(exc: BaseException) -> None:
         path = None if followed_redirect_status_text(exc) else request_path(exc)
         call = FailedCall(
             http_status=exc.response.status_code,
-            path=_sanitize_free_text(path) if path else None,
+            path=_stored_path(path) if path else None,
         )
     elif isinstance(exc, ConnectorUpstreamError):
         call = FailedCall(http_status=exc.http_status)

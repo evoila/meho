@@ -365,8 +365,9 @@ show one line under the state, for example
 An answer that came after MEHO followed a redirect stores `http_status`
 only, with no `path`: the path of that hop is the vendor's choice. The line
 then reads `Call failed: HTTP 404`. The stored path is the path as MEHO sent
-it, with encoded parts kept (for example `/api/queues/%2F`). A failed
-certificate check stores `phase: connect`.
+it, with encoded parts kept (for example `/api/queues/%2F`). The redaction
+reads the decoded path. When it hides a part, MEHO stores the redacted
+decoded path instead. A failed certificate check stores `phase: connect`.
 
 A check that runs on a remote runner stores `reason: runner_error`. The
 line does not show for it.

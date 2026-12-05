@@ -45,6 +45,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from meho_backplane.checks.assertions import AssertionSpec
 from meho_backplane.checks.connector_fit import _find_target, connector_fit, target_name
@@ -62,7 +63,7 @@ from meho_backplane.checks.dashboard_schemas import NoAnswerState, NotifyMinStat
 from meho_backplane.checks.repository import create_sensor
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError, require_runner_can_run
 from meho_backplane.checks.schemas import SensorCreate
-from meho_backplane.checks.sensor_edit import identity_after_change
+from meho_backplane.checks.sensor_edit import _same_value, identity_after_change
 from meho_backplane.checks.service import (
     SensorRequiresSafeOperationError,
     _is_unique_violation,
@@ -377,7 +378,7 @@ def _current_sensor(row: Sensor) -> dict[str, Any]:
 
 
 def _changed(current: dict[str, Any], wanted: dict[str, Any]) -> list[str]:
-    return [field for field in wanted if current[field] != wanted[field]]
+    return [field for field in wanted if not _same_value(current[field], wanted[field])]
 
 
 def _update_sensor(row: Sensor, body: SensorCreate, now: datetime) -> None:
@@ -390,6 +391,9 @@ def _update_sensor(row: Sensor, body: SensorCreate, now: datetime) -> None:
     """
     for field, value in _wanted_sensor(body).items():
         setattr(row, field, value)
+    # Written also when only the type of a JSON value changes (``1`` to ``true``).
+    flag_modified(row, "params")
+    flag_modified(row, "assertion")
     row.pending_state = None
     row.pending_count = 0
     if (row.status_reason or "").startswith("invalid_cadence"):

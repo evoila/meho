@@ -486,6 +486,44 @@ async def test_import_updates_changed_sensor_and_drops_extra_member(
     assert dash["notify_email"] == "site-b@example.com"  # the site's own mail setting stays
 
 
+def _with_host_rule(exported: dict[str, Any], value: object) -> dict[str, Any]:
+    """*exported* with a rule on ``items-a`` that counts the rows whose ``on`` is *value*."""
+    rule = {
+        "select": {
+            "path": "$[*]",
+            "aggregate": "count",
+            "where": {"field": "on", "op": "eq", "value": value},
+        },
+        "compare": {"type": "threshold", "op": "gt", "critical": 0},
+    }
+    changed = dict(exported)
+    changed["sensors"] = [
+        {**s, "assertion": rule} if s["name"] == "items-a" else s for s in exported["sensors"]
+    ]
+    return changed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("old", "new", "action"), [(1, True, "update"), (1, 1, "unchanged")])
+async def test_import_of_only_the_type_of_a_filter_value_is_an_update(
+    client: TestClient, key: Any, old: object, new: object, action: str
+) -> None:
+    exported = await _setup(client, key)
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    for value in (old, new):
+        resp = client.post(
+            _IMPORT,
+            json={"file": _with_host_rule(exported, value), "target_map": _MAP_B},
+            headers=headers_b,
+        )
+        assert resp.status_code == 200, resp.text
+    by_name = {s["name"]: s for s in resp.json()["sensors"]}
+    assert by_name["items-a"]["action"] == action
+    assert by_name["items-a"]["changed_fields"] == (["assertion"] if action == "update" else [])
+    stored = (await _sensors(_TENANT_B))["items-a"].assertion["select"]["where"]["value"]
+    assert (stored, type(stored)) == (new, type(new))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("reason", "status_after"),

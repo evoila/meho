@@ -36,6 +36,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.attributes import flag_modified
 
 from meho_backplane.checks.assertions import AssertionSpec
 from meho_backplane.checks.runner_binding import require_runner_can_run
@@ -288,6 +289,10 @@ def _apply(row: Sensor, merged: SensorCreate, now: datetime) -> None:
     row.op_id = merged.op_id
     row.params = merged.params
     row.assertion = merged.assertion.model_dump(mode="json")
+    # SQLAlchemy writes a JSON column only when the new value is not ``==``
+    # the old one, and ``1 == True``. A change of type alone is written too.
+    flag_modified(row, "params")
+    flag_modified(row, "assertion")
     row.cadence_kind = merged.cadence_kind.value
     row.interval_seconds = merged.interval_seconds
     row.cron_expr = merged.cron_expr

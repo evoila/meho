@@ -2561,14 +2561,9 @@ in the setup of its first app test. On busy runners that download took 3 to
 6 minutes, and the test ran past its 180 second limit.
 
 When `MEHO_TEST_MODEL_CACHE_SEED` is set but the folder holds no model file
-(`*.onnx`), the tests fail with a clear message. When it is set, each test
-also runs with `HF_HUB_OFFLINE=1`, so fastembed loads from disk only: a
-model that the copy lacks fails at once with "Could not load model", and no
-test downloads it. This is set per test in `tests/conftest.py`, not in the
-unit steps, because huggingface_hub reads `HF_HUB_OFFLINE` once at import
-and `test_mcp_tool_text_budget.py` must still download its tokenizer. The
-`python-outside-backend` step sets `HF_HUB_OFFLINE=1` itself, because none
-of its tests download anything.
+(`*.onnx`), the tests fail with a clear message. The
+`python-outside-backend` step also sets `HF_HUB_OFFLINE=1`, because none of
+its tests download anything.
 
 The other jobs do not load the real model today: the integration shards,
 the timing tests and the light tests. A job whose tests start to load it

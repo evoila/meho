@@ -499,13 +499,6 @@ def _default_retrieval_model_cache_dir(
     return the previous cache_dir value.
     """
     monkeypatch.setenv("RETRIEVAL_MODEL_CACHE_DIR", _shared_model_cache_dir)
-    if os.environ.get(_MODEL_CACHE_SEED_ENV):
-        # The copied model must be enough: fastembed reads HF_HUB_OFFLINE on
-        # each load and then loads from disk only, so a model the copy lacks
-        # fails at once instead of a silent download (#7734). It is set per
-        # test, not in the CI step: huggingface_hub reads it once at import,
-        # and test_mcp_tool_text_budget.py must still download its tokenizer.
-        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

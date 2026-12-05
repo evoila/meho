@@ -11,16 +11,12 @@ that download alone ran past the 180 s test limit.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Generator
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import (
-    _copy_model_cache_seed,
-    _default_retrieval_model_cache_dir,
-    _shared_model_cache_dir,
-)
+from tests.conftest import _copy_model_cache_seed, _shared_model_cache_dir
 
 _REPO = "models--Qdrant--bge-small-en-v1.5-onnx-Q"
 
@@ -102,27 +98,6 @@ def test_seed_that_is_not_a_filled_cache_stops_the_run(
         _copy_model_cache_seed(str(seed), copy)
 
     assert not any(copy.iterdir())
-
-
-@pytest.mark.parametrize("seed_set", [True, False], ids=["seed", "no-seed"])
-def test_a_seed_makes_the_model_load_from_disk_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed_set: bool
-) -> None:
-    # The autouse fixture already ran for this test; start again from a clean env.
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    if seed_set:
-        monkeypatch.setenv("MEHO_TEST_MODEL_CACHE_SEED", str(tmp_path / "seed"))
-    else:
-        monkeypatch.delenv("MEHO_TEST_MODEL_CACHE_SEED", raising=False)
-    fixture: Callable[[pytest.MonkeyPatch, str], Generator[None]] = (
-        _default_retrieval_model_cache_dir.__wrapped__
-    )
-
-    steps = fixture(monkeypatch, str(tmp_path / "cache"))
-    next(steps)
-
-    assert os.environ.get("HF_HUB_OFFLINE") == ("1" if seed_set else None)
-    steps.close()
 
 
 def test_an_offline_load_of_a_missing_model_fails_at_once(

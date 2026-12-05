@@ -39,7 +39,7 @@ page lists every operation.
 Most operations are reads (`safe`) and need no approval. The operations
 below change something in Azure. `azure.patching.assessment.start` and
 `azure.migrate.assessment.create` are `caution`, the others are `dangerous`,
-and each one waits until a second person approves it:
+and each one waits for approval:
 
 | Operation | What it does | What a repeated call does |
 | --- | --- | --- |

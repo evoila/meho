@@ -298,7 +298,7 @@ root. The steps for a person are in
 The bodies are methods of `FreeipaIdentityWriteOps` in `identity_writes.py`;
 `FreeipaConnector` inherits them. The metadata is in
 `ops_identity_writes.py`. All eight are in the `identity` group and wait
-until a second person approves. Adding role members is `dangerous`: a
+for approval. Adding role members is `dangerous`: a
 member of a role gets all of its rights. This follows the
 proposal of Task #5360; a person may change it.
 
@@ -336,7 +336,7 @@ proposal of Task #5360; a person may change it.
 The bodies are methods of `FreeipaAccessWriteOps` in `access_writes.py`;
 `FreeipaConnector` inherits them, so the dispatcher binds each one to the
 live connector. The metadata is in `ops_access_writes.py`. All eleven are
-`dangerous` and wait until a second person approves. The password policy
+`dangerous` and wait for approval. The password policy
 write is in the `identity` group, next to its read; the others are in the
 `access` group.
 

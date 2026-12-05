@@ -3,7 +3,7 @@
 
 """Metadata of the FreeIPA sudo, access rule (HBAC) and password policy writes.
 
-Every write waits until a second person approves; each is ``dangerous``. The
+Every write waits for approval; each is ``dangerous``. The
 bodies are methods of
 :class:`~meho_backplane.connectors.freeipa.access_writes.FreeipaAccessWriteOps`.
 """

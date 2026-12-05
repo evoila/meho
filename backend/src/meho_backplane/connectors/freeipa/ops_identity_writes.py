@@ -3,7 +3,7 @@
 
 """Metadata of the FreeIPA user, group and role writes.
 
-Every write waits until a second person approves. A change and a delete are
+Every write waits for approval. A change and a delete are
 ``dangerous``. Adding members to a role is ``dangerous`` too, because
 a role's members get all of its rights. The bodies live in
 :mod:`meho_backplane.connectors.freeipa.identity_writes`.

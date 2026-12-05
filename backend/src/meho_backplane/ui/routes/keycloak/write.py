@@ -12,10 +12,9 @@ browser:
   -> ``keycloak.protocol_mapper.create``
 
 Both ops are registered ``requires_approval=True``
-(:mod:`meho_backplane.connectors.keycloak.ops_write`). The client-scope op is
-``safety_level="caution"``. The protocol-mapper op is
-``safety_level="dangerous"``: it wires the ``tenant_id`` / ``tenant_role``
-claims the backplane row-scopes on, so a tenant admin
+(:mod:`meho_backplane.connectors.keycloak.ops_write`). Both ops are
+``safety_level="dangerous"``. The protocol-mapper op wires the ``tenant_id`` /
+``tenant_role`` claims the backplane row-scopes on, so a tenant admin
 must approve it.
 
 Why a session BFF, not a REST surface

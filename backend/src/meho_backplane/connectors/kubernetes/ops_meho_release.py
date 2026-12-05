@@ -577,7 +577,8 @@ MEHO_RELEASE_OPS: tuple[KubernetesOp, ...] = (
         response_schema=K8S_MEHO_RELEASE_INFO_RESPONSE_SCHEMA,
         group_key="cluster",
         tags=("read-only", "release", "helm", "meho"),
-        # ``host`` is an address the caller gives, so MEHO applies the floor
+        # ``host`` is an address the caller gives, so the operation registers
+        # at ``dangerous`` with approval. MEHO also applies the floor
         # (caution + approval, ``operations/caller_address.py``) either way.
         safety_level="dangerous",
         requires_approval=True,

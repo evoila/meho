@@ -3,7 +3,7 @@
 
 """Metadata of the FreeIPA host writes: host groups, their members, automember rules, deletes.
 
-Every write waits until a second person approves. A change and a delete are
+Every write waits for approval. A change and a delete are
 ``dangerous``. The bodies live in
 :mod:`meho_backplane.connectors.freeipa.writes`.
 """

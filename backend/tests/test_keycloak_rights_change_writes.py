@@ -34,6 +34,7 @@ from sqlalchemy import select
 
 from meho_backplane import op_classes
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.argocd import ArgoCdConnector
 from meho_backplane.connectors.keycloak import (  # loading the package registers the ops
     KeycloakConnector,
 )
@@ -100,6 +101,10 @@ _RIGHTS_NOT_GRANT = tuple(op for op in _RIGHTS if op not in grant_approval._GRAN
 #: take away the login realm check of the control
 #: (:func:`_without_login_realm_check`); that check has its own tests.
 _CONTROL = "keycloak.user.logout"
+#: A ``caution`` write with approval that is not a change of rights. With
+#: approval turned off by an override, a person's call in the web console
+#: runs it at once, so it shows that the override is read.
+_OVERRIDE_CONTROL = "argocd.app.refresh"
 _PARAMS: dict[str, Any] = {"representation": {"name": "example"}}
 _REQUESTER = "person-requester"
 _SERVICE_SUB = "svc-keycloak-automation"
@@ -506,15 +511,18 @@ async def test_an_edit_that_turns_approval_off_is_refused(op_id: str) -> None:
 @pytest.mark.asyncio
 async def test_an_older_override_with_approval_off_does_not_let_the_call_run() -> None:
     await KeycloakConnector.register_operations()
+    await ArgoCdConnector.register_operations()
+    rows = [("keycloak", "26.x", "keycloak-admin", op_id) for op_id in _RIGHTS]
+    rows.append(("argocd", "3.x", "argocd-api", _OVERRIDE_CONTROL))
     # Written straight to the table, past the edit check.
     async with get_sessionmaker()() as session:
-        for op_id in (*_RIGHTS, _CONTROL):
+        for product, version, impl_id, op_id in rows:
             session.add(
                 OperationPolicyOverride(
                     tenant_id=None,
-                    product="keycloak",
-                    version="26.x",
-                    impl_id="keycloak-admin",
+                    product=product,
+                    version=version,
+                    impl_id=impl_id,
                     op_id=op_id,
                     requires_approval=False,
                     reason="fixture: stored before the floor",
@@ -532,8 +540,19 @@ async def test_an_older_override_with_approval_off_does_not_let_the_call_run() -
 
     waits = {op_id: await _gate(person, op_id) for op_id in _RIGHTS}
     assert waits == dict.fromkeys(_RIGHTS, PermissionVerdict.NEEDS_APPROVAL)
-    # The control is ``dangerous`` by its declared facts: a person's call waits by its level.
-    assert await _gate(person, _CONTROL) is PermissionVerdict.NEEDS_APPROVAL
+    control = await lookup_descriptor(
+        tenant_id=_TENANT_A,
+        product="argocd",
+        version="3.x",
+        impl_id="argocd-api",
+        op_id=_OVERRIDE_CONTROL,
+    )
+    assert control is not None
+    assert control.safety_level == "caution"
+    verdict, _reason = await policy_gate(
+        operator=person, descriptor=control, target=None, connector_id="argocd-api-3.x"
+    )
+    assert verdict is PermissionVerdict.AUTO_EXECUTE
 
 
 def test_every_registered_change_of_rights_keeps_approval() -> None:

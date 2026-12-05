@@ -45,7 +45,7 @@ the box.
 Governance posture (same as the other credential reads, #2306)
 ==============================================================
 
-* ``safety_level="caution"`` + ``requires_approval=True`` — the policy
+* ``safety_level="dangerous"`` + ``requires_approval=True`` — the policy
   gate parks an ordinary dispatch for operator approval; the read never
   runs unapproved.
 * ``op_id`` is declared ``credential_read`` in
@@ -364,7 +364,7 @@ SECRET_READ_OPS: tuple[KubernetesOp, ...] = (
         parameter_schema=_PARAMETER_SCHEMA,
         response_schema=_RESPONSE_SCHEMA,
         group_key="config",
-        tags=("read", "secret", "credential", "kubeconfig", "dangerous"),
+        tags=("read", "secret", "credential", "kubeconfig", "caution"),
         safety_level="dangerous",
         requires_approval=True,
         effect="change",

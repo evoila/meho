@@ -64,9 +64,11 @@ T2 (#2429) adds the **first approval-gated write op** (in the
   would land on argv), read back over the SSH channel, and written to Vault —
   only a **pointer** to the Vault location plus non-secret metadata (`rotated`
   / `node` / `exit_status`) is returned. Neither token value ever reaches the
-  world-readable `/proc/<pid>/cmdline` of the rke2 process. A read-only fingerprint gate refuses a non-server node,
-  an inactive `rke2-server`, or a below-floor / known-bad (`v1.27.10+rke2r1`)
-  RKE2 version before any mutation. When the target's Vault secret has no
+  world-readable `/proc/<pid>/cmdline` of the rke2 process. A read-only fingerprint gate runs as root (through the
+  sudo primitive) and refuses a non-server node, an inactive `rke2-server`, a
+  node without `rke2`, or a below-floor / known-bad (`v1.27.10+rke2r1`) RKE2
+  version before any mutation. The gate finds `rke2` once and returns its full
+  path; the rotate script runs exactly that path. When the target's Vault secret has no
   `sudo_password` or `password`, the op fails with an error before any
   mutation. The error is `Rke2WriteOwnMessageError`, a fixed sentence of MEHO,
   so the caller sees why it failed. The rotate cannot be undone, so once it
@@ -272,7 +274,7 @@ Source: `backend/src/meho_backplane/connectors/rke2/`.
     `parse_snapshot_list`, run as root the same way, no operator params.
     Returns `{snapshots: [{name, location, size_bytes, created_at}, …]}`.
   - `_run_precondition_guard` — the **shared** embedded-etcd-server guard both
-    handlers run first (a genuine reuse of `_GUARD_CMD`, not a per-op
+    handlers run first (a genuine reuse of `_GUARD_SCRIPT`, not a per-op
     reimplementation). Its own exit status is checked before its stdout verdict
     is read, so an SSH/transport failure surfaces as a distinct transport error
     (`Rke2SnapshotError`) rather than a mislabeled "not an embedded-etcd server"
@@ -438,6 +440,38 @@ full detail) and its park-time preview carries no token value.
 - `connectors/registry.py` — the v2 registry + eager-import walk.
 - stdlib `re`, `shlex` (path quoting, defensive even though paths are fixed).
 
+## Finding the rke2 program
+
+Every operation that runs `rke2` finds it with one lookup in `_rke2_bin.py`:
+`rke2.about` and `fingerprint()` (`rke2 --version`), `rke2.etcd-snapshot.list`,
+`rke2.etcd-snapshot.save` and `rke2.token.rotate`. Each operation looks only
+once, and then runs exactly the path it found.
+
+- It tries `PATH` first. `PATH` alone is not enough: sudo's `PATH` on RHEL has
+  no `/usr/local/bin`.
+- Then it tries, in this order: `/usr/local/bin/rke2` (the install script),
+  `/opt/rke2/bin/rke2` (the install script when `/usr/local` is read-only),
+  `/usr/bin/rke2` (the RPM install) and `/var/lib/rancher/rke2/bin/rke2` (the
+  place older MEHO code used).
+- The lookup is POSIX shell text. MEHO sends every command of this connector,
+  plain or with sudo, as `sh -c` with the script as one quoted word. The login
+  shell of the target user (fish, for example) reads only that word.
+- Snapshots: the lookup runs in the same command as `rke2`, as root.
+- Token rotation: the check before the rotation runs as root. It finds `rke2`,
+  prints the full path (`RKE2_BIN=`) and the version of exactly that program.
+  MEHO checks that version, then the rotate script runs that same path. A path
+  that is not a plain absolute path is refused.
+- When `rke2` is in none of these places, the snapshot command exits 127 and
+  prints a fixed message; the rotation check prints an empty `RKE2_BIN=`. The
+  snapshot operations then fail with a plain error, and the token rotation
+  returns it in `error` (gate `version`). The error names `PATH` and each place.
+- Exit 127 alone does not mean `rke2` is missing: a missing `sudo` also exits
+  127. Without the fixed message, MEHO says that a command was not found and,
+  under sudo, that sudo may be missing (the rotation check: gate `preflight`).
+- The version reads never fail: without `rke2` they print nothing.
+- `rke2.about` and `fingerprint()` show the version of the first `rke2` that
+  answers `--version`. When the one on `PATH` fails, MEHO tries the next place.
+
 ## Root access (etcd-snapshot.save)
 
 The snapshot op runs both remote commands (the precondition guard and the
@@ -527,9 +561,9 @@ log line.
 - The rotate is a **single-node atomic op**: multi-node token-propagation /
   restart choreography is an operator-composed runbook of T2+T3 ops, not part
   of this op (per the Initiative DoD).
-- The RKE2 version probe is best-effort: `version` is `null` when the `rke2`
-  binary is not on the login shell PATH (agent nodes); reachability is not
-  affected.
+- The RKE2 version read of `fingerprint()` is best-effort: `version` is `null` when the `rke2`
+  binary is in none of the places of [Finding the rke2 program](#finding-the-rke2-program);
+  reachability is not affected.
 
 ## What a target needs
 

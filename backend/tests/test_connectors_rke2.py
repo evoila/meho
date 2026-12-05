@@ -70,6 +70,7 @@ import pytest
 
 import meho_backplane.connectors.rke2  # noqa: F401 -- import for registry side-effects
 from meho_backplane.connectors.rke2 import RKE2_OPS, Rke2SshConnector
+from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_SCRIPT, rke2_command
 from meho_backplane.connectors.rke2.connector import (
     parse_os_pretty_name,
     parse_rke2_version,
@@ -424,7 +425,7 @@ async def test_about_returns_identity_snapshot() -> None:
     assert result["node_os"] == "Ubuntu 22.04.3 LTS"
     issued = [call.args[1] for call in mock_cmd.await_args_list]
     assert issued[0] == "cat /etc/os-release"
-    assert "rke2 --version" in issued[1]
+    assert issued[1] == RKE2_VERSION_SCRIPT
 
 
 @pytest.mark.asyncio
@@ -1282,11 +1283,10 @@ async def test_etcd_snapshot_save_success_default_name() -> None:
     assert result["exit_status"] == 0
     issued = [call.args[1] for call in mock_cmd.await_args_list]
     # Guard runs first (plain, as root -- no sudo argv); then the save by
-    # absolute binary path, with no --name flag when none was supplied.
+    # shared rke2 lookup, with no --name flag when none was supplied.
     # No command constructs a sudo argv (repo-wide sudo-guard invariant).
-    assert issued[0].startswith("sh -c ")
     assert "datastore-endpoint" in issued[0]
-    assert issued[1] == "/var/lib/rancher/rke2/bin/rke2 etcd-snapshot save"
+    assert issued[1] == rke2_command("etcd-snapshot", "save")
     assert not any("sudo" in cmd for cmd in issued)
 
 
@@ -1301,7 +1301,7 @@ async def test_etcd_snapshot_save_bounded_name_quoted_in_argv() -> None:
         mock_cmd.side_effect = sequence
         result = await connector.etcd_snapshot_save(_TARGET, {"name": "pre_up-grade.1"})
     save_cmd = mock_cmd.await_args_list[1].args[1]
-    assert save_cmd == ("/var/lib/rancher/rke2/bin/rke2 etcd-snapshot save --name pre_up-grade.1")
+    assert save_cmd == rke2_command("etcd-snapshot", "save", "--name", "pre_up-grade.1")
     assert "sudo" not in save_cmd
     assert result["snapshot_name"] == "pre_up-grade.1-node-9"
 
@@ -1493,10 +1493,9 @@ async def test_etcd_snapshot_list_success_parses_and_no_sudo() -> None:
     assert result["snapshots"][0]["size_bytes"] == 52428800
     issued = [call.args[1] for call in mock_cmd.await_args_list]
     # Guard runs first (plain, as root -- no sudo argv); then the list by
-    # absolute binary path. No command constructs a sudo argv.
-    assert issued[0].startswith("sh -c ")
+    # shared rke2 lookup. No command constructs a sudo argv.
     assert "datastore-endpoint" in issued[0]
-    assert issued[1] == "/var/lib/rancher/rke2/bin/rke2 etcd-snapshot list"
+    assert issued[1] == rke2_command("etcd-snapshot", "list")
     assert not any("sudo" in cmd for cmd in issued)
 
 
@@ -1579,7 +1578,7 @@ async def test_etcd_snapshot_list_non_root_login_runs_guard_and_list_under_sudo(
     mock_cmd.assert_awaited_once()
     scripts = [call.args[2] for call in mock_sudo.await_args_list]
     assert "datastore-endpoint" in scripts[0]
-    assert scripts[1] == "/var/lib/rancher/rke2/bin/rke2 etcd-snapshot list"
+    assert scripts[1] == rke2_command("etcd-snapshot", "list")
     assert all(c.kwargs["sudo_password"] == "made-up-pw" for c in mock_sudo.await_args_list)
 
 
@@ -1686,8 +1685,9 @@ def _preflight_stdout(
     unit: str = "rke2-server.service",
     active: str = "active",
     version: str = "rke2 version v1.28.5+rke2r2 (abc)",
+    rke2_bin: str = "/usr/local/bin/rke2",
 ) -> str:
-    return f"ACTIVE={active}\nUNIT={unit}\nVERSION={version}\n"
+    return f"ACTIVE={active}\nUNIT={unit}\nRKE2_BIN={rke2_bin}\nVERSION={version}\n"
 
 
 @contextlib.contextmanager
@@ -1785,8 +1785,7 @@ async def test_token_rotate_happy_path_returns_pointer_never_token() -> None:
         _patch_vault_write(version=9) as write_mock,
     ):
         mock_secret.return_value = {"password": _CANARY_PASSWORD}
-        mock_cmd.return_value = _proc(stdout=_preflight_stdout())
-        mock_sudo.return_value = sudo_proc
+        mock_sudo.side_effect = [_proc(stdout=_preflight_stdout()), sudo_proc]
         result = await rke2_token_rotate(connector, _TARGET, {}, _OPERATOR)
 
     assert result["rotated"] is True
@@ -1801,8 +1800,9 @@ async def test_token_rotate_happy_path_returns_pointer_never_token() -> None:
     write_mock.assert_called_once()
     assert write_mock.call_args.kwargs["secret"] == {"token": _CANARY_NEW_TOKEN}
     # The script rotates without ever quoting a token onto the rke2 argv.
+    mock_cmd.assert_not_awaited()  # the check before the rotation runs as root
     script = mock_sudo.await_args.args[2]
-    assert "/var/lib/rancher/rke2/bin/rke2 token rotate" in script
+    assert "\n/usr/local/bin/rke2 token rotate 1>&2\n" in script
     assert 'OLD=$(cat "$TOKENFILE")' in script  # OLD read server-side, never in Python
     assert 'export RKE2_TOKEN="$OLD"' in script  # OLD reaches rke2 via env, not argv
     assert _CANARY_NEW_TOKEN not in script  # the new token is minted node-side
@@ -1813,7 +1813,7 @@ async def test_token_rotate_vault_write_failure_is_honest_no_token() -> None:
     connector = Rke2SshConnector()
     with (
         patch.object(connector, "_resolve_secret", new_callable=AsyncMock) as mock_secret,
-        patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd,
+        patch.object(connector, "_run_command", new_callable=AsyncMock),
         patch(
             "meho_backplane.connectors.rke2.ops_write.run_remote_bash_with_sudo",
             new_callable=AsyncMock,
@@ -1821,8 +1821,10 @@ async def test_token_rotate_vault_write_failure_is_honest_no_token() -> None:
         _patch_vault_write(raises=True),
     ):
         mock_secret.return_value = {"password": _CANARY_PASSWORD}
-        mock_cmd.return_value = _proc(stdout=_preflight_stdout())
-        mock_sudo.return_value = _proc(stdout=_rotate_stdout(), exit_status=0)
+        mock_sudo.side_effect = [
+            _proc(stdout=_preflight_stdout()),
+            _proc(stdout=_rotate_stdout(), exit_status=0),
+        ]
         result = await rke2_token_rotate(connector, _TARGET, {}, _OPERATOR)
 
     assert result["rotated"] is True  # the cluster token DID rotate
@@ -1842,7 +1844,7 @@ def test_token_rotate_keeps_tokens_off_argv() -> None:
     ``--new-token`` argv flag at all, and the ``$OLD`` marker appears only in an
     ``export`` (env) context.
     """
-    script = _build_rotate_script()
+    script = _build_rotate_script("/usr/local/bin/rke2")
 
     rotate_lines = [ln for ln in script.splitlines() if "token rotate" in ln]
     assert rotate_lines, "expected an `rke2 token rotate` invocation line"
@@ -1869,7 +1871,7 @@ async def test_token_rotate_readback_absent_is_honest() -> None:
     connector = Rke2SshConnector()
     with (
         patch.object(connector, "_resolve_secret", new_callable=AsyncMock) as mock_secret,
-        patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd,
+        patch.object(connector, "_run_command", new_callable=AsyncMock),
         patch(
             "meho_backplane.connectors.rke2.ops_write.run_remote_bash_with_sudo",
             new_callable=AsyncMock,
@@ -1877,9 +1879,11 @@ async def test_token_rotate_readback_absent_is_honest() -> None:
         _patch_vault_write() as write_mock,
     ):
         mock_secret.return_value = {"password": _CANARY_PASSWORD}
-        mock_cmd.return_value = _proc(stdout=_preflight_stdout())
         # rke2 chatter with no marker line (rke2's own stdout would ride stderr).
-        mock_sudo.return_value = _proc(stdout="Token rotated, restart nodes\n", exit_status=0)
+        mock_sudo.side_effect = [
+            _proc(stdout=_preflight_stdout()),
+            _proc(stdout="Token rotated, restart nodes\n", exit_status=0),
+        ]
         result = await rke2_token_rotate(connector, _TARGET, {}, _OPERATOR)
 
     assert result["rotated"] is True  # the cluster token DID rotate on the node
@@ -1912,9 +1916,11 @@ async def test_token_rotate_gate_refuses_before_rotate(preflight: str, expected_
         ) as mock_sudo,
     ):
         mock_secret.return_value = {"password": _CANARY_PASSWORD}
-        mock_cmd.return_value = _proc(stdout=preflight)
+        mock_sudo.return_value = _proc(stdout=preflight)
         result = await rke2_token_rotate(connector, _TARGET, {}, _OPERATOR)
-        mock_sudo.assert_not_awaited()  # no mutation on a gate refusal
+        # Only the read-only check ran as root; no mutation on a gate refusal.
+        assert mock_sudo.await_count == 1
+        mock_cmd.assert_not_awaited()
     assert result["rotated"] is False
     assert result["gate"] == expected_gate
 
@@ -1948,7 +1954,7 @@ async def test_token_rotate_nonzero_exit_no_vault_no_output() -> None:
     connector = Rke2SshConnector()
     with (
         patch.object(connector, "_resolve_secret", new_callable=AsyncMock) as mock_secret,
-        patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd,
+        patch.object(connector, "_run_command", new_callable=AsyncMock),
         patch(
             "meho_backplane.connectors.rke2.ops_write.run_remote_bash_with_sudo",
             new_callable=AsyncMock,
@@ -1956,8 +1962,10 @@ async def test_token_rotate_nonzero_exit_no_vault_no_output() -> None:
         _patch_vault_write() as write_mock,
     ):
         mock_secret.return_value = {"password": _CANARY_PASSWORD}
-        mock_cmd.return_value = _proc(stdout=_preflight_stdout())
-        mock_sudo.return_value = _proc(stdout="boom", stderr="rke2: rotate failed", exit_status=1)
+        mock_sudo.side_effect = [
+            _proc(stdout=_preflight_stdout()),
+            _proc(stdout="boom", stderr="rke2: rotate failed", exit_status=1),
+        ]
         result = await rke2_token_rotate(connector, _TARGET, {}, _OPERATOR)
 
     assert result["rotated"] is False

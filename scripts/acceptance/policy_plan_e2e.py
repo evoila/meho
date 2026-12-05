@@ -23,7 +23,7 @@ not confirmed) is a ``[left]`` line and exit code 1.
 It uses REST, MCP and the web console (``policy_plan_console.py``). The
 agent-rule and standing-grant cases are Task #7732: their lines are "not
 covered". A console line is "not covered" when Playwright is not installed
-or the login has no console block.
+or the login has no console block, and fails when the browser cannot start.
 
 A result line holds only fixed fields from an answer of MEHO, each checked
 to have its shape (a word from a known set, a rule name, an ID). Anything
@@ -72,9 +72,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from policy_plan_cases import GROUP_OF_ROLE
 from policy_plan_console import (
+    BrowserStartError,
     ConsoleStopError,
     ConsoleUnavailableError,
-    sign_in_failed,
+    not_sent,
     start_playwright,
 )
 from policy_plan_install import (
@@ -119,6 +120,7 @@ _STATUSES = (
     "uncertain",
     "cancelled",
     "failed",
+    "no_result",
 )
 _ANSWERS = ("run", "wait", "refused")
 _KINDS = ("person", "personal_agent", "service_agent", "system", "runner")
@@ -531,18 +533,23 @@ class Runner:
             if way == "mcp":
                 return self.install.mcp(login.key, "call_operation", body, ref)
             return self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
-        except (RenewalError, ConsoleStopError):
+        except RenewalError:
             # The renewal failed before the call was sent, or after MEHO answered
-            # HTTP 401; or the browser stopped before it clicked the run button:
-            # the call was not taken, so no request can come from it.
+            # HTTP 401: the call was not taken, so no request can come from it.
             self.open_refs.pop(ref, None)
             raise
+        except ConsoleStopError as exc:
+            # Before the run button was clicked, no request can come from the call.
+            if not exc.sent:
+                self.open_refs.pop(ref, None)
+            raise
         except Exception as exc:
-            if sign_in_failed(exc) is None:
+            why = not_sent(exc)
+            if why is None:
                 raise
-            # The sign-in failed: the run button was never clicked.
+            # The run button was never clicked: no request can come from it.
             self.open_refs.pop(ref, None)
-            return _Failed(f"the console sign-in failed ({exc})")
+            return _Failed(why)
 
     def _console_call(self, login: Login, op: Operation, ref: str) -> Reply:
         """One run in the console, as a :class:`Reply`: HTTP 200 when a result mark came."""
@@ -626,7 +633,7 @@ class Runner:
                 )
             elif (never := self._never_tested(way, op, login)) is not None:
                 # Decided from the stand-in file alone, before any setup result.
-                lines.append(line.not_covered(never))
+                lines.append(_mark(line, never))
             elif case["level"] in self._level_problem:
                 lines.append(_mark(line, self._level_problem[case["level"]]))
             else:
@@ -638,7 +645,8 @@ class Runner:
 
         Only the stand-in file (and whether the browser driver started) decides
         it, so it comes before any call or setup result: such a line is "not
-        covered" whatever happens afterwards.
+        covered" whatever happens afterwards; or failed (a :class:`_Failed`)
+        when the browser could not start.
         """
         if way == "console" and login.console is None:
             return f"not covered: the login {login.name} has no console block"
@@ -954,13 +962,33 @@ def _say(hider: Hider, text: str) -> None:
 
 
 def _console_for(stand_in: StandIn) -> tuple[Any, str]:
-    """The browser driver, or None and why the console lines are not covered."""
+    """The browser driver; or None and why the console lines do not run.
+
+    Without Playwright they are not covered. When the browser cannot start
+    they fail (a :class:`_Failed`); the REST and MCP lines still run.
+    """
     if not any(login.console for login in stand_in.logins.values()):
         return None, NO_PLAYWRIGHT
     try:
-        return start_playwright(stand_in.install, stand_in.sign_in), ""
+        driver = start_playwright(
+            stand_in.install, stand_in.sign_in, stand_in.console_http_loopback
+        )
+    except BrowserStartError as exc:
+        # Its text is the console module's own words and the kind of the fault.
+        return None, _Failed(f"not run: {exc}")
     except ConsoleUnavailableError:
         return None, NO_PLAYWRIGHT
+    return driver, ""
+
+
+def _close(hider: Hider, console: Any) -> None:
+    """Close the browser; a fault there does not stop the lines from being written."""
+    if console is None:
+        return
+    try:
+        console.close()
+    except Exception as exc:
+        _say(hider, f"the browser did not close ({type(exc).__name__})")
 
 
 def main(
@@ -1003,8 +1031,7 @@ def main(
         _say(hider, f"the run stopped: {type(exc).__name__}")
         code = 1
     finally:
-        if console is not None:
-            console.close()
+        _close(hider, console)
     if runner.cleanup_renewal is not None:
         _say(hider, f"the clean-up could not renew a token: {runner.cleanup_renewal}")
         code = 1

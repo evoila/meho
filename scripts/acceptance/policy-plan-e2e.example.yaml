@@ -22,6 +22,8 @@ tenant: lab-test
 # is not at the install's address. The browser types a password only at the
 # install's address or this one: same scheme, host and port.
 sign_in: https://sso.example.test
+# Optional: console_http_loopback: true lets the browser sign in on a plain
+# http:// page on the loopback address. Only for a test install on this machine.
 
 # The meho command line, signed in (meho login) to this install as an Admin.
 # Leave it out, and the "explain" lines are "not covered".

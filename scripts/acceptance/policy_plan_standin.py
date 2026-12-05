@@ -106,6 +106,8 @@ class StandIn:
     requesters: dict[str, Login] = field(default_factory=dict)
     #: The https address of the console's sign-in page, when it is not at the install.
     sign_in: str | None = None
+    #: The browser may sign in on plain http on the loopback address (``console_http_loopback``).
+    console_http_loopback: bool = False
 
 
 def _text(value: Any, where: str) -> str:
@@ -114,11 +116,16 @@ def _text(value: Any, where: str) -> str:
     return value.strip()
 
 
-def _secret(env: Mapping[str, str], name: Any, where: str, hider: Hider) -> str:
+def _value(env: Mapping[str, str], name: Any, where: str) -> str:
     variable = _text(name, where)
     value = env.get(variable, "")
     if not value:
         raise StandInError(f"{where}: the variable it names is not set")
+    return value
+
+
+def _secret(env: Mapping[str, str], name: Any, where: str, hider: Hider) -> str:
+    value = _value(env, name, where)
     hider.add(value)
     return value
 
@@ -161,8 +168,9 @@ def _console(
         raise StandInError(f"{where}.console: only a person signs in to the web console")
     if not isinstance(block, dict):
         raise StandInError(f"{where}.console: must be a mapping")
+    # The user name is not a secret: only the password is hidden in every output.
     return Console(
-        username=_secret(env, block.get("username_env"), f"{where}.console.username_env", hider),
+        username=_value(env, block.get("username_env"), f"{where}.console.username_env"),
         password=_secret(env, block.get("password_env"), f"{where}.console.password_env", hider),
     )
 
@@ -237,14 +245,26 @@ def _address(value: Any, where: str) -> str:
     )
 
 
-def _sign_in(value: Any) -> str | None:
-    """The https address of the console's sign-in page (``sign_in``), when given."""
+def _sign_in(value: Any, http_loopback: bool) -> str | None:
+    """The address of the console's sign-in page (``sign_in``), when given.
+
+    ``https://``; ``http://`` on the loopback address only with ``console_http_loopback``.
+    """
     if value is None:
         return None
     url = _address(value, "sign_in")
-    if urlsplit(url).scheme != "https":
-        raise StandInError("sign_in: must be https://")
+    if urlsplit(url).scheme != "https" and not http_loopback:
+        raise StandInError("sign_in: must be https:// (see console_http_loopback)")
     return url
+
+
+def _http_loopback(value: Any) -> bool:
+    """``console_http_loopback``: true or false; false when not given."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise StandInError("console_http_loopback: must be true or false")
+    return value
 
 
 def _renewal(data: Any) -> Renewal | None:
@@ -343,5 +363,6 @@ def _load(
         rules=_operations(data.get("rules"), "rules", rules),
         logins=logins,
         requesters=_requesters(logins, data.get("requesters")),
-        sign_in=_sign_in(data.get("sign_in")),
+        sign_in=_sign_in(data.get("sign_in"), _http_loopback(data.get("console_http_loopback"))),
+        console_http_loopback=_http_loopback(data.get("console_http_loopback")),
     )

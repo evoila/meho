@@ -180,6 +180,9 @@ the test process. This test runs them on a whole running install.
   line of a login without a `console` block, or when Playwright is not
   installed. A later fault, for example a setup preview that
   fails, does not change it.
+- When the browser cannot start, every console line fails with one plain
+  line that says why. The REST and MCP lines still run, and the result
+  file is written.
 - Each line is saved as soon as its way in finishes. If the run stops
   early, it still writes the lines that ran, with only the kind of fault.
 
@@ -197,15 +200,36 @@ names of the variables that hold its user name and password. A person
 login without it leaves only its console lines "not covered"; its other
 lines run. Without Playwright, every console line is "not covered".
 
+The "who approves" cases where the approver made the request in the
+console (own request) sign in as each role login. So each login under
+`roles` needs a console block for its "own request" case.
+
+One sign-in form is supported: a page with a user name field
+`#username`, a password field `#password` and a sign-in button
+`#kc-login`. This is the standard sign-in page of the install's
+identity provider.
+
 Rules of the console way:
 
 - One function decides where the browser may act. The page's scheme,
   host and port must be exactly those of the install or of the named
-  sign-in address (`sign_in`, `https://` only). It is asked before every
-  fill and every click, and for every request the browser sends. So the
-  password is never typed, and a form is never sent, on another address,
-  on plain `http://` or on another port. A page at another address stops
-  the run.
+  sign-in address (`sign_in`). It is asked before every fill and every
+  click, and for every request the browser sends. So the password is
+  never typed, and a form is never sent, on another address or on
+  another port. A page at another address stops the run at once, before
+  the runner waits for any field.
+- The browser follows a redirect without asking that check again. So the
+  runner sends each form itself and reads the redirect in the answer. A
+  redirect to another address stops the run, with one line that names
+  the two addresses (no path). The form is not sent there.
+- The user name and the password are typed only on an `https://` page.
+  The one exception: a plain `http://` page on the loopback address
+  (`localhost` or `127.0.0.1`), and only when the stand-in file sets
+  `console_http_loopback: true`.
+- The console way does not start while a debug setting of the browser
+  tool is on (`DEBUGP`, `DEBUG` or `PWDEBUG`): with it, the browser tool
+  prints what is typed. The console lines then fail with a line that
+  names the setting.
 - In the run window, every fill and every click is inside the run
   window's form. The runner opens the run window from the Operations
   page address, so it clicks nothing else on that page.
@@ -218,10 +242,14 @@ Rules of the console way:
   `may_run: true`, by the same one check as REST and MCP. Before it, the
   runner previews the call with the person's token, like the other ways
   in.
-- The user name and the password are hidden like every token. No text of
-  a browser error goes into an output: only its kind (for example
-  `TimeoutError`). A failed sign-in fails the console lines of that
-  login, and is not tried again in the run.
+- The password is hidden like every token. The user name is not a
+  secret: it is not hidden. No text of a browser error goes into an
+  output: only its kind (for example `TimeoutError`). A failed sign-in
+  (also in the step that selects the tenant) fails the console lines of
+  that login, and is not tried again in the run.
+- A fault before the run button is clicked fails the line with "not
+  sent": no call was made, so nothing is looked up at the end. A fault
+  after the click is looked up at the end by its work reference.
 
 To run it, install Playwright and its browser first:
 
@@ -289,6 +317,7 @@ holds its token. An example with made-up names:
 | `install` | The address of the test install: `https://`, or `http://` for `localhost` and the loopback address. |
 | `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
 | `sign_in` | Optional. The `https://` address of the console's sign-in page, when it is not at the install's address. The browser types a password only at the install's address or this one. |
+| `console_http_loopback` | Optional, `true` or `false` (default `false`). With `true`, the browser may type the user name and password on a plain `http://` page on the loopback address, and `sign_in` may be such an address. Only for a test install on this machine. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
 | `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token; for a person, `console` with `username_env` and `password_env`, the variables that hold its user name and password for the web console. |
 | `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). The runner uses it exactly as written, also with a `/` at its end. `client_id`: the client name that the tokens were made for. |

@@ -165,6 +165,8 @@ class FakeConsole:
         #: A run gives only this kind of fault.
         self.error = ""
         self.closed = False
+        #: An error that closing the browser raises.
+        self.close_error: Exception | None = None
 
     def call(self, login: Any, op: Any, work_ref: str, tenant: str) -> dict[str, str]:
         if self.stop is not None and len(self.calls) >= self.stop_after:
@@ -181,6 +183,8 @@ class FakeConsole:
 
     def close(self) -> None:
         self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
 
 
 def with_renewal(url: str) -> Any:

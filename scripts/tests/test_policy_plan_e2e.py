@@ -15,6 +15,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
+import policy_plan_console
 import policy_plan_e2e as runner_module
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
@@ -216,7 +218,9 @@ class RunnerTest(unittest.TestCase):
         self.cli = write_cli(self.folder)
         self.console = FakeConsole(self.install)
 
-    def run_runner(self, *, edit: Any = None) -> tuple[int, str, str, list[dict[str, Any]]]:
+    def run_runner(
+        self, *, edit: Any = None, console_for: Any = None
+    ) -> tuple[int, str, str, list[dict[str, Any]]]:
         data = json.loads(stand_in_text(self.install.url, str(self.cli)))
         if edit is not None:
             edit(data)
@@ -228,7 +232,9 @@ class RunnerTest(unittest.TestCase):
         argv = ["--cases", str(self.cases), "--stand-in", str(stand_in), "--out", str(out)]
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             code = runner_module.main(
-                argv, env=stand_in_env(), console_for=lambda _: (self.console, "")
+                argv,
+                env=stand_in_env(),
+                console_for=console_for or (lambda _: (self.console, "")),
             )
         lines = []
         if out.exists():
@@ -417,6 +423,81 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(console)
         self.assertIn("(TimeoutError)", console[0]["note"])
         # A run with no clear answer is looked up at the end, never rejected.
+        self.assertIn("no clear answer", text)
+
+    def _console_lines_fail_and_the_rest_runs(
+        self, code: int, text: str, err: str, lines: list[dict[str, Any]], note: str
+    ) -> None:
+        self.assertEqual(code, 1, text)
+        console = [x for x in lines if x["way"] == "console"]
+        self.assertTrue(console)
+        for line in console:
+            self.assertEqual((line["result"], line["note"]), ("fail", note))
+        self.assertIn("pass", {x["result"] for x in lines if x["way"] == "rest"})
+        self.assertIn("pass", {x["result"] for x in lines if x["way"] == "mcp_call"})
+        self.assertNotIn("Traceback", err)
+        written = (self.folder / "results.jsonl").read_text()
+        for output in (text, err, written):
+            for password in PASSWORDS.values():
+                self.assertNotIn(password, output)
+
+    def test_a_debug_setting_of_the_browser_tool_fails_only_the_console_lines(self) -> None:
+        load = unittest.mock.patch("importlib.import_module")
+        setting = unittest.mock.patch.dict(os.environ, {"DEBUGP": "1"})
+        with load as loaded, setting:
+            result = self.run_runner(console_for=runner_module._console_for)
+        loaded.assert_not_called()
+        self._console_lines_fail_and_the_rest_runs(
+            *result,
+            "not run: the debug setting DEBUGP of the browser tool is on: the console way "
+            "does not start, because the browser tool would print what it types",
+        )
+
+    def test_a_browser_that_cannot_start_fails_only_the_console_lines(self) -> None:
+        def launch() -> None:
+            raise OSError(f"no browser, {next(iter(PASSWORDS.values()))}")
+
+        started = unittest.mock.Mock()
+        started.chromium.launch.side_effect = launch
+        api = unittest.mock.Mock()
+        api.sync_playwright.return_value.start.return_value = started
+        load = unittest.mock.patch("importlib.import_module", return_value=api)
+        with load, unittest.mock.patch.dict(os.environ):
+            for name in policy_plan_console.DEBUG_SETTINGS:
+                os.environ.pop(name, None)
+            result = self.run_runner(console_for=runner_module._console_for)
+        self._console_lines_fail_and_the_rest_runs(
+            *result, "not run: the browser did not start (OSError)"
+        )
+        started.stop.assert_called_once()
+
+    def test_a_browser_that_cannot_close_still_writes_every_line(self) -> None:
+        self.console.close_error = RuntimeError("closing")
+        code, text, err, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        self.assertIn("the browser did not close (RuntimeError)", err)
+        self.assertTrue([x for x in lines if x["way"] == "console" and x["result"] == "pass"])
+
+    def test_a_console_fault_before_the_run_click_leaves_no_open_call(self) -> None:
+        self.console.stop = policy_plan_console.ConsoleNotSentError(
+            "the console run was not sent (TimeoutError)"
+        )
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        console = [x for x in lines if x["way"] == "console"]
+        self.assertTrue(console)
+        for line in console:
+            self.assertEqual(
+                (line["result"], line["note"]),
+                ("fail", "not sent: the console run was not sent (TimeoutError)"),
+            )
+        self.assertNotIn("no clear answer", text)
+
+    def test_a_console_stop_after_the_run_click_is_looked_up(self) -> None:
+        self.console.stop = runner_module.ConsoleStopError("a redirect was refused", sent=True)
+        code, text, err, _ = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn("the run stopped: a redirect was refused", err)
         self.assertIn("no clear answer", text)
 
     def test_no_console_user_name_or_password_reaches_any_output(self) -> None:

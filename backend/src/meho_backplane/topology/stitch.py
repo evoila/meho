@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Deterministic cross-layer topology auto-stitching via ``graph_node_identity``.
+
+Runs inside the same transaction as ``refresh_target_topology`` and
+``upsert_observed_topology`` to correlate assets discovered by separate
+targets/connectors into one connected estate graph:
+
+* **Nested virtualization / VCF labs (``runs-on``):**
+  - Inner ESXi ``host`` <-> outer vCenter ``vm`` sharing ``bios-uuid``,
+    ``mac``, ``ip``, or ``fqdn`` -> ``host --runs-on--> vm``.
+  - Appliance ``target`` (vCenter, NSX Manager, SDDC Manager, K8s cluster)
+    <-> hosting ``vm`` sharing ``ip`` or ``fqdn`` -> ``target --runs-on--> vm``.
+  - K8s worker ``node`` or NSX ``edge-node`` <-> hypervisor ``vm`` sharing
+    ``bios-uuid``, ``mac``, ``ip``, or ``fqdn`` -> ``node --runs-on--> vm``.
+* **Cross-connector same physical asset (``same-as``):**
+  - vCenter ESXi ``host`` <-> NSX ``HostNode`` (``host``) sharing
+    ``bios-uuid``, ``mac``, ``ip``, or ``fqdn`` -> ``same-as``.
+* **DNS resolution (``resolves-to``):**
+  - ``dns-record`` <-> any live node sharing ``fqdn`` or ``ip`` ->
+    ``dns-record --resolves-to--> node``.
+
+Safety guardrails:
+* Never stitches two nodes belonging to the same ``target_id`` (intra-target
+  edges belong to the connector itself).
+* Never creates hairball cliques on shared/VIP/NAT addresses: an identity key
+  that matches more than one peer node inside the same peer target is treated
+  as ambiguous and skipped.
+* Never overwrites ``source='curated'`` operator assertions.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import defaultdict
+from datetime import datetime
+from typing import Final
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from meho_backplane.db.models import (
+    GraphEdge,
+    GraphHistoryChangeKind,
+    GraphNode,
+    GraphNodeIdentity,
+)
+from meho_backplane.topology.history import edge_snapshot, record_edge_change
+
+__all__ = [
+    "STITCH_DISCOVERED_BY",
+    "stitch_tenant_identities",
+]
+
+STITCH_DISCOVERED_BY: Final[str] = "stitcher"
+
+#: Identity key priority (strongest hardware/UUID matches first).
+_KEY_PRIORITY: Final[dict[str, int]] = {
+    "bios-uuid": 1,
+    "cloud-id": 2,
+    "serial": 3,
+    "mac": 4,
+    "fqdn": 5,
+    "ip": 6,
+}
+
+_STITCH_KEY_TYPES: Final[tuple[str, ...]] = tuple(_KEY_PRIORITY.keys())
+
+#: Kinds representing virtual guests / logical nodes that can run on a VM.
+_GUEST_ON_VM_KINDS: Final[frozenset[str]] = frozenset(
+    {"host", "node", "edge-node", "target", "gateway"}
+)
+
+
+def _decide_stitched_edge(
+    a: GraphNode,
+    b: GraphNode,
+) -> tuple[uuid.UUID, uuid.UUID, str] | None:
+    """Return ``(from_node_id, to_node_id, edge_kind)`` for a cross-target pair."""
+    ak, bk = a.kind, b.kind
+
+    # 1. DNS record resolves-to any concrete asset
+    if ak == "dns-record" and bk != "dns-record":
+        return (a.id, b.id, "resolves-to")
+    if bk == "dns-record" and ak != "dns-record":
+        return (b.id, a.id, "resolves-to")
+
+    # 2. Nested hypervisor / appliance / K8s node / NSX edge running as a VM
+    if bk == "vm" and ak in _GUEST_ON_VM_KINDS:
+        return (a.id, b.id, "runs-on")
+    if ak == "vm" and bk in _GUEST_ON_VM_KINDS:
+        return (b.id, a.id, "runs-on")
+
+    # 3. Same asset seen by two different controllers (e.g. vCenter host <-> NSX HostNode)
+    if ak == bk and ak in ("host", "vm", "node", "edge-node"):
+        # Canonical direction by node UUID to avoid duplicate opposite edges
+        if str(a.id) < str(b.id):
+            return (a.id, b.id, "same-as")
+        return (b.id, a.id, "same-as")
+
+    # 4. Target node matching a discovered host (e.g. standalone ESXi / Linux target)
+    if ak == "target" and bk in ("host", "node"):
+        return (a.id, b.id, "same-as")
+    if bk == "target" and ak in ("host", "node"):
+        return (b.id, a.id, "same-as")
+
+    return None
+
+
+async def stitch_tenant_identities(
+    session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    updated_node_ids: set[uuid.UUID],
+    now: datetime,
+    audit_id: uuid.UUID,
+) -> tuple[int, int, int]:
+    """Correlate *updated_node_ids* with peer live nodes across targets.
+
+    Returns ``(added, updated, removed)`` counts for stitched edges.
+    """
+    if not updated_node_ids:
+        return 0, 0, 0
+
+    # 1. Load stitchable identities for updated nodes.
+    updated_identities = (
+        (
+            await session.execute(
+                select(GraphNodeIdentity).where(
+                    GraphNodeIdentity.tenant_id == tenant_id,
+                    GraphNodeIdentity.node_id.in_(updated_node_ids),
+                    GraphNodeIdentity.key_type.in_(_STITCH_KEY_TYPES),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not updated_identities:
+        return 0, 0, 0
+
+    key_values_by_type: dict[str, set[str]] = defaultdict(set)
+    for ident_row in updated_identities:
+        key_values_by_type[ident_row.key_type].add(ident_row.key_value)
+
+    # 2. Find all identity rows in the tenant matching any of those keys.
+    conditions = [
+        (GraphNodeIdentity.key_type == kt) & (GraphNodeIdentity.key_value.in_(vals))
+        for kt, vals in key_values_by_type.items()
+    ]
+    matching_identities = (
+        (
+            await session.execute(
+                select(GraphNodeIdentity).where(
+                    GraphNodeIdentity.tenant_id == tenant_id,
+                    or_(*conditions),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    nodes_by_key: dict[tuple[str, str], set[uuid.UUID]] = defaultdict(set)
+    candidate_node_ids: set[uuid.UUID] = set()
+    for ident in matching_identities:
+        nodes_by_key[(ident.key_type, ident.key_value)].add(ident.node_id)
+        candidate_node_ids.add(ident.node_id)
+
+    if len(candidate_node_ids) < 2:
+        return 0, 0, 0
+
+    # 3. Load live candidate GraphNode rows (excluding legacy scopes).
+    live_nodes = (
+        (
+            await session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.id.in_(candidate_node_ids),
+                    GraphNode.last_seen.is_not(None),
+                    or_(
+                        GraphNode.source_scope.is_(None),
+                        GraphNode.source_scope.not_like("legacy:%"),
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    node_map: dict[uuid.UUID, GraphNode] = {n.id: n for n in live_nodes}
+
+    # 4. Determine best stitched edge per (from_id, to_id, kind).
+    desired: dict[tuple[uuid.UUID, uuid.UUID, str], tuple[int, str, str]] = {}
+    for (key_type, key_value), nids in nodes_by_key.items():
+        group_nodes = [node_map[nid] for nid in nids if nid in node_map]
+        if len(group_nodes) < 2:
+            continue
+
+        # Ambiguity guard: if more than one node of the same kind within the
+        # same target claims this key (e.g. a shared NAT/VIP IP), skip it.
+        per_target_kind: dict[tuple[uuid.UUID | None, str], int] = defaultdict(int)
+        for node in group_nodes:
+            per_target_kind[(node.target_id, node.kind)] += 1
+        if any(count > 1 for count in per_target_kind.values()):
+            continue
+
+        prio = _KEY_PRIORITY.get(key_type, 99)
+        for i, node_a in enumerate(group_nodes):
+            for node_b in group_nodes[i + 1 :]:
+                # Only stitch across different targets (or distinct scopes)
+                if node_a.target_id is not None and node_a.target_id == node_b.target_id:
+                    continue
+                if node_a.id not in updated_node_ids and node_b.id not in updated_node_ids:
+                    continue
+                decided = _decide_stitched_edge(node_a, node_b)
+                if decided is None:
+                    continue
+                prev = desired.get(decided)
+                if prev is None or prio < prev[0]:
+                    desired[decided] = (prio, key_type, key_value)
+
+    if not desired:
+        return 0, 0, 0
+
+    # 5. Load existing edges touching updated_node_ids so we upsert cleanly.
+    existing_edges = (
+        (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id,
+                    or_(
+                        GraphEdge.from_node_id.in_(updated_node_ids),
+                        GraphEdge.to_node_id.in_(updated_node_ids),
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    existing_map: dict[tuple[uuid.UUID, uuid.UUID, str], GraphEdge] = {
+        (e.from_node_id, e.to_node_id, e.kind): e for e in existing_edges
+    }
+
+    added = updated = 0
+    for key, (_prio, key_type, key_value) in desired.items():
+        from_id, to_id, edge_kind = key
+        props = {
+            "stitched": True,
+            "stitched_by": key_type,
+            "matched_value": key_value,
+        }
+        edge_row = existing_map.get(key)
+        if edge_row is None:
+            new_edge = GraphEdge(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                from_node_id=from_id,
+                to_node_id=to_id,
+                kind=edge_kind,
+                source="auto",
+                properties=props,
+                discovered_by=STITCH_DISCOVERED_BY,
+                first_seen=now,
+                last_seen=now,
+            )
+            session.add(new_edge)
+            record_edge_change(
+                session,
+                edge_id=new_edge.id,
+                tenant_id=tenant_id,
+                change_kind=GraphHistoryChangeKind.CREATED,
+                before=None,
+                after=edge_snapshot(new_edge),
+                valid_from=now,
+                audit_id=audit_id,
+            )
+            added += 1
+        elif edge_row.source == "curated":
+            edge_row.last_seen = now
+        else:
+            was_removed = edge_row.last_seen is None
+            changed = was_removed or dict(edge_row.properties or {}) != props
+            before = edge_snapshot(edge_row) if changed else None
+            edge_row.last_seen = now
+            if changed:
+                edge_row.properties = props
+                edge_row.discovered_by = STITCH_DISCOVERED_BY
+                record_edge_change(
+                    session,
+                    edge_id=edge_row.id,
+                    tenant_id=tenant_id,
+                    change_kind=(
+                        GraphHistoryChangeKind.CREATED
+                        if was_removed
+                        else GraphHistoryChangeKind.UPDATED
+                    ),
+                    before=before,
+                    after=edge_snapshot(edge_row),
+                    valid_from=now,
+                    audit_id=audit_id,
+                )
+                updated += 1
+
+    return added, updated, 0

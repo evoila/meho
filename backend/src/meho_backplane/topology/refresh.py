@@ -1048,6 +1048,7 @@ async def _apply_reconcile(
     *,
     operator: Operator,
     target_id: uuid.UUID,
+    target_host: str | None = None,
     discovered_by: str,
     hints: TopologyHints,
     audit_id: uuid.UUID,
@@ -1118,6 +1119,40 @@ async def _apply_reconcile(
         added_edges += link_counts[0]
         updated_edges += link_counts[1]
         removed_edges += link_counts[2]
+
+        # Sync canonical node identities + run cross-target auto-stitching.
+        from meho_backplane.topology.identity import extract_node_identities, sync_node_identities
+        from meho_backplane.topology.stitch import stitch_tenant_identities
+
+        identities_by_node: dict[uuid.UUID, set[tuple[str, str]]] = {}
+        for nh in hints.nodes:
+            nid = live_key_to_id.get((nh.kind, nh.name))
+            if nid is None:
+                continue
+            identities_by_node[nid] = extract_node_identities(
+                nh,
+                target_host=target_host if nh.kind == "target" else None,
+            )
+        if identities_by_node:
+            await session.flush()
+            await sync_node_identities(
+                session,
+                tenant_id=tenant_id,
+                node_identities=identities_by_node,
+                now=now,
+                prune_missing=True,
+            )
+            stitch_added, stitch_updated, stitch_removed = await stitch_tenant_identities(
+                session,
+                tenant_id=tenant_id,
+                updated_node_ids=set(identities_by_node.keys()),
+                now=now,
+                audit_id=audit_id,
+            )
+            added_edges += stitch_added
+            updated_edges += stitch_updated
+            removed_edges += stitch_removed
+
         result = RefreshResult(
             target_id=target_id,
             added_nodes=added_nodes,
@@ -1281,9 +1316,11 @@ async def refresh_target_topology(
         populated_products = _populated_products()
 
     audit_id = uuid.uuid4()
+    raw_target_host = getattr(target, "fqdn", None) or getattr(target, "host", None)
     result = await _apply_reconcile(
         operator=operator,
         target_id=target_id,
+        target_host=raw_target_host if isinstance(raw_target_host, str) else None,
         discovered_by=discovered_by,
         hints=hints,
         audit_id=audit_id,

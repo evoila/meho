@@ -1256,7 +1256,7 @@ async def _execute_and_audit_inner(
         )
 
     redaction = await _protect_secret_values(redaction, op_id=op_id, secret_view=secret_view)
-    return await _reduce_and_audit_success(
+    op_result = await _reduce_and_audit_success(
         op_id=op_id,
         descriptor=descriptor,
         operator=operator,
@@ -1267,6 +1267,23 @@ async def _execute_and_audit_inner(
         redaction=redaction,
         started=started,
     )
+    if (
+        op_result.status == "ok"
+        and target is not None
+        and descriptor.safety_level == "safe"
+        and descriptor.effect != "change"
+        and descriptor.op_class not in ("credential_read", "credential_write", "credential_mint")
+    ):
+        from meho_backplane.topology.observe import harvest_read_operation
+
+        await harvest_read_operation(
+            operator=operator,
+            target=target,
+            op_id=op_id,
+            payload=redaction.redacted,
+            audit_id=audit_id,
+        )
+    return op_result
 
 
 #: How an operation answers. ``"hidden"`` is the default view of every

@@ -351,10 +351,10 @@ def _account_action_op(
     """Build one identity-only user write op (enable / disable / delete)."""
     note = (
         "Irreversible; approval-gated — parks for a human decision first."
-        if requires_approval
+        if deletes
         else ("MEHO cannot always undo this change." if cannot_be_undone else "Recoverable.")
     )
-    confirm = " -Confirm:$false" if requires_approval else ""
+    confirm = " -Confirm:$false" if deletes else ""
     return MsadOp(
         op_id=op_id,
         handler_attr=handler_attr,

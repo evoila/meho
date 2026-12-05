@@ -555,12 +555,11 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 
 ### Tier rationale
 
-`service.control` is `caution`, not `dangerous`: a systemd action
-(start / stop / restart / reload / enable / disable) follows the estate
-`service.*` mold: `requires_approval=False`, still audited and broadcast. It
-declares `cannot_be_undone`: stopping the SSH service cuts MEHO's own way into
-the host, and MEHO cannot start it again. The other four are
-`dangerous` + `requires_approval=True`: they write config, run arbitrary
+`service.control` is `dangerous` + `requires_approval=True`: a systemd action
+(start / stop / restart / reload / enable / disable) is audited and
+broadcast, and it declares `cannot_be_undone`: stopping the SSH service cuts
+MEHO's own way into the host, and MEHO cannot start it again. The other four
+are `dangerous` + `requires_approval=True` too: they write config, run arbitrary
 code, change a kernel parameter, or replace a firewall ruleset — a botched
 one wedges the host, so a human approves first. **No op is `destructive`**:
 none of these deletes an irreplaceable object, so the destructive-tier

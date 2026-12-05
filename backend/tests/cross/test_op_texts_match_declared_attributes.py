@@ -330,19 +330,22 @@ def test_start_keeps_its_released_texts() -> None:
     )
 
 
-def test_restart_keeps_its_released_texts_without_the_old_level() -> None:
-    """The v0.49.0 texts of ``restart``; only the words of its old level are out."""
+def test_restart_keeps_its_released_texts_with_the_new_level() -> None:
+    """The v0.49.0 texts of ``restart``; only the word of its level changes."""
     (op,) = [op for op in SERVICE_OPS if op.op_id == "winsrv.service.restart"]
     assert op.cannot_be_undone is False
     assert op.safety_level == "dangerous"
     assert op.description == (
         "Runs ``Restart-Service -Name <name>`` on the Windows Server host under "
         "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-        "service status (a recoverable service-state change)."
+        "service status. safety_level=dangerous (a recoverable service-state "
+        "change; the production-path gate is policy territory keyed on this "
+        "value)."
     )
     assert op.llm_instructions["when_to_use"] == (
         "Restart a named Windows service (e.g. restart "
-        "``MSSQLSERVER`` after a config change). Recoverable. " + WINSRV_TRANSPORT_NOTE
+        "``MSSQLSERVER`` after a config change). Recoverable; "
+        "safety_level=dangerous. " + WINSRV_TRANSPORT_NOTE
     )
 
 
@@ -354,8 +357,8 @@ def test_add_member_keeps_its_released_texts_without_the_old_level() -> None:
     assert op.description == (
         "Runs ``Add-ADGroupMember -Identity <group> -Members @(...) -Confirm:$false`` "
         "on the domain controller. Recoverable (the inverse op restores the "
-        "prior membership). A person must approve each call first, also in "
-        "the web interface."
+        "prior membership). requires_approval=True: a person must approve "
+        "each call first, also in the web interface."
     )
     assert op.llm_instructions["when_to_use"] == (
         "Add member of an AD group (e.g. "

@@ -688,5 +688,1085 @@
     "winsrv-ssh-2022.x winsrv.localuser.set": "1111",
     "winsrv-ssh-2022.x winsrv.service.stop": "1111",
     "winsrv-ssh-2022.x winsrv.storage.disk.format": "1111"
+  },
+  "full_answers_how": "Every built-in operation, the whole answer of preview_dispatch for an agent of the tenant, a target of the row's product and version, and no params; CUSTOM_POLICY and PREVIEW_TYPED_WRITES off, POLICY_CLASSIFICATION on. The keyed fields preview_hash and params_digest are left out: their key is new in every process. unmoved_answers_sha256: one sha256 of the answers of every operation that does not move its level, together, as one JSON object sorted by connector and operation. full_answers_moved: the whole answer of each operation that moves its level.",
+  "unmoved_answers_sha256": "ef67a6b6dda5b74bb965c1707af43b2af615b049cea823717cce410141f9b35e",
+  "full_answers_moved": {
+    "bind9-ssh-9.x bind9.config.reload": {
+      "connector_id": "bind9-ssh-9.x",
+      "error": "preview_unavailable: op 'bind9.config.reload' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "bind9.config.reload",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "gh-rest-3 gh.composite.repo_create": {
+      "connector_id": "gh-rest-3",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"org\", \"name\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"org\", \"name\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "gh.composite.repo_create",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "composite",
+      "status": "error"
+    },
+    "gh-rest-3 gh.composite.sub_issue_move": {
+      "connector_id": "gh-rest-3",
+      "error": "preview_unavailable: op 'gh.composite.sub_issue_move' is source_kind='composite', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "composite"
+      },
+      "op_id": "gh.composite.sub_issue_move",
+      "policy_reason": "verdict=auto-execute; source=safety_level default (safe)",
+      "policy_verdict": "auto-execute",
+      "requires_approval": false,
+      "safety_level": "safe",
+      "source_kind": "composite",
+      "status": "unavailable"
+    },
+    "hyperv-ssh-2022.x hyperv.power.stop": {
+      "connector_id": "hyperv-ssh-2022.x",
+      "error": "preview_unavailable: op 'hyperv.power.stop' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "hyperv.power.stop",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "linux-ssh-1.x linux.firewall.confirm": {
+      "connector_id": "linux-ssh-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"rollback_id\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "linux.firewall.confirm",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "linux-ssh-1.x linux.http.head": {
+      "connector_id": "linux-ssh-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"url\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "linux.http.head",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "linux-ssh-1.x linux.service.control": {
+      "connector_id": "linux-ssh-1.x",
+      "error": "preview_unavailable: op 'linux.service.control' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "linux.service.control",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "msad-ssh-2022.x msad.computer.join-prestage": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.computer.join-prestage' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.computer.join-prestage",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "msad-ssh-2022.x msad.computer.unjoin": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.computer.unjoin' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.computer.unjoin",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "msad-ssh-2022.x msad.domain.machine-account-quota.set": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"quota\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "msad.domain.machine-account-quota.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.domain.password-policy.set": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "object with at least this many properties: 1",
+            "path": "$",
+            "remediation": "add properties",
+            "validator": "minProperties"
+          }
+        ]
+      },
+      "op_id": "msad.domain.password-policy.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.group.add-member": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"identity\", \"members\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"identity\", \"members\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "msad.group.add-member",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.group.create": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"name\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "msad.group.create",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.group.remove-member": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"identity\", \"members\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"identity\", \"members\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "msad.group.remove-member",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.ou.grant-create-child": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"path\", \"group\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"path\", \"group\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "msad.ou.grant-create-child",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.ou.revoke-create-child": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"path\", \"group\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"path\", \"group\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "msad.ou.revoke-create-child",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "msad-ssh-2022.x msad.user.create": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.user.create' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.user.create",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "msad-ssh-2022.x msad.user.disable": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.user.disable' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.user.disable",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "msad-ssh-2022.x msad.user.enable": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.user.enable' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.user.enable",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "msad-ssh-2022.x msad.user.set-password": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.user.set-password' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.user.set-password",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "mssql-tds-2022.x mssql.backup.database": {
+      "connector_id": "mssql-tds-2022.x",
+      "error": "preview_unavailable: op 'mssql.backup.database' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "mssql.backup.database",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "pfsense-ssh-2.7 pfsense.diag.ping": {
+      "connector_id": "pfsense-ssh-2.7",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"host\", \"source\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"host\", \"source\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "pfsense.diag.ping",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "pfsense-ssh-2.7 pfsense.openvpn.csc.sync": {
+      "connector_id": "pfsense-ssh-2.7",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"entries\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "pfsense.openvpn.csc.sync",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "pfsense-ssh-2.7 pfsense.route.static.add": {
+      "connector_id": "pfsense-ssh-2.7",
+      "error": "preview_unavailable: op 'pfsense.route.static.add' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "pfsense.route.static.add",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "spaces-records-1.x spaces.import": {
+      "connector_id": "spaces-records-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"manifest\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"manifest\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "spaces.import",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "spaces-records-1.x spaces.member.disable": {
+      "connector_id": "spaces-records-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"space_id\", \"member_issuer\", \"member_sub\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"space_id\", \"member_issuer\", \"member_sub\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"space_id\", \"member_issuer\", \"member_sub\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"space_id\", \"member_issuer\", \"member_sub\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "spaces.member.disable",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "spaces-records-1.x spaces.reassign": {
+      "connector_id": "spaces-records-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"assignment_id\", \"to_space_id\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"assignment_id\", \"to_space_id\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"assignment_id\", \"to_space_id\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "spaces.reassign",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "spaces-records-1.x spaces.unassign": {
+      "connector_id": "spaces-records-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"assignment_id\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"assignment_id\", \"reason\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "spaces.unassign",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "targets-registry-1.x targets.register": {
+      "connector_id": "targets-registry-1.x",
+      "error": "preview_unavailable: op 'targets.register' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "targets.register",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "targets-registry-1.x targets.update": {
+      "connector_id": "targets-registry-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"target_id\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "targets.update",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "tools-admin-1.x tools.sign_out": {
+      "connector_id": "tools-admin-1.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"user\", \"tool\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "required property missing: \"user\", \"tool\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "tools.sign_out",
+      "policy_reason": "tools.sign_out: only a person with the tenant_admin role can sign out a tool of someone else; an agent or a service login cannot",
+      "policy_verdict": "deny",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "topology-graph-1.x topology.annotate": {
+      "connector_id": "topology-graph-1.x",
+      "error": "preview_unavailable: op 'topology.annotate' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "topology.annotate",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "topology-graph-1.x topology.bulk_import": {
+      "connector_id": "topology-graph-1.x",
+      "error": "preview_unavailable: op 'topology.bulk_import' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "topology.bulk_import",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "topology-graph-1.x topology.create_node": {
+      "connector_id": "topology-graph-1.x",
+      "error": "preview_unavailable: op 'topology.create_node' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "topology.create_node",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "topology-graph-1.x topology.delete_node": {
+      "connector_id": "topology-graph-1.x",
+      "error": "preview_unavailable: op 'topology.delete_node' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "topology.delete_node",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "topology-graph-1.x topology.unannotate": {
+      "connector_id": "topology-graph-1.x",
+      "error": "preview_unavailable: op 'topology.unannotate' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "topology.unannotate",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "vault-1.x vault.kv.generate": {
+      "connector_id": "vault-1.x",
+      "error": "preview_unavailable: op 'vault.kv.generate' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "vault.kv.generate",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "vault-1.x vault.kv.patch": {
+      "connector_id": "vault-1.x",
+      "error": "preview_unavailable: op 'vault.kv.patch' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "vault.kv.patch",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "vault-1.x vault.kv.put": {
+      "connector_id": "vault-1.x",
+      "error": "preview_unavailable: op 'vault.kv.put' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "vault.kv.put",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "windns-ssh-2016.x windns.forwarder.set": {
+      "connector_id": "windns-ssh-2016.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"ip_addresses\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "windns.forwarder.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "windns-ssh-2016.x windns.zone.set": {
+      "connector_id": "windns-ssh-2016.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"zone\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          },
+          {
+            "expected": "value matching at least one of the allowed shapes",
+            "path": "$",
+            "remediation": "call search_operations with this op_id to read the full parameter schema",
+            "validator": "anyOf"
+          }
+        ]
+      },
+      "op_id": "windns.zone.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "winsrv-ssh-2022.x winsrv.localuser.create": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "preview_unavailable: op 'winsrv.localuser.create' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "winsrv.localuser.create",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "winsrv-ssh-2022.x winsrv.localuser.set": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "preview_unavailable: op 'winsrv.localuser.set' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "winsrv.localuser.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "winsrv-ssh-2022.x winsrv.service.restart": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "preview_unavailable: op 'winsrv.service.restart' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "winsrv.service.restart",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "winsrv-ssh-2022.x winsrv.service.stop": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "preview_unavailable: op 'winsrv.service.stop' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "winsrv.service.stop",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "winsrv-ssh-2022.x winsrv.storage.disk.format": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "preview_unavailable: op 'winsrv.storage.disk.format' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "winsrv.storage.disk.format",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "winsrv-ssh-2022.x winsrv.storage.iscsi.connect": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"node_address\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "winsrv.storage.iscsi.connect",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "winsrv-ssh-2022.x winsrv.time.set": {
+      "connector_id": "winsrv-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"peers\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "winsrv.time.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    },
+    "wsfc-ssh-2022.x wsfc.cluster.test": {
+      "connector_id": "wsfc-ssh-2022.x",
+      "error": "preview_unavailable: op 'wsfc.cluster.test' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "wsfc.cluster.test",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "wsfc-ssh-2022.x wsfc.groups.move": {
+      "connector_id": "wsfc-ssh-2022.x",
+      "error": "preview_unavailable: op 'wsfc.groups.move' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "wsfc.groups.move",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "wsfc-ssh-2022.x wsfc.nodes.pause": {
+      "connector_id": "wsfc-ssh-2022.x",
+      "error": "preview_unavailable: op 'wsfc.nodes.pause' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "wsfc.nodes.pause",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "wsfc-ssh-2022.x wsfc.nodes.resume": {
+      "connector_id": "wsfc-ssh-2022.x",
+      "error": "preview_unavailable: op 'wsfc.nodes.resume' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "wsfc.nodes.resume",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
+    "wsfc-ssh-2022.x wsfc.witness.set": {
+      "connector_id": "wsfc-ssh-2022.x",
+      "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
+      "extras": {
+        "error_code": "invalid_params",
+        "validation_errors": [
+          {
+            "expected": "required property missing: \"witness_type\"",
+            "path": "$",
+            "remediation": "add the missing property to params",
+            "validator": "required"
+          }
+        ]
+      },
+      "op_id": "wsfc.witness.set",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": true,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "error"
+    }
   }
 }

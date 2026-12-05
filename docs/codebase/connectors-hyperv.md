@@ -77,7 +77,7 @@ by the tier ladder — central-dial / on-site only).
 | `hyperv.power.start` | power | caution | `Start-VM` |
 | `hyperv.power.stop` | power | dangerous | `Stop-VM` (`shutdown` / `turnoff` / `save`) |
 
-13 `safe`, 4 `caution`, 2 `dangerous` + `requires_approval`. Every op carries an
+13 `safe`, 3 `caution`, 3 `dangerous` + `requires_approval`. Every op carries an
 `llm_instructions` block; every group carries a `_WHEN_TO_USE_BY_GROUP` entry
 (registration fails closed without one).
 

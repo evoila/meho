@@ -11,7 +11,7 @@ rules):
   ``registered_product_tokens()``; the product↔impl_id round-trip holds; and
   ``register_operations`` upserts all 14 ops (boots green).
 * **Safety tiers** (satellite table) -- reads ``safe``/no-approval;
-  ``backup.database`` ``caution``; ``databases.create`` / ``databases.drop`` /
+  ``backup.database`` / ``databases.create`` / ``databases.drop`` /
   ``backup.restore`` ``dangerous`` + ``requires_approval``.
 * **Narrow waist** -- no freeform ``query`` op id exists and no op accepts a
   raw-``sql`` parameter (a deliberate non-goal).

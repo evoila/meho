@@ -8,8 +8,8 @@ connection (port 1433) via the pure-Python ``python-tds`` driver — the
 postgres / mongodb direct-protocol mold (#2236 / #2237), not the
 PowerShell-over-SSH estate seam. 14 ops across four groups; the safety tier per
 op follows the Initiative #3259 satellite table — reads ``safe``, a write
-``caution``, destructive / data-overwriting writes ``dangerous`` +
-``requires_approval``:
+``caution`` or ``dangerous`` by its declared facts, destructive /
+data-overwriting writes ``dangerous`` + ``requires_approval``:
 
 * ``mssql.instance.about``         [safe]       SERVERPROPERTY identity (version/edition/HA).
 * ``mssql.instance.version``       [safe]       ``@@VERSION`` banner + parsed product version.

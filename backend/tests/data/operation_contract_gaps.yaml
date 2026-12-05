@@ -717,7 +717,7 @@ msad-ssh:
   msad.computer.get:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   msad.computer.join-prestage:
     - llm_instructions
     - examples
@@ -771,7 +771,7 @@ msad-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   msad.user.create:
     - llm_instructions
     - examples
@@ -782,7 +782,7 @@ msad-ssh:
   msad.user.disable:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   msad.user.enable:
     - llm_instructions
     - examples
@@ -809,7 +809,6 @@ msad-ssh:
     - requires_approval
 mssql-tds:
   mssql.backup.database:
-    - summary
     - llm_instructions
     - examples
   mssql.backup.history:
@@ -1338,10 +1337,12 @@ vault:
     - summary
     - llm_instructions
     - examples
+    - no_ticket_numbers
   vault.kv.put:
     - summary
     - llm_instructions
     - examples
+    - no_ticket_numbers
   vault.kv.read:
     - summary
     - llm_instructions
@@ -1447,7 +1448,7 @@ winsrv-ssh:
     - llm_instructions
     - examples
     - no_ticket_numbers
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   winsrv.localuser.create:
     - summary
     - llm_instructions
@@ -1478,7 +1479,7 @@ winsrv-ssh:
   winsrv.service.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   winsrv.service.restart:
     - llm_instructions
     - examples
@@ -1530,7 +1531,7 @@ wsfc-ssh:
     - summary
     - llm_instructions
     - examples
-  # A check that writes nothing; kept at caution without approval as today.
+  # A check that writes nothing; dangerous by its facts, without its own approval flag.
   wsfc.cluster.test:
     - summary
     - llm_instructions
@@ -1543,8 +1544,9 @@ wsfc-ssh:
   wsfc.groups.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   wsfc.groups.move:
+    - summary
     - llm_instructions
     - examples
     - requires_approval
@@ -1565,12 +1567,12 @@ wsfc-ssh:
   wsfc.nodes.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   wsfc.nodes.pause:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   wsfc.nodes.resume:
     - llm_instructions
     - examples

@@ -1548,7 +1548,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "path via the operator's OIDC-forwarded JWT. Mutating — KV "
             "v2 keeps version history; the write replaces the latest "
             "version wholesale (no merge). Optional Check-And-Set guard "
-            "('cas'). Failures land as a connector_error "
+            "('cas'). The production-path "
+            "approval gate routes humans to the approval queue "
+            "(G11.7-T1 #1401). Failures land as a connector_error "
             "OperationResult with extras.exception_class naming the "
             "failure class."
         ),
@@ -1576,7 +1578,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "JWT, writing the result as a new version. Mutating partial "
             "write — top-level keys absent from the request are kept (unlike "
             "kv.put, which replaces wholesale). The secret must already "
-            "exist. Failures land as a connector_error OperationResult with "
+            "exist. requires_approval=True routes "
+            "humans to the approval queue (G11.7-T1 #1401). Failures "
+            "land as a connector_error OperationResult with "
             "extras.exception_class naming the failure class."
         ),
         "parameter_schema": VAULT_KV_PATCH_PARAMETER_SCHEMA,

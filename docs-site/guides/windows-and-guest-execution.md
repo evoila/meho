@@ -227,6 +227,13 @@ target 5.1 explicitly — the cmdlet surface is stable across Windows Server
     `windns.record.remove` is previewable too; the exact record set it
     would remove is enumerated when it parks for approval.
 
+    One limit: an operation that got its approval mark in release 0.50
+    with its level move, for example `winsrv.service.stop`, opens its
+    preview only while the backplane switch `PREVIEW_TYPED_WRITES` is on
+    (it is off by default). Its call waits for approval in any case. The
+    preview answer names its new level, the reason and that the call needs
+    approval.
+
     A credential operation such as `msad.user.set-password` stays
     `unavailable`. So does `guest.program.run`.
     Because its `arguments` and `env` can carry a secret, it is treated as

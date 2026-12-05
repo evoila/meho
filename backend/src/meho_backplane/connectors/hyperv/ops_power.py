@@ -171,7 +171,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
     HypervOp(
         op_id="hyperv.power.stop",
         handler_attr="hyperv_power_stop",
-        summary="Stop a VM via ``Stop-VM`` — graceful / turn-off / save (caution).",
+        summary="Stop a VM via ``Stop-VM`` — graceful / turn-off / save.",
         description=(
             "Runs ``Stop-VM -Name <vm_name>`` in one of three modes: "
             "``shutdown`` (default — graceful guest shutdown, ``-Force`` so it "

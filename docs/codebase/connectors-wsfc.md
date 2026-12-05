@@ -88,10 +88,11 @@ human decision (v0.1-spec §7), so a dispatch from an agent floors at the approv
 queue until an operator approves in the console / CLI. Reads ride satellite
 runners; the `dangerous` ops are excluded from satellites by the tier ladder.
 
-**Why `offline`/`online` are dangerous but `move` is caution.** A planned
+**Why `offline`/`online` carry the approval mark but `move` does not.** A planned
 node-to-node failover (`Move-ClusterGroup`) is a recoverable rebalance — the role
-stays online, just on another node — so it is `caution` (the governed-failover
-path the acceptance criteria want proven). Taking a production role *offline*
+stays online, just on another node — so it is `dangerous` by its declared facts
+(rule `interrupts_service`) without an approval mark of its own (the
+governed-failover path the acceptance criteria want proven). Taking a production role *offline*
 (`Stop-ClusterGroup`) is a service outage, and forcing one *online*
 (`Start-ClusterGroup`) — e.g. to the wrong node, or while it should stay down —
 can cause split-brain / data issues. Both are `dangerous` + approval per the
@@ -328,7 +329,7 @@ the JSON ack is not truncated into a false failure on a validation that in fact
 completed. On a running cluster the disruptive storage tests (which need the
 disks offline) are skipped automatically for online disks; scope the run with the
 `include` param (a list of `Test-Cluster -Include` categories, e.g. `Inventory` /
-`Network` / `System Configuration`) to keep it short. The op is `caution`, not
+`Network` / `System Configuration`) to keep it short. The op is `dangerous`, not
 `safe`, precisely because it is a real, resource-touching validation RUN. It
 writes reports under `%SystemRoot%\Cluster\Reports`; enumerate them with the
 safe `wsfc.cluster.validation-report`. The optional `report_name` must be a

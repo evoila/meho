@@ -334,7 +334,8 @@ def _member_write_op(
         description=(
             f"Runs ``{cmdlet} -Identity <group> -Members @(...) -Confirm:$false`` "
             f"on the domain controller. {description_undo_text}"
-            "A person must approve each call first, also in the web interface."
+            "requires_approval=True: "
+            "a person must approve each call first, also in the web interface."
         ),
         parameter_schema={
             "type": "object",

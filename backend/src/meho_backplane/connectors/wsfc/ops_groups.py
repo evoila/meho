@@ -352,7 +352,7 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
             "<target>``) to fail a role over to another node, then reads back "
             "the resulting state + owner. A recoverable planned failover (the "
             "governed failover path). For a hard offline/online use "
-            "``wsfc.groups.offline`` / "
+            "the dangerous ``wsfc.groups.offline`` / "
             "``wsfc.groups.online``."
         ),
         parameter_schema={

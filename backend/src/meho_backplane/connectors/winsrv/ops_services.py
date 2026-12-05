@@ -3,9 +3,10 @@
 
 """winsrv service ops — reads (``list`` / ``get`` safe) + lifecycle writes.
 
-``start`` is ``caution``; ``stop`` and ``restart`` are ``dangerous`` (service-state changes —
-satellite-executable only through the Stage-3 composed write gate, per the
-Initiative #3259 satellite table). ``start`` and ``restart`` can be undone.
+``start`` is ``caution`` (a service-state change, satellite-executable only
+through the Stage-3 composed write gate, per the Initiative #3259 satellite
+table); ``stop`` and ``restart`` are ``dangerous`` by their declared facts, so
+a satellite runner never runs them. ``start`` and ``restart`` can be undone.
 ``stop`` declares ``cannot_be_undone``: stopping the SSH service cuts MEHO's
 own way into the host, and then MEHO cannot start it again. Windows services are driven by the
 ``Microsoft.PowerShell.Management`` cmdlets (``Get-Service`` /
@@ -215,34 +216,19 @@ def _action_op(
     safety_level: Literal["caution", "dangerous", "destructive"],
     requires_approval: bool = False,
 ) -> WinsrvOp:
-    """Build one service lifecycle op (start / stop / restart).
-
-    A ``caution`` op keeps the texts that name its level. An op at a higher
-    level gets the same texts without the level.
-    """
+    """Build one service lifecycle op (start / stop / restart); its texts name its level."""
     # Only ``stop`` cannot be undone; ``start`` and ``restart`` keep their released texts.
     change = "a service-state change" if cannot_be_undone else "a recoverable service-state change"
     undo_text = "MEHO cannot always undo this change." if cannot_be_undone else "Recoverable;"
-    caution = safety_level == "caution"
-    if not caution:
-        undo_text = undo_text.replace("Recoverable;", "Recoverable.")
     return WinsrvOp(
         op_id=op_id,
         handler_attr=handler_attr,
-        summary=(
-            f"{verb.capitalize()} a Windows service via ``{cmdlet}`` (caution)."
-            if caution
-            else f"{verb.capitalize()} a Windows service via ``{cmdlet}``."
-        ),
+        summary=f"{verb.capitalize()} a Windows service via ``{cmdlet}`` ({safety_level}).",
         description=(
             f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
             "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
-            + (
-                f"service status. safety_level=caution ({change}; the production-path "
-                "gate is policy territory keyed on this value)."
-                if caution
-                else f"service status ({change})."
-            )
+            f"service status. safety_level={safety_level} ({change}; the production-path "
+            "gate is policy territory keyed on this value)."
         ),
         parameter_schema={
             "type": "object",
@@ -265,8 +251,7 @@ def _action_op(
             "when_to_use": (
                 f"{verb.capitalize()} a named Windows service (e.g. restart "
                 f"``MSSQLSERVER`` after a config change). {undo_text} "
-                + ("safety_level=caution. " if caution else "")
-                + SSH_TRANSPORT_NOTE
+                f"safety_level={safety_level}. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"name": "Required. The service short name."},
             "output_shape": "{'name', 'action', 'status', 'op_class': 'write'}.",

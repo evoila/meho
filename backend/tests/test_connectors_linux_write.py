@@ -6,9 +6,8 @@
 Coverage matrix (per the Task acceptance criteria):
 
 * ``WRITE_OPS`` registration shape -- five ops with the correct tier table:
-  ``service.control`` ``caution`` / no approval; ``file.write`` /
-  ``script.run`` / ``sysctl.write`` / ``firewall.load`` ``dangerous`` +
-  ``requires_approval=True``. No op is ``destructive``.
+  ``service.control``, ``file.write``, ``script.run``, ``sysctl.write`` and
+  ``firewall.load`` are ``dangerous`` + ``requires_approval=True``. No op is ``destructive``.
 * Sudo wire-shape byte-identity with the rke2 reference + control-char reject
   before the connection is opened.
 * Per-verb command construction + injection safety (pure builders): every
@@ -192,7 +191,6 @@ def test_write_op_tiers() -> None:
     by_id = {op.op_id: op for op in WRITE_OPS}
     for op_id in _EXPECTED_WRITE_OP_IDS:
         assert by_id[op_id].safety_level == "dangerous", op_id
-        assert by_id[op_id].requires_approval is True, op_id
         assert by_id[op_id].requires_approval is True, op_id
     # No write op is destructive (the destructive-builder gate does not apply).
     for op in WRITE_OPS:

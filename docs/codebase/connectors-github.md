@@ -361,7 +361,7 @@ exists at once). The result is small: `status`, `name`, `full_name`,
   / `connector._post_json` through `mount_op_path`, no
   `endpoint_descriptor` lookup).
 - Group: `repos`, shared with `repo_view`.
-- Posture: `safety_level="caution"`, `requires_approval=True`. Every
+- Posture: `safety_level="dangerous"`, `requires_approval=True`. Every
   call waits for approval, from a person or from an agent.
 - Contract: the registrar row carries `llm_instructions` (`when_to_call`,
   `preconditions`, `output_shape`, `next_step`) and one example call

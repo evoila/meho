@@ -156,6 +156,10 @@ Two honest limits:
   typed or composite operation that writes a credential and is not
   destructive (for example `vault.kv.put`) is not previewable. It stays
   `status: "unavailable"`, so its secret params never surface.
+  An operation that got its approval mark in release 0.50 with its level
+  move (for example `winsrv.service.stop`) also stays
+  `status: "unavailable"` while `PREVIEW_TYPED_WRITES` is off; its call
+  still waits for approval.
   With the backplane switch `PREVIEW_TYPED_WRITES` on (off by default),
   every typed or composite write previews, also one that waits for
   approval only for some callers. The exception is a typed or composite

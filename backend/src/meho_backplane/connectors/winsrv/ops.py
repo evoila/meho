@@ -14,8 +14,8 @@ windows_dns connector (identity canary + per-domain op groups on the
 its destructive ops.
 
 Op surface (26 ops across seven groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``,
-destructive ``dangerous`` + ``requires_approval``):
+satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
+their declared facts, destructive ``dangerous`` + ``requires_approval``):
 
 * ``winsrv.about``               [safe]      identity canary (CIM OS + PS version).
 * ``winsrv.system.os-info``      [safe]      Get-CimInstance Win32_OperatingSystem.

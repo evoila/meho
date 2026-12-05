@@ -8,7 +8,7 @@ Nodes are driven by the ``FailoverClusters`` cmdlets ``Get-ClusterNode`` /
 the shared PowerShell-over-SSH transport.
 
 * ``pause`` (``Suspend-ClusterNode``) and ``resume`` (``Resume-ClusterNode``)
-  are ``caution`` — a recoverable maintenance action (drain roles off a node,
+  are ``dangerous`` — a recoverable maintenance action (drain roles off a node,
   then bring it back). ``pause -Drain`` moves the node's roles to other nodes
   first, so it is safe on a running cluster.
 * ``evict`` (``Remove-ClusterNode -Force``) is ``dangerous`` +

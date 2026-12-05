@@ -16,7 +16,8 @@ JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops (checkpoint revert / delete).
 
 Op surface (19 ops across six groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``, destructive
+satellite table — reads ``safe``, recoverable writes ``caution`` (``power.stop``
+is ``dangerous`` + ``requires_approval`` by its facts), destructive
 ``dangerous`` + ``requires_approval``):
 
 * ``hyperv.about``              [safe]   identity canary (OS + Hyper-V module + hypervisor).

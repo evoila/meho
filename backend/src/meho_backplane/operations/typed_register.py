@@ -180,7 +180,6 @@ from meho_backplane.operations.level_fit import (
     Fit,
     below_table_allowed,
     fit_to_table,
-    hard_to_undo_disagreement,
     missing_facts,
     pin_of,
     read_says_yes,
@@ -1201,12 +1200,6 @@ def _built_in_read_says_yes(marks: _Marks) -> str | None:
     return f"effect='read' says yes to {', '.join(yes)}; a read changes nothing"
 
 
-def _built_in_hard_to_undo_disagrees(marks: _Marks) -> str | None:
-    if marks.fit is None or not marks.fit.built_in or marks.facts is None:
-        return None
-    return hard_to_undo_disagreement(marks.hard_to_undo, marks.facts)
-
-
 def _built_in_level_below_table(marks: _Marks) -> str | None:
     """Why a built-in level does not fit its pin, or is below the table, or ``None``.
 
@@ -1248,7 +1241,6 @@ _MARK_FIT_CHECKS: tuple[Callable[[_Marks], str | None], ...] = (
     _delete_without_undo_answer,
     _built_in_fact_missing,
     _built_in_read_says_yes,
-    _built_in_hard_to_undo_disagrees,
     _built_in_level_below_table,
 )
 
@@ -1760,8 +1752,8 @@ async def register_typed_operation(
         handler in MEHO's own code) is left out when it leaves out one of
         ``effect``, ``deletes``, ``cannot_be_undone``, ``runs_caller_code``,
         ``turns_off_safeguard`` and ``interrupts_service``, when a read says
-        yes to a change fact, when ``hard_to_undo`` does not agree with the
-        facts, or when its level is below the table. Any other operation (a
+        yes to a change fact, or when its level is below the table. Any
+        other operation (a
         connector package) keeps its level and its approval mark; a missing
         fact, or a level below the table, gives one warning
         (:mod:`meho_backplane.operations.level_fit`).

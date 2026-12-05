@@ -804,18 +804,13 @@ def test_call_operation_rate_limited_envelope_conforms(
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
 def test_preview_operation_unavailable_envelope_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A typed op with no preview surface: ``status="unavailable"``.
+    """A typed op has no literal HTTP request: ``status="unavailable"``.
 
     A first-class non-ok envelope — exactly the kind of result shape a
     client-side validator rejects when the schema only imagined the
-    happy path. ``topology.create_node`` waits for approval, so it has a
-    preview; the test takes that surface away to get the envelope.
+    happy path.
     """
-    from meho_backplane.operations import _request_preview
-
-    monkeypatch.setattr(_request_preview, "_is_previewable", lambda _descriptor: False)
     client, _op = client_with_operator
     payload = _assert_conforms(
         "preview_operation",

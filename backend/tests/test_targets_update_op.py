@@ -177,7 +177,7 @@ async def _approval_rows() -> list[ApprovalRequest]:
 # ---------------------------------------------------------------------------
 
 
-async def test_registered_as_a_caution_write_with_a_tenant_admin_floor() -> None:
+async def test_registered_as_a_dangerous_write_with_a_tenant_admin_floor() -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(

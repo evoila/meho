@@ -274,9 +274,11 @@ def build_vault_writes_router() -> APIRouter:
         """Render the ``vault.kv.put`` confirm modal (requires approval).
 
         Mints + re-sets the ``meho_csrf`` cookie so the confirm button's OWN
-        ``hx-headers`` echo lines up after the HTMX swap rotated it. Put is
-        OPERATOR-tier -- no tenant_admin step; on dispatch the policy gate
-        sets the ``requires_approval`` op to ``awaiting_approval``.
+        ``hx-headers`` echo lines up after the HTMX swap rotated it. An
+        OPERATOR may ask for a put -- no tenant_admin step; on dispatch the
+        policy gate sets the ``requires_approval`` op to ``awaiting_approval``.
+        The put is ``dangerous``, so only a tenant admin approves another
+        person's put.
         """
         return await _render_confirm(
             request,

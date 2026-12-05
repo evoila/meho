@@ -575,8 +575,8 @@ def test_the_package_finds_the_sub_issue_rows_once() -> None:
         _register._check_no_double_rows((*_register._COMPOSITES, COMPOSITES[0]))
 
 
-def test_the_move_is_a_safe_write() -> None:
-    """A write with no approval: no health check runs it, no satellite takes it as a read."""
+def test_the_move_is_declared_a_safe_write() -> None:
+    """Its class is a safe write: no health check runs it, no satellite takes it as a read."""
     assert declared_op_class(MOVE_OP_ID) == "write"
     assert is_safe_write(MOVE_OP_ID)
     assert classify_satellite_tier("safe", op_id=MOVE_OP_ID) is SatelliteMintTier.EXCLUDED

@@ -138,6 +138,7 @@ from meho_backplane.policy.store import (
     classification_enabled,
     classify_rows,
     classify_step,
+    connector_id_of,
 )
 from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
@@ -625,7 +626,7 @@ async def apply_effective_policy(
     hints that name a hidden parameter (``operations/switch_params.py``).
     """
     before = None
-    if row.op_id in LEVEL_MOVE_OPS:
+    if (connector_id_of(row), row.op_id) in LEVEL_MOVE_OPS:
         before = await _copy_with_mark_before_move(
             session, tenant_id=tenant_id, row=row, group_keys=group_keys
         )

@@ -15,9 +15,10 @@ JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops.
 
 Op surface (35 ops across six groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, writes ``caution``, deletes
-``dangerous`` + ``requires_approval``; each op also declares its own
-attributes, and some ``caution`` writes declare ``cannot_be_undone``):
+satellite table — reads ``safe``, writes ``caution`` or ``dangerous`` by
+their declared facts, deletes ``dangerous`` + ``requires_approval``; each op
+also declares its own attributes, and some ``dangerous`` writes declare
+``cannot_be_undone``):
 
 * ``msad.about``                  [safe]      identity canary (Get-ADDomain minimal).
 * ``msad.domain.info``            [safe]      Get-ADDomain (FSMO PDC/RID/Infra, mode).

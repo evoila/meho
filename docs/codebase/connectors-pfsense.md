@@ -331,7 +331,7 @@ Two-phase registration, identical to the bind9 pattern:
 | `pfsense.alias.member.remove` | `cat /cf/conf/config.xml` guard (match one `<aliases><alias>` by name + locate the member token) + `pfSsh.php playback` fragment (read-modify-write `<address>`/`<detail>` + `write_config()` + `filter_configure()`) + read-back verify | `alias` | `destructive` |
 | `pfsense.user.disable` | `cat /cf/conf/config.xml` guard (match one `<system><user>` by name, refuse the admin account) + `pfSsh.php playback` fragment (set `disabled` + `local_user_set()` + `write_config()`) + read-back verify | `users` | `dangerous` |
 | `pfsense.user.enable` | same as `pfsense.user.disable`, but clears `disabled` | `users` | `dangerous` |
-| `pfsense.diag.ping` | `ifconfig -a` (the source must be one of these addresses) + `ping -4\|-6 -n -c <1-5> -W 1000 -t <count+2> -S <source> <host>` | `diagnostics` | `caution` |
+| `pfsense.diag.ping` | `ifconfig -a` (the source must be one of these addresses) + `ping -4\|-6 -n -c <1-5> -W 1000 -t <count+2> -S <source> <host>` | `diagnostics` | `dangerous` |
 | `pfsense.openvpn.clients` | for each `/var/etc/openvpn/server*` with a socket: `grep` of `proto` / `port` in `config.ovpn` + `nc -U` to the management socket (`status 3`) | `openvpn` | `safe` |
 | `pfsense.openvpn.log` | `date` + `{ grep -E <whole common_name> /var/log/openvpn.log; echo <grep status>; } \| tail -n 5001` | `openvpn` | `safe` |
 
@@ -1070,7 +1070,7 @@ packets take, without the user's own client.
   times out after `count + 15` seconds.
 - **Errors.** A ping that prints no summary (for example an unknown host
   name, exit 68) raises with the first line of ping's error output.
-- **Safety.** `caution` with `requires_approval=True`. The op changes
+- **Safety.** `dangerous` with `requires_approval=True`. The op changes
   nothing on the firewall. But the firewall sends packets to a `host` that
   the caller gives, so the `host` field carries the caller-address marker
   (`CALLER_ADDRESS_MARKER`). Every call waits for a person's approval. An

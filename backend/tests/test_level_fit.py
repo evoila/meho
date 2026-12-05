@@ -134,43 +134,6 @@ _CHECKS = [
         "says yes to interrupts_service",
     ),
     (
-        "hard_to_undo disagrees",
-        {**_CAUTION, **_CHANGE, "hard_to_undo": "overwrites"},
-        {
-            "safety_level": "destructive",
-            "requires_approval": True,
-            **_CHANGE,
-            "hard_to_undo": "overwrites",
-            "cannot_be_undone": True,
-        },
-        "hard_to_undo='overwrites' needs cannot_be_undone=True",
-    ),
-    (
-        "hard_to_undo deletes disagrees",
-        {**_CAUTION, **_CHANGE, "hard_to_undo": "deletes"},
-        {
-            "safety_level": "destructive",
-            "requires_approval": True,
-            **_CHANGE,
-            "hard_to_undo": "deletes",
-            "deletes": True,
-            "cannot_be_undone": True,
-        },
-        "hard_to_undo='deletes' needs deletes=True and cannot_be_undone=True",
-    ),
-    (
-        "hard_to_undo stops disagrees",
-        {**_CAUTION, **_CHANGE, "hard_to_undo": "stops"},
-        {
-            "safety_level": "destructive",
-            "requires_approval": True,
-            **_CHANGE,
-            "hard_to_undo": "stops",
-            "interrupts_service": True,
-        },
-        "hard_to_undo='stops' needs interrupts_service=True or changes_rights=True",
-    ),
-    (
         "level below the table",
         {"safety_level": "caution", "requires_approval": True, **_CHANGE, "deletes": True},
         {"safety_level": "dangerous", "requires_approval": True, **_CHANGE, "deletes": True},
@@ -197,6 +160,19 @@ async def test_a_built_in_operation_that_breaks_a_check_is_left_out_and_named(
     row = await _register(session, **keeps)
     assert row is not None
     assert row.safety_level == keeps["safety_level"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("built_in")
+async def test_a_built_in_hard_to_undo_mark_that_does_not_fit_the_facts_is_not_checked(
+    session: AsyncSession,
+) -> None:
+    """The check of the ``hard_to_undo`` mark against the facts is not part of this check."""
+    with capture_logs() as logs:
+        row = await _register(session, **_CAUTION, **_CHANGE, hard_to_undo="overwrites")
+    assert row is not None
+    assert (row.safety_level, row.hard_to_undo) == ("caution", "overwrites")
+    assert not _events(logs, "operation_left_out")
 
 
 @pytest.mark.asyncio

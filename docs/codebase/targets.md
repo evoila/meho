@@ -1031,7 +1031,7 @@ with a token becomes a call of this op.
 - **Role.** The role floor is `tenant_admin`, like `PATCH`. A person with
   the `operator` role is refused on every path, also through
   `call_operation`; the audit row says `denied`.
-- **Risk level.** `caution` with `requires_approval`: every call waits
+- **Risk level.** `dangerous` with `requires_approval`: every call waits
   until a person with `tenant_admin` approves it. `host` and `fqdn` are
   marked as addresses MEHO connects to (`x-meho-caller-address: true`), and
   the call can change `secret_ref` and `extras` (a connector can read rules

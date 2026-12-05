@@ -23,6 +23,7 @@ Write the file again, from ``backend/``::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -37,6 +38,7 @@ from unittest.mock import AsyncMock
 import pytest
 import respx
 from sqlalchemy import delete, select
+from sqlalchemy import inspect as sa_inspect
 from structlog.testing import capture_logs
 
 from meho_backplane import connector_packages
@@ -216,10 +218,6 @@ async def test_a_package_operation_with_a_missing_fact_is_not_counted_as_built_i
     assert ("ztlevel-api-1.x", "ztlevel.widget.list") not in _below(built_in)
 
 
-def _by_op(descriptors: list[EndpointDescriptor]) -> dict[str, EndpointDescriptor]:
-    return {d.op_id: d for d in descriptors if d.tenant_id is None}
-
-
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007749")
 
 
@@ -228,15 +226,16 @@ async def test_the_mark_of_the_level_move_opens_no_agent_preview_while_the_switc
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With ``CUSTOM_POLICY`` off, only the code's mark makes these operations wait."""
-    rows = _by_op(await register_all_descriptors())
+    rows = _built_in(await register_all_descriptors())
     assert set(rows) >= LEVEL_MOVE_OPS
     monkeypatch.setenv("CUSTOM_POLICY", "false")
     for switch, previewable in (("false", False), ("true", True)):
         monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
         get_settings.cache_clear()
         reset_dispatcher_caches()
-        for op_id in sorted(LEVEL_MOVE_OPS):
-            stored = rows[op_id]
+        for key in sorted(LEVEL_MOVE_OPS):
+            stored = rows[key]
+            op_id = key[1]
             row = await lookup_descriptor(
                 tenant_id=_TENANT,
                 product=stored.product,
@@ -436,12 +435,12 @@ async def test_a_stored_always_wait_gives_the_moved_operations_main_s_preview_an
     rows = {
         f"{connector_id_of(d)} {d.op_id}": d
         for d in await register_all_descriptors()
-        if d.tenant_id is None and d.op_id in LEVEL_MOVE_OPS
+        if d.tenant_id is None and (connector_id_of(d), d.op_id) in LEVEL_MOVE_OPS
     }
     assert set(rows) == set(on_main)
     document = {
         "classifications": [
-            {"match": {"op": op_id}, "always_wait": True} for op_id in sorted(LEVEL_MOVE_OPS)
+            {"match": {"op": op_id}, "always_wait": True} for _, op_id in sorted(LEVEL_MOVE_OPS)
         ]
     }
     async with get_sessionmaker()() as session, session.begin():
@@ -465,3 +464,160 @@ async def test_a_stored_always_wait_gives_the_moved_operations_main_s_preview_an
     finally:
         async with get_sessionmaker()() as session, session.begin():
             await session.execute(delete(TenantPolicy))
+
+
+#: The two fields of a preview answer that are keyed digests: the key is made
+#: new in every process, so they differ between two runs of the same tree.
+_KEYED_FIELDS = frozenset({"preview_hash", "params_digest"})
+#: The fields of a moved operation's answer that name the row in force.
+_LEVEL_FIELDS = frozenset({"safety_level", "requires_approval", "policy_reason", "policy_verdict"})
+
+
+async def _full_preview_answers(rows: list[EndpointDescriptor]) -> dict[str, dict[str, Any]]:
+    """The whole agent preview answer of each row, without the keyed fields.
+
+    An agent of the tenant, a target that matches the row's product and
+    version, no params. The same steps made the stored answers of main.
+    """
+    agent = _make_operator(
+        sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
+    ).model_copy(update={"tenant_id": _TENANT})
+    answers: dict[str, dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: (connector_id_of(r), r.op_id)):
+        connector_id = connector_id_of(row)
+        target = _FakeTarget(product=row.product, version=row.version, name="t1", host="t1.test")
+        with respx.mock(assert_all_called=False):
+            answer = await preview_dispatch(
+                operator=agent, connector_id=connector_id, op_id=row.op_id, target=target, params={}
+            )
+        plain = json.loads(json.dumps(answer, default=str, sort_keys=True))
+        answers[f"{connector_id} {row.op_id}"] = {
+            k: v for k, v in plain.items() if k not in _KEYED_FIELDS
+        }
+    return answers
+
+
+def _sha256(answer: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(answer, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Switch off: every answer equals main's; a moved op differs only in its four level fields.
+
+    A moved op's ``safety_level`` and ``requires_approval`` are those of the
+    row in force, its ``policy_verdict`` is the one its row in force gives,
+    and its ``policy_reason`` is main's text with the new level word and the
+    new verdict word.
+    """
+    monkeypatch.setenv("CUSTOM_POLICY", "false")
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
+    get_settings.cache_clear()
+    stored = json.loads(_ON_MAIN.read_text(encoding="utf-8"))
+    moved = stored["full_answers_moved"]
+    rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
+    reset_dispatcher_caches()
+    answers = await _full_preview_answers(rows)
+    assert len(moved) == 53
+    assert set(moved) <= set(answers), sorted(set(moved) - set(answers))
+    # One digest for the answers of every operation that did not move, as one
+    # sorted JSON object; on a difference, the digest of each answer of this
+    # run is listed, to compare with a dump of main.
+    unmoved = {key: answer for key, answer in sorted(answers.items()) if key not in moved}
+    assert _sha256(unmoved) == stored["unmoved_answers_sha256"], "\n".join(
+        f"{key} {_sha256(answer)}" for key, answer in unmoved.items()
+    )
+    verdict_changed = set()
+    for key, answer in answers.items():
+        if key not in moved:
+            continue
+        on_main = moved[key]
+        differ = {f for f in set(answer) | set(on_main) if answer.get(f) != on_main.get(f)}
+        assert differ <= _LEVEL_FIELDS, (key, sorted(differ - _LEVEL_FIELDS))
+        connector_id, op_id = key.split(" ")
+        row = next(r for r in rows if connector_id_of(r) == connector_id and r.op_id == op_id)
+        in_force = await lookup_descriptor(
+            tenant_id=_TENANT,
+            product=row.product,
+            version=row.version,
+            impl_id=row.impl_id,
+            op_id=op_id,
+        )
+        assert in_force is not None, key
+        assert answer["safety_level"] == in_force.safety_level, key
+        assert answer["requires_approval"] == in_force.requires_approval, key
+        # An op that ran at once on main waits when its row in force needs approval
+        # or is above ``safe``; every other verdict (a wait, a refusal) stays.
+        waits = in_force.requires_approval or in_force.safety_level != "safe"
+        ran_at_once = on_main["policy_verdict"] == "auto-execute"
+        expected = "needs-approval" if ran_at_once and waits else on_main["policy_verdict"]
+        assert answer["policy_verdict"] == expected, key
+        assert answer["policy_reason"] == (
+            on_main["policy_reason"]
+            .replace(f"({on_main['safety_level']})", f"({in_force.safety_level})")
+            .replace(f"verdict={on_main['policy_verdict']}", f"verdict={expected}")
+        ), key
+        if answer["policy_verdict"] != on_main["policy_verdict"]:
+            verdict_changed.add(key)
+    assert verdict_changed == {"gh-rest-3 gh.composite.sub_issue_move"}
+
+
+@pytest.mark.asyncio
+async def test_another_version_with_the_same_operation_name_keeps_its_own_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The preview rule names a connector and its version: another version is not matched.
+
+    A second version of the bind9 connector that already declares
+    ``bind9.config.reload`` with the approval mark keeps its mark and its
+    preview with the switch off, as on main.
+    """
+    monkeypatch.setenv("CUSTOM_POLICY", "false")
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
+    get_settings.cache_clear()
+    (moved,) = [
+        d
+        for d in await register_all_descriptors()
+        if d.tenant_id is None and d.op_id == "bind9.config.reload"
+    ]
+    async with get_sessionmaker()() as session, session.begin():
+        other = EndpointDescriptor(
+            **{
+                attr.key: getattr(moved, attr.key)
+                for attr in sa_inspect(EndpointDescriptor).column_attrs
+                if attr.key != "id"
+            }
+        )
+        other.version = "10.x"
+        other.safety_level = "caution"
+        other.requires_approval = True
+        session.add(other)
+    reset_dispatcher_caches()
+    try:
+        seen = {}
+        for version in (moved.version, "10.x"):
+            row = await lookup_descriptor(
+                tenant_id=_TENANT,
+                product=moved.product,
+                version=version,
+                impl_id=moved.impl_id,
+                op_id="bind9.config.reload",
+            )
+            assert row is not None, version
+            seen[version] = row
+        assert (connector_id_of(seen["10.x"]), "bind9.config.reload") not in LEVEL_MOVE_OPS
+        assert seen["10.x"].requires_approval
+        assert seen["10.x"].preview_row_before_move is None
+        assert _is_previewable(seen["10.x"])
+        assert seen[moved.version].preview_row_before_move is not None
+        assert not _is_previewable(seen[moved.version])
+    finally:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                delete(EndpointDescriptor).where(
+                    EndpointDescriptor.product == moved.product,
+                    EndpointDescriptor.version == "10.x",
+                )
+            )

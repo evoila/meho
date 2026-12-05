@@ -141,8 +141,8 @@ Note the two deliberate tier choices, per the issue text: **`create` is
 `dangerous`+approval** (not `caution`) — a database create is a schema-level
 mutation on a governed instance that consumes resources and can collide with
 existing state, so policy treats it as dangerous alongside `drop`; **`restore`
-is `dangerous`+approval** because it overwrites the target database, while
-`backup` is only `caution` (it produces a file). It overwrites an older
+is `dangerous`+approval** because it overwrites the target database, and
+`backup` is `dangerous`+approval too (it produces a file). It overwrites an older
 backup at the same path: that older backup is gone, so `backup` declares
 `cannot_be_undone`.
 

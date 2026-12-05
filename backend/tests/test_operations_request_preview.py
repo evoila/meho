@@ -1572,7 +1572,7 @@ async def test_preview_dangerous_op_with_approval_waits_for_a_person(
     assert envelope["safety_level"] == "dangerous"
     assert envelope["requires_approval"] is True
     assert envelope["policy_verdict"] == "needs-approval"
-    assert "requires_approval" in (envelope["policy_reason"] or "")
+    assert envelope["policy_reason"] == "the operation is set to always wait for approval"
     assert result.status == "awaiting_approval", result.error
     assert connector.calls == []
 

@@ -1216,8 +1216,7 @@ register_mcp_tool(
                     "description": (
                         "What MEHO would do with this call for this caller "
                         "and target: run it at once (auto-execute), wait for "
-                        "a second person's approval (needs-approval), or "
-                        "refuse it (deny). Decided the same way "
+                        "approval (needs-approval), or refuse it (deny). Decided the same way "
                         "`call_operation` decides it; nothing is written. "
                         "Present whenever `safety_level` is."
                     ),

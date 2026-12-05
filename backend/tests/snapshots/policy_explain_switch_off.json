@@ -211,7 +211,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   },
@@ -419,7 +419,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   },
@@ -635,7 +635,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   },
@@ -843,7 +843,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   },
@@ -1059,7 +1059,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   },
@@ -1267,7 +1267,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   },
@@ -1967,7 +1967,7 @@
     "target": null,
     "today": {
       "policy_verdict": "needs-approval",
-      "reason": "requires_approval is True; routed to the approval queue (G11.7-T1)",
+      "reason": "the operation is set to always wait for approval",
       "verdict": "wait"
     }
   }

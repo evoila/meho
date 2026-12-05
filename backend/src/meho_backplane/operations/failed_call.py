@@ -67,9 +67,13 @@ def transport_phase(exc: BaseException) -> str | None:
 
 
 def request_path(exc: httpx.HTTPError) -> str | None:
-    """The path of the request of *exc*: no scheme, no host and no query."""
+    """The path of the request of *exc* as MEHO sent it: no scheme, no host and no query.
+
+    Encoded segments stay encoded, so ``/api/queues/%2F`` stays as it is.
+    """
     try:
         request = exc.request
     except RuntimeError:
         return None
-    return request.url.path or None
+    raw = request.url.raw_path.decode("ascii", errors="replace")
+    return raw.split("?", 1)[0] or None

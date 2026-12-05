@@ -357,6 +357,14 @@ def test_detail_shows_the_http_status_and_path_of_a_failed_call() -> None:
     assert "Call failed: HTTP 404 on /api/vcenter/vm" in body
 
 
+def test_detail_shows_the_status_only_of_a_call_with_no_path() -> None:
+    """A member whose last call got HTTP 404 after a redirect shows the status only."""
+    body = _detail_of_one_member(
+        {"reason": "dispatch_not_ok", "dispatch_status": "error", "http_status": 404}
+    )
+    assert 'data-testid="member-failed-call">Call failed: HTTP 404</div>' in body
+
+
 def test_detail_shows_the_phase_of_a_call_with_no_answer() -> None:
     """A member whose last call could not connect shows the phase."""
     body = _detail_of_one_member(

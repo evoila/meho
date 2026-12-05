@@ -1780,14 +1780,16 @@ def note_failed_call(exc: BaseException) -> None:
     """Note the call of *exc* for the sensor runner, when the runner set a capture.
 
     An HTTP answer gives its status and its path (no host, no query, Tier-1
-    redacted), a transport failure its phase. Any other error notes nothing.
+    redacted), a transport failure its phase. An answer after a followed
+    redirect gives its status only. Any other error notes nothing.
     """
     capture = failed_call_capture_var.get()
     if capture is None:
         return
     call: FailedCall | None = None
     if isinstance(exc, httpx.HTTPStatusError):
-        path = request_path(exc)
+        # The path of a followed redirect is the vendor's choice: only the status is kept.
+        path = None if followed_redirect_status_text(exc) else request_path(exc)
         call = FailedCall(
             http_status=exc.response.status_code,
             path=_sanitize_free_text(path) if path else None,

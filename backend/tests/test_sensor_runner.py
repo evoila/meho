@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ssl
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -73,6 +74,7 @@ from meho_backplane.checks.service import (
 )
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerBackend
+from meho_backplane.connectors._shared.log_host import FIRST_REQUEST_URL_EXTENSION
 from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
@@ -93,6 +95,7 @@ from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.scheduler.cron import next_fire_after
 from meho_backplane.scheduler.loop import _SCHEDULER_ADVISORY_LOCK_KEY
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.routes.checks.views import failed_call_line
 from tests._time_limits import wallclock_limit
 
 _TENANT = uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
@@ -1895,11 +1898,15 @@ async def _raise_404(operator: Operator, target: Any, params: dict[str, Any]) ->
     )
 
 
+#: A made-up query value, put together at run time.
+_QUERY_VALUE = "-".join(("blue", "river", "stone"))
+
+
 async def _raise_500_with_query(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:
     request = httpx.Request(
-        "GET", "https://k8s.test/api/v1/pods?labelSelector=app%3Dweb&access_token=s3cr3t"
+        "GET", f"https://k8s.test/api/v1/pods?labelSelector=app%3Dweb&access_token={_QUERY_VALUE}"
     )
     raise httpx.HTTPStatusError(
         "server error", request=request, response=httpx.Response(500, request=request)
@@ -1918,6 +1925,37 @@ async def _raise_read_timeout(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:
     raise httpx.ReadTimeout("timed out", request=httpx.Request("GET", "https://k8s.test/x"))
+
+
+#: A made-up path chosen by the vendor for the hop of a followed redirect.
+_REDIRECT_PATH = "/" + "-".join(("green", "hill", "door"))
+
+
+async def _raise_404_after_a_followed_redirect(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    first = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    hop = httpx.Request("GET", f"https://k8s.test{_REDIRECT_PATH}")
+    response = httpx.Response(404, request=hop, extensions={FIRST_REQUEST_URL_EXTENSION: first.url})
+    raise httpx.HTTPStatusError("not found", request=hop, response=response)
+
+
+async def _raise_404_on_an_encoded_path(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    request = httpx.Request("GET", "https://k8s.test/api/queues/%2F")
+    raise httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+
+async def _raise_certificate_failure(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    request = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    raise httpx.ConnectError(
+        "certificate verify failed", request=request
+    ) from ssl.SSLCertVerificationError("certificate verify failed")
 
 
 @pytest.mark.asyncio
@@ -1945,6 +1983,7 @@ async def test_path_with_a_query_is_stored_without_the_query_values(
 
     assert evidence["http_status"] == 500
     assert evidence["path"] == "/api/v1/pods"
+    assert all(_QUERY_VALUE not in str(value) for value in evidence.values())
 
 
 @pytest.mark.asyncio
@@ -1985,3 +2024,47 @@ async def test_switch_off_stores_no_call_details(
 
     assert set(evidence) == {"reason", "dispatch_status", "dispatch_error"}
     assert evidence["dispatch_error"] == "connector_error: HTTPStatusError"
+
+
+@pytest.mark.asyncio
+async def test_error_after_a_followed_redirect_stores_the_status_only(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer after a followed redirect stores its status and no path."""
+    evidence = await _tick_failing_op(
+        _raise_404_after_a_followed_redirect, _embedding_stub, monkeypatch
+    )
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    assert all(_REDIRECT_PATH not in str(value) for value in evidence.values())
+    assert failed_call_line(evidence) == "Call failed: HTTP 404"
+
+
+@pytest.mark.asyncio
+async def test_encoded_path_is_stored_as_meho_sent_it(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call to ``/api/queues/%2F`` stores ``/api/queues/%2F``."""
+    evidence = await _tick_failing_op(_raise_404_on_an_encoded_path, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 404
+    assert evidence["path"] == "/api/queues/%2F"
+
+
+@pytest.mark.asyncio
+async def test_certificate_failure_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that fails on the certificate stores the phase, and the page shows the line."""
+    evidence = await _tick_failing_op(_raise_certificate_failure, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert failed_call_line(evidence) == "Call failed with no answer, at: connect"

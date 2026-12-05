@@ -92,7 +92,7 @@ import contextlib
 import functools
 import ipaddress
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Concatenate
 
 import structlog
@@ -102,6 +102,7 @@ from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.connectors.pfsense.ops import PfSenseOp
 from meho_backplane.connectors.pfsense.ops_read import parse_gateways_xml
 from meho_backplane.connectors.pfsense.refusal import PfSenseRefusedError
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -1115,4 +1116,31 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         turns_off_safeguard=False,
         interrupts_service=False,
     ),
+)
+
+
+def _route_static_add_defaults(params: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        network = _validate_network_cidr(params.get("network"))
+    except ValueError:
+        network = str(params.get("network"))
+    return {"descr": f"meho: static route {network}"}
+
+
+def _route_static_add_sentence(params: Mapping[str, Any]) -> str:
+    network, gateway = params.get("network"), params.get("gateway")
+    return (
+        "MEHO checks the network, the gateway name and the description. When a check fails, "
+        "MEHO refuses the call and sends nothing. Otherwise it reads config.xml on the "
+        f"firewall. MEHO refuses the call when the gateway {gateway} "
+        f"is not in it, or when a route to {network} uses another gateway. When a route to "
+        f"{network} through {gateway} is there, it sends nothing more. Else it runs a "
+        f"pfSsh.php script that adds the route to {network} through the gateway {gateway} "
+        f"with the description '{params.get('descr')}', saves the config (write_config) and "
+        "applies the routes (system_routing_configure). MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(
+    "pfsense.route.static.add", _route_static_add_sentence, defaults=_route_static_add_defaults
 )

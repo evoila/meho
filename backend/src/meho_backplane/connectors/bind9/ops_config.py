@@ -114,6 +114,7 @@ import secrets
 import shlex
 import tarfile
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog.contextvars
@@ -127,6 +128,7 @@ from meho_backplane.connectors.bind9._atomic import (
 from meho_backplane.connectors.bind9._dns_name import dns_name_property, ensure_dns_name
 from meho_backplane.connectors.bind9._served_check import build_served_serial_check, is_zone_file
 from meho_backplane.connectors.bind9.ops import Bind9Op
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -1673,3 +1675,13 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         interrupts_service=True,
     ),
 )
+
+
+def _reload_sentence(_params: Mapping[str, Any]) -> str:
+    return (
+        "Runs rndc status, rndc reload and rndc status again on the BIND server, "
+        "over SSH with sudo."
+    )
+
+
+register_effect_sentence("bind9.config.reload", _reload_sentence)

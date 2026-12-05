@@ -32,11 +32,13 @@ surfaces and keep calling the service primitives directly.
 """
 
 from meho_backplane.connectors.topology.ops import register_topology_graph_operations
+from meho_backplane.connectors.topology.ops_sentences import register_topology_effect_sentences
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
 # Queue the topology.* typed-op upserts onto the lifespan-driven
 # registrar list (run after the connector eager-import pass).
 register_typed_op_registrar(register_topology_graph_operations)
+register_topology_effect_sentences()
 
 __all__ = [
     "register_topology_graph_operations",

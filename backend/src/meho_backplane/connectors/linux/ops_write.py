@@ -66,6 +66,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -97,6 +98,7 @@ from meho_backplane.connectors.linux.script_preview import (
     script_preview_fields,
     script_too_large_message,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.redaction.command_line import is_secret_shaped_name
 
 if TYPE_CHECKING:
@@ -1874,3 +1876,20 @@ WRITE_OPS: tuple[LinuxOp, ...] = (
 
 
 register_linux_write_previews()
+
+
+def _service_control_sentence(params: Mapping[str, Any]) -> str:
+    first = "systemctl daemon-reload, then " if params.get("daemon_reload") is True else ""
+    unit = shlex.quote(str(params.get("unit")))
+    return (
+        "MEHO checks the action and the unit name. When a check fails, MEHO refuses the "
+        f"call and sends nothing. Otherwise it runs {first}systemctl {params.get('action')} "
+        f"{unit} on the host, over SSH with sudo. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(
+    "linux.service.control",
+    _service_control_sentence,
+    defaults=lambda _params: {"daemon_reload": False},
+)

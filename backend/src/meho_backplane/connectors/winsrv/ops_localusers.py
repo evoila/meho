@@ -43,11 +43,13 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
 from meho_backplane.operations import register_plain_fields
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -441,3 +443,39 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
 
 # ISO dates about each user's password, never the password.
 register_plain_fields("winsrv.localuser.list", ("PasswordLastSet", "PasswordExpires"))
+
+
+def _localuser_set_commands(params: Mapping[str, Any]) -> list[str]:
+    name = ps_single_quote(str(params.get("name")))
+    values: list[str] = []
+    if params.get("full_name") is not None:
+        values.append(f"-FullName {ps_single_quote(str(params['full_name']))}")
+    if params.get("description") is not None:
+        values.append(f"-Description {ps_single_quote(str(params['description']))}")
+    if params.get("password_never_expires") is not None:
+        flag = "$true" if params["password_never_expires"] else "$false"
+        values.append(f"-PasswordNeverExpires {flag}")
+    commands = [f"Set-LocalUser -Name {name} {' '.join(values)}"] if values else []
+    if params.get("enabled") is True:
+        commands.append(f"Enable-LocalUser -Name {name}")
+    elif params.get("enabled") is False:
+        commands.append(f"Disable-LocalUser -Name {name}")
+    return commands
+
+
+def _localuser_set_sentence(params: Mapping[str, Any]) -> str:
+    commands = _localuser_set_commands(params)
+    if not commands:
+        return (
+            "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
+            "description, password_never_expires or enabled. MEHO cannot undo this change."
+        )
+    return (
+        "MEHO checks that the call sets at least one of full_name, description, "
+        "password_never_expires or enabled. When a check fails, MEHO refuses the call and "
+        f"sends nothing. Otherwise it runs {'; '.join(commands)} on the Windows server. "
+        "MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("winsrv.localuser.set", _localuser_set_sentence)

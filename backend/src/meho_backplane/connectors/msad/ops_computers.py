@@ -40,6 +40,7 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
@@ -49,6 +50,7 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -415,8 +417,9 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
-                "Disable a computer account so the machine leaves the domain's "
-                "trust while the object is retained. MEHO cannot always undo this change. For "
+                "Disable a computer account so the machine can no longer sign in "
+                "to the domain while the object is retained; the machine is not "
+                "taken out of the domain. MEHO cannot always undo this change. For "
                 "irreversible removal use ``msad.computer.delete``. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"identity": "Required. The computer identity."},
@@ -462,3 +465,14 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         },
     ),
 )
+
+
+def _unjoin_sentence(params: Mapping[str, Any]) -> str:
+    identity = ps_single_quote(str(params.get("identity")))
+    return (
+        f"Runs Disable-ADAccount -Identity {identity} on the domain "
+        "controller. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("msad.computer.unjoin", _unjoin_sentence)

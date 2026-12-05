@@ -11,6 +11,9 @@ the shared schema fragments.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from meho_backplane.connectors.mssql.ops import (
     _BACKUP_PATH_PROP,
     _DATABASE_NAME_PROP,
@@ -19,6 +22,8 @@ from meho_backplane.connectors.mssql.ops import (
     MssqlOp,
     _write_response_schema,
 )
+from meho_backplane.connectors.mssql.session import quote_identifier
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 BACKUP_OPS: tuple[MssqlOp, ...] = (
     MssqlOp(
@@ -173,3 +178,16 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         },
     ),
 )
+
+
+def _backup_sentence(params: Mapping[str, Any]) -> str:
+    database = quote_identifier(params.get("database"))
+    return (
+        "MEHO checks the database name. When a check fails, MEHO refuses the call and sends "
+        f"nothing. Otherwise it runs BACKUP DATABASE {database} TO DISK = @P1 WITH INIT on "
+        f"the SQL Server, with @P1 set to the path {params.get('path')}. "
+        "MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("mssql.backup.database", _backup_sentence)

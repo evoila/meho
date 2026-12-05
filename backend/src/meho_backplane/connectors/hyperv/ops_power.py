@@ -37,10 +37,12 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.hyperv.ops import SSH_TRANSPORT_NOTE, HypervOp
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -229,4 +231,21 @@ POWER_OPS: tuple[HypervOp, ...] = (
             ),
         },
     ),
+)
+
+
+def _stop_sentence(params: Mapping[str, Any]) -> str:
+    mode = str(params.get("mode"))
+    if mode not in _STOP_MODE_SWITCH:
+        return f"MEHO refuses the mode {mode}: it takes shutdown, turnoff or save."
+    switch = " ".join(part for part in (_STOP_MODE_SWITCH[mode], "-Force") if part)
+    name = ps_single_quote(str(params.get("vm_name")))
+    return (
+        "MEHO checks the mode. When a check fails, MEHO refuses the call and sends nothing. "
+        f"Otherwise it runs Stop-VM -Name {name} {switch} on the Hyper-V host (mode {mode})."
+    )
+
+
+register_effect_sentence(
+    "hyperv.power.stop", _stop_sentence, defaults=lambda _params: {"mode": "shutdown"}
 )

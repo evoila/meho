@@ -32,10 +32,12 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -377,3 +379,14 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
         safety_level="dangerous",
     ),
 )
+
+
+def _service_stop_sentence(params: Mapping[str, Any]) -> str:
+    name = ps_single_quote(str(params.get("name")))
+    return (
+        f"Runs Stop-Service -Name {name} on the Windows server, then reads the "
+        "state of the service (Get-Service). MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("winsrv.service.stop", _service_stop_sentence)

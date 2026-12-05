@@ -28,7 +28,11 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.checks.connector_fit import connector_fit
 from meho_backplane.checks.schemas import SensorCreate
-from meho_backplane.checks.service import SensorAdminService, SensorConnectorMismatchError
+from meho_backplane.checks.service import (
+    SensorAdminService,
+    SensorConnectorMismatchError,
+    SensorTargetNeverAnsweredError,
+)
 from meho_backplane.connectors import (
     Connector,
     FingerprintResult,
@@ -39,7 +43,14 @@ from meho_backplane.connectors import registry as connector_registry
 from meho_backplane.connectors.registry import _eager_import_connectors
 from meho_backplane.connectors.resolver import connector_serves_target, resolve_connector_or_label
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, Tenant
+from meho_backplane.db.models import (
+    AuditEventClass,
+    AuditLog,
+    EndpointDescriptor,
+    RunnerCheckResult,
+    Sensor,
+    Tenant,
+)
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
 from meho_backplane.mcp.registry import get_tool
@@ -447,6 +458,157 @@ async def test_create_vault_sensor_on_openbao_without_force() -> None:
 
 
 # ---------------------------------------------------------------------------
+# A target that has never answered
+# ---------------------------------------------------------------------------
+
+
+async def _seed_silent_target(
+    name: str, *, tenant_id: uuid.UUID = _TENANT_A, version: str = "9.0.2"
+) -> uuid.UUID:
+    """A target whose last probe failed. By default the connector fits its version."""
+    target_id = await _seed_target(name, probed=version, tenant_id=tenant_id)
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(TargetORM)
+            .where(TargetORM.id == target_id)
+            .values(fingerprint={"version": version, "reachable": False})
+        )
+    return target_id
+
+
+async def _seed_call(
+    target_id: uuid.UUID, status_code: int, *, tenant_id: uuid.UUID = _TENANT_A
+) -> None:
+    """One audit row of a run operation on *target_id*; 200 is a good call."""
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            AuditLog(
+                id=uuid.uuid4(),
+                occurred_at=datetime.now(UTC),
+                operator_sub="__sensor__",
+                method="DISPATCH",
+                path=_OP,
+                status_code=status_code,
+                payload={"result_status": "ok" if status_code == 200 else "error"},
+                tenant_id=tenant_id,
+                target_id=target_id,
+                event_class=AuditEventClass.OPERATION_EXECUTION.value,
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_on_a_target_that_never_answered_is_refused() -> None:
+    await _seed()
+    target_id = await _seed_silent_target("silent")
+    await _seed_call(target_id, 500)
+    with pytest.raises(SensorTargetNeverAnsweredError) as caught:
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+        )
+    assert "This target has never answered." in str(caught.value)
+    assert "Set force to create the Sensor anyway." in str(caught.value)
+    assert await SensorAdminService().list_(_TENANT_A) == []
+
+
+@pytest.mark.asyncio
+async def test_create_on_a_target_that_never_answered_saves_with_force() -> None:
+    await _seed()
+    await _seed_silent_target("silent")
+    created = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent", force=True)
+    )
+    assert [s.id for s in await SensorAdminService().list_(_TENANT_A)] == [created.id]
+
+
+@pytest.mark.asyncio
+async def test_create_is_not_refused_after_one_good_call() -> None:
+    await _seed()
+    target_id = await _seed_silent_target("silent")
+    await _seed_call(target_id, 200)
+    created = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+    )
+    assert created.name == "s1"
+
+
+@pytest.mark.asyncio
+async def test_a_good_call_in_another_tenant_does_not_count() -> None:
+    await _seed(_TENANT_A)
+    await _seed(_TENANT_B)
+    target_id = await _seed_silent_target("silent")
+    await _seed_call(target_id, 200, tenant_id=_TENANT_B)
+    with pytest.raises(SensorTargetNeverAnsweredError):
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_mismatch_refusal_names_a_target_that_never_answered() -> None:
+    """Both warnings come in the first refusal, so force does not skip one."""
+    await _seed()
+    await _seed_silent_target("silent", version="8.0.3")
+    with pytest.raises(SensorConnectorMismatchError) as caught:
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+        )
+    message = str(caught.value)
+    assert f"Connector {_CONNECTOR_8} fits this target." in message
+    assert "This target has never answered." in message
+    assert message.endswith("Set force to create the Sensor anyway.")
+    created = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent", force=True)
+    )
+    assert created.name == "s1"
+
+
+async def _seed_good_runner_result(sensor_id: uuid.UUID) -> None:
+    """Bind the Sensor to a runner and store one ``ok`` result that runner sent for it."""
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(Sensor).where(Sensor.id == sensor_id).values(runner_name="site-runner")
+        )
+        session.add(
+            RunnerCheckResult(
+                tenant_id=_TENANT_A,
+                runner_name="site-runner",
+                result_uid=uuid.uuid4().hex,
+                check_ref=str(sensor_id),
+                op_id=_OP,
+                status="ok",
+                result_payload={"count": 1},
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_good_runner_result_does_not_count_as_an_answer() -> None:
+    """A result that a remote runner sent does not count; the target keeps the warning."""
+    await _seed()
+    await _seed_silent_target("silent")
+    first = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent", force=True)
+    )
+    await _seed_good_runner_result(first.id)
+    with pytest.raises(SensorTargetNeverAnsweredError):
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s2", _CONNECTOR_9, "silent")
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_never_probed_target_is_not_refused() -> None:
+    """No probe result at all is not a failed probe."""
+    await _seed()
+    await _seed_target("fresh", probed=None)
+    created = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "fresh")
+    )
+    assert created.name == "s1"
+
+
+# ---------------------------------------------------------------------------
 # REST and MCP
 # ---------------------------------------------------------------------------
 
@@ -528,6 +690,39 @@ async def test_mcp_create_refuses_with_the_warning_and_accepts_force() -> None:
 
     result = await handler(_mcp_admin(), {**arguments, "force": True})
     assert result["sensor"]["connector_fit"]["matching_connector_id"] == _CONNECTOR_8
+
+
+@pytest.mark.asyncio
+async def test_rest_and_mcp_refuse_a_target_that_never_answered(client: TestClient) -> None:
+    await _seed()
+    await _seed_silent_target("silent")
+    key = make_rsa_keypair("kid-silent")
+    token = mint_token(
+        key, sub="op-admin", tenant_role=TenantRole.TENANT_ADMIN.value, tenant_id=str(_TENANT_A)
+    )
+    body = _rest_body("s1", target={"name": "silent"})
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        headers = {"Authorization": f"Bearer {token}"}
+        refused = client.post("/api/v1/sensors", json=body, headers=headers)
+        assert refused.status_code == 422, refused.text
+        [detail] = refused.json()["detail"]
+        assert detail["type"] == "sensor_target_never_answered"
+        assert detail["loc"] == ["body", "target"]
+        assert "This target has never answered." in detail["msg"]
+
+        created = client.post("/api/v1/sensors", json={**body, "force": True}, headers=headers)
+        assert created.status_code == 201, created.text
+
+    import meho_backplane.mcp.tools.sensors  # noqa: F401  (registers the tool)
+
+    tool = get_tool("meho_sensor_create")
+    assert tool is not None
+    _definition, handler = tool
+    with pytest.raises(McpInvalidParamsError) as caught:
+        await handler(_mcp_admin(), {**body, "name": "s2"})
+    assert "sensor_target_never_answered" in str(caught.value)
+    assert "This target has never answered." in str(caught.value)
 
 
 # ---------------------------------------------------------------------------

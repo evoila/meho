@@ -56,6 +56,11 @@
                      title="Set by MEHO: this is one of MEHO's own components"
                            if row.high_risk_source == "meho" else "Set by an admin") }}
           {% endif %}
+          {% if row.never_answered %}
+            <span data-never-answered>
+              {{ badge("never answered", variant="warning", size="xs", title=never_answered_text) }}
+            </span>
+          {% endif %}
         </td>
         <td>{{ row.product }}</td>
         <td class="font-mono text-xs">{{ row.host }}</td>

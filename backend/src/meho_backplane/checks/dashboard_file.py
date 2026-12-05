@@ -13,7 +13,10 @@ the file, and changes nothing, when:
 * a target placeholder has no entry in the target map,
 * a mapped target does not exist in the tenant,
 * an operation does not exist here, or is not a safe read,
-* a connector does not fit its mapped target (unless ``force`` is set).
+* a connector does not fit its mapped target (unless ``force`` is set),
+* a new Sensor, or a Sensor the file moves to another target, is on a
+  target that has never answered (unless ``force`` is set; see
+  :mod:`meho_backplane.targets.never_answered`).
 
 The refusal lists every problem at once (:class:`DashboardImportRefusedError`).
 
@@ -82,6 +85,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
+from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT, never_answered_ids
 
 __all__ = [
     "DashboardImportConflictError",
@@ -314,6 +318,17 @@ async def _bound_runner_problem(
     return await _runner_problem(tenant_id, index, body)
 
 
+async def _never_answered_targets(tenant_id: uuid.UUID, targets: dict[str, Any]) -> set[uuid.UUID]:
+    """The ids of the mapped *targets* that have never answered."""
+    async with get_sessionmaker()() as session:
+        return await never_answered_ids(session, tenant_id, targets.values())
+
+
+def _makes_check_on(stored: Sensor | None, body: SensorCreate) -> bool:
+    """Whether the import puts a check on *body*'s target: a new one, or a moved one."""
+    return stored is None or target_name(stored.target) != target_name(body.target)
+
+
 async def _stored_sensors(tenant_id: uuid.UUID, names: list[str]) -> dict[str, Sensor]:
     async with get_sessionmaker()() as session:
         query = select(Sensor).where(Sensor.tenant_id == tenant_id, Sensor.name.in_(names))
@@ -330,6 +345,7 @@ async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> 
     targets, target_problems = await _find_mapped_targets(tenant_id, request)
     problems.extend(target_problems)
     stored = await _stored_sensors(tenant_id, [s.name for s in request.file.sensors])
+    silent = set() if request.force else await _never_answered_targets(tenant_id, targets)
     bodies: list[SensorCreate] = []
     for index, sensor in enumerate(request.file.sensors):
         mapped = None if sensor.target is None else request.target_map.get(sensor.target)
@@ -351,6 +367,17 @@ async def _check_file(tenant_id: uuid.UUID, request: DashboardImportRequest) -> 
                     kind="dashboard_import_connector_mismatch",
                     loc=("body", "file", "sensors", str(index), "connector_id"),
                     message=f"sensor {sensor.name!r}: {warning} Set force to import it anyway.",
+                )
+            )
+        if target_row.id in silent and _makes_check_on(stored.get(sensor.name), body):
+            problems.append(
+                ImportProblem(
+                    kind="dashboard_import_target_never_answered",
+                    loc=("body", "file", "sensors", str(index), "target"),
+                    message=(
+                        f"sensor {sensor.name!r}: {NEVER_ANSWERED_TEXT} "
+                        "Set force to import it anyway."
+                    ),
                 )
             )
     if problems:

@@ -1764,7 +1764,7 @@ meho dashboard import <file> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--dry-run` — show what would change and write nothing
-- `--force` — import a sensor even when its connector does not fit the mapped target
+- `--force` — import a sensor even when its connector does not fit the mapped target, or the target has never answered
 - `--json` — emit the raw import result JSON instead of the summary
 - `--map-target` — map a placeholder to a target of this site: <placeholder>=<target> (repeatable)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant import)
@@ -5021,7 +5021,7 @@ meho sensor create [flags]
 - `--connector-id` — connector id of the operation to evaluate
 - `--cron-expr` — 5-field cron expression (required when --cadence-kind=cron)
 - `--for-seconds` — hold-time hysteresis in seconds a failing state must persist (default 0)
-- `--force` — create the sensor even when its connector does not fit the target's product and version
+- `--force` — create the sensor even when its connector does not fit the target, or the target has never answered
 - `--identity-sub` — identity sub the runner dispatches under (default '__sensor__')
 - `--interval-seconds` — interval in seconds, 5..86400 (required when --cadence-kind=interval)
 - `--json` — emit raw Sensor JSON instead of the human summary

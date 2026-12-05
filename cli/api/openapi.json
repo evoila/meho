@@ -12556,7 +12556,7 @@
           "sensors"
         ],
         "summary": "Create Sensor",
-        "description": "Create one sensor under the operator's tenant.\n\n``tenant_admin`` only. ``body.tenant_id`` is optional: when set, the\nsensor is created under that tenant (cross-tenant admin); when null,\nunder ``operator.tenant_id``. The safe-only guard refuses a non-safe or\nunknown op with 422; a duplicate name returns 409. A connector that does\nnot fit the target's product and version is refused with 422\n``sensor_connector_mismatch`` unless the body sets ``force``.",
+        "description": "Create one sensor under the operator's tenant.\n\n``tenant_admin`` only. ``body.tenant_id`` is optional: when set, the\nsensor is created under that tenant (cross-tenant admin); when null,\nunder ``operator.tenant_id``. The safe-only guard refuses a non-safe or\nunknown op with 422; a duplicate name returns 409. A connector that does\nnot fit the target's product and version is refused with 422\n``sensor_connector_mismatch`` unless the body sets ``force``. A target\nwhose last probe failed and that has never answered a call is refused\nwith 422 ``sensor_target_never_answered`` unless the body sets ``force``.",
         "operationId": "create_sensor_api_v1_sensors_post",
         "parameters": [
           {
@@ -36360,7 +36360,7 @@
           "file"
         ],
         "title": "DashboardImportRequest",
-        "description": "Request body for ``POST /api/v1/checks/dashboard-files/import``.\n\n* ``target_map`` -- placeholder -> target name at this site. Every\n  placeholder in the file needs an entry.\n* ``dry_run`` -- say what would change, and change nothing.\n* ``force`` -- import a Sensor even when its connector does not fit the\n  mapped target's product and version (as ``force`` on a Sensor create).\n* ``tenant_id`` -- a platform admin may import into another tenant."
+        "description": "Request body for ``POST /api/v1/checks/dashboard-files/import``.\n\n* ``target_map`` -- placeholder -> target name at this site. Every\n  placeholder in the file needs an entry.\n* ``dry_run`` -- say what would change, and change nothing.\n* ``force`` -- import a Sensor even when its connector does not fit the\n  mapped target's product and version, or the target has never answered\n  (as ``force`` on a Sensor create).\n* ``tenant_id`` -- a platform admin may import into another tenant."
       },
       "DashboardImportResult": {
         "properties": {

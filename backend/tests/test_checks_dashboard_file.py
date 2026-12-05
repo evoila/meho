@@ -155,8 +155,13 @@ async def _seed_tenants() -> None:
         await session.commit()
 
 
-async def _seed_target(name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2") -> None:
+async def _seed_target(
+    name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2", reachable: bool | None = None
+) -> None:
     now = datetime.now(UTC)
+    fingerprint: dict[str, Any] = {"version": probed}
+    if reachable is not None:
+        fingerprint["reachable"] = reachable
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             TargetORM(
@@ -166,7 +171,7 @@ async def _seed_target(name: str, tenant_id: uuid.UUID, *, probed: str = "9.0.2"
                 aliases=[],
                 product=_PRODUCT,
                 version=None,
-                fingerprint={"version": probed},
+                fingerprint=fingerprint,
                 host="appliance.example.test",
                 port=443,
                 fqdn=None,
@@ -656,6 +661,51 @@ async def test_connector_that_does_not_fit_needs_force(client: TestClient, key: 
     )
     assert forced.status_code == 200, forced.text
     assert (await _sensors(_TENANT_B))["items-a"].target == {"name": "old-appliance"}
+
+
+@pytest.mark.asyncio
+async def test_target_that_never_answered_needs_force(client: TestClient, key: Any) -> None:
+    """A new or moved Sensor on a target that has never answered is refused.
+
+    The dry run says the same. With force the import saves it, and a Sensor
+    that stays on its target is not refused again.
+    """
+    exported = await _setup(client, key)
+    await _seed_target("silent", _TENANT_B, reachable=False)
+    target_map = {**_MAP_B, "site-a-one": "silent"}
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    for dry_run in (True, False):
+        refused = client.post(
+            _IMPORT,
+            json={"file": exported, "target_map": target_map, "dry_run": dry_run},
+            headers=headers_b,
+        )
+        problems = _problems(refused)
+        assert [kind for kind, _ in problems] == ["dashboard_import_target_never_answered"]
+        assert "items-a" in problems[0][1]
+        assert "This target has never answered." in problems[0][1]
+        assert "Set force to import it anyway." in problems[0][1]
+    assert await _sensors(_TENANT_B) == {}
+
+    forced = client.post(
+        _IMPORT,
+        json={"file": exported, "target_map": target_map, "force": True},
+        headers=headers_b,
+    )
+    assert forced.status_code == 200, forced.text
+    assert (await _sensors(_TENANT_B))["items-a"].target == {"name": "silent"}
+    again = client.post(
+        _IMPORT, json={"file": exported, "target_map": target_map}, headers=headers_b
+    )
+    assert again.status_code == 200, again.text
+
+    moved = client.post(
+        _IMPORT,
+        json={"file": exported, "target_map": {**_MAP_B, "site-a-two": "silent"}},
+        headers=headers_b,
+    )
+    assert [kind for kind, _ in _problems(moved)] == ["dashboard_import_target_never_answered"]
+    assert "items-b" in _problems(moved)[0][1]
 
 
 @pytest.mark.parametrize(

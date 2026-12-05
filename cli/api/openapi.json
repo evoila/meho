@@ -36360,7 +36360,7 @@
           "file"
         ],
         "title": "DashboardImportRequest",
-        "description": "Request body for ``POST /api/v1/checks/dashboard-files/import``.\n\n* ``target_map`` -- placeholder -> target name at this site. Every\n  placeholder in the file needs an entry.\n* ``dry_run`` -- say what would change, and change nothing.\n* ``force`` -- import a Sensor even when its connector does not fit the\n  mapped target's product and version (as ``force`` on a Sensor create).\n* ``tenant_id`` -- a platform admin may import into another tenant."
+        "description": "Request body for ``POST /api/v1/checks/dashboard-files/import``.\n\n* ``target_map`` -- placeholder -> target name at this site. Every\n  placeholder in the file needs an entry.\n* ``dry_run`` -- say what would change, and change nothing.\n* ``force`` -- import a Sensor even when its connector does not fit the\n  mapped target's product and version, or the target has never answered\n  (as ``force`` on a Sensor create).\n* ``tenant_id`` -- a platform admin may import into another tenant."
       },
       "DashboardImportResult": {
         "properties": {

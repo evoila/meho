@@ -151,12 +151,15 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
    validation-error list shape, `msg` is the plain warning), unless the
    body sets `force: true`. A target that is not found does not block the
    create; the runner reports it, as before.
-   A target that has never answered (#7833) ⇒ 422
+   A target that has never answered ⇒ 422
    `sensor_target_never_answered`, unless the body sets `force: true`. A
    target has never answered when its stored probe result says
-   `reachable: false` and no `operation_execution` audit row on it has the
-   status `200` (`meho_backplane.targets.never_answered`). The Targets
-   page and the target's own page show the same warning.
+   `reachable: false` and no call that MEHO sent to it came back with
+   success (`meho_backplane.targets.never_answered`, see
+   `docs/codebase/targets.md`). When the connector does not fit either, the
+   one `sensor_connector_mismatch` refusal names both warnings, so a retry
+   with `force` does not skip one. The Targets page and the target's own
+   page show the same warning.
 6. `create_sensor` inserts the row, materialising `next_fire_at`
    (`now + interval_seconds` for interval; `next_fire_after(cron_expr, …)`
    for cron) so #2505's claim query (`status='active' AND next_fire_at <= now`)
@@ -621,9 +624,11 @@ A Dashboard and its Sensors can move to another site as one JSON file
   `target_map` (`dashboard_import_unmapped_target`), a mapped target is not
   found (`dashboard_import_target_not_found`), an operation is not found or
   is not a safe read (`dashboard_import_unknown_operation` /
-  `dashboard_import_unsafe_operation`), or a connector does not fit its
-  target (`dashboard_import_connector_mismatch`, unless `force`). Nothing is
-  written then.
+  `dashboard_import_unsafe_operation`), a connector does not fit its
+  target (`dashboard_import_connector_mismatch`, unless `force`), or a new
+  Sensor, or a Sensor the file moves to another target, is on a target that
+  has never answered (`dashboard_import_target_never_answered`, unless
+  `force`; a dry run says the same). Nothing is written then.
 - Then, in one transaction with the shared connector-usage lock, Sensors and
   the Dashboard are matched by name in the tenant. A missing one is created,
   a different one is updated (like an edit: due at once, the soft-state

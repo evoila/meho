@@ -5938,7 +5938,8 @@ type DashboardFileSettingsNotifyMinState string
 //     placeholder in the file needs an entry.
 //   - “dry_run“ -- say what would change, and change nothing.
 //   - “force“ -- import a Sensor even when its connector does not fit the
-//     mapped target's product and version (as “force“ on a Sensor create).
+//     mapped target's product and version, or the target has never answered
+//     (as “force“ on a Sensor create).
 //   - “tenant_id“ -- a platform admin may import into another tenant.
 type DashboardImportRequest struct {
 	DryRun *bool `json:"dry_run,omitempty"`

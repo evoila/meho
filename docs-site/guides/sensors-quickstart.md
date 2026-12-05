@@ -177,10 +177,15 @@ two places:
 - **`meho sensor create`** refuses a sensor on such a target, with 422
   `sensor_target_never_answered`. Fix the target first, then probe it
   again. If you want the sensor anyway, add `--force` (`force: true` in
-  REST and MCP).
+  REST and MCP). When the connector does not fit the target either, the
+  one `sensor_connector_mismatch` refusal names both warnings.
+- **`meho dashboard import`** refuses a file that puts a sensor on such a
+  target, also with `--dry-run`. `--force` imports it anyway.
 
 The warning goes away with the first good answer of the target: a probe
-that works, or a call to it that works.
+that works, a call to it that works, or a good result that a satellite
+runner sent for a check on it. After a re-probe that works, the warning on
+the target's page goes away without a reload.
 
 To change a sensor later, use `meho sensor edit` (see
 [Change a sensor or a dashboard](#change-a-sensor-or-a-dashboard)).

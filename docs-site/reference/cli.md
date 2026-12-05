@@ -1764,7 +1764,7 @@ meho dashboard import <file> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--dry-run` — show what would change and write nothing
-- `--force` — import a sensor even when its connector does not fit the mapped target
+- `--force` — import a sensor even when its connector does not fit the mapped target, or the target has never answered
 - `--json` — emit the raw import result JSON instead of the summary
 - `--map-target` — map a placeholder to a target of this site: <placeholder>=<target> (repeatable)
 - `--tenant` — target tenant UUID (platform_admin cross-tenant import)

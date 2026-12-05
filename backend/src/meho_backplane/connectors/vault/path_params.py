@@ -131,6 +131,7 @@ VAULT_NAME_PARAMS_NOT_IN_PATH: Final[dict[str, frozenset[str]]] = {
     "vault.token.lookup_accessor": frozenset({"accessor"}),
     "vault.token.revoke_accessor": frozenset({"accessor"}),
     "vault.kv.read": _KV_ADDRESS,
+    "vault.kv.read_hidden": _KV_ADDRESS,
     "vault.kv.list": _KV_ADDRESS,
     "vault.kv.versions": _KV_ADDRESS,
     "vault.kv.put": _KV_ADDRESS,

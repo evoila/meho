@@ -24,7 +24,10 @@ import httpx
 import pytest
 
 from meho_backplane.connectors._shared.log_host import UNREADABLE_LOCATION_MESSAGE
-from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+from meho_backplane.connectors.adapters.http import (
+    _SameOriginRedirectClient,
+    follow_no_redirect,
+)
 from meho_backplane.flight_recorder.capture import FIRST_REQUEST_URL_EXTENSION
 from meho_backplane.operations._errors import result_connector_error
 from tests._http_redirect_harness import (  # noqa: F401 -- the autouse fixtures apply by import
@@ -188,3 +191,36 @@ async def test_followed_hop_whose_body_ends_early_names_only_the_first_address(
     assert _AGENT_STORE.values, "the agent got no copy of the trace"
     assert f'{_START}"' in places["stored trace"]
     _assert_absent([hop_path, hop_query], places)
+
+
+@pytest.mark.asyncio
+async def test_unfollowed_answer_keeps_a_location_that_is_not_plain_ascii() -> None:
+    """Inside follow_no_redirect() the answer keeps the Location bytes as they came."""
+    word = _made_up()
+    location = f"/{word}\u00e9".encode()
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(302, headers=[(b"Location", location)])
+
+    async with _SameOriginRedirectClient(
+        base_url="https://appliance.test.invalid", transport=httpx.MockTransport(handler)
+    ) as client:
+        with follow_no_redirect():
+            answer = await client.get(_START)
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        answer.raise_for_status()
+
+    result = result_connector_error(_OP_ID, error.value, 1.0)
+
+    assert len(sent) == 1
+    assert answer.status_code == 302
+    assert [value for name, value in answer.headers.raw if name.lower() == b"location"] == [
+        location
+    ]
+    assert result.extras["http_status"] == 302
+    assert result.extras["exception_message"] == (
+        "Redirect response 302 from appliance.test.invalid to appliance.test.invalid, not followed."
+    )
+    _assert_absent([word], {"answer": result.model_dump_json()})

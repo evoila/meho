@@ -21,7 +21,8 @@
 #                      scripts/ci/docs_deploy.sh. The docs join
 #                      the image / chart / CLI as the fourth artefact a
 #                      `v*` tag publishes (docs/RELEASING.md).
-#   push to main     : when the push changes docs-site/ or mkdocs.yml,
+#   push to main     : when the push changes docs-site/, docs-site-overrides/
+#                      or mkdocs.yml,
 #                      main is published as its own docs version `dev`,
 #                      titled "next release (not released yet)". It never
 #                      gets `latest` and is never the site default, so the
@@ -66,6 +67,7 @@ on:
     paths:
       - 'mkdocs.yml'
       - 'docs-site/**'
+      - 'docs-site-overrides/**'
       - 'docs/upgrade-rows/**'
       - 'docs/deploying.md'
       - 'scripts/ci/upgrade_rows.py'
@@ -95,6 +97,7 @@ on:
     paths:
       - 'mkdocs.yml'
       - 'docs-site/**'
+      - 'docs-site-overrides/**'
       - 'docs/upgrade-rows/**'
   workflow_dispatch:
 

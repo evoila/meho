@@ -5,7 +5,7 @@
 # Publishes the docs of the current checkout (main) as the docs version `dev`,
 # with the title "next release (not released yet)".
 # .github/workflows/docs-site.yml runs it after a push to main that changes
-# docs-site/ or mkdocs.yml.
+# docs-site/, docs-site-overrides/ or mkdocs.yml.
 #
 # `dev` never gets the `latest` alias and is never the site default. Only a
 # release tag moves `latest` (scripts/ci/docs_deploy.sh). So the pages behind

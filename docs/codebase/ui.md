@@ -1360,7 +1360,17 @@ The web console is the one place where MEHO shows a secret value.
   and so does each answer that the dispatcher marked as holding secret
   values (`no_store.py`): the row follows that mark, not the shape of the
   result, so a marked answer of a run that ended with an error is
-  `released` too. `outcome` is `released`, `refused` or `failed`.
+  `released` too. On the Vault page and the Operations page, a run whose
+  answer has no mark writes one row too, with the outcome `failed`. Its
+  reason comes from the run status only; no code looks inside the result:
+  - `ok`: `run_ok_nothing_released` (for example an operation that makes a credential);
+  - `error`, and every other status: `run_error`. A target that does not
+    resolve is an `error`; a target of another tenant gets the same answer
+    and the same row as an unknown target;
+  - `denied`: `run_denied`;
+  - `awaiting_approval`: `run_awaiting_approval`.
+
+  `outcome` is `released`, `refused` or `failed`.
   `released` means that MEHO built the answer with the secret values put back and let it go to the browser; the row is written before the answer leaves, so it does not say that the browser got it.
   `reason` says why no value was released (`REASONS` in
   `ui/routes/secret_values/audit.py`):
@@ -1373,8 +1383,9 @@ The web console is the one place where MEHO shows a secret value.
   | `not_found` | `refused` | No such request in the person's tenant. A request of another tenant gets the same answer and the same row. |
   | `not_request_owner` | `refused` | Another person asked for the value. |
   | `not_a_reveal`, `not_approved`, `already_used`, `window_passed`, `params_changed`, `connector_not_allowed` | `refused` | The one-time fetch refused. |
-  | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. |
+  | `run_denied`, `run_awaiting_approval` | `refused` | The run ended with this status and no value. On the Vault and Operations pages the outcome is `failed`. |
   | `run_error` | `failed` | The run ended with an error. |
+  | `run_ok_nothing_released` | `failed` | Vault and Operations pages: the run ended `ok`, and MEHO put no secret value back into its answer. |
   | `no_value` | `failed` | The run ended `ok` with no hidden field that has a value, for example `{"data": {}}`. The value page shows no field of the result and says that the request has no hidden value. |
   | `error` | `failed` | The lookup or the read stopped on an error, for example a database error. `not_found` comes only from a lookup that answered "no such request". |
 - Tests: `backend/tests/test_ui_secret_values.py`,

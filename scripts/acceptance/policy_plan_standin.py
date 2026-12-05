@@ -6,7 +6,8 @@
 The stand-in file says, for one install, which real operation stands for
 each risk level and each rule of the rule table, and which logins make the
 calls. It names each login's token by the name of an environment variable:
-the file holds no secret. Its shape is in
+the file holds no secret. A login may also name a refresh token the same
+way; then ``renew`` gives the token address and the client name of the install. Its shape is in
 docs/acceptance/policy-plan-e2e.md and in the example
 ``scripts/acceptance/policy-plan-e2e.example.yaml``.
 """
@@ -20,7 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
-from policy_plan_install import Hider
+from policy_plan_install import Hider, Key, Renewal
 
 LOGIN_KINDS = ("person", "agent", "service")
 ROLES = ("Reader", "Operator", "Admin", "Platform Admin")
@@ -55,7 +56,8 @@ class Login:
     name: str
     kind: str
     role: str
-    token: str
+    #: The login's token, renewed during the run when it has a refresh token.
+    key: Key
 
 
 @dataclass(frozen=True)
@@ -107,7 +109,14 @@ def _secret(env: Mapping[str, str], name: Any, where: str, hider: Hider) -> str:
     return value
 
 
-def _login(name: str, position: int, data: Any, env: Mapping[str, str], hider: Hider) -> Login:
+def _login(
+    name: str,
+    position: int,
+    data: Any,
+    env: Mapping[str, str],
+    hider: Hider,
+    renewal: Renewal | None,
+) -> Login:
     where = f"logins (entry {position})"
     if not isinstance(data, dict):
         raise StandInError(f"{where}: must be a mapping")
@@ -118,7 +127,12 @@ def _login(name: str, position: int, data: Any, env: Mapping[str, str], hider: H
     if role not in ROLES:
         raise StandInError(f"{where}.role: one of {', '.join(ROLES)}")
     token = _secret(env, data.get("token_env"), f"{where}.token_env", hider)
-    return Login(name=name, kind=kind, role=role, token=token)
+    refresh = None
+    if data.get("refresh_token_env") is not None:
+        if renewal is None:
+            raise StandInError(f"{where}.refresh_token_env: needs renew (token_url and client_id)")
+        refresh = _secret(env, data["refresh_token_env"], f"{where}.refresh_token_env", hider)
+    return Login(name=name, kind=kind, role=role, key=Key(name, token, hider, refresh, renewal))
 
 
 def _operation(where: str, data: Any) -> Operation:
@@ -178,15 +192,27 @@ def _requesters(logins: dict[str, Login], data: Any) -> dict[str, Login]:
     return requesters
 
 
-def _install(value: Any) -> str:
-    url = _text(value, "install").rstrip("/")
+def _address(value: Any, where: str) -> str:
+    url = _text(value, where).rstrip("/")
     parts = urlsplit(url)
     if parts.username or parts.password:
-        raise StandInError("install: no user name or password in the address")
+        raise StandInError(f"{where}: no user name or password in the address")
     if parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS):
         return url
     raise StandInError(
-        "install: must be https://, or http:// for localhost or the loopback address"
+        f"{where}: must be https://, or http:// for localhost or the loopback address"
+    )
+
+
+def _renewal(data: Any) -> Renewal | None:
+    """The token address and the client name of the install (``renew``), when given."""
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise StandInError("renew: must be a mapping")
+    return Renewal(
+        token_url=_address(data.get("token_url"), "renew.token_url"),
+        client_id=_text(data.get("client_id"), "renew.client_id"),
     )
 
 
@@ -255,15 +281,16 @@ def _load(
     raw_logins = data.get("logins")
     if not isinstance(raw_logins, dict) or not raw_logins:
         raise StandInError("logins: must name at least one login")
+    renewal = _renewal(data.get("renew"))
     logins = {
-        str(n): _login(str(n), i, d, env, hider)
+        str(n): _login(str(n), i, d, env, hider, renewal)
         for i, (n, d) in enumerate(raw_logins.items(), start=1)
     }
     callers = _pick(logins, data.get("callers"), "callers", CALLER_KEYS)
     _check_callers(callers)
     cli, tenant = data.get("cli"), data.get("tenant")
     return StandIn(
-        install=_install(data.get("install")),
+        install=_address(data.get("install"), "install"),
         cli=_text(cli, "cli") if cli is not None else None,
         tenant=_text(tenant, "tenant") if tenant is not None else None,
         admin=_admin(logins, data.get("admin")),

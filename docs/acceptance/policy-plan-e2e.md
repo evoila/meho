@@ -149,7 +149,9 @@ the test process. This test runs them on a whole running install.
   the kind of the error (its class name), and the line number when the
   YAML parser gives one. A fault in the file's content adds where it is,
   in the runner's own words (see "Write the stand-in file").
-- It never prints or writes a token. Everything it prints or writes
+- It never prints or writes a token or a refresh token. They come from
+  the environment only, and never go on a command line or into a file.
+  Everything it prints or writes
   goes through one writer, which also hides every token it read and
   checks the text for each one, as it is, as JSON writes it and as
   Python writes it. If one is still there, it writes nothing and ends
@@ -184,6 +186,42 @@ the test process. This test runs them on a whole running install.
 - Each line is saved as soon as its way in finishes. If the run stops
   early, it still writes the lines that ran, with only the kind of fault.
 
+## A run that is longer than a token's life
+
+On a real install a token often lives only a few minutes (5 minutes is a
+common setting). A run that is longer gets HTTP 401 on its later calls,
+and at the end it cannot reject its own waiting requests.
+
+- **Without a refresh token**, a login works with its one token for the
+  whole run. Then the whole run must be shorter than the token's life.
+- **With a refresh token**, the runner gets a new token during the run.
+  Name the refresh token of a login in `refresh_token_env`, and give the
+  token address and the client name of the install in `renew`. The
+  runner asks the token address with the refresh token in the body of
+  the request (the refresh token grant of OAuth 2.0), never in the
+  address.
+
+A login with a refresh token gets a new token:
+
+- at its first use, because the life of the token from the environment
+  is not known;
+- again when half of the new token's life (`expires_in` in the answer of
+  the token address) has passed;
+- once more when MEHO answers HTTP 401. Then the call is sent again
+  once, with the new token.
+
+When the token address gives a new refresh token, the runner uses it
+from then on. Each new token and refresh token is hidden in every
+output, like the ones from the environment.
+
+The clean-up at the end gets a new token for the admin login first. So
+it can reject the requests of the run also after a long run.
+
+When a renewal fails, the runner starts no new case. It still tries the
+clean-up, prints each request that may still wait as a `[left]` line,
+says which login's token could not be renewed, and ends with exit code
+1.
+
 ## Write the stand-in file
 
 The stand-in file is YAML. It says which real operation of the install
@@ -197,7 +235,8 @@ holds its token. An example with made-up names:
 | `install` | The address of the test install: `https://`, or `http://` for `localhost` and the loopback address. |
 | `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
-| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. |
+| `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
+| `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). `client_id`: the client name that the tokens were made for. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
 | `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. |
 | `roles` | The login of each role, for the "who approves" cases. |
@@ -223,6 +262,7 @@ repo:
 ```bash
 python3 scripts/acceptance/policy_plan_cases.py --out cases.json
 export PPE_ADMIN_TOKEN=...      # and every other variable the stand-in file names
+export PPE_ADMIN_REFRESH=...    # only for a login with refresh_token_env
 python3 scripts/acceptance/policy_plan_e2e.py \
   --cases cases.json --stand-in stand-in.yaml --out results.jsonl
 ```

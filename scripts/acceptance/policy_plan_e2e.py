@@ -36,6 +36,10 @@ while that field exists, in ``/api/v1/health``. The run has one tenant ID,
 fixed at the start from the named ``tenant`` or from the admin's health
 answer; every login must be able to use it, or the run stops before any call.
 
+A login with a refresh token renews its token during the run. When a
+renewal fails, the run starts no new case, still tries the clean-up, and
+ends with exit code 1.
+
 Usage::
 
     python3 scripts/acceptance/policy_plan_cases.py --out cases.json
@@ -51,6 +55,7 @@ How to read the result: docs/acceptance/policy-plan-e2e.md.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -64,7 +69,15 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from policy_plan_cases import GROUP_OF_ROLE
-from policy_plan_install import Hider, Install, Reply, SecretLeftError, answer_word, quote
+from policy_plan_install import (
+    Hider,
+    Install,
+    RenewalError,
+    Reply,
+    SecretLeftError,
+    answer_word,
+    quote,
+)
 from policy_plan_standin import (
     Login,
     Operation,
@@ -297,7 +310,7 @@ class Runner:
 
     def start(self) -> None:
         """Fix the tenant ID and check every login with it; then the level of each operation."""
-        admin = self.install.rest("GET", "/api/v1/health", self.s.admin.token)
+        admin = self.install.rest("GET", "/api/v1/health", self.s.admin.key)
         check_test_install(admin)
         tenant = _tenant_of(admin)
         if not tenant:
@@ -307,7 +320,7 @@ class Runner:
             )
         self.install.tenant = tenant
         for login in self.s.logins.values():
-            reply = self.install.rest("GET", "/api/v1/health", login.token)
+            reply = self.install.rest("GET", "/api/v1/health", login.key)
             # A role limit comes after the tenant check: that login may use the tenant.
             if not _limit(reply) and _tenant_of(reply) != tenant:
                 raise RefusedError(
@@ -316,7 +329,7 @@ class Runner:
                 )
         for level, op in self.s.levels.items():
             reply = self.install.rest(
-                "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
+                "POST", "/api/v1/operations/preview", self.s.admin.key, op.body()
             )
             problem = _preview_problem(reply, self.unavailable_ok)
             got = reply.body.get("safety_level") if problem is None else None
@@ -348,7 +361,14 @@ class Runner:
         made after any lookup. The lookup only names what it finds, so a person
         can reject it. Each lookup and each reject stands alone: any fault
         gives a ``[left]`` line.
+
+        It renews the admin's token first, so it can reject also after a long
+        run. When that fails, each call below tries once more, and a failed
+        try is a ``[left]`` line.
         """
+        if self.s.admin.key.can_renew:
+            with contextlib.suppress(RenewalError):
+                self.s.admin.key.renew()
         for ref, name in self.open_refs.items():
             try:
                 self._look_up(ref, name)
@@ -364,7 +384,7 @@ class Runner:
         """One ``[left]`` line for *ref*, with the requests the lookup finds now."""
         where = f"work reference {ref} of the login {name}: the call gave no clear answer"
         found = self.install.rest(
-            "GET", f"/api/v1/approvals?status=all&work_ref={quote(ref)}", self.s.admin.token
+            "GET", f"/api/v1/approvals?status=all&work_ref={quote(ref)}", self.s.admin.key
         )
         if found.code != 200 or not isinstance(found.body, list):
             self.left.append(f"{where}; the lookup answered HTTP {found.code}")
@@ -392,7 +412,7 @@ class Runner:
         reply = self.install.rest(
             "POST",
             f"/api/v1/approvals/{quote(request)}/reject",
-            self.s.admin.token,
+            self.s.admin.key,
             {"reason": reason},
         )
         where = f"request {request} of the login {name}"
@@ -407,7 +427,7 @@ class Runner:
         if answer.get("decision") != "rejected" or answer.get("approval_request_id") != request:
             self.left.append(f"{where}: the reject answer does not confirm the reject")
             return
-        read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.token)
+        read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.key)
         status = read.body.get("status") if read.ok else None
         if status != "rejected":
             self.left.append(
@@ -425,8 +445,8 @@ class Runner:
 
     def _preview(self, login: Login, op: Operation, way: str, ref: str) -> Reply:
         if way == "mcp":
-            return self.install.mcp(login.token, "preview_operation", op.body(), ref)
-        return self.install.rest("POST", "/api/v1/operations/preview", login.token, op.body(), ref)
+            return self.install.mcp(login.key, "preview_operation", op.body(), ref)
+        return self.install.rest("POST", "/api/v1/operations/preview", login.key, op.body(), ref)
 
     def call(self, login: Login, op: Operation, way: str) -> dict[str, Any]:
         """Send one call that may run; ``{"sent": False, "why": ...}`` when it may not be sent.
@@ -448,9 +468,9 @@ class Runner:
             body["preview_hash"] = preview.body["preview_hash"]
         self.open_refs[ref] = login.name
         if way == "mcp":
-            answer = self.install.mcp(login.token, "call_operation", body, ref)
+            answer = self.install.mcp(login.key, "call_operation", body, ref)
         else:
-            answer = self.install.rest("POST", "/api/v1/operations/call", login.token, body, ref)
+            answer = self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
         request = self._collect(reply, ref, login)
@@ -470,7 +490,7 @@ class Runner:
         request = extras.get("approval_request_id") if isinstance(extras, dict) else None
         if not isinstance(request, str) or not _UUID.fullmatch(request):
             return None
-        read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.token)
+        read = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", self.s.admin.key)
         if not read.ok or read.body.get("work_ref") != ref:
             self.left.append(
                 f"request {request} of the login {login.name}: the call gave its ID back, "
@@ -487,14 +507,14 @@ class Runner:
         self, reply: dict[str, Any], ref: str, op: Operation
     ) -> tuple[dict[str, Any] | None, str | None]:
         """The audit row of a call, and why the lookup failed (None when it worked)."""
-        token = self.s.admin.token
+        key = self.s.admin.key
         audit_id = reply.get("audit_id")
         if isinstance(audit_id, str) and _UUID.fullmatch(audit_id):
-            found = self.install.rest("GET", f"/api/v1/audit/show/{audit_id}", token)
+            found = self.install.rest("GET", f"/api/v1/audit/show/{audit_id}", key)
             if not found.ok:
                 return None, f"the audit row could not be read (HTTP {found.code})"
             return found.body, None
-        found = self.install.rest("GET", f"/api/v1/audit/by-work-ref/{quote(ref)}", token)
+        found = self.install.rest("GET", f"/api/v1/audit/by-work-ref/{quote(ref)}", key)
         if not found.ok:
             return None, f"the audit rows could not be looked up (HTTP {found.code})"
         rows = found.body.get("rows")
@@ -562,7 +582,7 @@ class Runner:
         if way == "explain":
             return self._explain(line, case["caller"], login, op)
         if way == "mcp_preview":
-            reply = self.install.mcp(login.token, "preview_operation", op.body(), self._ref())
+            reply = self.install.mcp(login.key, "preview_operation", op.body(), self._ref())
             if not _good_preview(reply, self.unavailable_ok):
                 line.fail(str(_preview_problem(reply, self.unavailable_ok)))
                 return line
@@ -633,7 +653,7 @@ class Runner:
         if isinstance(found, str):
             return [_mark(line, found)]
         reader, request = found
-        reply = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", reader.token)
+        reply = self.install.rest("GET", f"/api/v1/approvals/{quote(request)}", reader.key)
         detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
         if reply.code == 403 and detail == "insufficient_role":
             # Only this refusal says the role may not approve; any other 403 is a fault.
@@ -727,9 +747,7 @@ class Runner:
                     f"the stand-in file names no operation for the rule {case['rule']}"
                 )
             ]
-        reply = self.install.rest(
-            "POST", "/api/v1/operations/preview", self.s.admin.token, op.body()
-        )
+        reply = self.install.rest("POST", "/api/v1/operations/preview", self.s.admin.key, op.body())
         if not _good_preview(reply, self.unavailable_ok):
             line.fail(str(_preview_problem(reply, self.unavailable_ok)))
             return [line]
@@ -878,6 +896,10 @@ def main(
     except RefusedError as exc:
         _say(hider, str(exc))
         return 2
+    except RenewalError as exc:
+        # Its text is the runner's own sentence: a login name and an HTTP code.
+        _say(hider, f"the run stopped: {exc}")
+        code = 1
     except Exception as exc:
         # Only the kind of fault: its text may hold a value. What ran is still written.
         _say(hider, f"the run stopped: {type(exc).__name__}")

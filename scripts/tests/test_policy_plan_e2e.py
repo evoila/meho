@@ -28,16 +28,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
 from policy_plan_e2e_fixture import (
+    CLIENT_ID,
+    LOGINS,
     PLAN,
+    REFRESH,
     SECRET,
     TENANT,
+    TOKEN_PATH,
     TOKENS,
     FakeInstall,
     stand_in_env,
     stand_in_text,
+    with_renewal,
     write_cli,
 )
-from policy_plan_install import Hider, Install, SecretLeftError
+from policy_plan_install import Hider, Install, Key, Renewal, RenewalError, SecretLeftError
 from policy_plan_standin import StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
@@ -1070,3 +1075,158 @@ class RunnerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+#: The paths of the calls that make a case. None of them may follow a failed renewal.
+_CASE_PATHS = (
+    "/api/v1/operations/preview",
+    "/api/v1/operations/call",
+    "/mcp",
+    "/api/v1/policy/explain",
+)
+
+
+class RenewalTest(unittest.TestCase):
+    """A login with a refresh token renews its token during a long run."""
+
+    setUp = RunnerTest.setUp
+    run_runner = RunnerTest.run_runner
+
+    def renewing_run(self) -> tuple[int, str, str, list[dict[str, Any]]]:
+        return self.run_runner(edit=with_renewal(self.install.url))
+
+    def test_a_run_longer_than_the_token_life_passes_with_renewals(self) -> None:
+        # Each token ends after 20 calls: the run is much longer than that.
+        self.install.token_uses = 20
+        code, text, _, lines = self.renewing_run()
+        self.assertEqual(code, 0, text)
+        self.assertFalse([x for x in lines if x["result"] == "fail"])
+        self.assertGreater(self.install.unauthorized, 0)
+        # One renewal at the first use of each login, and more after a token ended.
+        self.assertGreater(len(self.install.renewals), len(LOGINS))
+
+    def test_the_same_run_without_a_refresh_token_fails(self) -> None:
+        self.install.token_uses = 20
+        code, text, _, _ = self.run_runner()
+        self.assertEqual(code, 1, text)
+        self.assertEqual(self.install.renewals, [])
+
+    def test_it_renews_before_the_token_ends(self) -> None:
+        # A clock that moves one second at each look: a token lives 16 seconds.
+        ticks = iter(range(10**9))
+        self.install.expires_in = 16
+        self.install.token_uses = 30
+        with unittest.mock.patch("policy_plan_install._now", lambda: float(next(ticks))):
+            code, text, _, _ = self.renewing_run()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.install.unauthorized, 0)
+        self.assertGreater(len(self.install.renewals), len(LOGINS))
+
+    def test_after_renewals_the_cleanup_renews_first_and_rejects_every_request(self) -> None:
+        self.install.token_uses = 20
+        code, text, _, _ = self.renewing_run()
+        self.assertEqual(code, 0, text)
+        self.assertTrue(self.install.requests)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn(f"rejected at the end: {len(self.install.requests)}; may still wait: 0", text)
+        paths = [x["path"] for x in self.install.log]
+        first_reject = next(i for i, path in enumerate(paths) if path.endswith("/reject"))
+        before = self.install.log[first_reject - 1]
+        self.assertEqual((before["path"], before.get("renewed")), (TOKEN_PATH, "admin"))
+
+    def test_a_failed_renewal_stops_the_cases_and_still_tries_the_cleanup(self) -> None:
+        self.install.token_uses = 20
+        self.install.fail_renewals_after = 8
+        code, text, err, lines = self.renewing_run()
+        self.assertEqual(code, 1, text)
+        self.assertIn("could not be renewed (HTTP 400)", err)
+        self.assertTrue(lines)
+        self.assertEqual(len(self.install.renewals), 8)
+        paths = [x["path"] for x in self.install.log]
+        # The ninth renewal is the first that fails: in the middle of the cases.
+        first_failed = [i for i, path in enumerate(paths) if path == TOKEN_PATH][8]
+        after = paths[first_failed + 1 :]
+        self.assertFalse([path for path in after if path in _CASE_PATHS], after)
+        # The cleanup still tried: the admin's renewal and a reject came after it.
+        self.assertTrue([path for path in after if path.endswith("/reject")])
+        waiting = [r for r in self.install.requests.values() if r["status"] == "pending"]
+        self.assertTrue(waiting)
+        left = "\n".join(x for x in text.splitlines() if x.startswith("[left]"))
+        for request in waiting:
+            self.assertTrue(request["id"] in left or request["work_ref"] in left, request)
+
+    def test_no_token_or_refresh_token_reaches_any_output(self) -> None:
+        for fail_after in (None, 8):
+            with self.subTest(fail_after=fail_after):
+                self.install.token_uses = 20
+                self.install.fail_renewals_after = fail_after
+                self.install.all_expired = False
+                code, text, err, _ = self.renewing_run()
+                self.assertEqual(code, 0 if fail_after is None else 1, text)
+                written = (self.folder / "results.jsonl").read_text()
+                secrets = [*TOKENS.values(), *REFRESH.values(), *self.install.issued]
+                secrets += self.install.given_refresh
+                self.assertGreater(len(secrets), len(TOKENS) + len(REFRESH))
+                for secret in secrets:
+                    for output in (text, err, written):
+                        self.assertNotIn(secret, output)
+        # The refresh token goes in the body of the request, never in its address.
+        self.assertEqual(set(self.install.token_paths), {TOKEN_PATH})
+
+    def test_a_refresh_token_needs_the_token_address_and_a_safe_address(self) -> None:
+        def no_renew(data: dict[str, Any]) -> None:
+            with_renewal(self.install.url)(data)
+            del data["renew"]
+
+        code, _, err, _ = self.run_runner(edit=no_renew)
+        self.assertEqual(code, 2)
+        self.assertIn("refresh_token_env: needs renew (token_url and client_id)", err)
+
+        def plain_http(data: dict[str, Any]) -> None:
+            with_renewal(self.install.url)(data)
+            data["renew"]["token_url"] = "http://sso.example.test/token"
+
+        code, _, err, _ = self.run_runner(edit=plain_http)
+        self.assertEqual(code, 2)
+        self.assertIn("renew.token_url: must be https://", err)
+        self.assertEqual(self.install.log, [])
+
+
+class KeyTest(unittest.TestCase):
+    def test_a_renewed_token_and_refresh_token_are_hidden_at_once(self) -> None:
+        with FakeInstall() as install:
+            hider = Hider()
+            renewal = Renewal(install.url + TOKEN_PATH, CLIENT_ID)
+            key = Key("admin", TOKENS["admin"], hider, REFRESH["admin"], renewal)
+            token = key.token()
+            self.assertIn(token, install.issued)
+            self.assertEqual(hider(f"{token} {install.given_refresh[0]}"), "*** ***")
+            self.assertEqual(key.renewals, 1)
+
+    def test_a_key_without_a_refresh_token_never_renews(self) -> None:
+        key = Key("admin", TOKENS["admin"], Hider())
+        self.assertEqual(key.token(), TOKENS["admin"])
+        self.assertFalse(key.can_renew)
+        with self.assertRaises(RenewalError):
+            key.renew()
+
+    def test_an_answer_with_no_token_is_a_failed_renewal(self) -> None:
+        with FakeInstall() as install:
+            renewal = Renewal(install.url + TOKEN_PATH, CLIENT_ID)
+            for answer, code in (
+                ((200, {"token_type": "Bearer"}), 200),
+                ((200, {"access_token": ""}), 200),
+                ((200, ["not", "an", "object"]), 200),
+                ((503, {"error": "temporarily_unavailable"}), 503),
+            ):
+                install.token_answer = answer
+                hider = Hider()
+                key = Key("admin", TOKENS["admin"], hider, REFRESH["admin"], renewal)
+                with self.assertRaisesRegex(RenewalError, rf"could not be renewed \(HTTP {code}\)"):
+                    key.token()
+                self.assertEqual(key.renewals, 0)
+        # No answer at all: nothing listens on that address any more.
+        key = Key("admin", TOKENS["admin"], Hider(), REFRESH["admin"], renewal)
+        with self.assertRaisesRegex(RenewalError, r"could not be renewed \(HTTP 0\)"):
+            key.token()

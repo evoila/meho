@@ -2155,6 +2155,16 @@ async def preview_operation(
         target=resolved_target,
         params=params,
     )
+    if envelope.get("status") == "ok" and resolved_target is not None:
+        from meho_backplane.topology.advisory import build_operation_topology_advisory
+
+        advisory = await build_operation_topology_advisory(
+            operator.tenant_id,
+            target_name=getattr(resolved_target, "name", None),
+            params=params,
+        )
+        if advisory is not None:
+            envelope["topology_impact"] = advisory
     _log.info(
         "preview_operation",
         connector_id=connector_id,

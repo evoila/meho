@@ -1120,6 +1120,20 @@ async def _render_detail_modal(
     operations = await operations_for(
         get_sessionmaker(), tenant_id=session.tenant_id, rows=[approval]
     )
+    from meho_backplane.topology.advisory import build_operation_topology_advisory
+
+    approval_target_name = getattr(approval, "target_name", None)
+    if not approval_target_name and isinstance(getattr(approval, "proposed_effect", None), dict):
+        raw_t = approval.proposed_effect.get("target")
+        if isinstance(raw_t, str):
+            approval_target_name = raw_t
+        elif isinstance(raw_t, dict) and isinstance(raw_t.get("name"), str):
+            approval_target_name = raw_t["name"]
+    topology_impact = await build_operation_topology_advisory(
+        session.tenant_id,
+        target_name=approval_target_name,
+        params=approval.params if isinstance(approval.params, dict) else None,
+    )
     context: dict[str, object] = {
         "request": project_request_to_view(
             approval,
@@ -1128,6 +1142,7 @@ async def _render_detail_modal(
             operation=operation_of(operations, approval),
             reader=operator,
         ),
+        "topology_impact": topology_impact,
         # Redacted reviewer context (#3353), resolved from the shared
         # resolver so the modal renders the same substance ``meho approvals
         # show`` does. Always present in this context (StrictUndefined-safe)

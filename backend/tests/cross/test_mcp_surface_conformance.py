@@ -320,6 +320,7 @@ OPERATOR_SURFACE_SORTED: tuple[str, ...] = (
     "meho_topology_bulk_import",
     "meho_topology_create_node",
     "meho_topology_delete_node",
+    "meho_topology_refresh",
     "meho_topology_unannotate",
     "query_audit",
     "update_doc_collections",

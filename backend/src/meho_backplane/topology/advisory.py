@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Fail-open topology blast-radius advisories for operation previews and approvals.
+
+Given a ``(tenant_id, target_name, params)`` triple from ``preview_operation``
+or an Approval Review modal, resolves the most specific tracked topology node
+(first checking common resource parameter keys like ``vm``, ``host``,
+``datastore``, ``node``, ``cluster``, ``gateway``, ``ip``, ``fqdn``; then
+falling back to the target root node) and runs :func:`analyze_impact`.
+
+Strictly fail-open: any DB or lookup error logs at debug level and returns
+``None`` so a topology issue never blocks an operation preview or approval.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import quote
+
+import structlog
+
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.topology.explore import analyze_impact
+from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
+
+__all__ = ["build_operation_topology_advisory"]
+
+_log = structlog.get_logger(__name__)
+
+#: Ordered parameter keys inspected to find a specific resource anchor before
+#: falling back to the target's root topology node.
+_PARAM_ANCHOR_KEYS: tuple[str, ...] = (
+    "vm",
+    "vm_name",
+    "vm_id",
+    "host",
+    "host_name",
+    "datastore",
+    "datastore_name",
+    "cluster",
+    "cluster_name",
+    "node",
+    "node_name",
+    "gateway",
+    "segment",
+    "pool",
+    "virtual_service",
+    "virtualservice",
+    "domain",
+    "server",
+    "hostname",
+    "fqdn",
+    "ip",
+    "name",
+)
+
+
+def _candidate_anchors(
+    target_name: str | None,
+    params: Mapping[str, Any] | None,
+) -> list[tuple[str, str | None]]:
+    """Return ordered ``(anchor_query, optional_node_kind)`` candidates."""
+    candidates: list[tuple[str, str | None]] = []
+    seen: set[tuple[str, str | None]] = set()
+    if isinstance(params, Mapping):
+        for key in _PARAM_ANCHOR_KEYS:
+            val = params.get(key)
+            if isinstance(val, str) and val.strip():
+                cand = (val.strip(), None)
+                if cand not in seen:
+                    seen.add(cand)
+                    candidates.append(cand)
+    if isinstance(target_name, str) and target_name.strip():
+        t_cand = (target_name.strip(), "target")
+        if t_cand not in seen:
+            seen.add(t_cand)
+            candidates.append(t_cand)
+    return candidates
+
+
+def _format_summary(
+    *,
+    anchor_name: str,
+    dependent_count: int,
+    by_kind: Mapping[str, int],
+    high_risk: list[str],
+    unhealthy_upstream: list[dict[str, Any]],
+) -> str:
+    if dependent_count == 0:
+        base = f"{anchor_name} has no tracked downstream dependents"
+    else:
+        breakdown = ", ".join(
+            f"{cnt} {kind}" for kind, cnt in sorted(by_kind.items(), key=lambda kv: (-kv[1], kv[0]))
+        )
+        base = f"Affects {dependent_count} downstream asset(s) ({breakdown})"
+    notes: list[str] = []
+    if high_risk:
+        notes.append(f"{len(high_risk)} high-risk ({', '.join(high_risk[:3])})")
+    if unhealthy_upstream:
+        notes.append(f"{len(unhealthy_upstream)} unhealthy upstream sensor(s)")
+    if notes:
+        return f"{base}; {'; '.join(notes)}."
+    return f"{base}."
+
+
+async def build_operation_topology_advisory(
+    tenant_id: uuid.UUID,
+    *,
+    target_name: str | None = None,
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Compute a compact topology blast-radius advisory, or ``None`` if untracked."""
+    candidates = _candidate_anchors(target_name, params)
+    if not candidates:
+        return None
+    try:
+        advisory_op = Operator(
+            sub="system:topology-advisory",
+            raw_jwt="",
+            tenant_id=tenant_id,
+            tenant_role=TenantRole.OPERATOR,
+            in_code_kind="system",
+        )
+        for query, kind in candidates:
+            try:
+                result = await analyze_impact(
+                    advisory_op,
+                    query,
+                    kind=kind,
+                )
+            except (NodeNotFoundError, AmbiguousNodeError):
+                continue
+            root = result.get("root") or {}
+            anchor_name = str(root.get("name") or query)
+            dep_count = int(result.get("blast_radius_count") or 0)
+            by_kind = dict(result.get("by_kind") or {})
+            high_risk = [str(item) for item in (result.get("high_risk_impacted") or [])]
+            unhealthy_up = list(result.get("unhealthy_upstream_causes") or [])
+            return {
+                "anchor": {
+                    "name": anchor_name,
+                    "kind": root.get("kind"),
+                    "health": (root.get("health") or {}).get("effective_state", "none"),
+                },
+                "dependent_count": dep_count,
+                "dependents_by_kind": by_kind,
+                "high_risk_dependents": high_risk[:10],
+                "upstream_unhealthy_root_causes": unhealthy_up[:5],
+                "summary": _format_summary(
+                    anchor_name=anchor_name,
+                    dependent_count=dep_count,
+                    by_kind=by_kind,
+                    high_risk=high_risk,
+                    unhealthy_upstream=unhealthy_up,
+                ),
+                "topology_url": f"/ui/topology?view=graph&name={quote(anchor_name, safe='')}",
+            }
+    except Exception as exc:  # pragma: no cover - fail-open safety net
+        _log.debug(
+            "topology_advisory_skipped",
+            tenant_id=str(tenant_id),
+            target=target_name,
+            error=str(exc),
+        )
+    return None

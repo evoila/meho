@@ -388,6 +388,22 @@ Then undo the changes on your laptop:
   `sudo rm /usr/local/share/ca-certificates/meho-ca.crt && sudo update-ca-certificates --fresh`.
   On Fedora or RHEL:
   `sudo rm /etc/pki/ca-trust/source/anchors/meho-ca.crt && sudo update-ca-trust`.
+- Remove the login that the CLI saved. The CLI has no logout command.
+  It keeps a settings file with the address of MEHO and the full path
+  of `meho-ca.crt`, and it keeps your login tokens. `meho login`
+  printed where the tokens are:
+    - If it named a credentials file, remove both files:
+      `rm ~/.config/meho/config.json ~/.config/meho/credentials.json`.
+    - If it said "OS keyring" (this can happen on Linux), remove the
+      settings file and the tokens in the keyring:
+      `rm ~/.config/meho/config.json` and
+      `secret-tool clear service meho username https://meho.localhost`.
+
+    If you use the CLI with another MEHO too, log in to it again after
+    this.
+
+- Remove the file `meho-ca.crt`. Run this in the folder where you ran
+  Step 5: `rm meho-ca.crt`.
 - Remove `/usr/local/bin/meho` if you do not want the CLI any more.
 
 A new install makes a new certificate. If you use the trust store,

@@ -323,7 +323,7 @@ kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 
 
 **Finish the first sign-in in a browser first.** Do this before you
 run `meho login`. At the first sign-in, the login system (Keycloak) asks
-the first admin for three more steps. They can take longer than the code
+the first admin for four more steps. They can take longer than the code
 of `meho login` is valid (10 minutes).
 
 Have this ready:
@@ -364,10 +364,17 @@ Then:
    shows a certificate warning, stop. Do not type the password.
 2. Sign in with the user name and the temporary password.
 3. **Set up the one-time code app.** Scan the QR code with the app and
-   type the code that the app shows. Keycloak then shows twelve recovery
-   codes once. Save them in your safe place.
+   type the code that the app shows.
 4. **Set a new password.** Keep it in your own key store.
 5. **Fill in the profile:** email, first name and last name.
+6. **Save the recovery codes.** Keycloak shows twelve recovery codes
+   once. Save them in your safe place. Each works one time, instead of
+   the code from the app.
+
+Keycloak shows these pages in the order of its required actions
+(in the Keycloak admin console: **Authentication**, then **Required
+actions**). MEHO does not change that order. If someone changed it
+there, the same pages come in another order.
 
 The first sign-in is done, and the temporary password no longer works.
 Clear the clipboard.

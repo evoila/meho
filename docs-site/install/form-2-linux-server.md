@@ -361,9 +361,9 @@ the group `MEHO-Admins`, the admins of the first tenant, and in the group
    the address is the one you installed, and go on. See
    [The console certificate](#the-console-certificate).
 4. Log in as the admin, with the temporary password. The login page
-   asks you to set a new password and to set up an authenticator app for
-   one-time codes. Then it shows recovery codes. Keep them in your key
-   store.
+   asks you to set up an authenticator app for one-time codes, then to
+   set a new password, then for your email, first name and last name.
+   Then it shows twelve recovery codes. Keep them in your key store.
 5. Copy the unseal key to your key store, for example your password
    manager or a safe:
 

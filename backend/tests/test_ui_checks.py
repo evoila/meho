@@ -132,6 +132,7 @@ def _seed_sensor(
     name: str,
     last_state: str = "ok",
     runner_name: str | None = None,
+    last_evidence: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     now = datetime.now(UTC)
     sensor_id = uuid.uuid4()
@@ -159,7 +160,7 @@ def _seed_sensor(
                     for_seconds=0,
                     last_state=last_state,
                     last_value=3,
-                    last_evidence={"observed": 3},
+                    last_evidence=last_evidence or {"observed": 3},
                     last_evaluated_at=now - timedelta(seconds=30),
                     state_since=now - timedelta(hours=1),
                     identity_sub="__sensor__",
@@ -324,6 +325,48 @@ def test_detail_renders_member_table() -> None:
     assert "disk-space" in body  # member sensor name
     assert "vmware.vm.list" in body  # member op id
     assert "degraded" in body  # the member + rollup badge
+
+
+def _detail_of_one_member(last_evidence: dict[str, Any]) -> str:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    sid = _seed_sensor(
+        tenant_id=_TENANT_A, name="vm-count", last_state="unknown", last_evidence=last_evidence
+    )
+    dash_id = _seed_dashboard(tenant_id=_TENANT_A, name="daily", sensor_ids=[sid])
+    client, mock = _client_with_role(tenant_id=_TENANT_A)
+    try:
+        response = client.get(f"/ui/checks/{dash_id}")
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    return response.text
+
+
+def test_detail_shows_the_http_status_of_a_failed_call() -> None:
+    """A member whose last call got HTTP 404 shows the status."""
+    body = _detail_of_one_member(
+        {
+            "reason": "dispatch_not_ok",
+            "dispatch_status": "error",
+            "dispatch_error": "connector_error: HTTPStatusError",
+            "http_status": 404,
+        }
+    )
+    assert 'data-testid="member-failed-call">Call failed: HTTP 404</div>' in body
+
+
+def test_detail_shows_the_phase_of_a_call_with_no_answer() -> None:
+    """A member whose last call could not connect shows the phase."""
+    body = _detail_of_one_member(
+        {"reason": "dispatch_not_ok", "dispatch_status": "error", "phase": "connect"}
+    )
+    assert "Call failed with no answer, at: connect" in body
+
+
+def test_detail_shows_no_failed_call_line_for_a_check_that_answered() -> None:
+    """A member whose rule ran shows no failed-call line."""
+    body = _detail_of_one_member({"observed": 3, "path": "$.count"})
+    assert 'data-testid="member-failed-call"' not in body
 
 
 def _detail_of_mixed_dashboard() -> str:

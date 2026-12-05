@@ -173,6 +173,11 @@ from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
 from meho_backplane.operations.dispatcher import dispatch
+from meho_backplane.operations.failed_call import (
+    FailedCall,
+    FailedCallCapture,
+    failed_call_capture_var,
+)
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.operations.reducer import FullResultCapture, full_result_capture_var
 from meho_backplane.operations.shutdown_drain import is_draining
@@ -386,6 +391,18 @@ def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
     return AssertionOutcome(state="unknown", value=None, evidence=evidence)
 
 
+def _failed_call_evidence(call: FailedCall | None) -> dict[str, object]:
+    """The HTTP status, or the phase, of the call that failed.
+
+    Only the facts the call had: a call with an HTTP answer has no phase,
+    and a call with no answer has no status.
+    """
+    if call is None:
+        return {}
+    facts = {"http_status": call.http_status, "phase": call.phase}
+    return {key: value for key, value in facts.items() if value is not None}
+
+
 def _target_resolution_outcome(envelope: dict[str, object]) -> AssertionOutcome:
     """Map a #136/#2110 target-resolution error envelope to an ``unknown`` outcome.
 
@@ -506,6 +523,8 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             # the shortened result, so the rule runs over every row.
             capture = FullResultCapture()
             token = full_result_capture_var.set(capture)
+            failed = FailedCallCapture()
+            failed_token = failed_call_capture_var.set(failed)
             # A Sensor always reads the default view, with secret values
             # hidden. The create, edit and import checks refuse
             # ``reveal_secret``; a stored row that has it runs without it.
@@ -519,6 +538,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
                     params=params,
                 )
             finally:
+                failed_call_capture_var.reset(failed_token)
                 full_result_capture_var.reset(token)
     except TimeoutError:
         return _unknown_outcome(
@@ -540,6 +560,11 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             "dispatch_not_ok",
             dispatch_status=result.status,
             dispatch_error=result.error,
+            **(
+                _failed_call_evidence(failed.call)
+                if get_settings().checks_failed_call_details
+                else {}
+            ),
             **extra,
         )
 

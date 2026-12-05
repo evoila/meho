@@ -72,7 +72,12 @@
                   {{ badge("paused", variant="outline", size="xs") }}
                 {% endif %}
               </td>
-              <td><span class="badge {{ m.raw_state_badge }} badge-sm">{{ m.raw_state }}</span></td>
+              <td>
+                <span class="badge {{ m.raw_state_badge }} badge-sm">{{ m.raw_state }}</span>
+                {% if m.failed_call %}
+                  <div class="mt-1 text-xs text-error font-mono break-all" data-testid="member-failed-call">{{ m.failed_call }}</div>
+                {% endif %}
+              </td>
               <td>
                 <span class="badge {{ m.effective_state_badge }} badge-sm">{{ m.effective_state }}</span>
                 {% if m.pending %}

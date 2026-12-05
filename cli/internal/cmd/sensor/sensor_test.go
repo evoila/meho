@@ -332,7 +332,7 @@ func TestBuildCreateBodyCron(t *testing.T) {
 
 // runCreateCapturingRawBody runs `meho sensor create` against a test server
 // and returns the raw JSON body the CLI sent.
-func runCreateCapturingRawBody(t *testing.T, runner string) map[string]any {
+func runCreateCapturingRawBody(t *testing.T, runner, assertion string) map[string]any {
 	t.Helper()
 	var raw map[string]any
 	mux := http.NewServeMux()
@@ -353,7 +353,7 @@ func runCreateCapturingRawBody(t *testing.T, runner string) map[string]any {
 		Name:              "disk",
 		ConnectorID:       "vmware-rest-9.0",
 		OpID:              "vmware.vm.list",
-		AssertionArg:      stubAssertion,
+		AssertionArg:      assertion,
 		CadenceKind:       "interval",
 		IntervalSeconds:   60,
 		Runner:            runner,
@@ -365,14 +365,14 @@ func runCreateCapturingRawBody(t *testing.T, runner string) map[string]any {
 }
 
 func TestRunCreateLeavesRunnerNameOutWhenUnset(t *testing.T) {
-	raw := runCreateCapturingRawBody(t, "")
+	raw := runCreateCapturingRawBody(t, "", stubAssertion)
 	if _, ok := raw["runner_name"]; ok {
 		t.Errorf("runner_name must be left out of the body when --runner is unset; got %v", raw)
 	}
 }
 
 func TestRunCreateSendsRunnerName(t *testing.T) {
-	raw := runCreateCapturingRawBody(t, "site-runner")
+	raw := runCreateCapturingRawBody(t, "site-runner", stubAssertion)
 	if raw["runner_name"] != "site-runner" {
 		t.Errorf("expected runner_name=site-runner on the wire; got %v", raw["runner_name"])
 	}
@@ -630,6 +630,46 @@ func TestRunCreateRejectsMalformedAssertion(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "--assertion") {
 		t.Errorf("expected assertion error; got %q", stderr.String())
+	}
+}
+
+const whereAssertionPrefix = `{"select":{"path":"$.hosts[*]","aggregate":"count","where":`
+
+func TestRunCreateSendsExplicitNullWhereValue(t *testing.T) {
+	assertion := whereAssertionPrefix +
+		`{"field":"state","op":"eq","value":null}},"compare":{"type":"threshold","op":"gt","critical":0}}`
+	raw := runCreateCapturingRawBody(t, "", assertion)
+	sel, _ := raw["assertion"].(map[string]any)["select"].(map[string]any)
+	where, _ := sel["where"].(map[string]any)
+	value, ok := where["value"]
+	if !ok || value != nil {
+		t.Errorf("expected where.value=null on the wire; got %v", where)
+	}
+}
+
+func TestRunCreateRejectsWhereWithoutValue(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	defer srv.Close()
+	seedXDGAndToken(t, srv.URL)
+
+	cmd, _, stderr := newRunCmd(t)
+	err := runCreate(cmd, createOptions{
+		Name: "x", ConnectorID: "c-1.0", OpID: "o",
+		AssertionArg: whereAssertionPrefix +
+			`{"field":"connection_state","op":"eq"}},"compare":{"type":"threshold","op":"gt","critical":0}}`,
+		CadenceKind: "interval", IntervalSeconds: 60, BackplaneOverride: srv.URL,
+	})
+	if err == nil {
+		t.Fatalf("expected an error for a where without value")
+	}
+	if called {
+		t.Errorf("no request may be sent")
+	}
+	if !strings.Contains(stderr.String(), "select.where needs a value") {
+		t.Errorf("expected where value message; got %q", stderr.String())
 	}
 }
 

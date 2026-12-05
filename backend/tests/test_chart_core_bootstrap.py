@@ -334,7 +334,10 @@ def test_notes_name_the_first_login_secret_and_the_command_but_no_value() -> Non
     # The Secret keeps the names of the first install, so the notes read
     # them from it and never print the ones from values.
     assert ".Values.coreKeycloak.firstLogin." not in block
-    assert "meho login https://{{ .Values.coreKeycloak.hostname }}" in block
+    assert (
+        "meho login{{ if $madeTls }} --ca-file meho-ca.crt{{ end }} "
+        "https://{{ .Values.coreKeycloak.hostname }}"
+    ) in block
     assert "new password, a name and an email at the first login" in block
     assert "MEHO-Admins" in block
     assert "MEHO-Platform-Admins" in block

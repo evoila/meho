@@ -45851,6 +45851,10 @@
             ],
             "nullable": true,
             "title": "Aggregate"
+          },
+          "where": {
+            "$ref": "#/components/schemas/WhereSpec",
+            "nullable": true
           }
         },
         "additionalProperties": false,
@@ -45859,7 +45863,7 @@
           "path"
         ],
         "title": "SelectSpec",
-        "description": "The select stage: a dotted path and at most one bounded aggregate.\n\nWith no aggregate the path must resolve to a scalar; with an aggregate it\nmust resolve to a list (either a ``[*]`` projection or a directly selected\narray). The path is compiled at model-parse time so an invalid grammar is\na 422, not an evaluation-time surprise."
+        "description": "The select stage: a dotted path and at most one bounded aggregate.\n\nWith no aggregate the path must resolve to a scalar; with an aggregate it\nmust resolve to a list (either a ``[*]`` projection or a directly selected\narray). The path is compiled at model-parse time so an invalid grammar is\na 422, not an evaluation-time surprise. An optional :class:`WhereSpec`\nkeeps only the matching rows before a ``count``."
       },
       "SensorAcknowledgementCreate": {
         "properties": {
@@ -50110,6 +50114,50 @@
         ],
         "title": "VersionResponse",
         "description": "``GET /version`` response body."
+      },
+      "WhereSpec": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Field"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne"
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "nullable": true,
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "op",
+          "value"
+        ],
+        "title": "WhereSpec",
+        "description": "A row filter for a ``count``: keep the rows whose *field* matches.\n\n``op=\"eq\"`` keeps a row whose ``field`` strict-equals ``value``;\n``op=\"ne\"`` keeps a row whose ``field`` does not. Each selected row must\nbe an object. A row without the field counts as having ``null`` there,\nso ``ne`` keeps it (unless ``value`` is ``null``). Example: count the\nhosts whose ``connection_state`` is not ``CONNECTED``."
       },
       "WithdrawRequestBody": {
         "properties": {

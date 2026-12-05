@@ -2376,6 +2376,24 @@ jobs:
       - name: Sync Python environment (locked)
         run: uv sync --locked --all-groups
 
+      - name: Cache fastembed model (drift-guard + slow-lane)
+        # tests/test_operations_meta_tools.py loads the real embedding model.
+        # Same cache entry as the unit shards (same key).
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.fastembed-cache
+          key: fastembed-model-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
+          restore-keys: |
+            fastembed-model-${{ runner.os }}-
+
+      - name: Embedding-model drift guard (evoila/meho#574)
+        # Loads the model once, before pytest, with the same command as in
+        # python-unit-shard. The tests then copy it and download nothing.
+        env:
+          MEHO_WARM_CACHE_DIR: ${{ github.workspace }}/.fastembed-cache
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: *unit-warm-run
+
       - name: Install Helm
         # The tests/test_chart_*.py files render the chart with helm. Same pin
         # as the unit shards; MEHO_REQUIRE_HELM=1 below makes them fail, not
@@ -2411,6 +2429,12 @@ jobs:
         env:
           MEHO_REQUIRE_HELM: "1"
           MEHO_REQUIRE_NODE: "1"
+          # Each test worker starts with a copy of the model that the drift
+          # guard step loaded (#7718, tests/conftest.py).
+          MEHO_TEST_MODEL_CACHE_SEED: ${{ github.workspace }}/.fastembed-cache
+          # No test of this job may download from HuggingFace. A test that
+          # tries fails at once with a clear error (#7734).
+          HF_HUB_OFFLINE: "1"
         run: |
           set -euo pipefail
           mapfile -t FILES < <(uv run python tests/_outside_backend_tests.py)

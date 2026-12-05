@@ -1109,6 +1109,12 @@ const (
 	TopologyPathDirectionUndirected TopologyPathDirection = "undirected"
 )
 
+// Defines values for WhereSpecOp.
+const (
+	WhereSpecOpEq WhereSpecOp = "eq"
+	WhereSpecOpNe WhereSpecOp = "ne"
+)
+
 // Defines values for UnderscoreKindFilter.
 const (
 	UnderscoreKindFilterAll                   UnderscoreKindFilter = "all"
@@ -2442,7 +2448,8 @@ type AssertionSpec struct {
 	// With no aggregate the path must resolve to a scalar; with an aggregate it
 	// must resolve to a list (either a ``[*]`` projection or a directly selected
 	// array). The path is compiled at model-parse time so an invalid grammar is
-	// a 422, not an evaluation-time surprise.
+	// a 422, not an evaluation-time surprise. An optional :class:`WhereSpec`
+	// keeps only the matching rows before a ``count``.
 	Select SelectSpec `json:"select"`
 }
 
@@ -11478,10 +11485,20 @@ type SearchDocsResponse struct {
 // With no aggregate the path must resolve to a scalar; with an aggregate it
 // must resolve to a list (either a “[*]“ projection or a directly selected
 // array). The path is compiled at model-parse time so an invalid grammar is
-// a 422, not an evaluation-time surprise.
+// a 422, not an evaluation-time surprise. An optional :class:`WhereSpec`
+// keeps only the matching rows before a “count“.
 type SelectSpec struct {
 	Aggregate *SelectSpecAggregate `json:"aggregate"`
 	Path      string               `json:"path"`
+
+	// Where A row filter for a ``count``: keep the rows whose *field* matches.
+	//
+	// ``op="eq"`` keeps a row whose ``field`` strict-equals ``value``;
+	// ``op="ne"`` keeps a row whose ``field`` does not. Each selected row must
+	// be an object. A row without the field counts as having ``null`` there,
+	// so ``ne`` keeps it (unless ``value`` is ``null``). Example: count the
+	// hosts whose ``connection_state`` is not ``CONNECTED``.
+	Where *WhereSpec `json:"where,omitempty"`
 }
 
 // SelectSpecAggregate defines model for SelectSpec.Aggregate.
@@ -13631,6 +13648,39 @@ type VersionResponseAgentSwitches1 = int
 
 // VersionResponse_AgentSwitches_AdditionalProperties defines model for VersionResponse.agent_switches.AdditionalProperties.
 type VersionResponse_AgentSwitches_AdditionalProperties struct {
+	union json.RawMessage
+}
+
+// WhereSpec A row filter for a “count“: keep the rows whose *field* matches.
+//
+// “op="eq"“ keeps a row whose “field“ strict-equals “value“;
+// “op="ne"“ keeps a row whose “field“ does not. Each selected row must
+// be an object. A row without the field counts as having “null“ there,
+// so “ne“ keeps it (unless “value“ is “null“). Example: count the
+// hosts whose “connection_state“ is not “CONNECTED“.
+type WhereSpec struct {
+	Field string           `json:"field"`
+	Op    WhereSpecOp      `json:"op"`
+	Value *WhereSpec_Value `json:"value"`
+}
+
+// WhereSpecOp defines model for WhereSpec.Op.
+type WhereSpecOp string
+
+// WhereSpecValue0 defines model for .
+type WhereSpecValue0 = string
+
+// WhereSpecValue1 defines model for .
+type WhereSpecValue1 = int
+
+// WhereSpecValue2 defines model for .
+type WhereSpecValue2 = float32
+
+// WhereSpecValue3 defines model for .
+type WhereSpecValue3 = bool
+
+// WhereSpec_Value defines model for WhereSpec.Value.
+type WhereSpec_Value struct {
 	union json.RawMessage
 }
 
@@ -18549,6 +18599,120 @@ func (t VersionResponse_AgentSwitches_AdditionalProperties) MarshalJSON() ([]byt
 }
 
 func (t *VersionResponse_AgentSwitches_AdditionalProperties) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsWhereSpecValue0 returns the union data inside the WhereSpec_Value as a WhereSpecValue0
+func (t WhereSpec_Value) AsWhereSpecValue0() (WhereSpecValue0, error) {
+	var body WhereSpecValue0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWhereSpecValue0 overwrites any union data inside the WhereSpec_Value as the provided WhereSpecValue0
+func (t *WhereSpec_Value) FromWhereSpecValue0(v WhereSpecValue0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWhereSpecValue0 performs a merge with any union data inside the WhereSpec_Value, using the provided WhereSpecValue0
+func (t *WhereSpec_Value) MergeWhereSpecValue0(v WhereSpecValue0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsWhereSpecValue1 returns the union data inside the WhereSpec_Value as a WhereSpecValue1
+func (t WhereSpec_Value) AsWhereSpecValue1() (WhereSpecValue1, error) {
+	var body WhereSpecValue1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWhereSpecValue1 overwrites any union data inside the WhereSpec_Value as the provided WhereSpecValue1
+func (t *WhereSpec_Value) FromWhereSpecValue1(v WhereSpecValue1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWhereSpecValue1 performs a merge with any union data inside the WhereSpec_Value, using the provided WhereSpecValue1
+func (t *WhereSpec_Value) MergeWhereSpecValue1(v WhereSpecValue1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsWhereSpecValue2 returns the union data inside the WhereSpec_Value as a WhereSpecValue2
+func (t WhereSpec_Value) AsWhereSpecValue2() (WhereSpecValue2, error) {
+	var body WhereSpecValue2
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWhereSpecValue2 overwrites any union data inside the WhereSpec_Value as the provided WhereSpecValue2
+func (t *WhereSpec_Value) FromWhereSpecValue2(v WhereSpecValue2) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWhereSpecValue2 performs a merge with any union data inside the WhereSpec_Value, using the provided WhereSpecValue2
+func (t *WhereSpec_Value) MergeWhereSpecValue2(v WhereSpecValue2) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsWhereSpecValue3 returns the union data inside the WhereSpec_Value as a WhereSpecValue3
+func (t WhereSpec_Value) AsWhereSpecValue3() (WhereSpecValue3, error) {
+	var body WhereSpecValue3
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromWhereSpecValue3 overwrites any union data inside the WhereSpec_Value as the provided WhereSpecValue3
+func (t *WhereSpec_Value) FromWhereSpecValue3(v WhereSpecValue3) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeWhereSpecValue3 performs a merge with any union data inside the WhereSpec_Value, using the provided WhereSpecValue3
+func (t *WhereSpec_Value) MergeWhereSpecValue3(v WhereSpecValue3) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t WhereSpec_Value) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *WhereSpec_Value) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

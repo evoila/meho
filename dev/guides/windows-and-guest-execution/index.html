@@ -3686,7 +3686,7 @@ operation would send. These connectors are typed, so an operation
 that runs without approval has no single such request, and preview
 answers <code>status: "unavailable"</code> — the expected result, not a failure.</p>
 <p>The governed tiers <em>are</em> previewable. Every operation that waits for
-approval (also a <code>caution</code> one such as <code>winsrv.time.set</code>) and every
+approval (for example <code>winsrv.time.set</code>) and every
 <code>destructive</code> operation returns a synthetic preview carrying the same
 redacted proposed-effect the approval park shows the approver —
 resolved with nothing sent, no park, and no audit row — so you can
@@ -3694,6 +3694,14 @@ read the would-be effect of, say, <code>msad.user.delete</code> or
 <code>guest.file.write</code> before you submit it. A destructive delete such as
 <code>windns.record.remove</code> is previewable too; the exact record set it
 would remove is enumerated when it parks for approval.</p>
+<p>One limit: an operation got its approval mark in release 0.50 with its
+level move, for example <code>winsrv.service.stop</code>. While the backplane
+switch <code>PREVIEW_TYPED_WRITES</code> is off (the default), that new mark alone
+does not open its preview. A rule that opened its preview before still
+opens it, for example a stored tenant rule that already asks for
+approval. Its call waits for approval in any case. The preview answer
+names its new level, the reason, who may approve (while the switch
+<code>POLICY_ENGINE_SHADOW</code> is on), and that the call needs approval.</p>
 <p>A credential operation such as <code>msad.user.set-password</code> stays
 <code>unavailable</code>. So does <code>guest.program.run</code>.
 Because its <code>arguments</code> and <code>env</code> can carry a secret, it is treated as
@@ -3736,7 +3744,7 @@ ladder:</p>
 <tr>
 <td><code>caution</code></td>
 <td>Write. Runs at once in the web interface, unless the operation requires approval; waits for approval when it comes with a token or from an agent.</td>
-<td><code>winsrv.service.restart</code>, <code>msad.ou.create</code>, <code>wsfc.groups.move</code>, <code>mssql.backup.database</code>, <code>hyperv.export.vm</code></td>
+<td><code>winsrv.service.start</code>, <code>msad.ou.create</code>, <code>windns.record.add</code>, <code>hyperv.export.vm</code></td>
 </tr>
 <tr>
 <td><code>dangerous</code> + approval</td>

@@ -4071,7 +4071,7 @@ that path for you</strong>. The reliable recipe is therefore: register first,
 read the derived reference back, then store the secret at it through MEHO.</p>
 <h4 id="store-the-credential-through-meho">Store the credential through MEHO<a class="headerlink" href="#store-the-credential-through-meho" title="Permanent link">&para;</a></h4>
 <p>MEHO stores the credential for you. The write uses the operation
-<code>vault.kv.put</code>. It has the risk level <code>caution</code>, and <strong>it always waits for
+<code>vault.kv.put</code>. It has the risk level <code>dangerous</code>, and <strong>it always waits for
 a person's approval.</strong> No grant and no run approval covers it. While it
 waits, MEHO keeps the value encrypted. The audit row keeps only a hash of
 it, never the value. This recipe is for installs that use Vault or the

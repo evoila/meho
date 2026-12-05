@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.14",
+  "kit_version": "1.15",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -416,6 +416,7 @@
         "runs_caller_code: bool | None = None",
         "turns_off_safeguard: bool | None = None",
         "interrupts_service: bool | None = None",
+        "level_reason: str | None = None",
         "llm_instructions: dict[str, Any] | None = None",
         "custom_description: str | None = None",
         "session: AsyncSession | None = None",

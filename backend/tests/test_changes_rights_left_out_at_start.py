@@ -141,8 +141,20 @@ def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
     get_settings.cache_clear()
 
 
+_READ_FACTS: dict[str, Any] = {
+    "effect": "read",
+    "deletes": False,
+    "cannot_be_undone": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+}
+_CHANGE_FACTS: dict[str, Any] = {**_READ_FACTS, "effect": "change"}
+
+
 def _common(op_id: str, **extra: Any) -> dict[str, Any]:
     return {
+        **(_READ_FACTS if op_id == _LIST else _CHANGE_FACTS),
         "product": _PRODUCT,
         "version": _VERSION,
         "impl_id": _IMPL,

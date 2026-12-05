@@ -6975,9 +6975,13 @@ Details: [`service-principal-grants.md`](service-principal-grants.md#sandbox-mod
 
 The table holds, for every operation of the core: its class, its risk
 level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). It also holds ten facts that the
-operation declares in its code (see "What a call does" in
-[policy-classification.md](policy-classification.md)):
+from `never_covered_reason`, or `null`). That answer has two columns:
+
+- `never_covered`: the answer with the policy switch `CUSTOM_POLICY` off.
+- `never_covered_custom_policy`: the answer with the switch on.
+
+It also holds ten facts that the operation declares in its code (see
+"What a call does" in [policy-classification.md](policy-classification.md)):
 
 - `effect`: `read`, `change` or `null` (not declared).
 - `deletes`: `true`, `false` or `null` (not declared).

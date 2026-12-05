@@ -5,7 +5,8 @@
 
 Also checks that ``facts_of`` reads each attribute from its declared source,
 and prints the review list: every built-in operation whose level today is
-not what the table gives. No decision of MEHO uses the table yet.
+not what the table gives. Registration checks the level against the table
+(``tests/test_level_fit.py``); the policy gate does not use it.
 
 Print the review list, from ``backend/``::
 

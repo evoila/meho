@@ -131,6 +131,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -386,6 +387,60 @@ def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
     return AssertionOutcome(state="unknown", value=None, evidence=evidence)
 
 
+#: A word MEHO writes itself: an error code, a phase or a class name.
+_OWN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+
+#: Ends the ``dispatch_error`` text of a failed call in a check result.
+CHECK_ERROR_TEXT_NOTE = (
+    "A check result keeps no text from the target. Run the operation to see the full error."
+)
+
+
+def _own_word(value: object) -> str | None:
+    """*value* when it is a short word MEHO writes itself, else ``None``."""
+    return value if isinstance(value, str) and _OWN_WORD.fullmatch(value) else None
+
+
+def _failed_call_evidence(result: OperationResult) -> dict[str, object]:
+    """The evidence of a call that did not end ``ok``, with only text MEHO writes.
+
+    The error text of a dispatch result can hold the vendor's own words, and
+    a vendor can repeat the request path there. A check result is shown on
+    the console pages, in the mail and in the investigator's briefing, so it
+    keeps only MEHO's own short sentence: the error code, the error class,
+    and the HTTP status or the phase. Each of them is kept only when it is
+    a number or a short word. The caller of the operation still gets
+    the full error. ``dispatch_error`` starts with ``<error_code>: <class>.``,
+    the shape the reach check of :mod:`meho_backplane.connectors.spaces.drift`
+    reads.
+    """
+    extras = result.extras or {}
+    code = _own_word(extras.get("error_code")) or result.status
+    status = extras.get("http_status")
+    http_status = status if isinstance(status, int) and not isinstance(status, bool) else None
+    phase = _own_word(extras.get("phase"))
+    if http_status is not None:
+        sentence = f"The call to the target failed with HTTP {http_status}."
+    elif phase is not None:
+        sentence = f"The call to the target failed in the {phase} phase."
+    elif result.status == "error":
+        sentence = "The call to the target failed."
+    else:
+        sentence = f"The call ended with status {result.status}."
+    exception_class = _own_word(extras.get("exception_class"))
+    head = f"{code}: {exception_class}." if exception_class else f"{code}:"
+    evidence: dict[str, object] = {
+        "dispatch_status": result.status,
+        "dispatch_error": f"{head} {sentence} {CHECK_ERROR_TEXT_NOTE}",
+        "error_code": code,
+    }
+    if http_status is not None:
+        evidence["http_status"] = http_status
+    if phase is not None:
+        evidence["phase"] = phase
+    return evidence
+
+
 def _target_resolution_outcome(envelope: dict[str, object]) -> AssertionOutcome:
     """Map a #136/#2110 target-resolution error envelope to an ``unknown`` outcome.
 
@@ -533,15 +588,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         return _unknown_outcome("dispatch_error", error=str(exc))
 
     if result.status != "ok":
-        extra: dict[str, object] = {}
-        if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:
-            extra["error_code"] = AUTH_FAILED_ERROR_CODE
-        return _unknown_outcome(
-            "dispatch_not_ok",
-            dispatch_status=result.status,
-            dispatch_error=result.error,
-            **extra,
-        )
+        return _unknown_outcome("dispatch_not_ok", **_failed_call_evidence(result))
 
     try:
         spec = AssertionSpec.model_validate(snap.assertion)

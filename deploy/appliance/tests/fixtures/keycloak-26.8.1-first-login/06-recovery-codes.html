@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html class="login-pf" lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <meta name="color-scheme" content="light dark">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>Sign in to MEHO</title>
+        <link rel="icon" href="/auth/resources/kwtst/login/keycloak.v2/img/favicon.ico" />
+        <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly.min.css" rel="stylesheet" />
+        <link href="/auth/resources/kwtst/common/keycloak/vendor/patternfly-v5/patternfly-addons.css" rel="stylesheet" />
+        <link href="/auth/resources/kwtst/login/keycloak.v2/css/styles.css" rel="stylesheet" />
+    <script type="importmap"></script>
+      <script type="module" async blocking="render"></script>
+    <script type="module" src="/auth/resources/kwtst/login/keycloak.v2/js/passwordVisibility.js"></script>
+    <script type="module"></script>
+    <script type="module"></script>
+        <script type="module"></script>
+    <script></script>
+<SCRIPT> if (typeof history.replaceState === 'function') {  history.replaceState({}, "some title", "https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?execution=CONFIGURE_RECOVERY_AUTHN_CODES&client_id=meho-web&tab_id=qfzKcFduKiw&client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9"); }</SCRIPT></head>
+
+<body id="keycloak-bg" class="" data-page-id="login-login-recovery-authn-code-config">
+<div class="pf-v5-c-login">
+  <div class="pf-v5-c-login__container">
+    <header id="kc-header" class="pf-v5-c-login__header">
+      <div id="kc-header-wrapper"
+              class="pf-v5-c-brand">MEHO</div>
+    </header>
+    <main class="pf-v5-c-login__main">
+      <div class="pf-v5-c-login__main-header">
+        <h1 class="pf-v5-c-title pf-m-3xl" id="kc-page-title"><!-- template: login-recovery-authn-code-config.ftl -->
+    Recovery Authentication Codes
+</h1>
+      </div>
+      <div class="pf-v5-c-login__main-body">
+
+            <div class="pf-v5-c-alert pf-m-inline pf-v5-u-mb-md pf-m-warning">
+                <div class="pf-v5-c-alert__icon">
+
+                    <span class="fa fa-fw fa-exclamation-triangle"></span>
+
+
+                </div>
+                <span class="pf-v5-c-alert__title kc-feedback-text">You need to set up Backup Codes to activate your account.</span>
+            </div>
+
+<!-- template: login-recovery-authn-code-config.ftl -->
+    <!-- warning -->
+    <div class="pf-v5-c-alert pf-m-warning pf-m-inline pf-v5-u-mb-md kc-recovery-codes-warning" aria-label="Warning alert">
+        <div class="pf-v5-c-alert__icon">
+            <i class="fas fa-fw fa-bell" aria-hidden="true"></i>
+        </div>
+        <h4 class="pf-v5-c-alert__title">
+            <span class="pf-screen-reader">Warning alert:</span>
+            These recovery codes won&#39;t appear again after leaving this page
+        </h4>
+        <div class="pf-v5-c-alert__description">
+            <p>Make sure to print, download, or copy them to a password manager and keep them safe. Canceling this setup will remove these recovery codes from your account.</p>
+        </div>
+    </div>
+
+    <div class="pf-v5-c-panel pf-m-raised">
+        <div class="pf-v5-c-panel__main">
+            <div class="pf-v5-c-panel__main-body">
+            <ol id="kc-recovery-codes-list" class="pf-v5-c-list" role="list">
+                    <li>TEST-CODE-0001</li>
+                    <li>TEST-CODE-0002</li>
+                    <li>TEST-CODE-0003</li>
+                    <li>TEST-CODE-0004</li>
+                    <li>TEST-CODE-0005</li>
+                    <li>TEST-CODE-0006</li>
+                    <li>TEST-CODE-0007</li>
+                    <li>TEST-CODE-0008</li>
+                    <li>TEST-CODE-0009</li>
+                    <li>TEST-CODE-0010</li>
+                    <li>TEST-CODE-0011</li>
+                    <li>TEST-CODE-0012</li>
+            </ol>
+            </div>
+        </div>
+    </div>
+
+    <!-- actions -->
+    <div class="">
+        <button id="printRecoveryCodes" class="pf-v5-c-button pf-m-link" type="button" onclick="printRecoveryCodes()">
+            <i class="fas fa-print"></i> Print
+        </button>
+        <button id="downloadRecoveryCodes" class="pf-v5-c-button pf-m-link" type="button" onclick="downloadRecoveryCodes()">
+            <i class="fas fa-download"></i> Download
+        </button>
+        <button id="copyRecoveryCodes" class="pf-v5-c-button pf-m-link" type="button" onclick="copyRecoveryCodes()">
+            <i class="fas fa-copy"></i> Copy
+        </button>
+    </div>
+
+    <!-- confirmation checkbox -->
+    <div class=" pf-v5-u-mt-md">
+        <input class="" type="checkbox" id="kcRecoveryCodesConfirmationCheck" name="kcRecoveryCodesConfirmationCheck"
+        onchange="document.getElementById('saveRecoveryAuthnCodesBtn').disabled = !this.checked;"
+        />
+        <label for="kcRecoveryCodesConfirmationCheck">I have saved these codes somewhere safe</label>
+    </div>
+
+    <form action="https://meho.example.test:18099/auth/realms/meho/login-actions/required-action?session_code=rewlKnwyOytajYGq2Vx0OyvXhDP-hoYR3MTdR0McaSs&amp;execution=CONFIGURE_RECOVERY_AUTHN_CODES&amp;client_id=meho-web&amp;tab_id=qfzKcFduKiw&amp;client_data=eyJydSI6Imh0dHBzOi8vbWVoby5leGFtcGxlLnRlc3Q6MTgwOTkvdWkvYXV0aC9jYWxsYmFjayIsInJ0IjoiY29kZSJ9" class="pf-v5-c-form__group" id="kc-recovery-codes-settings-form" method="post">
+        <input type="hidden" name="generatedRecoveryAuthnCodes" value="TESTCODE0001,TESTCODE0002,TESTCODE0003,TESTCODE0004,TESTCODE0005,TESTCODE0006,TESTCODE0007,TESTCODE0008,TESTCODE0009,TESTCODE0010,TESTCODE0011,TESTCODE0012" />
+        <input type="hidden" name="generatedAt" value="1796314898337" />
+        <input type="hidden" id="userLabel" name="userLabel" value="Recovery codes" />
+    <div id="kc-form-options" class="">
+        <div class="">
+  <div class="pf-v5-c-check">
+    <label for="logout-sessions" class="pf-v5-c-check">
+      <input
+        class="pf-v5-c-check__input"
+        type="checkbox"
+        id="logout-sessions"
+        name="logout-sessions"
+
+      />
+      <span class="pf-v5-c-check__label">Sign out from other devices</span>
+    </label>
+  </div>
+        </div>
+    </div>
+
+            <input type="submit"
+            class="pf-v5-c-button pf-v5-c-button pf-m-primary pf-m-block "
+            id="saveRecoveryAuthnCodesBtn" value="Complete setup"
+            disabled
+            />
+    </form>
+
+    <script></script>
+
+
+
+          <div class="pf-v5-c-login__main-footer">
+<!-- template: login-recovery-authn-code-config.ftl -->
+
+          </div>
+      </div>
+
+        <div class="pf-v5-c-login__main-footer">
+        </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

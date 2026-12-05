@@ -1,0 +1,351 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+# The release test of the MEHO appliance OVA, fresh-install part (#4816).
+# It imports the OVA of an appliance-build run twice on the lab's vSphere 8
+# cluster, the way an admin imports it, and checks each appliance:
+#
+#   1. govc import.spec writes the options file of the OVA; the test fills in
+#      the wizard fields and imports it with govc import.ova -options. Not
+#      MEHO's own VMware operations: a bug there must not block a release.
+#   2. The first Linux login as admin over SSH with a terminal (expect)
+#      changes the expired wizard password. sudo -S then reads the
+#      first-login passwords.
+#   3. The first login to MEHO fills in Keycloak's own pages as a browser
+#      does: new password, code app (from its manual mode), profile,
+#      recovery codes. The realm has no test-only setting.
+#   4. The two appliances must have different RKE2 CA certificates.
+#   5. meho-host check: no red line; the firewall and the CIS profile ok.
+#   6. A scan of every TCP port from the runner: only 80 and 443 answer, and
+#      22 only from the admin network; 22 refuses a password.
+#   7. The test VMs are deleted, also when a step failed.
+#
+# The update part (the previous release's appliance updated in place with
+# the OS-package file) follows when the OS-package file is published.
+#
+# When: appliance-build.yml calls it as its job release-test, between the
+# build and the publish job, so it tests the OVA of that run and the
+# publish job waits for it: a red test stops the release. By hand
+# (workflow_dispatch) with the id of an appliance-build run whose artifacts
+# are still kept (3 days).
+#
+# The lab: the same runner pool, vCenter login and place as appliance-build
+# (secrets GOVC_*, MEHO_LAB_*; the variable MEHO_LAB_GOVC_INSECURE), and
+# the gateway and DNS servers of the build VM (MEHO_BUILD_GATEWAY,
+# MEHO_BUILD_DNS). Two free addresses with prefix in the build VM's
+# network, one per test VM: the secrets MEHO_TEST_ADDRESS_A and
+# MEHO_TEST_ADDRESS_B. The host names are made-up names under .test: the
+# runner reaches them at their addresses and needs no DNS entry. The test
+# VMs take their time from ntp.ubuntu.com, as the build VM does. All test
+# values (passwords, SSH key) are new for each run and never stored. The
+# job log of this public repository shows no lab address: the first step
+# masks them.
+#
+# Permissions: read-only. actions: read lets a run by hand download the OVA
+# of another run. No job runs pull-request code.
+
+name: release-test-appliance
+
+on:
+  workflow_call:
+    inputs:
+      build_run_id:
+        description: Empty, the OVA of the calling run.
+        required: false
+        default: ""
+        type: string
+    secrets:
+      GOVC_URL: {required: true}
+      GOVC_USERNAME: {required: true}
+      GOVC_PASSWORD: {required: true}
+      MEHO_LAB_DATASTORE: {required: true}
+      MEHO_LAB_FOLDER: {required: true}
+      MEHO_LAB_RESOURCE_POOL: {required: true}
+      MEHO_LAB_NETWORK: {required: true}
+      MEHO_BUILD_GATEWAY: {required: true}
+      MEHO_BUILD_DNS: {required: true}
+      MEHO_TEST_ADDRESS_A: {required: true}
+      MEHO_TEST_ADDRESS_B: {required: true}
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: The id of an appliance-build run whose OVA to test (its artifacts are kept 3 days).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-install:
+    name: Import the OVA fresh, twice, and check it
+    # By hand, one run at a time with the builds: the lab has room for the
+    # build or for the two test appliances. Called from appliance-build,
+    # that run already holds the group.
+    concurrency:
+      group: ${{ inputs.build_run_id != '' && 'appliance-build' || format('release-test-appliance-{0}', github.run_id) }}
+      cancel-in-progress: false
+    runs-on: meho-runners-ci
+    # Two imports of a large OVA, first start with the core install (up to
+    # 40 minutes, both at once), the checks and two port scans.
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      VM_A: meho-release-test-${{ github.run_id }}-a
+      VM_B: meho-release-test-${{ github.run_id }}-b
+      HOST_A: release-test-a.meho.test
+      HOST_B: release-test-b.meho.test
+      TEST: deploy/appliance/tests/release/release-test.sh
+      # The pool does not clean HOME between jobs, so govc must not keep
+      # its vCenter session in ~/.govmomi/sessions.
+      GOVC_PERSIST_SESSION: "false"
+      GOVC_URL: ${{ secrets.GOVC_URL }}
+      GOVC_USERNAME: ${{ secrets.GOVC_USERNAME }}
+      GOVC_PASSWORD: ${{ secrets.GOVC_PASSWORD }}
+      GOVC_DATASTORE: ${{ secrets.MEHO_LAB_DATASTORE }}
+      GOVC_FOLDER: ${{ secrets.MEHO_LAB_FOLDER }}
+      GOVC_RESOURCE_POOL: ${{ secrets.MEHO_LAB_RESOURCE_POOL }}
+      GOVC_NETWORK: ${{ secrets.MEHO_LAB_NETWORK }}
+      MEHO_LAB_GOVC_INSECURE: ${{ vars.MEHO_LAB_GOVC_INSECURE }}
+    steps:
+      - name: Check the inputs and the lab settings, and hide the lab addresses
+        env:
+          ADDRESS_A: ${{ secrets.MEHO_TEST_ADDRESS_A }}
+          ADDRESS_B: ${{ secrets.MEHO_TEST_ADDRESS_B }}
+          GATEWAY: ${{ secrets.MEHO_BUILD_GATEWAY }}
+          DNS: ${{ secrets.MEHO_BUILD_DNS }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${BUILD_RUN_ID}" && ! "${BUILD_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error::The build run id '${BUILD_RUN_ID}' is not a number."
+            exit 1
+          fi
+          for name in ADDRESS_A ADDRESS_B GATEWAY DNS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::The lab setting ${name} is empty. Ask the lab owner to set the repository secrets named in the header of this workflow."
+              exit 1
+            fi
+          done
+          # A secret is masked only as a whole; the steps print parts of it.
+          # Every ::add-mask:: value is sent with % as %25: GitHub decodes
+          # %25 in a workflow command, so a raw % could mask the wrong text.
+          IFS=, read -ra dns <<<"${DNS}"
+          for value in "${ADDRESS_A%/*}" "${ADDRESS_B%/*}" "${dns[@]// /}"; do
+            [[ -z "${value}" ]] || echo "::add-mask::${value//\%/%25}"
+          done
+          {
+            echo "ADDRESS_A=${ADDRESS_A}"
+            echo "ADDRESS_B=${ADDRESS_B}"
+            echo "IP_A=${ADDRESS_A%/*}"
+            echo "IP_B=${ADDRESS_B%/*}"
+            echo "MEHO_TEST_GATEWAY=${GATEWAY}"
+            echo "MEHO_TEST_DNS=${DNS}"
+          } >> "${GITHUB_ENV}"
+          # A lab vCenter with its own certificate: set the variable to 1.
+          [[ -z "${MEHO_LAB_GOVC_INSECURE}" ]] || echo "GOVC_INSECURE=${MEHO_LAB_GOVC_INSECURE}" >> "${GITHUB_ENV}"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install expect, nmap, gh and the SSH client
+        # The lab runner image has no gh (see appliance-build.yml); a run by
+        # hand needs it to check the build run.
+        # scripts/ci/apt_install.sh tries again when the package mirror fails.
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v gh >/dev/null 2>&1 || missing+=(gh)
+          command -v expect >/dev/null 2>&1 || missing+=(expect)
+          command -v nmap >/dev/null 2>&1 || missing+=(nmap)
+          command -v ssh-keygen >/dev/null 2>&1 || missing+=(openssh-client)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            scripts/ci/apt_install.sh "${missing[@]}"
+          fi
+          expect -v
+          nmap --version | head -1
+
+      - name: Install govc
+        # The same pin as appliance-build.yml: the sha256 from checksums.txt
+        # of the govmomi release.
+        run: |
+          set -euo pipefail
+          GOVC_VER=v0.56.2
+          GOVC_SHA=12889f30e42e868487041f6628e9789606c80e13a194fb37c099abffc92d5a59
+          GOVC_TAR="${RUNNER_TEMP}/govc.tar.gz"
+          curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "${GOVC_TAR}" \
+            "https://github.com/vmware/govmomi/releases/download/${GOVC_VER}/govc_Linux_x86_64.tar.gz"
+          echo "${GOVC_SHA}  ${GOVC_TAR}" | sha256sum -c -
+          tar -xzf "${GOVC_TAR}" -C "${RUNNER_TEMP}" govc
+          mkdir -p "${HOME}/.local/bin"
+          install -m 0755 "${RUNNER_TEMP}/govc" "${HOME}/.local/bin/govc"
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.local/bin/govc" version
+
+      - name: Download the OVA of this run
+        if: ${{ inputs.build_run_id == '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: meho-appliance-ova
+          path: ${{ runner.temp }}/ova
+
+      - name: Check that the build run is an appliance build of this repository
+        # The artifact brings its own checksum, so only its source can be
+        # trusted: a run of appliance-build.yml, started by hand in this
+        # repository (its only trigger), not by a fork.
+        if: ${{ inputs.build_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUILD_RUN_ID}" \
+            --jq '[.path, .event, .head_repository.full_name] | @tsv')
+          IFS=$'\t' read -r path event repo <<<"${run}"
+          if [[ "${path%%@*}" != .github/workflows/appliance-build.yml || "${event}" != workflow_dispatch || "${repo}" != "${GITHUB_REPOSITORY}" ]]; then
+            echo "::error::Run ${BUILD_RUN_ID} is not an appliance build of ${GITHUB_REPOSITORY} (workflow ${path}, event ${event}, from ${repo})."
+            exit 1
+          fi
+          echo "[ok]   run ${BUILD_RUN_ID} is an appliance build of this repository"
+
+      - name: Download the OVA of the build run
+        if: ${{ inputs.build_run_id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: meho-appliance-ova
+          path: ${{ runner.temp }}/ova
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Check the OVA checksum
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/ova"
+          sha256sum -c SHA256SUMS-ova
+          # The name comes from the artifact: check it before it goes into
+          # the environment of the next steps. The version part is build.sh's
+          # VERSION_PATTERN; a unit test keeps the two the same.
+          name=$(awk '{ print $2 }' SHA256SUMS-ova)
+          if [[ ! "${name}" =~ ^meho-appliance-[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\.ova$ ]]; then
+            echo "::error::SHA256SUMS-ova names '${name}', not an appliance OVA."
+            exit 1
+          fi
+          echo "OVA=${RUNNER_TEMP}/ova/${name}" >> "${GITHUB_ENV}"
+
+      - name: Make the test key and passwords
+        # New for each run, never stored. The wizard password is used once:
+        # the first login changes it.
+        run: |
+          set -euo pipefail
+          ssh-keygen -q -t ed25519 -N '' -C "meho-release-test-${GITHUB_RUN_ID}" -f "${RUNNER_TEMP}/test-key"
+          old=$(python3 deploy/appliance/tests/release/wizard.py password)
+          new=$(python3 deploy/appliance/tests/release/wizard.py password)
+          echo "::add-mask::${old//\%/%25}"
+          echo "::add-mask::${new//\%/%25}"
+          # The admin network: this runner's own address towards the test
+          # VMs, so SSH answers the runner and no other machine.
+          # A UDP connect sends nothing; it only picks the route.
+          runner=$(python3 -c 'import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((sys.argv[1], 9)); print(s.getsockname()[0])' "${IP_A}")
+          [[ -n "${runner}" ]] || { echo "::error::Cannot find this runner's address towards the test VMs."; exit 1; }
+          echo "::add-mask::${runner//\%/%25}"
+          {
+            echo "MEHO_TEST_SSH_KEY_FILE=${RUNNER_TEMP}/test-key"
+            echo "MEHO_TEST_KNOWN_HOSTS=${RUNNER_TEMP}/known_hosts"
+            echo "MEHO_ADMIN_OLD_PASSWORD=${old}"
+            echo "MEHO_ADMIN_NEW_PASSWORD=${new}"
+            echo "ADMIN_NETWORK=${runner}"
+            echo "MEHO_TEST_NTP=ntp.ubuntu.com"
+          } >> "${GITHUB_ENV}"
+
+      - name: Import the OVA twice with the wizard fields
+        run: |
+          set -euo pipefail
+          "${TEST}" import "${VM_A}" "${OVA}" "${ADDRESS_A}" "${HOST_A}" "${ADMIN_NETWORK}"
+          "${TEST}" import "${VM_B}" "${OVA}" "${ADDRESS_B}" "${HOST_B}" "${ADMIN_NETWORK}"
+
+      - name: First Linux login and first start
+        run: |
+          set -euo pipefail
+          "${TEST}" first-login "${IP_A}"
+          "${TEST}" first-login "${IP_B}"
+
+      - name: Read the first-login passwords
+        run: |
+          set -euo pipefail
+          file=$("${TEST}" root "${IP_A}" cat /var/lib/meho/first-login-passwords)
+          username=$(sed -n 's/^admin_username=//p' <<<"${file}")
+          password=$(sed -n 's/^admin_password=//p' <<<"${file}")
+          if [[ -z "${username}" || -z "${password}" ]]; then
+            echo "::error::/var/lib/meho/first-login-passwords has no admin_username or no admin_password line."
+            exit 1
+          fi
+          echo "::add-mask::${password//\%/%25}"
+          new=$(python3 deploy/appliance/tests/release/wizard.py password)
+          echo "::add-mask::${new//\%/%25}"
+          {
+            echo "MEHO_FIRST_LOGIN_USERNAME=${username}"
+            echo "MEHO_FIRST_LOGIN_PASSWORD=${password}"
+            echo "MEHO_NEW_PASSWORD=${new}"
+          } >> "${GITHUB_ENV}"
+          echo "[ok]   read the first-login passwords of ${username}"
+
+      - name: Check that the two RKE2 CA certificates differ
+        run: |
+          set -euo pipefail
+          ca=/var/lib/rancher/rke2/server/tls/server-ca.crt
+          a=$("${TEST}" root "${IP_A}" openssl x509 -in "${ca}" -noout -fingerprint -sha256)
+          b=$("${TEST}" root "${IP_B}" openssl x509 -in "${ca}" -noout -fingerprint -sha256)
+          echo "A: ${a}"
+          echo "B: ${b}"
+          if [[ "${a}" != *Fingerprint=* || "${a}" == "${b}" ]]; then
+            echo "::error::The two appliances have the same RKE2 CA certificate, or it could not be read: each import must make its own."
+            exit 1
+          fi
+          echo "[ok]   each appliance made its own RKE2 CA"
+
+      - name: meho-host check on both appliances
+        run: |
+          set -euo pipefail
+          for ip in "${IP_A}" "${IP_B}"; do
+            rc=0
+            json=$("${TEST}" root "${ip}" meho-host check --json) || rc=$?
+            # Names and states only: a detail can name the host.
+            python3 -c '
+          import json, sys
+          checks = {c["name"]: c["status"] for c in json.loads(sys.argv[1])["checks"]}
+          for name, status in checks.items():
+              print(f"  {name}: {status}")
+          bad = [n for n in ("firewall", "cis-profile") if checks.get(n) != "ok"]
+          sys.exit(f"[FAIL] not ok: {bad}" if bad else 0)
+          ' "${json}"
+            [[ "${rc}" -eq 0 ]] || { echo "::error::meho-host check has a red line."; exit 1; }
+          done
+          echo "[ok]   meho-host check: no red line; the firewall and the CIS profile are ok"
+
+      - name: First login to MEHO through Keycloak's pages
+        run: |
+          set -euo pipefail
+          "${TEST}" root "${IP_A}" cat /var/lib/meho/console-ca.crt > "${RUNNER_TEMP}/console-ca.crt"
+          python3 -I deploy/appliance/tests/release/keycloak_first_login.py \
+            --start-url "https://${HOST_A}/ui/auth/login" --address "${IP_A}" \
+            --ca-file "${RUNNER_TEMP}/console-ca.crt" \
+            --code-secret-file "${RUNNER_TEMP}/code-app.key"
+
+      - name: Scan the ports from the runner
+        # A has the runner as its admin network. B gets a documentation
+        # address (TEST-NET-1) as its admin network, so from the runner it
+        # must look like any machine outside the admin network.
+        run: |
+          set -euo pipefail
+          "${TEST}" ports "${IP_A}" open
+          "${TEST}" admin-network "${IP_B}" 192.0.2.1
+          "${TEST}" ports "${IP_B}" closed
+
+      - name: Delete the test VMs
+        if: always()
+        run: |
+          set -euo pipefail
+          "${TEST}" destroy "${VM_A}" "${VM_B}"

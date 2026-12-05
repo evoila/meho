@@ -136,6 +136,8 @@ async def test_mcp_create_dispatches_to_service() -> None:
     assert "sensor_id" in result
     assert result["sensor"]["cadence_kind"] == "interval"
     assert result["sensor"]["status"] == "active"
+    # A rule without a row filter keeps its old form in the reply.
+    assert "where" not in result["sensor"]["assertion"]["select"]
 
 
 @pytest.mark.asyncio

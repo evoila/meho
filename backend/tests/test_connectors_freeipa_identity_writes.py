@@ -249,10 +249,8 @@ def test_every_write_is_covered_here() -> None:
 
 def test_every_write_waits_for_approval_and_has_the_right_risk_level() -> None:
     assert len(IDENTITY_WRITE_OPS) == 8
-    dangerous = {"freeipa.user.delete", "freeipa.role.delete", "freeipa.role.member.add"}
     for op in IDENTITY_WRITE_OPS:
-        expected = "dangerous" if op.op_id in dangerous else "caution"
-        assert op.safety_level == expected, op.op_id
+        assert op.safety_level == "dangerous", op.op_id
         assert op.requires_approval is True, op.op_id
         assert "write" in op.tags and "read-only" not in op.tags, op.op_id
         assert "password" not in op.tags, op.op_id
@@ -331,7 +329,7 @@ async def test_a_change_waits_for_approval_before_any_call(
     assert calls == []
     assert login.call_count == 0
     effect = await _proposed_effect(result)
-    assert effect["safety_level"] == "caution"
+    assert effect["safety_level"] == "dangerous"
     assert effect["params_echo"] == params
 
 

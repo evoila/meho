@@ -84,8 +84,8 @@ scripts. The read ops:
 | `identity_provider` | `keycloak.identity_provider.list` | `GET .../identity-provider/instances` and the login flows | read-only |
 
 Sixteen read ops. All are `safety_level="safe"` and
-`requires_approval=False`. The write ops (below) are `caution`,
-`dangerous` or `destructive`, and all are `requires_approval=True`.
+`requires_approval=False`. The write ops (below) are `dangerous`
+or `destructive`, and all are `requires_approval=True`.
 Every op dispatches through the same
 `POST /api/v1/operations/call` route the agent surface uses — auth,
 policy, audit, broadcast, and JSONFlux all run as documented in
@@ -123,11 +123,11 @@ approves it through the queue.
 | Group | Op ID | Admin REST API | Safety |
 | --- | --- | --- | --- |
 | `realm_write` | `keycloak.realm.create` | `POST /admin/realms` | dangerous |
-| `realm_write` | `keycloak.realm.update` | `PUT .../realms/{realm}` | caution |
+| `realm_write` | `keycloak.realm.update` | `PUT .../realms/{realm}` | dangerous |
 | `client_write` | `keycloak.client.create` | `POST .../realms/{realm}/clients` | dangerous |
 | `client_write` | `keycloak.client.update` | `PUT .../clients/{id}` | dangerous |
 | `client_write` | `keycloak.client.delete` | `DELETE .../clients/{id}` | destructive |
-| `client_scope_write` | `keycloak.client_scope.create` | `POST .../client-scopes` | caution |
+| `client_scope_write` | `keycloak.client_scope.create` | `POST .../client-scopes` | dangerous |
 | `protocol_mapper_write` | `keycloak.protocol_mapper.create` | `POST .../clients/{id}/protocol-mappers/models` | dangerous |
 | `user_write` | `keycloak.user.create` | `POST .../realms/{realm}/users` | dangerous |
 | `user_write` | `keycloak.user.reset_password` | `PUT .../users/{id}/reset-password` | dangerous |
@@ -139,15 +139,15 @@ approves it through the queue.
 | `group_write` | `keycloak.group.member.remove` | `DELETE .../users/{user-id}/groups/{groupId}` | dangerous |
 | `group_write` | `keycloak.group.delete` | `DELETE .../groups/{group-id}` | destructive |
 | `realm_write` | `keycloak.realm.delete` | `DELETE /admin/realms/{realm}` | destructive |
-| `user_write` | `keycloak.user.logout` | `POST .../users/{id}/logout` | caution |
+| `user_write` | `keycloak.user.logout` | `POST .../users/{id}/logout` | dangerous |
 | `account_write` | `keycloak.role_mapping.client.assign` | `POST .../users/{id}/role-mappings/clients/{client-id}` | dangerous |
 | `account_write` | `keycloak.role_mapping.client.remove` | `DELETE .../users/{id}/role-mappings/clients/{client-id}` | dangerous |
-| `account_write` | `keycloak.user.update` | `PUT .../users/{id}` | caution |
+| `account_write` | `keycloak.user.update` | `PUT .../users/{id}` | dangerous |
 | `account_write` | `keycloak.user.credential.delete` | `DELETE .../users/{id}/credentials/{credentialId}` | dangerous |
 | `user_write` | `keycloak.user.required_actions.update` | `PUT .../users/{id}` (add or remove required actions, for example `CONFIGURE_TOTP`) | dangerous |
-| `user_login_check` | `keycloak.user.check_login` | `POST /realms/{realm}/protocol/openid-connect/token` | caution |
-| `authflow_write` | `keycloak.authflow.ensure_approval_flow` | `.../authentication/flows` and `PUT .../clients/{id}` | caution |
-| `authflow_write` | `keycloak.authflow.ensure_passkey_code_skip` | `.../authentication/flows` and `PUT /admin/realms/{realm}` | caution |
+| `user_login_check` | `keycloak.user.check_login` | `POST /realms/{realm}/protocol/openid-connect/token` | dangerous |
+| `authflow_write` | `keycloak.authflow.ensure_approval_flow` | `.../authentication/flows` and `PUT .../clients/{id}` | dangerous |
+| `authflow_write` | `keycloak.authflow.ensure_passkey_code_skip` | `.../authentication/flows` and `PUT /admin/realms/{realm}` | dangerous |
 
 Twenty-six write ops. The group column is the registered group key: use it
 as the `group` argument of `search_operations` (for example

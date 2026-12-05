@@ -4576,7 +4576,7 @@ asks for the touch level; nothing in the backplane reads it yet.
   (`core/keycloak_flows.py`) does not make a flow whose steps need
   settings, and binds no client to it. A running realm gets the flow
   through `keycloak.authflow.ensure_approval_touch`
-  (`connectors/keycloak/ops_authflow_touch.py`, risk level `caution`,
+  (`connectors/keycloak/ops_authflow_touch.py`, risk level `dangerous`,
   waits for approval). A customer's own Keycloak gets it from
   `meho admin keycloak bootstrap-clients`
   (`cli/internal/cmd/admin/keycloak/touchflow.go`). The three keep the
@@ -4704,7 +4704,7 @@ removes them (used rows stay for good). The rows hold only hashes.
 The per-op preview hook is opt-in, so before #1855 a parked op with no
 registered builder carried only `{op_id, connector_id, target_id}` — a
 reviewer could not tell a `dangerous` op (e.g. `keycloak.realm.create`)
-from a `caution` op (e.g. `keycloak.realm.update`) on the row alone.
+from a `caution` op (e.g. `k8s.namespace.create`) on the row alone.
 
 `dispatcher._build_proposed_effect` now stamps the catalog
 `descriptor.safety_level` onto **every** parked op's `proposed_effect`,

@@ -56,7 +56,7 @@ changed before (the flow, the realm's level map, the client's mapper) and
 which step was refused. Before the wait, MEHO checks the roles of the
 target's account (``ops_authflow_rights``).
 
-Safe to run twice. Risk level ``caution`` with approval: the op changes how
+Safe to run twice. Risk level ``dangerous`` with approval: the op changes how
 people log in to the console.
 """
 

@@ -492,12 +492,12 @@ def test_op_flow_is_the_flow_of_the_realm_file() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_op_registers_as_caution_with_approval(kc: KeycloakConnector) -> None:
+async def test_op_registers_as_dangerous_with_approval(kc: KeycloakConnector) -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP))
         ).scalar_one()
-    assert row.safety_level == "caution"
+    assert row.safety_level == "dangerous"
     assert row.requires_approval is True
     assert classify_op(_OP) == "write"
 

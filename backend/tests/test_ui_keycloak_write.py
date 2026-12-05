@@ -20,7 +20,7 @@ Acceptance criteria asserted here (issue #1961):
   route path, not a free-form field (asserted against captured
   ``call_operation`` arguments).
 * Confirm + CSRF: each create modal renders an unmissable confirm surfacing
-  caution / requires-approval; a POST without the CSRF token -> 403, with it
+  dangerous / requires-approval; a POST without the CSRF token -> 403, with it
   -> awaiting_approval.
 * RBAC: a plain operator sees the relation/read surface but NOT the create
   buttons (soft-hide); a forged POST as a non-admin -> 403; a tenant_admin
@@ -350,7 +350,7 @@ def test_keycloak_ui_protocol_mapper_create_keys_client_off_route(
 def test_keycloak_ui_scope_create_modal_renders_unmissable_confirm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The create-scope modal surfaces caution + requires-approval."""
+    """The create-scope modal surfaces dangerous + requires-approval."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_keycloak_target(tenant_id=_TENANT_A)
     _patch_write_call_operation(monkeypatch, {})
@@ -362,6 +362,9 @@ def test_keycloak_ui_scope_create_modal_renders_unmissable_confirm(
     assert response.status_code == 200, response.text
     body = response.text
     assert 'data-write-gate="confirm"' in body
+    assert 'data-safety-level="dangerous"' in body
+    assert "safety: dangerous" in body
+    assert "caution" not in body
     assert "data-write-requires-approval" in body
     assert "change of rights" in body
 

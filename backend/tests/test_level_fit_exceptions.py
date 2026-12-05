@@ -72,7 +72,7 @@ from tests.test_operations_request_preview import _FakeTarget, _make_operator
 
 #: The size of each list when it was made. Lower these numbers when an
 #: operation leaves a list; never raise them.
-_MOST_AS_ON_MAIN = 127
+_MOST_AS_ON_MAIN = 81
 _MOST_NO_PREVIEW = 110
 _MOST_MOVES_WITH_SWITCH = 8
 
@@ -553,7 +553,7 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
     reset_dispatcher_caches()
     answers = await _full_preview_answers(rows)
-    assert len(moved) == 53
+    assert len(moved) == 99
     assert set(moved) <= set(answers), sorted(set(moved) - set(answers))
     # One digest for the answers of every operation that did not move, as one
     # sorted JSON object; on a difference, the digest of each answer of this

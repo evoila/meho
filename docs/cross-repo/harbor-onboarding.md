@@ -53,7 +53,7 @@ The v0.2 op surface (Initiative
 | harbor-artifacts | `meho harbor artifact list <project> <repo>` | `harbor.artifact.list` | Artifacts (tags + digests + SBOM/sig status) |
 | harbor-artifacts | `meho harbor artifact info <project> <repo> <ref>` | `harbor.artifact.info` | Full artifact metadata |
 | harbor-robots | `meho harbor robot list` | `harbor.robot.list` | System-level robots (no secret returned) |
-| robot | `meho harbor robot create …` | `harbor.robot.create` | Mint a project-scoped robot credential (`caution`, waits for approval) |
+| robot | `meho harbor robot create …` | `harbor.robot.create` | Mint a project-scoped robot credential (`dangerous`, waits for approval) |
 | robot | `meho harbor robot delete …` | `harbor.robot.delete` | Delete a robot account (`destructive`, waits for approval) |
 
 The CLI verb tree is **operator ergonomics** over those dispatch routes;
@@ -370,7 +370,7 @@ Dispatches `harbor.robot.create` (typed op). Required flags:
 `--name`, `--project`, `--vault-target` (`vault:<path>#<field>`).
 Optional: `--duration` (days, default `-1`).
 
-The op is on the `caution` risk level and needs approval. The result is
+The op is on the `dangerous` risk level and needs approval. The result is
 `status=awaiting_approval`; the create runs when a second person approves
 it. MEHO writes the new secret to the Vault place in `--vault-target`.
 The answer of the operation has the robot `id` and `name` and the stored

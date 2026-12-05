@@ -7,7 +7,7 @@ An outside workload (for example a pod in a private Kubernetes cluster)
 gets short-lived Google access without a key file in three steps. Each step
 has an operation here, and each one waits for a person to approve it:
 
-* ``gcloud.iam.workload_identity_pools.create`` -- make a pool (caution).
+* ``gcloud.iam.workload_identity_pools.create`` -- make a pool (dangerous).
 * ``gcloud.iam.workload_identity_pools.providers.create`` -- make an OIDC
   provider in the pool: which issuer is trusted, optionally with uploaded
   public keys and a condition (dangerous).
@@ -198,7 +198,7 @@ _POOL_CREATE_OP = GcloudOp(
     },
     group_key=GROUP_WORKLOAD_IDENTITY,
     tags=(*_TAGS, "create", "workload-identity"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     changes_rights=True,
     effect="change",

@@ -127,9 +127,10 @@ _SPECS: tuple[_Spec, ...] = (
         "spaces.member.disable",
         spaces_member_disable,
         "End one person's membership in one space (leave a lab).",
-        "Ends the membership, which then stays only in the history, and lists "
-        "the assignments that wait for a new owner. Never changes the person's "
-        "company account. "
+        "Ends the membership: the person stays listed in the space with state "
+        "disabled, and the ended row stays as history. When no active owner is "
+        "left, lists the assignments that wait for a new owner. Never changes "
+        "the person's company account. "
         "Needs the tenant_admin role.",
         s.DISABLE_PARAMETERS,
         s.DISABLE_RESPONSE,

@@ -6,7 +6,7 @@
 
   Swapped into ``#keycloak-drawer-container`` by the realm browser's
   "New client scope" button (tenant_admin only). Confirming dispatches the
-  ``keycloak.client_scope.create`` op -- a ``caution`` /
+  ``keycloak.client_scope.create`` op -- a ``dangerous`` /
   ``requires_approval=True`` WRITE -- so the safety gate is UNMISSABLE and the
   POST is reachable only by a tenant_admin (the modal-render GET 403s a plain
   operator too).
@@ -45,12 +45,12 @@
       </form>
     </div>
 
-    {#- UNMISSABLE safety gate: a caution / requires-approval WRITE. -#}
+    {#- UNMISSABLE safety gate: a dangerous / requires-approval WRITE. -#}
     <div
       role="alert"
-      class="alert alert-warning mt-4 items-start"
+      class="alert alert-error mt-4 items-start"
       data-write-gate="confirm"
-      data-safety-level="caution"
+      data-safety-level="dangerous"
     >
       {{ icon("shield-check", class="size-5 shrink-0") }}
       <div>
@@ -62,7 +62,7 @@
           Every other confirm makes a request that waits for approval.
         </p>
         <div class="mt-2 flex flex-wrap items-center gap-2">
-          <span class="badge badge-warning badge-sm" data-write-safety>safety: caution</span>
+          <span class="badge badge-error badge-sm" data-write-safety>safety: dangerous</span>
           <span class="badge badge-outline badge-sm" data-write-requires-approval>change of rights</span>
         </div>
       </div>

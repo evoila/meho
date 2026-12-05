@@ -176,11 +176,11 @@ def _secret_with(data: dict[str, str]) -> MagicMock:
 # ---------------------------------------------------------------------------
 
 
-def test_registered_with_caution_and_approval() -> None:
+def test_registered_with_dangerous_and_approval() -> None:
     by_id = {op.op_id: op for op in KUBERNETES_OPS}
     assert "k8s.secret.read_to_ref" in by_id, "op not registered in KUBERNETES_OPS"
     op = by_id["k8s.secret.read_to_ref"]
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
 
 

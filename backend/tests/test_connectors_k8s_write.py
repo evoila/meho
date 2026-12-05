@@ -168,12 +168,12 @@ _WRITE_OP_IDS = {
 }
 
 _EXPECTED_SAFETY = {
-    "k8s.scale": "caution",
-    "k8s.rollout.restart": "caution",
+    "k8s.scale": "dangerous",
+    "k8s.rollout.restart": "dangerous",
     "k8s.namespace.create": "caution",
-    "k8s.annotate": "caution",
-    "k8s.label": "caution",
-    "k8s.cordon": "caution",
+    "k8s.annotate": "dangerous",
+    "k8s.label": "dangerous",
+    "k8s.cordon": "dangerous",
     "k8s.apply": "dangerous",
     "k8s.delete": "dangerous",
     "k8s.secret.create": "dangerous",

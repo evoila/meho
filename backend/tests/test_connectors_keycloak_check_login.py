@@ -257,14 +257,14 @@ async def _audit_rows_json() -> str:
 # ---------------------------------------------------------------------------
 
 
-async def test_registers_caution_with_approval(kc: KeycloakConnector) -> None:
+async def test_registers_dangerous_with_approval(kc: KeycloakConnector) -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(
                 select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
             )
         ).scalar_one()
-    assert row.safety_level == "caution"
+    assert row.safety_level == "dangerous"
     assert row.requires_approval is True
     (op,) = LOGIN_CHECK_OPS
     assert op.group_key == "user_login_check"

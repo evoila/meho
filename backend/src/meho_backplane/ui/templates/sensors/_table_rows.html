@@ -64,6 +64,9 @@
         <td class="text-xs">{{ row.cadence_label }}</td>
         <td>
           <span class="badge {{ row.last_state_badge }} badge-sm">{{ row.last_state }}</span>
+          {% if row.failed_call %}
+            <div class="mt-1 text-xs text-error font-mono break-all" data-testid="sensor-failed-call">{{ row.failed_call }}</div>
+          {% endif %}
         </td>
         <td class="text-xs">
           {% if row.last_value is not none %}

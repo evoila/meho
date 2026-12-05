@@ -19,6 +19,7 @@ tz-aware UTC before it reaches a template.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Final
 
@@ -30,6 +31,7 @@ from meho_backplane.checks.dashboard_schemas import (
 
 __all__ = [
     "coerce_utc_aware",
+    "failed_call_line",
     "project_dashboard_to_row",
     "project_detail",
     "state_badge_class",
@@ -71,6 +73,24 @@ def state_badge_class(state: str) -> str:
     return _STATE_BADGE.get(state, "badge-ghost")
 
 
+def failed_call_line(evidence: Mapping[str, object] | None) -> str | None:
+    """One plain line about the call of a failed check run, or ``None``.
+
+    The runner stores the HTTP status and the path of a call that got an
+    HTTP answer, and the phase of a call that got none.
+    """
+    if not evidence or evidence.get("reason") != "dispatch_not_ok":
+        return None
+    status = evidence.get("http_status")
+    path = evidence.get("path")
+    phase = evidence.get("phase")
+    if isinstance(status, int):
+        return f"Call failed: HTTP {status} on {path}" if path else f"Call failed: HTTP {status}"
+    if isinstance(phase, str):
+        return f"Call failed with no answer, at: {phase}"
+    return None
+
+
 def project_dashboard_to_row(dashboard: DashboardRead) -> dict[str, object]:
     """Project one Dashboard list row into the flat dict the template reads."""
     return {
@@ -103,6 +123,7 @@ def _project_member(member: DashboardMemberView) -> dict[str, object]:
         "state_since": coerce_utc_aware(member.state_since),
         "last_value": member.last_value,
         "last_evidence": member.last_evidence,
+        "failed_call": failed_call_line(member.last_evidence),
         "last_evaluated_at": coerce_utc_aware(member.last_evaluated_at),
         "next_fire_at": coerce_utc_aware(member.next_fire_at),
         "acknowledgement": _project_acknowledgement(member),

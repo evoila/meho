@@ -44,6 +44,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_same_call_reuse",
         "audit_session_links",
         "checks_agent_events",
+        "checks_failed_call_details",
         "connector_list_product_aliases",
         "custom_policy",
         "embedding_model_health_check",

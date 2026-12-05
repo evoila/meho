@@ -337,6 +337,34 @@ evidence dict every surface already renders — the latest-result projection, th
 per-tick `sensor_results` rows, the sensor detail view, notification mails
 (clipped), and the investigator briefing — so no consumer needed a change.
 
+### A failed call names its status and path
+
+With the switch `CHECKS_FAILED_CALL_DETAILS` on (default off), when the
+call of a check fails, the evidence of the run (`reason: dispatch_not_ok`)
+also says what went wrong in the call. With the switch off, the evidence
+is as before.
+
+- An HTTP answer: `http_status` (for example `404`) and `path` (for example
+  `/api/vcenter/vm`). The path has no host and no query, and it goes
+  through the same redaction as the other error texts.
+- No HTTP answer: `phase`. It is `connect`, `connect timeout`,
+  `read timeout`, `write timeout`, `pool timeout` or `transport`.
+
+How it works: the runner sets `failed_call_capture_var`
+(`operations/failed_call.py`) around its dispatch. The error builders in
+`operations/_errors.py` (`result_connector_error`, `result_connector_timeout`)
+and the HTTP status mapper of the dispatcher call `note_failed_call` with the
+error. The last noted call wins. The caller's result and the audit row stay
+as they are.
+
+The dashboard page (`/ui/checks/<id>`) and the check list (`/ui/sensors`)
+show one line under the state, for example
+`Call failed: HTTP 404 on /api/vcenter/vm` or
+`Call failed with no answer, at: connect`.
+
+Tests: `tests/test_sensor_runner.py` (the real dispatcher),
+`tests/test_ui_checks.py` and `tests/test_ui_sensors.py`.
+
 ### Changes as events (#6180)
 
 With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one
@@ -622,6 +650,9 @@ A Dashboard and its Sensors can move to another site as one JSON file
 - `meho_backplane.operations.reducer` — `FullResultCapture` /
   `full_result_capture_var`, the seam the runner uses to read the full
   result of its own dispatch (#4117).
+- `meho_backplane.operations.failed_call` — `FailedCallCapture` /
+  `failed_call_capture_var`, the seam the runner uses to read the status
+  and path, or the phase, of a failed call.
 
 ## Known issues / boundaries
 

@@ -379,6 +379,7 @@ from meho_backplane.operations._errors import (
     is_probe_pool_busy,
     is_probe_refused,
     is_redirect_on_change,
+    note_failed_call,
     redirect_change_may_have_run,
     result_ambiguous_connector,
     result_announce_required,
@@ -2605,6 +2606,7 @@ def _classify_http_status_error(
     reaches it after a re-login SUCCEEDED and the fresh session was still
     rejected (``reestablished``). Only the auth-class branch consumes it.
     """
+    note_failed_call(http_exc)
     status_code = http_exc.response.status_code
     if is_redirect_on_change(http_exc) and get_settings().redirect_on_change_result:
         # MEHO did not follow a redirect after a change. With the switch on,

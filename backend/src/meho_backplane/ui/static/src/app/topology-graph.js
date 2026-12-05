@@ -115,6 +115,27 @@
       { selector: "node.kind-pool, node.kind-pool-member", style: { "background-color": "#0d9488", "shape": "tag", "width": 26, "height": 26 } },
       { selector: "node.kind-appliance", style: { "background-color": "#3b82f6", "shape": "round-rectangle" } },
       { selector: "node.kind-security-agent, node.kind-backup-client", style: { "background-color": "#ec4899", "shape": "octagon", "width": 26, "height": 26 } },
+      // Compound target-group parent containers (client-side Group toggle)
+      {
+        selector: "node.group-container",
+        style: {
+          "background-color": "#64748b",
+          "background-opacity": 0.06,
+          "border-width": 1.5,
+          "border-style": "dashed",
+          "border-color": "#94a3b8",
+          "shape": "round-rectangle",
+          "padding": "18px",
+          "label": "data(name)",
+          "font-size": 11,
+          "font-weight": "bold",
+          "text-valign": "top",
+          "text-halign": "center",
+          "text-margin-y": -6,
+          "text-max-width": 220,
+          "color": graphColour("label", "#334155"),
+        },
+      },
       // Live sensor health rings (enabled unless sensors-hidden class is set)
       {
         selector: "node.health-ok.has-sensors",
@@ -434,8 +455,57 @@
     const fitBtn = document.getElementById("topology-fit-btn");
     const impactStatus = document.getElementById("topology-impact-status");
     const sensorsToggle = document.getElementById("topology-sensors-toggle");
+    const groupToggle = document.getElementById("topology-group-toggle");
     const lensBar = document.getElementById("topology-lens-bar");
+    const layoutSelect = document.getElementById("topology-graph-layout");
     let currentSelectedId = selectedId;
+
+    function countMultiNodeGroups() {
+      const counts = new Map();
+      cy.nodes().not(".group-container").forEach(function (n) {
+        const g = n.data("group_label");
+        if (g) counts.set(g, (counts.get(g) || 0) + 1);
+      });
+      let multi = 0;
+      counts.forEach(function (cnt) {
+        if (cnt >= 2) multi += 1;
+      });
+      return { counts: counts, multi: multi };
+    }
+
+    function applyTargetGrouping(enabled, runLayout) {
+      cy.batch(function () {
+        if (!enabled) {
+          cy.nodes().not(".group-container").forEach(function (n) {
+            if (n.parent().length > 0) n.move({ parent: null });
+          });
+          cy.nodes(".group-container").remove();
+          return;
+        }
+        const info = countMultiNodeGroups();
+        info.counts.forEach(function (cnt, label) {
+          if (cnt < 2) return;
+          const gid = "grp:" + label;
+          if (cy.getElementById(gid).length === 0) {
+            cy.add({
+              group: "nodes",
+              data: { id: gid, name: label, kind: "group-container" },
+              classes: "group-container",
+            });
+          }
+        });
+        cy.nodes().not(".group-container").forEach(function (n) {
+          const g = n.data("group_label");
+          if (g && (info.counts.get(g) || 0) >= 2) {
+            n.move({ parent: "grp:" + g });
+          }
+        });
+      });
+      if (runLayout) {
+        const mode = layoutSelect ? layoutSelect.value : "cose-bilkent";
+        cy.layout(layoutOptions(mode, false)).run();
+      }
+    }
 
     function clearFocusClasses() {
       cy.elements().removeClass("dimmed impact-downstream impact-upstream impact-edge");
@@ -510,7 +580,7 @@
 
       const keepNodes = new Set([targetId, ...downstream, ...upstream]);
       cy.batch(function () {
-        cy.nodes().forEach(function (n) {
+        cy.nodes().not(".group-container").forEach(function (n) {
           const nid = n.id();
           if (!keepNodes.has(nid)) {
             n.addClass("dimmed");
@@ -519,6 +589,12 @@
           } else if (upstream.has(nid)) {
             n.addClass("impact-upstream");
           }
+        });
+        cy.nodes(".group-container").forEach(function (grp) {
+          const hasVisibleChild = grp.children().some(function (ch) {
+            return keepNodes.has(ch.id());
+          });
+          if (!hasVisibleChild) grp.addClass("dimmed");
         });
         cy.edges().forEach(function (e) {
           if (hitEdges.has(e.id())) {
@@ -580,8 +656,14 @@
         });
       }
       cy.batch(function () {
-        cy.nodes().forEach(function (n) {
+        cy.nodes().not(".group-container").forEach(function (n) {
           if (!keepNodes.has(n.id())) n.addClass("dimmed");
+        });
+        cy.nodes(".group-container").forEach(function (grp) {
+          const hasVisibleChild = grp.children().some(function (ch) {
+            return keepNodes.has(ch.id());
+          });
+          if (!hasVisibleChild) grp.addClass("dimmed");
         });
         cy.edges().forEach(function (e) {
           const keep =
@@ -635,13 +717,19 @@
     if (sensorsToggle) {
       sensorsToggle.addEventListener("change", function () {
         const show = sensorsToggle.checked;
-        cy.nodes().toggleClass("sensors-off", !show);
+        cy.nodes().not(".group-container").toggleClass("sensors-off", !show);
+      });
+    }
+    if (groupToggle) {
+      groupToggle.addEventListener("change", function () {
+        applyTargetGrouping(groupToggle.checked, true);
       });
     }
 
     // Node-tap -> drawer swap + URL sync + table-link sync.
     cy.on("tap", "node", function (event) {
       const node = event.target;
+      if (node.hasClass("group-container")) return;
       const nodeId = node.id();
       currentSelectedId = nodeId;
       if (blastBtn) blastBtn.disabled = false;
@@ -667,11 +755,17 @@
     // re-fit + re-randomize -- the operator explicitly asked for a
     // new arrangement, so the cose-bilkent / dagre / circle default
     // shape is the desired outcome.
-    const layoutSelect = document.getElementById("topology-graph-layout");
     if (layoutSelect) {
       layoutSelect.addEventListener("change", function () {
         cy.layout(layoutOptions(layoutSelect.value, false)).run();
       });
+    }
+
+    // Auto-enable target grouping when multiple targets share the canvas
+    // (e.g. outer lab + inner VCF + NSX) so cross-layer stitched seams stand out.
+    if (groupToggle && countMultiNodeGroups().multi >= 2) {
+      groupToggle.checked = true;
+      applyTargetGrouping(true, false);
     }
 
     // Cross-link from the table: if the page arrived with

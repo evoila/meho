@@ -208,6 +208,7 @@ def _node_to_cy_element(
     node: TopologyNodeListEntry,
     *,
     health: NodeHealth | None = None,
+    group_label: str | None = None,
 ) -> dict[str, object]:
     """Project one node to a Cytoscape element JSON object with live health classes."""
     classes = [f"kind-{node.kind}"]
@@ -224,18 +225,22 @@ def _node_to_cy_element(
     if direct_state not in ("critical", "warning") and prop_state in ("critical", "warning"):
         classes.append("propagated")
 
+    data: dict[str, object] = {
+        "id": str(node.id),
+        "name": node.name,
+        "kind": node.kind,
+        "health": direct_state,
+        "propagated_health": prop_state,
+        "effective_health": eff_state,
+        "sensor_count": sensor_count,
+        "failing_count": failing_count,
+    }
+    if group_label:
+        data["group_label"] = group_label
+
     return {
         "group": "nodes",
-        "data": {
-            "id": str(node.id),
-            "name": node.name,
-            "kind": node.kind,
-            "health": direct_state,
-            "propagated_health": prop_state,
-            "effective_health": eff_state,
-            "sensor_count": sensor_count,
-            "failing_count": failing_count,
-        },
+        "data": data,
         "classes": " ".join(classes),
     }
 
@@ -266,8 +271,16 @@ def _build_elements(
 ) -> list[dict[str, object]]:
     """Build the Cytoscape elements bag from nodes + edges + live health."""
     hmap = health_map or {}
+    target_group_by_id: dict[uuid.UUID, str] = {
+        n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
+    }
     elements: list[dict[str, object]] = [
-        _node_to_cy_element(n, health=hmap.get(n.id)) for n in nodes
+        _node_to_cy_element(
+            n,
+            health=hmap.get(n.id),
+            group_label=target_group_by_id.get(n.target_id) if n.target_id is not None else None,
+        )
+        for n in nodes
     ]
     elements.extend(_edge_to_cy_element(e) for e in edges)
     return elements

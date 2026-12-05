@@ -1363,13 +1363,16 @@ class ReachTest(unittest.TestCase):
 
     def test_with_the_ca_file_the_same_server_is_reached(self) -> None:
         def trust(data: dict[str, Any]) -> None:
-            self.without_cli(data)
             with_renewal(self.install.url)(data)
             data["ca_file"] = str(self.ca)
 
         code, text, err, lines = self.run_runner(edit=trust)
         self.assertEqual(code, 0, text + err)
         self.assertTrue([x for x in lines if x["result"] == "pass"])
+        # The meho command line gets the CA too (SSL_CERT_FILE): its explain lines pass.
+        explain = [x for x in lines if x["way"] == "explain" and x["result"] != "not covered"]
+        self.assertTrue(explain, text)
+        self.assertTrue(all(x["result"] == "pass" for x in explain), text)
         self.assertEqual(self.install.reached, ["/api/v1/health", TOKEN_PATH])
         # The token address is reached with the same CA.
         self.assertGreaterEqual(len(self.install.renewals), len(LOGINS))

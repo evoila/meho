@@ -15,6 +15,7 @@ install: https://meho.example.test
 # Optional: the install uses a CA of its own. Put the path of that CA's
 # PEM file here. The runner then trusts only that CA, so the token address
 # under renew must have a certificate from the same CA.
+# The meho command line (cli) gets it in SSL_CERT_FILE.
 # ca_file: /etc/ssl/meho-test-ca.pem
 
 # The tenant to test in, by name or ID. Leave it out, and the runner takes

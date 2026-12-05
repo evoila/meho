@@ -427,12 +427,14 @@ class Install:
         """``meho policy explain ARGS --json`` at this install, in the tenant of the stand-in file.
 
         Reply(0) without a command line. The command line takes the tenant from
-        ``MEHO_TENANT``.
+        ``MEHO_TENANT``. With *ca_file*, ``SSL_CERT_FILE`` names that CA: the
+        meho command line trusts the CA file that variable names on Linux.
         """
         if not self.cli:
             return Reply(0, None, "no command line")
         command = [self.cli, "policy", "explain", *args, "--json", "--backplane", self.url]
-        env = {**os.environ, "MEHO_TENANT": self.tenant} if self.tenant else None
+        extra = {"MEHO_TENANT": self.tenant, "SSL_CERT_FILE": self.ca_file}
+        env = {**os.environ, **{k: v for k, v in extra.items() if v}}
         try:
             done = subprocess.run(
                 command, capture_output=True, text=True, timeout=TIMEOUT, check=False, env=env

@@ -237,7 +237,10 @@ says which login's token could not be renewed, and ends with exit code
 When the install uses a CA of its own, put the path of that CA's PEM
 file in `ca_file` in the stand-in file. The runner then trusts only that
 CA, so the token address in `renew` must have a certificate from the same
-CA.
+CA. For the `explain` lines, the runner starts `meho policy explain` with
+`SSL_CERT_FILE` set to that file. The `meho` command line trusts the file
+in that variable on Linux. On macOS it uses the system keychain, so add
+the CA there.
 
 Before the first case, the runner sends one `HEAD` request, with no
 token, to the install and one to the token address. When one of them
@@ -265,7 +268,7 @@ holds its token. An example with made-up names:
 | --- | --- |
 | `install` | The address of the test install: `https://`, or `http://` for `localhost` and the loopback address. |
 | `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
-| `ca_file` | Optional. The PEM file of the install's own CA. With it, the runner trusts only this CA, at the install and at the token address. Without it, the system's CA list. |
+| `ca_file` | Optional. The PEM file of the install's own CA. With it, the runner trusts only this CA, at the install and at the token address, and `meho policy explain` gets it in `SSL_CERT_FILE`. Without it, the system's CA list. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
 | `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
 | `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). The runner uses it exactly as written, also with a `/` at its end. `client_id`: the client name that the tokens were made for. |

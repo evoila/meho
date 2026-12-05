@@ -39,7 +39,10 @@ meho targets add <ipa-target-name> --product freeipa --host <ipa-server-name> \
 - `host` is the IPA server's host name. FreeIPA refuses a request whose
   `Referer` header does not name the server's own host name (HTTP 400). When
   `host` is an IP address or an alias, set `tls_server_name` to the server's
-  host name. MEHO then uses it for the `Referer` and for the certificate check.
+  host name. MEHO then uses it for the `Referer`, for the certificate check
+  and as the HTTP `Host` of every request, because FreeIPA answers a request
+  with a foreign `Host` with a redirect to its own name. The connection still
+  goes to `host`.
 - `tls_ca_pin` holds the IPA CA (`/etc/ipa/ca.crt` on the server). IPA signs
   its web certificate with its own CA.
 - The Vault secret holds `username` and `password` of an IPA user.
@@ -73,11 +76,14 @@ registrar stores every operation of `FREEIPA_TYPED_OPS` with
 1. The first call for a credential reads `username` and `password` from Vault
    under the caller's identity (`load_basic_credentials`).
 2. `POST /ipa/session/login_password` with the form fields `user` and
-   `password`, `Referer: https://<server name>/ipa` and `Accept: text/plain`.
+   `password`, `Referer: https://<server name>/ipa` and `Accept: text/plain`
+   (and `Host: <tls_server_name>` when the target sets it).
    This login runs on the pooled HTTP client directly, so the flight
    recorder never records it.
 3. The answer sets the session cookies. The connector keeps them and sends
-   them as one `Cookie` header, with the `Referer`, on every call.
+   them as one `Cookie` header on every call. Every call builds the
+   `Referer` (and the `Host`) from its own target, so two targets that share
+   one session each send their own.
 4. The session is cached per credential (`credential_cache_key`: tenant,
    secret and host). The cache is read without a lock. A login takes the
    lock of its own credential only, so a login that hangs for one IPA server

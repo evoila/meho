@@ -12,6 +12,9 @@ Nothing here contacts a real install.
 
 The audit rule of each answer comes from :data:`FAKE_RULES`, not from the
 generator, so a wrong rule in the generator shows as a failed line.
+
+The fake also has a token address (:data:`TOKEN_PATH`): it renews a token
+with a refresh token, as the identity provider of an install does.
 """
 
 from __future__ import annotations
@@ -48,6 +51,14 @@ TOKENS = {name: "-".join(("made", "up", name, uuid.uuid4().hex[:10])) for name i
 #: JSON writes escaped.
 TOKENS["platform"] = " ".join((TOKENS["platform"], '"x"', "w" + chr(0xF6) + "rd" + chr(0x5C)))
 SECRET = TOKENS["platform"]
+#: The made-up refresh tokens of the logins, made at run time.
+REFRESH = {
+    name: "-".join(("made", "up", "refresh", name, uuid.uuid4().hex[:10])) for name in LOGINS
+}
+
+#: The token address of the fake, and the client name it accepts.
+TOKEN_PATH = "/oidc/token"
+CLIENT_ID = "meho-test-cli"
 
 #: The made-up tenant: its ID, and a short name that names it too.
 TENANT = str(uuid.uuid5(uuid.NAMESPACE_DNS, "lab-test.example.test"))
@@ -112,7 +123,20 @@ def stand_in_text(url: str, cli: str | None) -> str:
 
 
 def stand_in_env() -> dict[str, str]:
-    return {f"PPE_{name.upper()}_TOKEN": token for name, token in TOKENS.items()}
+    env = {f"PPE_{name.upper()}_TOKEN": token for name, token in TOKENS.items()}
+    env.update({f"PPE_{name.upper()}_REFRESH": token for name, token in REFRESH.items()})
+    return env
+
+
+def with_renewal(url: str) -> Any:
+    """An edit of the stand-in file: every login gets a refresh token, and ``renew`` is set."""
+
+    def edit(data: dict[str, Any]) -> None:
+        data["renew"] = {"token_url": url + TOKEN_PATH, "client_id": CLIENT_ID}
+        for name, login in data["logins"].items():
+            login["refresh_token_env"] = f"PPE_{name.upper()}_REFRESH"
+
+    return edit
 
 
 def _answer(level: str, column: str) -> str:
@@ -174,6 +198,29 @@ class FakeInstall:
         self.audit_commit_failed: tuple[str, str] | None = None
         #: The HTTP code of every audit row read by its ID (default: the row).
         self.audit_show_code: int | None = None
+        #: How many calls each token may make before it ends (None: no end).
+        self.token_uses: int | None = None
+        #: The ``expires_in`` of each renewed token (None: not given).
+        self.expires_in: int | None = None
+        #: After this many renewals, every renewal fails and every token ends.
+        self.fail_renewals_after: int | None = None
+        self.all_expired = False
+        #: (code, body) of every answer of the token address, when set.
+        self.token_answer: tuple[int, Any] | None = None
+        #: The next reject answers HTTP 401 with a body that breaks off.
+        self.broken_reject_401_once = False
+        #: After this many renewals, the token address gives an HTTP 503 whose body breaks off.
+        self.broken_renewals_after: int | None = None
+        #: Renewed token -> login; refresh token that still works -> login.
+        self.issued: dict[str, str] = {}
+        self.refresh_of: dict[str, str] = {token: name for name, token in REFRESH.items()}
+        #: Every refresh token the fake gave out, and the login of each renewal.
+        self.given_refresh: list[str] = []
+        self.renewals: list[str] = []
+        #: The raw address of each token request, and how many calls answered HTTP 401.
+        self.token_paths: list[str] = []
+        self.unauthorized = 0
+        self._uses: dict[str, int] = {}
         self.log: list[dict[str, Any]] = []
         self.requests: dict[str, dict[str, Any]] = {}
         self.rows: dict[str, dict[str, Any]] = {}
@@ -194,7 +241,43 @@ class FakeInstall:
     def login_of(self, headers: Any) -> str | None:
         auth = headers.get("Authorization", "")
         token = auth.removeprefix("Bearer ")
-        return next((name for name, t in TOKENS.items() if t == token), None)
+        name = next((name for name, t in TOKENS.items() if t == token), self.issued.get(token))
+        if name is None or self.all_expired:
+            return None
+        self._uses[token] = self._uses.get(token, 0) + 1
+        if self.token_uses is not None and self._uses[token] > self.token_uses:
+            return None
+        return name
+
+    def renew(self, form: dict[str, str]) -> tuple[int, Any]:
+        """The token address: the refresh token grant (RFC 6749 section 6)."""
+        if self.token_answer is not None:
+            return self.token_answer
+        login = self.refresh_of.get(form.get("refresh_token", ""))
+        if form.get("grant_type") != "refresh_token" or form.get("client_id") != CLIENT_ID:
+            return 400, {"error": "invalid_request"}
+        if login is None:
+            return 400, {"error": "invalid_grant"}
+        if self.fail_renewals_after is not None and len(self.renewals) >= self.fail_renewals_after:
+            self.all_expired = True
+            return 400, {"error": "invalid_grant", "error_description": form["refresh_token"]}
+        token = "-".join(("made", "up", login, "renewed", uuid.uuid4().hex[:10]))
+        refresh = "-".join(("made", "up", "refresh", login, uuid.uuid4().hex[:10]))
+        # Each renewal gives a new refresh token, and the old one stops working.
+        del self.refresh_of[form["refresh_token"]]
+        self.refresh_of[refresh] = login
+        self.issued[token] = login
+        self.given_refresh.append(refresh)
+        self.renewals.append(login)
+        self.log[-1]["renewed"] = login
+        reply: dict[str, Any] = {
+            "access_token": token,
+            "token_type": "Bearer",
+            "refresh_token": refresh,
+        }
+        if self.expires_in is not None:
+            reply["expires_in"] = self.expires_in
+        return 200, reply
 
     @staticmethod
     def column_of(login: str) -> str:
@@ -359,7 +442,10 @@ class FakeInstall:
 
             def _body(self) -> Any:
                 size = int(self.headers.get("Content-Length") or 0)
-                return json.loads(self.rfile.read(size) or b"null")
+                raw = self.rfile.read(size)
+                if self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+                    return {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+                return json.loads(raw or b"null")
 
             def do_GET(self) -> None:
                 install.route(self, "GET", None)
@@ -385,7 +471,22 @@ class FakeInstall:
         if path == "/api/v1/policy/explain" and h.headers.get("X-Fake-Cli") == "1":
             h._send(200, self.explain(body))
             return
+        # The token address answers with or without a slash at its end.
+        if path.rstrip("/") == TOKEN_PATH and method == "POST":
+            self.token_paths.append(h.path)
+            after = self.broken_renewals_after
+            if after is not None and len(self.renewals) >= after:
+                h.send_response(503)
+                h.send_header("Content-Type", "application/json")
+                h.send_header("Content-Length", "100")
+                h.end_headers()
+                h.wfile.write(b'{"err')
+                h.close_connection = True
+                return
+            h._send(*self.renew(body))
+            return
         if login is None:
+            self.unauthorized += 1
             h._send(401, {"detail": "not signed in"})
             return
         if path == "/api/v1/health":
@@ -393,6 +494,15 @@ class FakeInstall:
             return
         if path == "/api/v1/operations/preview" and LOGINS[login]["role"] == "Reader":
             h._send(403, {"detail": "insufficient_role"})
+            return
+        if path.endswith("/reject") and self.broken_reject_401_once:
+            self.broken_reject_401_once = False
+            h.send_response(401)
+            h.send_header("Content-Type", "application/json")
+            h.send_header("Content-Length", "100")
+            h.end_headers()
+            h.wfile.write(b'{"de')
+            h.close_connection = True
             return
         if path.endswith("/reject") and self.broken_reject_once:
             self.broken_reject_once = False

@@ -19,7 +19,10 @@ Login
 3. Every request, the login too, sends ``Referer: https://<server>/ipa``.
    FreeIPA refuses a request whose ``Referer`` does not name the server's
    own host name with ``400``. The name is ``tls_server_name`` when the
-   target sets it, else ``host``.
+   target sets it, else ``host``. When the target sets ``tls_server_name``,
+   every request also sends it as the HTTP ``Host``, because FreeIPA answers
+   a foreign ``Host`` with a redirect to its own name. The connection still
+   goes to ``host``.
 4. The session is cached per credential (``credential_cache_key``: tenant,
    secret and login host), with one lock per credential, so a login that
    hangs never holds up another credential. A cached session is handed to
@@ -114,7 +117,8 @@ _UNREACHABLE_ERRORS: Final[tuple[type[BaseException], ...]] = (
 _REFERER_HINT: Final[str] = (
     "FreeIPA refuses a request whose Referer header does not name the IPA "
     "server's own host name. When the target's host is an IP address or an "
-    "alias, set tls_server_name to the server's host name."
+    "alias, set tls_server_name to the server's host name; MEHO then sends it "
+    "as the Referer and as the HTTP Host."
 )
 
 
@@ -128,9 +132,13 @@ class _FreeipaSession:
 
     cookie: str
     referer: str
+    host: str | None = None
 
     def headers(self) -> dict[str, str]:
-        return {"Cookie": self.cookie, "Referer": self.referer}
+        headers = {"Cookie": self.cookie, "Referer": self.referer}
+        if self.host:
+            headers["Host"] = self.host
+        return headers
 
 
 def referer_for(target: FreeipaTargetLike) -> str:
@@ -264,12 +272,19 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
     ) -> _FreeipaSession:
         """Log in with a password and return the session. The login is never traced."""
         referer = referer_for(target)
+        # FreeIPA redirects a request whose Host is not its own name; the
+        # connection still goes to target.host.
+        host = getattr(target, "tls_server_name", None)
         client = await self._http_client(target)
         with login_request():
             resp = await client.post(
                 LOGIN_PATH,
                 data={"user": username, "password": password},
-                headers={"Referer": referer, "Accept": "text/plain"},
+                headers={
+                    "Referer": referer,
+                    **({"Host": host} if host else {}),
+                    "Accept": "text/plain",
+                },
                 extensions=self._request_extensions(target),
             )
         try:
@@ -300,6 +315,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         return _FreeipaSession(
             cookie="; ".join(f"{name}={value}" for name, value in cookies.items()),
             referer=referer,
+            host=host,
         )
 
     async def invalidate_session(

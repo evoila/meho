@@ -9,6 +9,8 @@ What is covered, with a respx-mocked IPA server and no ingested catalog:
   ``Accept: text/plain``) and, on every JSON-RPC call, the session cookie,
   the ``Referer`` and the API version;
 * the ``Referer`` names ``tls_server_name`` when the target sets it;
+* the HTTP ``Host`` is ``tls_server_name`` when the target sets it, while the
+  connection goes to ``host``; without it the ``Host`` is ``host``;
 * one login per credential; a ``401`` logs in again for that credential only;
 * a refused login names FreeIPA's reason; a ``400`` names the ``Referer`` rule;
   a command error names the command, FreeIPA's error and its text;
@@ -196,6 +198,41 @@ async def test_referer_names_the_tls_server_name(
     assert result.status == "ok", result.error
     assert login.calls[0].request.headers["referer"] == "https://ipa01.example.test/ipa"
     assert calls[0]["headers"]["referer"] == "https://ipa01.example.test/ipa"
+
+
+@pytest.mark.asyncio
+async def test_host_header_names_the_tls_server_name_when_host_is_an_address(
+    _stub_embedding: AsyncMock, session: AsyncSession
+) -> None:
+    await register()
+    target = Target(tls_server_name="ipa01.example.test")
+    target.host = "10.0.0.10"
+    calls: list[dict[str, Any]] = []
+    async with respx.mock(base_url="https://10.0.0.10", assert_all_called=False) as mock:
+        login = mock.post(LOGIN).mock(return_value=login_response())
+        mock.post(JSON).mock(side_effect=fake_ipa(ALL_ANSWERS, calls))
+        result = await dispatch_op("freeipa.about", {}, target)
+
+    assert result.status == "ok", result.error
+    login_request = login.calls[0].request
+    assert login_request.url.host == "10.0.0.10"
+    assert login_request.headers["host"] == "ipa01.example.test"
+    assert len(calls) == 1
+    assert calls[0]["url_host"] == "10.0.0.10"
+    assert calls[0]["headers"]["host"] == "ipa01.example.test"
+
+
+@pytest.mark.asyncio
+async def test_host_header_is_the_host_without_tls_server_name(
+    _stub_embedding: AsyncMock, session: AsyncSession
+) -> None:
+    await register()
+    result, calls, login = await run("freeipa.about", {})
+
+    assert result.status == "ok", result.error
+    assert login.calls[0].request.headers["host"] == HOST
+    assert calls[0]["url_host"] == HOST
+    assert calls[0]["headers"]["host"] == HOST
 
 
 @pytest.mark.asyncio

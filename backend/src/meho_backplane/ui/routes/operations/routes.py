@@ -1041,7 +1041,7 @@ async def _render_call_result(
     nothing runs and the result shows the link to sign in again. Each such
     call writes one ``secret_value.web_console`` audit row: refused, released,
     or, when the answer has no released value, ``failed`` with the reason from
-    the run status (also for a target that does not resolve). A page that shows the values says
+    the run status (also for a target that does not resolve). A page that releases the values says
     ``Cache-Control: no-store`` and ``Pragma: no-cache``
     (:mod:`meho_backplane.no_store`), so no browser or proxy keeps them.
     Other pages keep the usual headers.

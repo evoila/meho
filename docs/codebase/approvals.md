@@ -2984,7 +2984,7 @@ for the person who asked, not a run. The code is in
   `/ui/auth/approval-sign-in?return_to=<the page>`. The same check runs
   before the console's own direct runs with `reveal_secret`: the Vault
   read and the Operations page. Without it, nothing runs.
-- **One audit row for each value the console shows.** Each try writes
+- **One audit row for each try on a value in the console.** Each try writes
   one `secret_value.web_console` row (`ui/routes/secret_values/audit.py`,
   class `security_event`). Its payload says `shown_in: "web_console"`,
   with or without `AUDIT_CLIENT_IDENTITY`, and names `op_id`,

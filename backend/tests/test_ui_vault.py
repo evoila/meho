@@ -309,6 +309,7 @@ def _client_with_role(
     operator_sub: str,
     role: TenantRole,
     second_sign_in_age: int | None = 0,
+    app: FastAPI | None = None,
 ) -> tuple[TestClient, respx.MockRouter]:
     """Return a TestClient + respx mock for the session-gated vault routes.
 
@@ -318,7 +319,8 @@ def _client_with_role(
 
     *second_sign_in_age* keeps the console's second sign-in, made that many
     seconds ago, on the session; ``None`` keeps none. A read that shows a
-    value needs one of at most 300 seconds.
+    value needs one of at most 300 seconds. *app* is the app under test; the
+    default is the small app of this module.
     """
     keypair, jwks = _make_keypair_and_jwks()
     access_token = _mint_token(
@@ -345,7 +347,7 @@ def _client_with_role(
         )
     mock = respx.mock(assert_all_called=False)
     _mock_discovery_and_jwks(mock, jwks)
-    client = TestClient(_build_app(), follow_redirects=False)
+    client = TestClient(app or _build_app(), follow_redirects=False)
     client.cookies.set(SESSION_COOKIE_NAME, str(session_id))
     return client, mock
 
@@ -826,7 +828,9 @@ _ODD_RESULTS: dict[str, tuple[Any, bool]] = {
 }
 
 
-def _read_marked(monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any]) -> Any:
+def _read_marked(
+    monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any], *, app: FastAPI | None = None
+) -> Any:
     """Read once; the dispatcher stand-in marks the answer. Return the response."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_vault_descriptor()
@@ -841,6 +845,7 @@ def _read_marked(monkeypatch: pytest.MonkeyPatch, envelope: dict[str, Any]) -> A
         operator_sub=_OP_OPERATOR,
         role=TenantRole.OPERATOR,
         second_sign_in_age=200,
+        app=app,
     )
     with mock:
         return client.get(
@@ -870,6 +875,27 @@ def test_vault_ui_read_with_an_odd_result_writes_the_same_released_row(
     assert "fields" not in rows[0]
     assert rows[0]["op_id"] == "vault.kv.read"
     assert _ODD_VALUE not in str(rows)
+
+
+def test_vault_ui_read_through_the_production_app_says_no_store_and_no_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One read through the real app, with the real order of its middlewares.
+
+    The value goes out with ``Cache-Control: no-store`` and
+    ``Pragma: no-cache``, and the one row says ``released``.
+    """
+    from meho_backplane.main import app as production_app
+
+    result = {"data": {"password": _ODD_VALUE}, "version": 2}
+    envelope = {"status": "ok", "op_id": "vault.kv.read", "result": result}
+    response = _read_marked(monkeypatch, envelope, app=production_app)
+    assert response.status_code == 200, response.text
+    assert _ODD_VALUE in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["pragma"] == "no-cache"
+    rows = _secret_value_rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
 
 
 def test_vault_ui_marked_read_that_ended_with_an_error_writes_a_released_row(

@@ -1315,10 +1315,11 @@ The web console is the one place where MEHO shows a secret value.
   the value is not sent: the stand-in goes out, and it first appends a
   second row for the same try (the same `try_id`): `refused` /
   `sign_in_too_old_after_write`. The check runs again right before the
-  body is handed to the server, the last point in MEHO's own code: when
-  the sign-in got too old after the headers went out, the body stays in
-  MEHO, the same row is written, and the connection ends without the
-  value. Each request starts with its own empty deadline, and the
+  body goes on, the last point in the audit middleware: when the sign-in
+  got too old after the headers went out, the body stays in MEHO, the
+  same row is written, and the connection ends without the value. The
+  middlewares outside the audit middleware pass the body on; none of
+  them logs or stores it. Each request starts with its own empty deadline, and the
   middleware clears it when the request ends. The production app sends
   all three pages through this middleware. The audit
   table is append-only, so this second row is the correction of the

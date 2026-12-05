@@ -49,7 +49,10 @@ More rules:
       to it. The console shows the value only when you signed in again
       in the last 5 minutes; otherwise it shows a link to sign in again.
       One sign-in covers every value you open in those 5 minutes. Each
-      shown value writes an audit row that says it was shown in the web
+      value the console gives out writes an audit row with the outcome
+      `released`. `released` means that MEHO gave the answer of the
+      request to the console page. The row does not prove that a person
+      saw the value. The field `shown_in` of the row names the web
       console.
     - **MCP (an AI tool such as Claude Code):** call `call_operation`
       again with the same `connector_id` and `op_id`, and

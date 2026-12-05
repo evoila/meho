@@ -379,6 +379,7 @@ from meho_backplane.operations._errors import (
     is_probe_pool_busy,
     is_probe_refused,
     is_redirect_on_change,
+    note_failed_call,
     redirect_change_may_have_run,
     result_ambiguous_connector,
     result_announce_required,
@@ -2605,6 +2606,7 @@ def _classify_http_status_error(
     reaches it after a re-login SUCCEEDED and the fresh session was still
     rejected (``reestablished``). Only the auth-class branch consumes it.
     """
+    note_failed_call(http_exc)
     status_code = http_exc.response.status_code
     if is_redirect_on_change(http_exc) and get_settings().redirect_on_change_result:
         # MEHO did not follow a redirect after a change. With the switch on,
@@ -2869,6 +2871,7 @@ async def _connect_error_result(
     )
     if not is_tls_verify_failure:
         return result_connector_error(op_id, conn_exc, duration_ms)
+    note_failed_call(conn_exc)
     other_origin = other_host_of_failure(conn_exc, connector_instance, target)
     if other_origin is not None:
         return result_other_host_tls_verify_failed(op_id, conn_exc, other_origin, duration_ms)
@@ -2951,6 +2954,7 @@ async def _retry_after_expired_session_answer(
     except httpx.HTTPStatusError as retry_exc:
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
+            note_failed_call(retry_exc)
             result = result_connector_auth_failed(
                 op_id,
                 same_answer_after_signin_error(retry_exc, target),

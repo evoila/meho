@@ -1438,7 +1438,7 @@ _OPERATIONS_STAND_IN_RUNS: dict[str, tuple[str, bool]] = {
 def _stand_in_run(monkeypatch: pytest.MonkeyPatch, status: str, *, marked: bool) -> None:
     """The run ends with *status*; the dispatcher marks the answer when *marked*."""
 
-    async def _run(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _run(operator: Any, arguments: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
         if marked:
             mark_answer_holds_secret()
         return {

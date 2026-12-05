@@ -1,0 +1,18 @@
+{{- if include "meho.core.publishesCa" . }}
+{{- /*
+The CA certificate (`ca.crt`) of the TLS Secret the install made
+(docs/codebase/core-secrets.md). A CA certificate is public, so a person
+reads it without rights on Secrets. The chart makes it with no `data`, and
+the `ca-publish` Job (core-ca-publish-job.yaml) fills `ca.crt` and
+`status`. It is a release object, not a hook: with your own TLS Secret the
+chart does not render it, and Helm removes it. No `data` here, so an
+upgrade keeps what the Job wrote.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "meho.core.caConfigMap" . }}
+  labels:
+    {{- include "meho.labels" . | nindent 4 }}
+    app.kubernetes.io/component: core-ca
+{{- end }}

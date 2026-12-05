@@ -66,6 +66,65 @@ certificate. Both are valid for 825 days, the longest lifetime Apple
 platforms accept for a TLS server certificate. The customer replaces the
 pair with their own certificate by setting `ingress.tls.secretName`.
 
+## The CA in a ConfigMap
+
+A CA certificate is public, and many teams may not read Secrets. So while
+the chart makes `-core-tls`, it also makes the ConfigMap
+`<release>-core-ca` (`templates/core-ca-configmap.yaml`). The chart gives it
+no `data`. A second hook Job, `<release>-core-ca-publish`, writes its two
+keys after each install, upgrade and rollback:
+
+- `ca.crt`: the CA certificate as PEM, or empty.
+- `status`: one sentence that says why. It names the Secret, the host or a
+  date, never certificate or key text. Examples:
+  `published: the CA of the certificate for meho.example.com, valid until 2029-03-09`,
+  `not published: Secret "meho-core-tls" has no "ca.crt". Hand out the CA of that certificate yourself.`
+
+The ConfigMap holds the CA only while the certificate in `-core-tls` is one
+that this CA signed directly for the host of the install. Else `ca.crt` is
+empty and `status` says why. The rule is `publishable_ca` in `core/tls.py`.
+It publishes only when all three hold:
+
+1. `ca.crt` is exactly one PEM certificate.
+2. It is self-signed.
+3. The `cryptography` library's server check of the first certificate of
+   `tls.crt`, for `ingress.host`, with this CA as the only root, passes.
+   This check also refuses a CA that may not sign certificates, an issuer
+   with `CA:FALSE`, another CA, another host and an out-of-date
+   certificate.
+
+There is no other check and no chain building. The CA is parsed and written
+again as PEM, so nothing else in `ca.crt`, such as a private key, gets in.
+That is the shape `self_signed_tls` makes, also on older installs: their
+first upgrade with this chart fills the ConfigMap.
+
+The `ca-publish` Job (`core/ca_publish.py`):
+
+- reads `-core-tls` once and takes only `tls.crt` and `ca.crt`, decoded to
+  bytes, never to text. Other keys, such as a binary `keystore.p12`, are
+  never read. A missing Secret, a missing key or unreadable data is a
+  reason in `status`, not an error;
+- sends one patch with two strings (`ca.crt`, `status`), never `null`;
+- always exits 0. An API error (for example "not found" or "forbidden") is
+  one log line. A CA it cannot publish never stops the release. One limit
+  stays: a hook pod that cannot start at all still stops Helm. Its pod is
+  the one the `secrets` Job ran just before.
+
+The install fills the ConfigMap after an install, an upgrade and a
+rollback. After a change of the Secret by hand, run `helm upgrade`. With
+your own TLS Secret you hand out your own CA. The install makes no
+ConfigMap, no `ca-publish` Job and no right for it. The ConfigMap is a
+release object, not a hook, so Helm removes it on an upgrade to your own
+TLS Secret, and makes it again on a rollback. Its name is kept for the
+install: `coreKeycloak.database.caBundle.configMapName` may not name it
+while the chart makes `-core-tls`.
+
+`meho-host certificate` of the single-server install puts the customer's
+certificate into `-core-tls`. It then empties `ca.crt` of `meho-core-ca`
+at once, with a `status` that names `/var/lib/meho/console-ca.crt`. It
+never fills the ConfigMap. With a customer chain the next `ca-publish` run
+keeps it empty.
+
 **Not made by this Job:**
 
 - `-core-first-login` (the first admin's temporary passwords) and
@@ -179,24 +238,38 @@ one sentence that names the key and the expected Secret
   - `KubernetesSecretStore` — `get` and `create` on Secrets through
     `kubernetes_asyncio`. Made Secrets carry only the label
     `meho.evoila.com/managed-by: core-bootstrap`.
-- `backend/src/meho_backplane/core/tls.py` — `self_signed_tls(host)`.
+- `backend/src/meho_backplane/core/tls.py` — `self_signed_tls(host)` and
+  `publishable_ca(tls_crt, ca_crt, host)`.
+- `backend/src/meho_backplane/core/ca_publish.py` — the `ca-publish` Job,
+  `python -m meho_backplane.core.ca_publish`.
+- `deploy/charts/meho/templates/core-ca-configmap.yaml` — the CA ConfigMap,
+  with no `data`.
+- `deploy/charts/meho/templates/core-ca-publish-job.yaml` — the
+  `ca-publish` Job.
 - `deploy/charts/meho/templates/_core-secrets.tpl` — `meho.core.enabled`,
-  the hook account name, the list of `<release>-core-*` names, and the plan.
+  `meho.core.makesTls`, `meho.core.publishesCa`, the hook account name, the
+  CA ConfigMap name, the list of `<release>-core-*` names, and the plan.
 - `deploy/charts/meho/templates/core-secrets-rbac.yaml` — the hook
   ServiceAccount, Role and RoleBinding.
 - `deploy/charts/meho/templates/core-secrets-job.yaml` — the Job.
 
 ## Control flow
 
-Helm order on `helm install` and `helm upgrade`:
+Helm order on `helm install`, `helm upgrade` and `helm rollback`:
 
 | Weight | Object | Phases |
 |---|---|---|
-| -40 | ServiceAccount, Role, RoleBinding `<release>-core-bootstrap` | pre-install, pre-upgrade, post-install, post-upgrade |
+| -40 | ServiceAccount, Role, RoleBinding `<release>-core-bootstrap` | pre-install, pre-upgrade, post-install, post-upgrade, post-rollback |
 | -30 | Job `<release>-core-secrets` | pre-install, pre-upgrade |
 | -20 | the backplane ConfigMap (unchanged) | pre-install, pre-upgrade |
 | -10 | migration Job, bring-your-own PostgreSQL only (unchanged) | pre-install, pre-upgrade |
-| 0 | release resources (Deployment with the `migrate` init container when `corePostgres` is on, Services, …) | install, upgrade |
+| 0 | release resources (Deployment with the `migrate` init container when `corePostgres` is on, Services, the CA ConfigMap, …) | install, upgrade, rollback |
+| -30, after the release | Job `<release>-core-ca-publish`, only while the chart makes `-core-tls` | post-install, post-upgrade, post-rollback |
+
+The `ca-publish` Job runs only after Helm applied the release. So the CA
+ConfigMap exists, and Helm has already refused a ConfigMap of that name
+that it does not own. A rollback makes the hook account and Role of the
+target revision first, so the Job has its right there too.
 
 Rules of `reconcile`:
 
@@ -230,6 +303,9 @@ One namespaced Role, nothing cluster-wide:
   of the realm stage).
 - `get` only on the Secrets the operator named in values, to check their
   keys.
+- `patch` only on the ConfigMap `<release>-core-ca`, and only while the
+  chart makes `-core-tls`. No `create` and no `delete`: Helm makes and
+  removes that ConfigMap.
 - No `list`, no `watch`, no access to the chart's own ServiceAccount.
 
 The ServiceAccount mounts no token by default. Only the Job pods set
@@ -281,7 +357,12 @@ volumes together, or neither: new passwords do not match old data.
   the made database URL points there.
 - A kept `-core-tls` keeps the host it was made for. After a change of
   `ingress.host`, delete `<release>-core-tls` and run `helm upgrade`; the Job
-  makes a new certificate (and a new CA, so give the CLI the new `ca.crt`).
+  makes a new certificate (and a new CA, so give the CLI the new `ca.crt`
+  from `<release>-core-ca`).
+- A kept `-core-tls` without `ca.crt` stops the `secrets` Job before an
+  upgrade. The `ca-publish` Job then does not run, so the ConfigMap keeps
+  its old value until the Secret is fixed. The value is wrong only if
+  `tls.crt` changed too; the check command of the shim page then fails.
 - The kind CI job that installs the full core and checks every made Secret
   (#4051) does not exist yet.
 

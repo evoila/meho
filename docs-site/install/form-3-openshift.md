@@ -632,10 +632,11 @@ pod (for example `1000750000`). It is never `999` or `1001`.
 
 ### 5.2 Trust the certificate
 
-**With the self-signed certificate**, save its authority:
+**With the self-signed certificate**, save its authority. It is in the
+ConfigMap `$REL-core-ca`, because it is not secret:
 
 ```bash
-kubectl -n $NS get secret $REL-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > $W/meho-ca.crt
+kubectl -n $NS get configmap $REL-core-ca -o jsonpath='{.data.ca\.crt}' > $W/meho-ca.crt
 CA=(--cacert $W/meho-ca.crt)
 ```
 

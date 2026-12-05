@@ -2035,6 +2035,19 @@ data:
       }
     }
 ---
+# Source: meho-chart/templates/core-ca-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: golden-core-ca
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca
+---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -3612,7 +3625,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-bootstrap
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade,post-rollback
     helm.sh/hook-weight: "-40"
 # The token is mounted only on the Job pods that set
 # `automountServiceAccountToken: true` themselves.
@@ -3950,7 +3963,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-bootstrap
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade,post-rollback
     helm.sh/hook-weight: "-40"
 rules:
   # Kubernetes cannot limit `create` to names. Creating a Secret whose name
@@ -3981,6 +3994,14 @@ rules:
       - "golden-core-first-login"
       - "golden-core-console-admin"
       - "golden-core-ci-login"
+  # Write the public CA certificate of the made TLS Secret into the one
+  # ConfigMap the chart makes for it. No create, no delete: Helm makes and
+  # removes that ConfigMap.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["patch"]
+    resourceNames:
+      - "golden-core-ca"
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -3995,7 +4016,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-bootstrap
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade,post-rollback
     helm.sh/hook-weight: "-40"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -4231,6 +4252,89 @@ spec:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+---
+# Source: meho-chart/templates/core-ca-publish-job.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: golden-core-ca-publish
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca-publish
+  annotations:
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-weight: "-30"
+    # Same policy as the migration Job: a re-run replaces the old Job, a
+    # successful one is removed, a failed one stays for `kubectl logs`.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  # Same retry and clean-up settings as the migration Job.
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        # Deliberately not `meho.selectorLabels`: the backplane's
+        # NetworkPolicy selects pods by those labels and allows no egress
+        # to the Kubernetes API, which this Job needs.
+        app.kubernetes.io/instance: golden
+        app.kubernetes.io/component: core-ca-publish
+    spec:
+      # Same as the `secrets` Job; the Job itself exits 0 on every reason.
+      restartPolicy: Never
+      serviceAccountName: golden-core-bootstrap
+      # The only token this Job carries is the hook account's own.
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ca-publish
+          # The backplane image, with the same digest pin as the Deployment.
+          image: "ghcr.io/evoila/meho:test"
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "meho_backplane.core.ca_publish"]
+          # The result line also shows in `kubectl describe pod`.
+          terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Names and the host only; the Job reads the certificates itself.
+            - name: MEHO_CORE_TLS_SECRET
+              value: "golden-core-tls"
+            - name: MEHO_CORE_CA_CONFIG_MAP
+              value: "golden-core-ca"
+            - name: MEHO_CORE_CA_HOST
+              value: "meho.test"
+          resources:
+            limits:
+              cpu: 500m
+              ephemeral-storage: 256Mi
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              ephemeral-storage: 64Mi
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 # Source: meho-chart/templates/core-keycloak-role-check.yaml
 apiVersion: batch/v1

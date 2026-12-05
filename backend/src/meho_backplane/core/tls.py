@@ -8,6 +8,11 @@ exists yet. It makes a small CA and one server certificate for the Ingress
 host. The CA private key is thrown away after signing, so the CA can never
 sign a second certificate. The customer replaces the pair with their own
 certificate later.
+
+The ``ca-publish`` Job calls :func:`publishable_ca` to decide whether the
+CA of the TLS Secret may go into the public ConfigMap: only the one
+self-signed CA that signed the server certificate directly, the shape
+:func:`self_signed_tls` makes.
 """
 
 from __future__ import annotations
@@ -15,11 +20,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.x509.verification import PolicyBuilder, Store, VerificationError
 
-__all__ = ["VALIDITY_DAYS", "self_signed_tls"]
+__all__ = ["VALIDITY_DAYS", "publishable_ca", "self_signed_tls"]
 
 # Apple platforms refuse TLS server certificates valid for more than 825 days
 # (https://support.apple.com/en-us/103769). The CA gets the same lifetime: its
@@ -101,3 +108,52 @@ def self_signed_tls(host: str, *, now: datetime | None = None) -> dict[str, str]
         serialization.NoEncryption(),
     ).decode("ascii")
     return {"tls.crt": _pem(leaf_cert), "tls.key": leaf_key_pem, "ca.crt": _pem(ca_cert)}
+
+
+def publishable_ca(
+    tls_crt: bytes | None, ca_crt: bytes | None, host: str
+) -> tuple[str | None, str]:
+    """Return the CA of a TLS Secret that may be published, and why.
+
+    The first value is the CA certificate as new PEM, or ``None``. The second
+    is the end of one fixed sentence: it names the host and a date, never
+    certificate or key text. The CA is published only when all three hold:
+
+    * ``ca.crt`` is exactly one PEM certificate;
+    * it is self-signed;
+    * the library's server check of the first certificate of ``tls.crt``
+      for ``host``, with this CA as the only root, passes.
+
+    There is no other check and no chain building. The certificate is
+    parsed and written again, so nothing else from ``ca.crt`` (for example
+    a private key) is ever in the result.
+    """
+    if not tls_crt:
+        return None, 'has no "tls.crt"'
+    if not ca_crt:
+        return None, 'has no "ca.crt"'
+    try:
+        cas = x509.load_pem_x509_certificates(ca_crt)
+    except ValueError:
+        cas = []
+    if len(cas) != 1:
+        return None, 'has no "ca.crt" with exactly one PEM certificate'
+    (ca,) = cas
+    try:
+        ca.verify_directly_issued_by(ca)
+    except (ValueError, TypeError, InvalidSignature):
+        return None, 'has a "ca.crt" that is not self-signed'
+    try:
+        leaf = x509.load_pem_x509_certificates(tls_crt)[0]
+    except ValueError:
+        return None, 'has no PEM certificate in "tls.crt"'
+    try:
+        verifier = PolicyBuilder().store(Store([ca])).build_server_verifier(x509.DNSName(host))
+        verifier.verify(leaf, [])
+    except (ValueError, VerificationError):
+        return None, (
+            f'has a certificate that its "ca.crt" does not verify for {host} '
+            "(another CA, another host, or out of date)"
+        )
+    until = ca.not_valid_after_utc.date().isoformat()
+    return _pem(ca), f"the CA of the certificate for {host}, valid until {until}"

@@ -72,7 +72,7 @@ meho settings history
 
 On a fresh install the certificate is still self-signed, so the first login
 names the CA: `meho login <url> --ca-file <ca.crt>`, with `ca.crt` of
-`<release>-core-tls` or the customer's CA. The CLI records the path in
+the ConfigMap `<release>-core-ca` or the customer's CA. The CLI records the path in
 `config.json`, so later commands against this backplane trust it too; a command
 against another backplane does not. On Linux `SSL_CERT_FILE` works as
 well; on macOS and Windows use `--ca-file`.

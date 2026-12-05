@@ -23,7 +23,7 @@ state is one JSON file, $MEHO_FAKE/cluster.json:
   at once, as when someone else unseals it. "stops_after_unseal": the server
   stops answering after an unseal call;
 - "fail": the calls that fail: "patch" (of a Secret or a ConfigMap),
-  "delete", "create", "apply" and "restart" (of OpenBao's StatefulSet and
+  "patch configmap" (of a ConfigMap only), "delete", "create", "apply" and "restart" (of OpenBao's StatefulSet and
   of the meho Deployment);
 - "down": true when RKE2 does not answer at all;
 - "key_inputs": every call that got the unseal key on standard input.
@@ -120,7 +120,7 @@ def _patch(state: State, words: list[str], stdin: str) -> int:
         return _error(
             "the fake kubectl takes only a merge patch of a Secret or a ConfigMap on standard input"
         )
-    if "patch" in state["fail"]:
+    if "patch" in state["fail"] or f"patch {kind}" in state["fail"]:
         return _error(f"Internal error occurred: the patch {stdin.strip()} was not saved")
     if kind == "configmap":
         values = state["configmaps"].get(name)

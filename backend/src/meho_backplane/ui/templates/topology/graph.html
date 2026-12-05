@@ -196,29 +196,86 @@
     </div>
   </form>
 
-  {# ---------- Status + layout switcher ----------
-     ``node_count`` / ``edge_count`` give the operator the rendered
-     size at a glance; ``truncated`` flashes the cap-reached banner. -#}
-  <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-    <div class="text-muted">
-      Rendering <span class="font-mono">{{ node_count }}</span> nodes /
-      <span class="font-mono">{{ edge_count }}</span> edges
-      {%- if truncated %}
-        {{ badge("Capped at " ~ graph_node_cap ~ " -- narrow the filter or use the dependents query (T3) for larger sets.", variant="warning", class="ml-2") }}
-      {%- endif %}
+  {# ---------- Operational Lens Bar + Live Health + Controls ---------- #}
+  {% set _hs = health_summary | default({"critical": 0, "warning": 0, "healthy": 0, "monitored": 0, "stitched": 0}) %}
+  <div class="rounded-box border border-base-300 bg-base-100 px-3.5 py-2.5 shadow-sm space-y-2">
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+      {# Instant client-side lens buttons #}
+      <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Topology lenses" id="topology-lens-bar">
+        <span class="text-subtle mr-0.5 font-medium">Lens:</span>
+        <button type="button" class="btn btn-xs btn-primary" data-topo-lens="all" aria-pressed="true">All</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="unhealthy" aria-pressed="false">
+          Unhealthy
+          {% if _hs.critical + _hs.warning > 0 %}
+            <span class="badge badge-error badge-xs ml-1">{{ _hs.critical + _hs.warning }}</span>
+          {% endif %}
+        </button>
+        <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="compute" aria-pressed="false">Compute &amp; Storage</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="network" aria-pressed="false">Network &amp; NSX</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-topo-lens="stitched" aria-pressed="false">
+          Stitched seams
+          {% if _hs.stitched > 0 %}
+            <span class="badge badge-primary badge-xs ml-1">{{ _hs.stitched }}</span>
+          {% endif %}
+        </button>
+      </div>
+
+      {# Live canvas controls #}
+      <div class="flex flex-wrap items-center gap-2">
+        <span id="topology-impact-status" class="hidden badge badge-warning badge-sm font-mono"></span>
+        <button type="button" id="topology-blast-btn" class="btn btn-outline btn-xs" disabled>
+          Highlight impact
+        </button>
+        <button type="button" id="topology-reset-btn" class="btn btn-ghost btn-xs hidden">
+          Reset focus
+        </button>
+        <button type="button" id="topology-fit-btn" class="btn btn-ghost btn-xs">
+          Fit
+        </button>
+        <label class="flex items-center gap-1.5 cursor-pointer text-xs text-muted">
+          <input type="checkbox" id="topology-sensors-toggle" class="checkbox checkbox-xs" checked />
+          <span>Sensors</span>
+        </label>
+        <label class="flex flex-row items-center gap-1.5">
+          <span class="whitespace-nowrap text-subtle">Layout</span>
+          <select
+            id="topology-graph-layout"
+            class="select select-bordered select-xs"
+            aria-label="Graph layout algorithm"
+          >
+            <option value="cose-bilkent" selected>cose-bilkent (organic)</option>
+            <option value="dagre">dagre (hierarchical)</option>
+            <option value="circle">circle</option>
+          </select>
+        </label>
+      </div>
     </div>
-    <label class="flex flex-row items-center gap-2">
-      <span class="whitespace-nowrap">Layout</span>
-      <select
-        id="topology-graph-layout"
-        class="select select-sm"
-        aria-label="Graph layout algorithm"
-      >
-        <option value="cose-bilkent" selected>cose-bilkent (organic)</option>
-        <option value="dagre">dagre (hierarchical)</option>
-        <option value="circle">circle</option>
-      </select>
-    </label>
+
+    {# Estate stats + health legend #}
+    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-base-300/60 pt-2 text-xs text-muted">
+      <div class="flex flex-wrap items-center gap-3">
+        <span>
+          Rendering <span class="font-mono font-medium text-base-content">{{ node_count }}</span> nodes /
+          <span class="font-mono font-medium text-base-content">{{ edge_count }}</span> edges
+        </span>
+        {% if _hs.monitored > 0 %}
+          <span class="flex items-center gap-2">
+            {% if _hs.critical > 0 %}{{ badge(_hs.critical ~ " critical", variant="error", size="xs") }}{% endif %}
+            {% if _hs.warning > 0 %}{{ badge(_hs.warning ~ " warning", variant="warning", size="xs") }}{% endif %}
+            {% if _hs.healthy > 0 %}{{ badge(_hs.healthy ~ " healthy", variant="success", size="xs") }}{% endif %}
+          </span>
+        {% endif %}
+        {%- if truncated %}
+          {{ badge("Capped at " ~ graph_node_cap ~ " -- narrow the filter or use the dependents query (T3) for larger sets.", variant="warning") }}
+        {%- endif %}
+      </div>
+      <div class="flex flex-wrap items-center gap-3 text-[0.7rem] text-subtle">
+        <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-error"></span>Critical</span>
+        <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-warning"></span>Warning</span>
+        <span class="inline-flex items-center gap-1"><span class="inline-block size-2 rounded-full bg-success"></span>Healthy</span>
+        <span class="inline-flex items-center gap-1"><span class="inline-block w-3 border-t-2 border-dashed border-primary"></span>Cross-layer stitch</span>
+      </div>
+    </div>
   </div>
 
   {# ---------- Graph + drawer grid ----------

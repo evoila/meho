@@ -63,7 +63,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, defer
 
 from meho_backplane.db.engine import get_raw_session
-from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode
+from meho_backplane.db.models import AuditLog, GraphEdge, GraphNode, GraphNodeIdentity
+from meho_backplane.topology.health import (
+    NodeHealth,
+    compute_propagated_health,
+    load_tenant_node_health,
+)
 from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token
@@ -91,25 +96,12 @@ class _EdgeEndpointRow:
 
 @dataclass(frozen=True)
 class _EdgeRow:
-    """One row of the per-node neighbour list rendered in the drawer.
-
-    Carries the edge's ``kind`` + ``source`` plus the two endpoints
-    by id/kind/name -- everything the drawer template needs without
-    pulling :func:`meho_backplane.topology.query.list_edges`, whose
-    flat-listing SQL relies on PostgreSQL JSONB functions (``jsonb_typeof``
-    / ``jsonb_array_length`` for the ``conflicts_only`` predicate) that
-    SQLite -- the dialect the chassis unit-test fixture uses -- does not
-    provide. Building the neighbour list via plain SQLAlchemy ORM keeps
-    the substrate dialect-portable; the conflict surface is out of scope
-    for the drawer (operators recover from wrong annotations through
-    the CLI / REST verbs G9.2 ships, not from the read-only drawer).
-    """
-
     id: uuid.UUID
     kind: str
     source: str
     from_endpoint: _EdgeEndpointRow
     to_endpoint: _EdgeEndpointRow
+    stitched: bool = False
 
 
 #: Number of recent audit rows the drawer surfaces per node. Sized
@@ -190,6 +182,7 @@ async def _fetch_edges(
             GraphEdge.id.label("edge_id"),
             GraphEdge.kind.label("edge_kind"),
             GraphEdge.source.label("edge_source"),
+            GraphEdge.discovered_by.label("edge_discovered_by"),
             GraphEdge.last_seen.label("edge_last_seen"),
             from_alias.id.label("from_id"),
             from_alias.kind.label("from_kind"),
@@ -232,6 +225,7 @@ async def _fetch_edges(
                 kind=row.to_kind,
                 name=row.to_name,
             ),
+            stitched=row.edge_discovered_by == "stitcher",
         )
         for row in result.all()
     ]
@@ -285,6 +279,35 @@ _get_raw_session_dep = Depends(get_raw_session)
 _resolve_role_probe_dep = Depends(resolve_role_probe)
 
 
+def _format_structured_props(properties: dict[str, object] | None) -> list[tuple[str, str]]:
+    """Turn scalar/list node properties into clean human-scannable (label, value) pairs."""
+    if not isinstance(properties, dict):
+        return []
+    rows: list[tuple[str, str]] = []
+    for key, val in sorted(properties.items()):
+        if val is None or val == "" or val == []:
+            continue
+        label = key.replace("_", " ").capitalize()
+        if isinstance(val, bool):
+            formatted = "Yes" if val else "No"
+        elif isinstance(val, list):
+            formatted = ", ".join(str(x) for x in val[:6])
+            if len(val) > 6:
+                formatted += f" (+{len(val) - 6})"
+        elif isinstance(val, dict):
+            continue
+        elif key == "used_pct":
+            formatted = f"{val}%"
+        elif key in ("capacity_gb", "free_gb", "memory_gb"):
+            formatted = f"{val} GB"
+        elif key == "memory_mb":
+            formatted = f"{val} MB"
+        else:
+            formatted = str(val)
+        rows.append((label, formatted))
+    return rows
+
+
 def _build_drawer_context(
     *,
     node: GraphNode,
@@ -293,36 +316,18 @@ def _build_drawer_context(
     recent_ops: list[AuditLog],
     is_tenant_admin: bool,
     csrf_token: str,
+    identities: list[tuple[str, str]] | None = None,
+    node_health: NodeHealth | None = None,
 ) -> dict[str, object]:
-    """Assemble the Jinja2 context dict the drawer template renders.
-
-    Extracted so :func:`build_detail_router._handler` stays inside the
-    code-quality function-size budget. The ``dependents_href`` is the
-    "show dependents" link target -- T3 (#882) wired the handler; the
-    URL contract is ``?from=<name>&from_kind=<kind>`` so the
-    dependents subgraph overlay loads with the right anchor.
-
-    ``is_tenant_admin`` drives the **soft-hide** of the curated-edge
-    annotate / remove controls (Task #1953): an operator never sees the
-    write affordances. The server-side authority is the
-    ``/ui/topology/edges*`` routes' ``tenant_admin`` gate -- the hidden
-    button is UX only; a forged POST still 403s. ``csrf_token`` is the
-    double-submit token the annotate-modal-open ``hx-get`` and the
-    per-edge remove ``hx-delete`` echo back so the CSRF middleware accepts
-    them; the drawer render (re)sets the matching ``meho_csrf`` cookie.
-
-    ``graph_node.name`` is unconstrained Text (connector-populated);
-    a name containing ``&`` / ``?`` / ``#`` / ``+`` / ``%`` / space
-    would silently corrupt the query string when interpolated raw.
-    :func:`urllib.parse.quote` with ``safe=''`` percent-encodes every
-    byte that is not in the unreserved set, including ``/`` and
-    ``&`` -- the overlay decoder pairs with that on the way in.
-    """
+    """Assemble the Jinja2 context dict the drawer template renders."""
     return {
         "node": node,
         "outgoing_edges": outgoing,
         "incoming_edges": incoming,
         "recent_ops": recent_ops,
+        "identities": identities or [],
+        "structured_props": _format_structured_props(node.properties),
+        "node_health": node_health or NodeHealth(node.id),
         "is_tenant_admin": is_tenant_admin,
         "csrf_token": csrf_token,
         "annotate_modal_href": "/ui/topology/edges/annotate",
@@ -331,15 +336,64 @@ def _build_drawer_context(
             f"&from={quote(node.name, safe='')}"
             f"&from_kind={quote(node.kind, safe='')}"
         ),
-        # Deep-link to this node's temporal history panel (Task #1955). The
-        # ``kind`` disambiguates the bare name up-front so the history route
-        # never has to fall back to its ambiguous-node banner for a node the
-        # drawer already resolved. ``name`` / ``kind`` are unconstrained Text;
-        # ``quote(safe='')`` percent-encodes the path segment + the query value.
         "history_href": (
             f"/ui/topology/history/{quote(node.name, safe='')}?kind={quote(node.kind, safe='')}"
         ),
     }
+
+
+async def _fetch_identities(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    node_id: uuid.UUID,
+) -> list[tuple[str, str]]:
+    rows = (
+        await db_session.execute(
+            select(GraphNodeIdentity.key_type, GraphNodeIdentity.key_value)
+            .where(
+                GraphNodeIdentity.tenant_id == tenant_id,
+                GraphNodeIdentity.node_id == node_id,
+            )
+            .order_by(GraphNodeIdentity.key_type, GraphNodeIdentity.key_value)
+        )
+    ).all()
+    return [(r.key_type, r.key_value) for r in rows]
+
+
+async def _fetch_node_health(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    node: GraphNode,
+) -> NodeHealth:
+    all_nodes = list(
+        (
+            await db_session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.last_seen.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    all_edges = list(
+        (
+            await db_session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.tenant_id == tenant_id,
+                    GraphEdge.last_seen.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    hmap = await load_tenant_node_health(db_session, tenant_id, nodes=all_nodes)
+    compute_propagated_health(hmap, all_edges, {n.id: n.name for n in all_nodes})
+    return hmap.get(node.id) or NodeHealth(node.id)
 
 
 async def _render_node_detail(
@@ -398,6 +452,16 @@ async def _render_node_detail(
         tenant_id=session_ctx.tenant_id,
         target_id=node.target_id,
     )
+    identities = await _fetch_identities(
+        db_session,
+        tenant_id=session_ctx.tenant_id,
+        node_id=node.id,
+    )
+    node_health = await _fetch_node_health(
+        db_session,
+        tenant_id=session_ctx.tenant_id,
+        node=node,
+    )
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _build_drawer_context(
@@ -405,6 +469,8 @@ async def _render_node_detail(
         outgoing=outgoing,
         incoming=incoming,
         recent_ops=recent_ops,
+        identities=identities,
+        node_health=node_health,
         is_tenant_admin=role_probe.is_tenant_admin,
         csrf_token=csrf_token,
     )

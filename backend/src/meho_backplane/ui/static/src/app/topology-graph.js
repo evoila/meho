@@ -108,6 +108,83 @@
       { selector: "node.kind-cluster", style: { "background-color": graphColour("cluster", "#a855f7"), "shape": "hexagon" } },
       { selector: "node.kind-datastore", style: { "background-color": graphColour("datastore", "#facc15"), "shape": "barrel" } },
       { selector: "node.kind-network", style: { "background-color": graphColour("network", "#14b8a6"), "shape": "diamond" } },
+      { selector: "node.kind-gateway", style: { "background-color": "#0284c7", "shape": "pentagon", "width": 32, "height": 32 } },
+      // Live sensor health rings (enabled unless sensors-hidden class is set)
+      {
+        selector: "node.health-ok.has-sensors",
+        style: {
+          "border-width": 3,
+          "border-color": "#16a34a",
+        },
+      },
+      {
+        selector: "node.health-warning",
+        style: {
+          "border-width": 4,
+          "border-color": "#d97706",
+        },
+      },
+      {
+        selector: "node.health-critical",
+        style: {
+          "border-width": 4.5,
+          "border-color": "#dc2626",
+        },
+      },
+      {
+        selector: "node.propagated",
+        style: {
+          "border-style": "dashed",
+        },
+      },
+      {
+        selector: "node.sensors-off",
+        style: {
+          "border-width": 1,
+          "border-style": "solid",
+          "border-color": graphColour("node-border", "#1f2937"),
+        },
+      },
+      // Blast-radius / lens dimming & emphasis
+      {
+        selector: ".dimmed",
+        style: {
+          "opacity": 0.14,
+        },
+      },
+      {
+        selector: "node.impact-downstream",
+        style: {
+          "border-width": 4,
+          "border-color": "#ea580c",
+          "border-style": "solid",
+        },
+      },
+      {
+        selector: "node.impact-upstream",
+        style: {
+          "border-width": 4,
+          "border-color": "#2563eb",
+          "border-style": "solid",
+        },
+      },
+      {
+        selector: "edge.stitched",
+        style: {
+          "line-style": "dashed",
+          "width": 2,
+          "line-color": "#4f46e5",
+          "target-arrow-color": "#4f46e5",
+        },
+      },
+      {
+        selector: "edge.impact-edge",
+        style: {
+          "width": 2.5,
+          "line-color": "#ea580c",
+          "target-arrow-color": "#ea580c",
+        },
+      },
       {
         selector: "node:selected",
         style: {
@@ -343,15 +420,218 @@
       });
     }
 
-    // Expose for debugging / a future ``/auto-implement-initiative``
-    // E2E harness; non-enumerable so it stays out of the
-    // operator-visible globals listing.
+    // Expose for debugging / E2E harness
     Object.defineProperty(window, "__mehoCy", { value: cy, configurable: true });
+
+    const blastBtn = document.getElementById("topology-blast-btn");
+    const resetBtn = document.getElementById("topology-reset-btn");
+    const fitBtn = document.getElementById("topology-fit-btn");
+    const impactStatus = document.getElementById("topology-impact-status");
+    const sensorsToggle = document.getElementById("topology-sensors-toggle");
+    const lensBar = document.getElementById("topology-lens-bar");
+    let currentSelectedId = selectedId;
+
+    function clearFocusClasses() {
+      cy.elements().removeClass("dimmed impact-downstream impact-upstream impact-edge");
+      if (resetBtn) resetBtn.classList.add("hidden");
+      if (impactStatus) {
+        impactStatus.classList.add("hidden");
+        impactStatus.textContent = "";
+      }
+    }
+
+    // Client-side cross-layer blast radius highlight (walks same-as bidirectionally)
+    function highlightBlastRadius(rootId) {
+      const targetId = rootId || currentSelectedId;
+      if (!targetId) return;
+      const root = cy.getElementById(targetId);
+      if (!root || root.length === 0) return;
+      clearFocusClasses();
+
+      const downstream = new Set();
+      const upstream = new Set();
+      const hitEdges = new Set();
+
+      // Downstream dependents: incoming edges (from -> to == current) + bidirectional same-as
+      const downQueue = [targetId];
+      const downSeen = new Set([targetId]);
+      while (downQueue.length > 0) {
+        const cur = downQueue.shift();
+        const curNode = cy.getElementById(cur);
+        curNode.connectedEdges().forEach(function (edge) {
+          const kind = edge.data("kind");
+          const src = edge.data("source");
+          const tgt = edge.data("target");
+          let next = null;
+          if (tgt === cur) {
+            next = src;
+          } else if (kind === "same-as" && src === cur) {
+            next = tgt;
+          }
+          if (next && !downSeen.has(next)) {
+            downSeen.add(next);
+            downstream.add(next);
+            hitEdges.add(edge.id());
+            downQueue.push(next);
+          }
+        });
+      }
+
+      // Upstream dependencies: outgoing edges (source == current -> target) + bidirectional same-as
+      const upQueue = [targetId];
+      const upSeen = new Set([targetId]);
+      while (upQueue.length > 0) {
+        const cur = upQueue.shift();
+        const curNode = cy.getElementById(cur);
+        curNode.connectedEdges().forEach(function (edge) {
+          const kind = edge.data("kind");
+          const src = edge.data("source");
+          const tgt = edge.data("target");
+          let next = null;
+          if (src === cur) {
+            next = tgt;
+          } else if (kind === "same-as" && tgt === cur) {
+            next = src;
+          }
+          if (next && !upSeen.has(next)) {
+            upSeen.add(next);
+            upstream.add(next);
+            hitEdges.add(edge.id());
+            upQueue.push(next);
+          }
+        });
+      }
+
+      const keepNodes = new Set([targetId, ...downstream, ...upstream]);
+      cy.batch(function () {
+        cy.nodes().forEach(function (n) {
+          const nid = n.id();
+          if (!keepNodes.has(nid)) {
+            n.addClass("dimmed");
+          } else if (downstream.has(nid)) {
+            n.addClass("impact-downstream");
+          } else if (upstream.has(nid)) {
+            n.addClass("impact-upstream");
+          }
+        });
+        cy.edges().forEach(function (e) {
+          if (hitEdges.has(e.id())) {
+            e.addClass("impact-edge");
+          } else {
+            e.addClass("dimmed");
+          }
+        });
+      });
+
+      root.select();
+      if (resetBtn) resetBtn.classList.remove("hidden");
+      if (impactStatus) {
+        impactStatus.textContent =
+          "Impact: " + downstream.size + " downstream · " + upstream.size + " upstream";
+        impactStatus.classList.remove("hidden");
+      }
+    }
+
+    window.__mehoHighlightBlastRadius = highlightBlastRadius;
+
+    function applyLens(lens) {
+      clearFocusClasses();
+      if (lens === "all") {
+        cy.fit(undefined, 30);
+        return;
+      }
+      const keepNodes = new Set();
+      const keepEdges = new Set();
+      if (lens === "unhealthy") {
+        cy.nodes().forEach(function (n) {
+          const eff = n.data("effective_health");
+          if (eff === "critical" || eff === "warning") keepNodes.add(n.id());
+        });
+      } else if (lens === "compute") {
+        const okKinds = new Set(["target", "node", "cluster", "datacenter", "host", "vm", "datastore"]);
+        cy.nodes().forEach(function (n) {
+          if (okKinds.has(n.data("kind"))) keepNodes.add(n.id());
+        });
+      } else if (lens === "network") {
+        const okKinds = new Set(["target", "network", "gateway", "segment", "host", "vm", "dns-record", "ingress", "service"]);
+        cy.nodes().forEach(function (n) {
+          if (okKinds.has(n.data("kind"))) keepNodes.add(n.id());
+        });
+      } else if (lens === "stitched") {
+        cy.edges().forEach(function (e) {
+          if (e.data("stitched")) {
+            keepEdges.add(e.id());
+            keepNodes.add(e.data("source"));
+            keepNodes.add(e.data("target"));
+          }
+        });
+      }
+      cy.batch(function () {
+        cy.nodes().forEach(function (n) {
+          if (!keepNodes.has(n.id())) n.addClass("dimmed");
+        });
+        cy.edges().forEach(function (e) {
+          const keep =
+            keepEdges.size > 0
+              ? keepEdges.has(e.id())
+              : keepNodes.has(e.data("source")) && keepNodes.has(e.data("target"));
+          if (!keep) e.addClass("dimmed");
+        });
+      });
+      if (resetBtn) resetBtn.classList.remove("hidden");
+    }
+
+    if (lensBar) {
+      lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          const lens = btn.getAttribute("data-topo-lens") || "all";
+          lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (other) {
+            const active = other === btn;
+            other.classList.toggle("btn-primary", active);
+            other.classList.toggle("btn-ghost", !active);
+            other.setAttribute("aria-pressed", active ? "true" : "false");
+          });
+          applyLens(lens);
+        });
+      });
+    }
+
+    if (blastBtn) {
+      blastBtn.addEventListener("click", function () {
+        if (currentSelectedId) highlightBlastRadius(currentSelectedId);
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener("click", function () {
+        clearFocusClasses();
+        if (lensBar) {
+          lensBar.querySelectorAll("button[data-topo-lens]").forEach(function (other) {
+            const isAll = other.getAttribute("data-topo-lens") === "all";
+            other.classList.toggle("btn-primary", isAll);
+            other.classList.toggle("btn-ghost", !isAll);
+            other.setAttribute("aria-pressed", isAll ? "true" : "false");
+          });
+        }
+      });
+    }
+    if (fitBtn) {
+      fitBtn.addEventListener("click", function () {
+        cy.fit(undefined, 30);
+      });
+    }
+    if (sensorsToggle) {
+      sensorsToggle.addEventListener("change", function () {
+        const show = sensorsToggle.checked;
+        cy.nodes().toggleClass("sensors-off", !show);
+      });
+    }
 
     // Node-tap -> drawer swap + URL sync + table-link sync.
     cy.on("tap", "node", function (event) {
       const node = event.target;
       const nodeId = node.id();
+      currentSelectedId = nodeId;
+      if (blastBtn) blastBtn.disabled = false;
       cy.elements("node:selected").unselect();
       node.select();
       openDrawerForNode(nodeId);
@@ -359,11 +639,11 @@
       updateTableLink(nodeId);
     });
 
-    // Background tap clears the selection (consistent with macOS Finder
-    // / most graph editors). The drawer slot keeps its last content so
-    // the operator can still scroll the previously-opened detail.
+    // Background tap clears the selection.
     cy.on("tap", function (event) {
       if (event.target === cy) {
+        currentSelectedId = null;
+        if (blastBtn) blastBtn.disabled = true;
         cy.elements("node:selected").unselect();
         updateSelectedInUrl(null);
         updateTableLink(null);

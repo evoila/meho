@@ -67,6 +67,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS, GraphEdge, GraphNode
+from meho_backplane.topology.health import (
+    NodeHealth,
+    compute_propagated_health,
+    load_tenant_node_health,
+)
 from meho_backplane.topology.identity_mode import not_legacy_scope
 from meho_backplane.topology.query import TopologyNodeListEntry, list_nodes
 from meho_backplane.ui.auth.middleware import UISessionContext
@@ -127,20 +132,12 @@ class OverlayDirection(StrEnum):
 
 @dataclass(frozen=True)
 class _GraphEdgeRow:
-    """One edge the graph view renders.
-
-    Frozen dataclass because the rows are immutable projections of the
-    query result. The Pydantic :class:`TopologyEdge` (in the substrate
-    schema module) carries a deep-frozen ``properties`` map that the
-    graph view does not need -- the lighter dataclass keeps the per-row
-    allocation small for the up-to-500-node ceiling.
-    """
-
     id: uuid.UUID
     kind: str
     source: str
     from_id: uuid.UUID
     to_id: uuid.UUID
+    stitched: bool = False
 
 
 async def _fetch_edges_for_nodes(
@@ -175,6 +172,7 @@ async def _fetch_edges_for_nodes(
             GraphEdge.id.label("edge_id"),
             GraphEdge.kind.label("edge_kind"),
             GraphEdge.source.label("edge_source"),
+            GraphEdge.discovered_by.label("edge_discovered_by"),
             GraphEdge.from_node_id.label("from_id"),
             GraphEdge.to_node_id.label("to_id"),
         )
@@ -200,39 +198,53 @@ async def _fetch_edges_for_nodes(
             source=row.edge_source,
             from_id=row.from_id,
             to_id=row.to_id,
+            stitched=row.edge_discovered_by == "stitcher",
         )
         for row in result.all()
     ]
 
 
-def _node_to_cy_element(node: TopologyNodeListEntry) -> dict[str, object]:
-    """Project one node to a Cytoscape element JSON object.
+def _node_to_cy_element(
+    node: TopologyNodeListEntry,
+    *,
+    health: NodeHealth | None = None,
+) -> dict[str, object]:
+    """Project one node to a Cytoscape element JSON object with live health classes."""
+    classes = [f"kind-{node.kind}"]
+    direct_state = health.state if health is not None else "none"
+    prop_state = health.propagated_state if health is not None else "none"
+    eff_state = health.effective_state if health is not None else "none"
+    sensor_count = health.sensor_count if health is not None else 0
+    failing_count = health.failing_count if health is not None else 0
 
-    Cytoscape element shape: ``{"data": {"id": str, ...}, "group": "nodes"}``
-    (see https://js.cytoscape.org/#notation/elements-json). ``id`` must
-    be a string for Cytoscape's selector engine; the UUID renders via
-    ``str(uuid)``. ``kind`` doubles as the class for per-kind styling
-    in the template (square = host, ellipse = vm, etc.).
-    """
+    if eff_state != "none":
+        classes.append(f"health-{eff_state}")
+    if sensor_count > 0:
+        classes.append("has-sensors")
+    if direct_state not in ("critical", "warning") and prop_state in ("critical", "warning"):
+        classes.append("propagated")
+
     return {
         "group": "nodes",
         "data": {
             "id": str(node.id),
             "name": node.name,
             "kind": node.kind,
+            "health": direct_state,
+            "propagated_health": prop_state,
+            "effective_health": eff_state,
+            "sensor_count": sensor_count,
+            "failing_count": failing_count,
         },
-        "classes": f"kind-{node.kind}",
+        "classes": " ".join(classes),
     }
 
 
 def _edge_to_cy_element(edge: _GraphEdgeRow) -> dict[str, object]:
-    """Project one edge to a Cytoscape element JSON object.
-
-    Cytoscape edge data needs ``source`` + ``target`` plus an ``id``
-    distinct from any node id (using the edge's own UUID keeps it
-    unambiguous). ``kind`` rides along so the template can label
-    edges by relationship type.
-    """
+    """Project one edge to a Cytoscape element JSON object."""
+    classes = f"kind-{edge.kind}"
+    if edge.stitched:
+        classes = f"{classes} stitched"
     return {
         "group": "edges",
         "data": {
@@ -240,24 +252,54 @@ def _edge_to_cy_element(edge: _GraphEdgeRow) -> dict[str, object]:
             "source": str(edge.from_id),
             "target": str(edge.to_id),
             "kind": edge.kind,
+            "stitched": edge.stitched,
         },
-        "classes": f"kind-{edge.kind}",
+        "classes": classes,
     }
 
 
 def _build_elements(
     nodes: list[TopologyNodeListEntry],
     edges: list[_GraphEdgeRow],
+    *,
+    health_map: dict[uuid.UUID, NodeHealth] | None = None,
 ) -> list[dict[str, object]]:
-    """Build the Cytoscape elements bag from nodes + edges.
-
-    The list shape matches ``cytoscape({ elements: [...] })`` (see
-    https://js.cytoscape.org/#init-opts/elements); the init script
-    passes it straight in.
-    """
-    elements: list[dict[str, object]] = [_node_to_cy_element(n) for n in nodes]
+    """Build the Cytoscape elements bag from nodes + edges + live health."""
+    hmap = health_map or {}
+    elements: list[dict[str, object]] = [
+        _node_to_cy_element(n, health=hmap.get(n.id)) for n in nodes
+    ]
     elements.extend(_edge_to_cy_element(e) for e in edges)
     return elements
+
+
+def _summarize_health(
+    node_ids: list[uuid.UUID],
+    edges: list[_GraphEdgeRow],
+    health_map: dict[uuid.UUID, NodeHealth],
+) -> dict[str, int]:
+    critical = warning = healthy = monitored = 0
+    for nid in node_ids:
+        nh = health_map.get(nid)
+        if nh is None:
+            continue
+        if nh.sensor_count > 0:
+            monitored += 1
+        eff = nh.effective_state
+        if eff == "critical":
+            critical += 1
+        elif eff == "warning":
+            warning += 1
+        elif eff == "ok":
+            healthy += 1
+    stitched = sum(1 for e in edges if e.stitched)
+    return {
+        "critical": critical,
+        "warning": warning,
+        "healthy": healthy,
+        "monitored": monitored,
+        "stitched": stitched,
+    }
 
 
 def _subgraph_node_to_cy_element(
@@ -663,7 +705,40 @@ async def _render_full_inventory(
         tenant_id=session_ctx.tenant_id,
         node_ids=[node.id for node in nodes],
     )
-    elements = _build_elements(nodes, edges)
+    node_ids = [node.id for node in nodes]
+    health_map: dict[uuid.UUID, NodeHealth] = {}
+    if node_ids:
+        orm_nodes = list(
+            (
+                await db_session.execute(
+                    select(GraphNode).where(
+                        GraphNode.tenant_id == session_ctx.tenant_id,
+                        GraphNode.id.in_(node_ids),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        orm_edges = list(
+            (
+                await db_session.execute(
+                    select(GraphEdge).where(
+                        GraphEdge.tenant_id == session_ctx.tenant_id,
+                        GraphEdge.last_seen.is_not(None),
+                        GraphEdge.from_node_id.in_(node_ids),
+                        GraphEdge.to_node_id.in_(node_ids),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        health_map = await load_tenant_node_health(
+            db_session, session_ctx.tenant_id, nodes=orm_nodes
+        )
+        compute_propagated_health(health_map, orm_edges, {n.id: n.name for n in orm_nodes})
+    elements = _build_elements(nodes, edges, health_map=health_map)
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _build_full_template_context(
         elements=elements,
@@ -675,6 +750,7 @@ async def _render_full_inventory(
         selected_id=selected_id,
         csrf_token=csrf_token,
     )
+    context["health_summary"] = _summarize_health(node_ids, edges, health_map)
     template_name = "topology/_graph_data_island.html" if htmx_fragment else "topology/graph.html"
     response = get_templates().TemplateResponse(request, template_name, context)
     _set_csrf_cookie(response, csrf_token)

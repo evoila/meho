@@ -759,8 +759,8 @@ class PreviewOperationResponse(BaseModel):
         default=None,
         description=(
             "What MEHO would do with this call for this caller and target: run it "
-            "at once (auto-execute), wait for a second person's approval "
-            "(needs-approval) or refuse it (deny). Decided the same way the call "
+            "at once (auto-execute), wait for approval (needs-approval) or "
+            "refuse it (deny). Decided the same way the call "
             "is decided; nothing is written. Present whenever `safety_level` is."
         ),
     )

@@ -2354,7 +2354,7 @@ _FAULT_REFS: dict[str, str | None] = {
     "store_http_status": "made-up-http:tenants/x/read-way",
     "missing": None,
     "unknown_kind": "no-such-kind:tenants/x/read-way",
-    "wrong_form": "secret/data/tenants/x/read-way",
+    "wrong_form": "vault:secret/data/tenants/x/read-way",
     "refused": "gsm:not-an-allowed-project/read-way",
 }
 
@@ -2392,7 +2392,7 @@ _READ_WAYS: dict[str, tuple[type[_FakeConnector], str | None, _Outcome]] = {
     # after it failed. The loader's own error leaves; its text is not pinned.
     "field_missing_after_a_good_read": (
         _NeedsBasicCredentials,
-        f"tenants/{_TENANT_A}/read-way",
+        f"vault:tenants/{_TENANT_A}/read-way",
         ("leaves", VaultCredentialsReadError, None),
     ),
     "store_http_status-then_no_ref": (
@@ -2412,6 +2412,7 @@ def _set_up_read_way(monkeypatch: pytest.MonkeyPatch, way: str) -> str | None:
     )
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
+    monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "an-allowed-project")
     get_settings.cache_clear()
     install_fake_client(monkeypatch, secret={"user": "made-up-user"})
     register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=cls)

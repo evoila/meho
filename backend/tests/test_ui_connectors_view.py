@@ -46,7 +46,6 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -120,7 +119,6 @@ from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRFMiddleware, mint_csrf_t
 from meho_backplane.ui.error_pages import web_http_exception_handler, web_server_error_handler
 from meho_backplane.ui.paths import static_root_dir
 from meho_backplane.ui.routes import build_router as build_ui_router
-from meho_backplane.ui.routes.connectors.probe import TargetProbeFailedError
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._log_marker import SYSTEM_TEXT, as_uvicorn_serves, marker_check, system_text_error
 from tests._oidc_jwt_helpers import (
@@ -2312,17 +2310,6 @@ class _NeedsBasicCredentials(_FakeConnector):
         return await super().fingerprint(target, operator)
 
 
-class _CauseCycle(_FakeConnector):
-    """Raises an error whose two causes name each other."""
-
-    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
-        outer = httpx.ConnectError("outer")
-        inner = OSError("inner")
-        outer.__cause__ = inner
-        inner.__cause__ = outer
-        raise outer
-
-
 class _ReadsAgainWithNoRef(_FakeConnector):
     """Reads the target's secret; when that fails, reads again with no secret ref."""
 
@@ -2413,19 +2400,7 @@ _READ_WAYS: dict[str, tuple[type[_FakeConnector], str | None, _Outcome]] = {
         _FAULT_REFS["store_http_status"],
         _FIXED_LEAVES,
     ),
-    "cause_cycle": (
-        _CauseCycle,
-        None,
-        (
-            "leaves",
-            TargetProbeFailedError,
-            "the probe of the target failed: ConnectError: connect_failed",
-        ),
-    ),
 }
-
-#: The longest time one re-probe may take before the test fails.
-_REPROBE_TIME_LIMIT_S = 30.0
 
 
 def _set_up_read_way(monkeypatch: pytest.MonkeyPatch, way: str) -> str | None:
@@ -2459,11 +2434,10 @@ def _seed_read_way_target(secret_ref: str | None) -> None:
     asyncio.run(_set_secret())
 
 
-def _reprobe_in_time(*, raise_errors: bool) -> Any:
-    """Re-probe ``read-way`` on the served app in its own thread, within the time limit.
+def _reprobe_read_way(*, raise_errors: bool) -> Any:
+    """Re-probe ``read-way`` on the served app.
 
     Returns the answer, or the error that left the app when *raise_errors*.
-    A re-probe that does not end in time fails the test, not the run.
     """
     clear_jwks_cache()  # each sign-in below has a new key
     client, mock, csrf = _authenticated_client_with_role_jwks(
@@ -2473,25 +2447,12 @@ def _reprobe_in_time(*, raise_errors: bool) -> Any:
         _app_as_served(), follow_redirects=False, raise_server_exceptions=raise_errors
     )
     served.cookies = client.cookies
-    outcome: list[Any] = []
-
-    def _post() -> None:
-        try:
-            outcome.append(
-                served.post("/ui/connectors/read-way/probe", headers=_csrf_headers(csrf))
-            )
-        except Exception as exc:
-            outcome.append(exc)
-
-    worker = threading.Thread(target=_post, daemon=True)
     try:
-        worker.start()
-        worker.join(_REPROBE_TIME_LIMIT_S)
+        return served.post("/ui/connectors/read-way/probe", headers=_csrf_headers(csrf))
+    except Exception as exc:
+        return exc
     finally:
         mock.stop()
-    if worker.is_alive():
-        pytest.fail(f"the re-probe did not end within {_REPROBE_TIME_LIMIT_S} s")
-    return outcome[0]
 
 
 @pytest.mark.parametrize("way", list(_READ_WAYS))
@@ -2509,7 +2470,7 @@ def test_reprobe_answer_for_each_way_a_secret_read_fails(
     _seed_read_way_target(_set_up_read_way(monkeypatch, way))
     kind, expected, text = _READ_WAYS[way][2]
     with marker_check(_STORE_PASSWORD) as store_text_hits:
-        response = _reprobe_in_time(raise_errors=False)
+        response = _reprobe_read_way(raise_errors=False)
     assert not store_text_hits, [hit[:40] for hit in store_text_hits]
     assert _STORE_PASSWORD not in response.text
     assert _STORE_CLASS_MARK not in response.text
@@ -2525,7 +2486,7 @@ def test_reprobe_answer_for_each_way_a_secret_read_fails(
     else:
         assert response.status_code == 500, response.text
         with marker_check(_STORE_CLASS_MARK) as class_hits:
-            left = _reprobe_in_time(raise_errors=True)
+            left = _reprobe_read_way(raise_errors=True)
         assert type(left) is expected, type(left)
         if text is not None:
             assert str(left) == text

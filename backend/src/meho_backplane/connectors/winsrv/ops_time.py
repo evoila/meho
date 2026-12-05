@@ -269,7 +269,7 @@ TIME_OPS: tuple[WinsrvOp, ...] = (
         },
         group_key="time",
         tags=("write", "time", "ntp"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,

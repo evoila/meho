@@ -19,7 +19,7 @@ Tier table:
   config file. Its ``content`` may carry secrets, so it is pinned
   ``credential_write`` in the broadcast clamp and previews only at park time
   via its bespoke builder (never the content).
-* ``linux.service.control`` -- ``caution``, no approval (group ``service``).
+* ``linux.service.control`` -- ``dangerous``, approval (group ``service``).
   One op with an ``action`` enum for a named unit. It declares
   ``cannot_be_undone``: stopping the SSH service cuts MEHO's own way into the
   host.
@@ -584,7 +584,7 @@ async def linux_service_control(
 ) -> dict[str, Any]:
     """Handler for ``linux.service.control`` -- start/stop/restart/... a unit.
 
-    ``caution`` tier, no ``requires_approval``.
+    ``dangerous`` tier, with ``requires_approval``.
     Re-validates the action + unit name before any SSH, runs the
     ``systemctl`` verb under sudo, and reports the exit status.
     """
@@ -1459,8 +1459,7 @@ _SERVICE_CONTROL_OP = LinuxOp(
         "Runs one systemd action (start / stop / restart / reload / "
         "enable / disable) for a named unit, optionally preceded by a "
         "daemon-reload. The action is enum-validated and the unit name is "
-        "charset-validated + quoted before any SSH. safety_level=caution, "
-        "requires_approval=false. MEHO cannot always undo this change. Returns "
+        "charset-validated + quoted before any SSH. MEHO cannot always undo this change. Returns "
         "{unit, action, daemon_reload, ok}."
     ),
     parameter_schema={
@@ -1498,8 +1497,8 @@ _SERVICE_CONTROL_OP = LinuxOp(
     },
     group_key="service",
     tags=("write", "service", "linux"),
-    safety_level="caution",
-    requires_approval=False,
+    safety_level="dangerous",
+    requires_approval=True,
     llm_instructions={
         "when_to_use": (
             "Call to control a systemd unit -- restart a dead service, enable a "

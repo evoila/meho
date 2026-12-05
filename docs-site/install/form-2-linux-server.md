@@ -459,7 +459,12 @@ in place.
 4. From v0.49.0, the command also gives your CA to MEHO, and MEHO
    restarts. The console is away for about a minute. After that, the
    `certificate` line of the first-start list is green.
-5. MEHO keeps the key. Delete your copy of `key.pem` from the server.
+5. From v0.50.0, the command also empties the CA in the ConfigMap
+   `meho-core-ca`, so it does not hand out the CA of the install's own
+   certificate. The next update fills it with your CA when your CA signed
+   the server certificate directly. With an intermediate CA it stays
+   empty: hand out your CA file yourself.
+6. MEHO keeps the key. Delete your copy of `key.pem` from the server.
 
 An update keeps your certificate, and MEHO keeps trusting your CA. To
 replace the certificate, for example before it expires, run the command

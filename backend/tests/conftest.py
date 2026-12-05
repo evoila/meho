@@ -1670,6 +1670,28 @@ def person_token_writes_run_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_validate, "_person_park_reason", lambda _operator, _descriptor: None)
 
 
+@pytest.fixture
+def marked_writes_run_at_once(
+    monkeypatch: pytest.MonkeyPatch, person_token_writes_run_at_once: None
+) -> None:
+    """Also let a person's op with the approval mark run at once, unless it is ``destructive``.
+
+    For a suite that checks the shape of an executed write whose operation
+    waits for approval because its declared facts moved its level up. The
+    wait itself is pinned in the approval table snapshot and the policy tests.
+    """
+    from meho_backplane.operations import _validate
+
+    real = _validate._non_agent_park_reason
+
+    def _reason(operator: Any, descriptor: Any, **kwargs: Any) -> str | None:
+        if descriptor.safety_level == "destructive":
+            return real(operator, descriptor, **kwargs)
+        return None
+
+    monkeypatch.setattr(_validate, "_non_agent_park_reason", _reason)
+
+
 @pytest.fixture(autouse=True)
 def _no_similar_kb_entries(
     monkeypatch: pytest.MonkeyPatch,

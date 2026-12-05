@@ -111,12 +111,10 @@ bind9-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   bind9.config.reload:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   bind9.config.show:
     - llm_instructions
     - examples
@@ -310,12 +308,10 @@ hyperv-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   hyperv.power.stop:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   hyperv.vms.config:
     - summary
     - llm_instructions
@@ -622,12 +618,10 @@ linux-ssh:
     - summary
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   linux.service.control:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   linux.service.status:
     - summary
     - llm_instructions
@@ -723,7 +717,7 @@ msad-ssh:
   msad.computer.get:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   msad.computer.join-prestage:
     - llm_instructions
     - examples
@@ -731,11 +725,9 @@ msad-ssh:
   msad.computer.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   msad.computer.unjoin:
     - llm_instructions
     - examples
-    - requires_approval
   msad.domain.controllers:
     - llm_instructions
     - examples
@@ -779,7 +771,7 @@ msad-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   msad.user.create:
     - llm_instructions
     - examples
@@ -787,12 +779,10 @@ msad-ssh:
   msad.user.delete:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   msad.user.disable:
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   msad.user.enable:
     - llm_instructions
     - examples
@@ -818,12 +808,9 @@ msad-ssh:
     - examples
     - requires_approval
 mssql-tds:
-  # Writes a backup file; kept at caution without approval as today.
   mssql.backup.database:
-    - summary
     - llm_instructions
     - examples
-    - requires_approval
   mssql.backup.history:
     - summary
     - llm_instructions
@@ -975,12 +962,10 @@ pfsense-ssh:
     - summary
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   pfsense.route.static.add:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   pfsense.route.static.delete:
     - summary
     - llm_instructions
@@ -1248,35 +1233,25 @@ tempo-api:
     - llm_instructions
     - examples
 topology-graph:
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.annotate:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.bulk_import:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.create_node:
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.delete_node:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.unannotate:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
 vault:
   vault.auth.approle.delete:
     - summary
@@ -1473,7 +1448,7 @@ winsrv-ssh:
     - llm_instructions
     - examples
     - no_ticket_numbers
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   winsrv.localuser.create:
     - summary
     - llm_instructions
@@ -1488,11 +1463,9 @@ winsrv-ssh:
     - summary
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   winsrv.localuser.set:
     - llm_instructions
     - examples
-    - requires_approval
   winsrv.power.reboot:
     - summary
     - llm_instructions
@@ -1506,7 +1479,7 @@ winsrv-ssh:
   winsrv.service.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   winsrv.service.restart:
     - llm_instructions
     - examples
@@ -1516,17 +1489,13 @@ winsrv-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   winsrv.service.stop:
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   winsrv.storage.disk.format:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   winsrv.storage.disk.list:
     - llm_instructions
     - examples
@@ -1562,7 +1531,7 @@ wsfc-ssh:
     - summary
     - llm_instructions
     - examples
-  # A check that writes nothing; kept at caution without approval as today.
+  # A check that writes nothing; dangerous by its facts, without its own approval flag.
   wsfc.cluster.test:
     - summary
     - llm_instructions
@@ -1575,7 +1544,7 @@ wsfc-ssh:
   wsfc.groups.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   wsfc.groups.move:
     - summary
     - llm_instructions
@@ -1598,12 +1567,12 @@ wsfc-ssh:
   wsfc.nodes.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   wsfc.nodes.pause:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
+  # A dangerous change without its own approval flag: every call waits by its level; the flag is a decision for the connector, not for this check.
   wsfc.nodes.resume:
     - llm_instructions
     - examples

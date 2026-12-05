@@ -7,7 +7,9 @@ With every built-in part off the chart renders none of these objects, so
 bring-your-own installs do not change. With a part on it renders the hook
 ServiceAccount, Role and RoleBinding (weight -40) and the ``secrets`` Job
 (weight -30), and the Job's plan matches the Python model in
-``meho_backplane.core.secrets``. The test skips where ``helm`` is absent;
+``meho_backplane.core.secrets``. While the chart makes the TLS Secret it
+also renders the CA ConfigMap and the ``ca-publish`` Job that fills it
+(``test_core_ca_config_map.py`` holds the Python side). The test skips where ``helm`` is absent;
 CI sets ``MEHO_REQUIRE_HELM=1`` so there it fails.
 """
 
@@ -80,6 +82,10 @@ _CORE_ON = [
 ]
 
 _HOOK_PHASES = "pre-install,pre-upgrade,post-install,post-upgrade"
+_CA_PUBLISH = f"{_RELEASE}-core-ca-publish"
+_CA_MAP = f"{_RELEASE}-core-ca"
+# The chart makes the TLS Secret `<release>-core-tls` itself.
+_MADE_TLS = ["--set", f"ingress.tls.secretName={_RELEASE}-core-tls"]
 _CORE_NAMES = [
     f"{_RELEASE}-core-{kind}"
     for kind in (
@@ -125,7 +131,27 @@ def _core_objects(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         for doc in docs
         if doc["kind"] in {"ServiceAccount", "Role", "RoleBinding", "Job"}
         and "-core-" in doc["metadata"]["name"]
+        and doc["metadata"]["name"] != _CA_PUBLISH
     }
+
+
+def _ca_objects(docs: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Kind and name of the CA ConfigMap and its publish Job in a render."""
+    return [
+        (doc["kind"], doc["metadata"]["name"])
+        for doc in docs
+        if doc["metadata"]["name"] in {_CA_PUBLISH, _CA_MAP}
+    ]
+
+
+def _configmap_rules(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        rule
+        for doc in docs
+        if doc["kind"] == "Role"
+        for rule in doc["rules"]
+        if "configmaps" in rule["resources"]
+    ]
 
 
 def _plan(docs: list[dict[str, Any]]) -> Plan:
@@ -291,7 +317,7 @@ def test_tls_secret_is_made_only_when_the_core_name_is_used() -> None:
     assert "tls" not in _made(named).values()
     assert all(entry.name != "meho-tls" for entry in named.check)
 
-    core = _plan(_render(*_CORE_ON, "--set", f"ingress.tls.secretName={_RELEASE}-core-tls"))
+    core = _plan(_render(*_CORE_ON, *_MADE_TLS))
     tls = next(e for e in core.make if e.kind == "tls")
     assert (tls.name, tls.host) == (f"{_RELEASE}-core-tls", "meho.test")
 
@@ -299,6 +325,158 @@ def test_tls_secret_is_made_only_when_the_core_name_is_used() -> None:
         _render(*_CORE_ON, "--set", "ingress.tls.enabled=false", "--set", "ingress.tls.secretName=")
     )
     assert "tls" not in _made(no_tls).values()
+
+
+def _publisher(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    (job,) = [d for d in docs if d["kind"] == "Job" and d["metadata"]["name"] == _CA_PUBLISH]
+    return job
+
+
+def test_publisher_runs_after_install_upgrade_and_rollback_only() -> None:
+    """A rollback runs the publisher. The secrets Job and the hook rights keep main's phases."""
+    docs = _render(*_CORE_ON, *_MADE_TLS)
+    objects = _core_objects(docs)
+    job = _publisher(docs)
+
+    annotations = job["metadata"]["annotations"]
+    assert annotations["helm.sh/hook"] == "post-install,post-upgrade,post-rollback"
+    assert annotations["helm.sh/hook-weight"] == "-30"
+    assert objects["Job"]["metadata"]["annotations"]["helm.sh/hook"] == "pre-install,pre-upgrade"
+    for kind in ("ServiceAccount", "Role", "RoleBinding"):
+        assert objects[kind]["metadata"]["annotations"]["helm.sh/hook"] == _HOOK_PHASES
+
+
+def test_publisher_has_the_pod_account_and_clean_up_of_the_secrets_job() -> None:
+    docs = _render(*_CORE_ON, *_MADE_TLS)
+    secrets_job = _core_objects(docs)["Job"]
+    job = _publisher(docs)
+
+    assert job["spec"] == {
+        **secrets_job["spec"],
+        "template": job["spec"]["template"],
+    }
+    for key in ("helm.sh/hook-weight", "helm.sh/hook-delete-policy"):
+        assert job["metadata"]["annotations"][key] == secrets_job["metadata"]["annotations"][key]
+    pod, secrets_pod = job["spec"]["template"]["spec"], secrets_job["spec"]["template"]["spec"]
+    assert {**pod, "containers": None} == {**secrets_pod, "containers": None}
+    (container,), (secrets_container,) = pod["containers"], secrets_pod["containers"]
+    differs = {"name", "command", "env"}
+    assert {k: v for k, v in container.items() if k not in differs} == {
+        k: v for k, v in secrets_container.items() if k not in differs
+    }
+    (script,) = container["command"][2:]
+    assert container["command"][:2] == ["python", "-c"]
+    assert "from meho_backplane.core.ca_publish import main" in script
+    assert "except ImportError:" in script
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    assert env == {
+        "POD_NAMESPACE": None,
+        "MEHO_CORE_TLS_SECRET": f"{_RELEASE}-core-tls",
+        "MEHO_CORE_CA_CONFIG_MAP": _CA_MAP,
+        "MEHO_CORE_CA_HOST": "meho.test",
+    }
+    labels = job["spec"]["template"]["metadata"]["labels"]
+    assert labels.get("app.kubernetes.io/name") != "meho"
+
+
+def test_making_the_tls_adds_exactly_one_right_in_a_release_role_of_its_own() -> None:
+    """One rule, patch on the one CA ConfigMap, in a Role that Helm removes with the ConfigMap."""
+    own_tls = _core_objects(_render(*_CORE_ON))["Role"]["rules"]
+    # A named namespace: helm otherwise takes the one of its surroundings.
+    docs = _render(*_CORE_ON, *_MADE_TLS, "--namespace", "meho-ns")
+
+    assert _core_objects(docs)["Role"]["rules"] == own_tls
+    ca_rights = {d["kind"]: d for d in docs if d["metadata"]["name"] == _CA_PUBLISH}
+    role, binding = ca_rights["Role"], ca_rights["RoleBinding"]
+    assert role["rules"] == [
+        {
+            "apiGroups": [""],
+            "resources": ["configmaps"],
+            "verbs": ["patch"],
+            "resourceNames": [_CA_MAP],
+        }
+    ]
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": _CA_PUBLISH,
+    }
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": f"{_RELEASE}-core-bootstrap", "namespace": "meho-ns"}
+    ]
+    for obj in (role, binding):
+        assert not any(
+            k.startswith("helm.sh/hook") for k in obj["metadata"].get("annotations") or {}
+        )
+
+
+def test_chart_makes_the_ca_config_map_with_no_data_as_a_release_object() -> None:
+    """Not a hook, so Helm removes it when the install stops making the certificate."""
+    (config_map,) = [d for d in _render(*_CORE_ON, *_MADE_TLS) if d["metadata"]["name"] == _CA_MAP]
+
+    assert config_map["kind"] == "ConfigMap"
+    meta = config_map["metadata"]
+    assert not any(key.startswith("helm.sh/hook") for key in meta.get("annotations") or {})
+    # No data in the chart, so an upgrade keeps what the publisher wrote.
+    assert "data" not in config_map
+    assert "binaryData" not in config_map
+    assert meta["labels"]["app.kubernetes.io/instance"] == _RELEASE
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param(_CORE_ON, id="own-tls-secret"),
+        pytest.param([*_CORE_ON, "--set", "ingress.tls.enabled=false"], id="tls-off"),
+        pytest.param(
+            [
+                *_CORE_ON,
+                *_MADE_TLS,
+                "--set",
+                "ingress.enabled=false",
+                "--set",
+                "config.backplaneUrl=https://meho.test",
+            ],
+            id="ingress-off",
+        ),
+        pytest.param(_MADE_TLS, id="every-built-in-part-off"),
+    ],
+)
+def test_no_ca_config_map_publisher_or_right_without_a_made_tls(
+    values: list[str],
+) -> None:
+    """With your own TLS Secret, or a part turned off, nothing is made."""
+    docs = _render(*values)
+
+    assert _ca_objects(docs) == []
+    assert _configmap_rules(docs) == []
+
+
+def test_made_tls_renders_the_ca_config_map_its_publisher_and_its_right() -> None:
+    assert sorted(_ca_objects(_render(*_CORE_ON, *_MADE_TLS))) == [
+        ("ConfigMap", _CA_MAP),
+        ("Job", _CA_PUBLISH),
+        ("Role", _CA_PUBLISH),
+        ("RoleBinding", _CA_PUBLISH),
+    ]
+
+
+def test_the_ca_config_map_name_is_reserved_for_the_install() -> None:
+    """The operator's PostgreSQL CA ConfigMap cannot take the install's name."""
+    reserved = ["--set", f"coreKeycloak.database.caBundle.configMapName={_CA_MAP}"]
+    values = [*_BASE_OVERRIDES, *_CORE_ON, *_MADE_TLS, *reserved]
+    result = subprocess.run(
+        ["helm", "template", _RELEASE, str(_CHART_DIR), *values],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert (
+        f'coreKeycloak.database.caBundle.configMapName must not be "{_CA_MAP}": the install '
+        "keeps that name for the CA of its own certificate."
+    ) in result.stderr
 
 
 def test_broadcast_secret_follows_the_subchart_switches() -> None:

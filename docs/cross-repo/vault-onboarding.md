@@ -158,7 +158,7 @@ $ meho vault kv delete  --target my-vault secret app/db --versions 3,4,5
 | --- | --- | --- |
 | `kv read <mount> <path>` | `vault.kv.read` | Latest version. Result: `{data: {...}, version: <int>}`. `safety_level=safe`, classified `credential_read`. |
 | `kv list <mount> <path>` | `vault.kv.list` | Child key names only (never values). Set-shaped — see the JSONFlux section. `credential_read`. |
-| `kv put <mount> <path> --data <json> [--cas N]` | `vault.kv.put` | New version (wholesale replace, no merge). `--data` is inline JSON or `@<file>`. `--cas 0` asserts must-not-exist; `--cas N` asserts current version `== N`. `safety_level=caution`, classified `credential_write`. |
+| `kv put <mount> <path> --data <json> [--cas N]` | `vault.kv.put` | New version (wholesale replace, no merge). `--data` is inline JSON or `@<file>`. `--cas 0` asserts must-not-exist; `--cas N` asserts current version `== N`. `safety_level=dangerous`, classified `credential_write`. |
 | `kv versions <mount> <path>` | `vault.kv.versions` | Version metadata (created/deleted/destroyed timestamps). Read-only metadata browse — **not** `credential_read` (no secret values). |
 | `kv delete <mount> <path> --versions <N,M>` | `vault.kv.delete` | Soft-delete (reversible — Vault retains the data). `--versions` is a comma-separated int list. `safety_level=dangerous`, `op_class=write`. |
 

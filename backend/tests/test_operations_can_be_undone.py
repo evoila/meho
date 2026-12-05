@@ -52,11 +52,11 @@ _CAN_BE_UNDONE: dict[str, str] = {
     "keycloak.group.update_attributes": "dangerous",
 }
 
-#: op id -> (stored risk level, needs approval), as on main.
+#: op id -> (stored risk level, needs approval).
 _STORED: dict[str, tuple[str, bool]] = {
-    "targets.update": ("caution", True),
-    "topology.annotate": ("caution", False),
-    "topology.bulk_import": ("caution", False),
+    "targets.update": ("dangerous", True),
+    "topology.annotate": ("dangerous", True),
+    "topology.bulk_import": ("dangerous", True),
     "policy.classify": ("dangerous", True),
     "policy.op_edit": ("dangerous", True),
     "policy.apply": ("dangerous", True),
@@ -132,6 +132,6 @@ async def test_the_operation_still_declares_it_cannot_be_undone() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_stored_risk_level_and_approval_need_stay_the_same() -> None:
+async def test_the_stored_risk_level_and_approval_need() -> None:
     found = await _built_in(tuple(_STORED))
     assert {op_id: (d.safety_level, d.requires_approval) for op_id, d in found.items()} == _STORED

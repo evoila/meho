@@ -271,7 +271,7 @@ def test_parse_password_ref_strips_spaces() -> None:
 
 def test_op_waits_for_approval_and_is_a_credential_write() -> None:
     op = {o.op_id: o for o in MSAD_OPS}[SET_PASSWORD_OP_ID]
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
     assert "credential" in op.tags
     assert classify_op(SET_PASSWORD_OP_ID) == "credential_write"

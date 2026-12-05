@@ -8,8 +8,8 @@ connection (port 1433) via the pure-Python ``python-tds`` driver — the
 postgres / mongodb direct-protocol mold (#2236 / #2237), not the
 PowerShell-over-SSH estate seam. 14 ops across four groups; the safety tier per
 op follows the Initiative #3259 satellite table — reads ``safe``, a write
-``caution``, destructive / data-overwriting writes ``dangerous`` +
-``requires_approval``:
+``caution`` or ``dangerous`` by its declared facts, destructive /
+data-overwriting writes ``dangerous`` + ``requires_approval``:
 
 * ``mssql.instance.about``         [safe]       SERVERPROPERTY identity (version/edition/HA).
 * ``mssql.instance.version``       [safe]       ``@@VERSION`` banner + parsed product version.
@@ -23,7 +23,7 @@ op follows the Initiative #3259 satellite table — reads ``safe``, a write
 * ``mssql.ha.fci``                 [safe]       FCI cluster nodes + clustering flags.
 * ``mssql.ha.sync-health``         [safe]       per-database AG sync health (list → JSONFlux).
 * ``mssql.backup.history``         [safe]       ``msdb.dbo.backupset`` (list → JSONFlux).
-* ``mssql.backup.database``        [caution]    ``BACKUP DATABASE ... TO DISK``.
+* ``mssql.backup.database``        [dangerous]    ``BACKUP DATABASE ... TO DISK``.
 * ``mssql.backup.restore``         [danger+appr] ``RESTORE DATABASE ... FROM DISK`` (overwrites).
 
 **No freeform ``query`` op is shipped** — the narrow-waist doctrine (CLAUDE.md
@@ -100,7 +100,7 @@ MSSQL_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use to read backup history and (governed) back up / restore a "
         "database: recent backup history newest-first "
         "(``mssql.backup.history``, read-only), ``mssql.backup.database`` "
-        "(``caution`` -- creates a backup file), and "
+        "(creates a backup file), and "
         "``mssql.backup.restore`` (``dangerous`` + ``requires_approval`` -- "
         "OVERWRITES the target database, so a dispatch parks for approval). "
         "Backup/restore is the migration data-movement primitive."

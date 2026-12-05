@@ -721,6 +721,28 @@ A Dashboard and its Sensors can move to another site as one JSON file
   `ConnectorUnreachableError`. The probe route is unchanged: it answers
   `reachable=false` either way. The fix for the Sensor is to give the
   check runner a login (see above).
+- **What a check result keeps of a failed call.** When the call of a
+  Sensor does not end `ok`, the result reads `unknown` /
+  `reason: dispatch_not_ok`. Its `dispatch_error` holds the error code and
+  the error class, for example `connector_timeout: ConnectTimeout`. When
+  the error names no class, it holds the error code alone, for example
+  `connector_http_403` or `unqualified_target_version`. A result with no
+  usable error code gives `error`. The check result holds no error text
+  (`_check_error_text` in `checks/runner.py`).
+
+  A step of the run that raises stores `error: <error class>`. The log
+  line `sensor_evaluation_raised` holds the Sensor id and the error class.
+  A check on a remote runner stores `runner_error: <error class>`: when
+  MEHO takes the runner's result in, it keeps only the leading class name
+  of the error text (`error_class_only` in `gateway/runner_checks.py`),
+  and the stored runner result holds the same. A text that does not start
+  with a class name gives `error`. A target that is not found keeps
+  MEHO's text (`reason: no_target`). The console pages, the mail and the
+  investigator's briefing show the stored text.
+
+  To see the full error, run the operation by hand:
+  `meho operation call <connector_id> <op_id> --target <name>`. There is
+  no setting for this.
 - **A connector that refuses to execute must fail the dispatch, not
   return a reading.** The runner synthesizes only `unknown`, so a
   connector that answers `status="ok"` with a plausible-looking payload

@@ -132,9 +132,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Final, cast
 
 import structlog
 from sqlalchemy import select
@@ -391,6 +392,27 @@ def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
     return AssertionOutcome(state="unknown", value=None, evidence=evidence)
 
 
+#: The ``dispatch_error`` of a failed call whose result names no usable error code.
+UNNAMED_ERROR: Final = "error"
+
+
+def _check_error_text(error: str | None, extras: Mapping[str, object]) -> str | None:
+    """The ``dispatch_error`` of a check result: the error code and the error class.
+
+    It is ``<error_code>: <error class>`` when the class is one word, else the
+    error code alone. A result with no usable code gives :data:`UNNAMED_ERROR`.
+    The check result keeps no error text.
+    """
+    if error is None:
+        return None
+    code, name = extras.get("error_code"), extras.get("exception_class")
+    if not (isinstance(code, str) and code.isidentifier()):
+        return UNNAMED_ERROR
+    if isinstance(name, str) and name.isidentifier():
+        return f"{code}: {name}"
+    return code
+
+
 def _failed_call_evidence(call: FailedCall | None) -> dict[str, object]:
     """The HTTP status, or the phase, of the call that failed.
 
@@ -550,7 +572,10 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         # connector/transport bug must not strand the sensor's projection --
         # map it to ``unknown``, not a crashed task. (asyncio.CancelledError is
         # a BaseException, so cooperative cancellation still propagates.)
-        return _unknown_outcome("dispatch_error", error=str(exc))
+        _log().warning(
+            "sensor_evaluation_raised", sensor_id=str(snap.id), error_class=type(exc).__name__
+        )
+        return _unknown_outcome("dispatch_error", error=type(exc).__name__)
 
     if result.status != "ok":
         extra: dict[str, object] = {}
@@ -559,7 +584,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         return _unknown_outcome(
             "dispatch_not_ok",
             dispatch_status=result.status,
-            dispatch_error=result.error,
+            dispatch_error=_check_error_text(result.error, result.extras or {}),
             **(
                 _failed_call_evidence(failed.call)
                 if get_settings().checks_failed_call_details

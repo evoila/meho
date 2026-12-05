@@ -4577,6 +4577,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>At start, MEHO checks the risk level of every operation against the level its declared facts give. No level and no approval mark changes. Connector kit 1.15 adds the optional keyword <code>level_reason</code> to <code>register_typed_operation</code>: one line that says why a level is above what the facts give. A connector package operation that leaves out one of its six facts, or whose level is below what its facts give, keeps its level and its approval mark, and MEHO writes one warning <code>operation_facts_warning</code> that names the missing facts or the gap.</td>
+<td>None for MEHO itself. If the server log shows <code>operation_facts_warning</code> for a connector package, update that package to a release that declares all six facts. Its level does not change.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td><strong>Action needed.</strong> <code>rke2.etcd-snapshot.save</code> is risk level <code>caution</code> and waits for a person to approve each call: from the web console, a person's token, an agent login and a hosted agent run. The snapshot runs as root and writes a file with all cluster data, Secrets too, on the server node. A standing grant of a service login still covers it. A run approval does not cover it.</td>
 <td>Tell the teams whose agents or runbooks save RKE2 snapshots that each call now waits for a person. Plan for a person to approve each call in the console or the CLI. A scheduled snapshot job of a service login needs a standing grant for <code>rke2.etcd-snapshot.save</code> (<code>meho service-principals grants list</code>). No schema action.</td>
 </tr>

@@ -3555,7 +3555,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.14</strong>.</p>
+<p>The kit version this page describes: <strong>1.15</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -4056,7 +4056,7 @@ and must not touch the database.</p>
     membership, in the target system or in a MEHO store, and <code>False</code>
     when it does not.</p>
 <p>Both are optional: leave one out (<code>None</code>) and it is "not declared".
-  MEHO stores both on the operation. No rule of MEHO reads them yet.
+  MEHO stores both on the operation.
 - <strong>Four more yes/no facts</strong> (kit 1.10 or higher). Each is <code>True</code>,
   <code>False</code>, or left out (<code>None</code>, "not declared"). MEHO refuses any other
   value.
@@ -4074,7 +4074,19 @@ and must not touch the database.</p>
 <p>An operation with <code>deletes=True</code> must also set <code>cannot_be_undone</code> to
   <code>True</code> or <code>False</code>. Without it, MEHO leaves the operation out at
   registration, and the log line names it. MEHO stores all four on the
-  operation. No rule of MEHO reads them yet.
+  operation.
+- <strong>MEHO checks the level against the facts.</strong> MEHO turns the facts into
+  the lowest risk level the operation may have. A pack operation that
+  leaves out a fact keeps its level and its approval mark. MEHO writes one
+  warning at registration, <code>operation_facts_warning</code>, that names the
+  missing facts. The level does not change. A pack operation that declares
+  all six facts (<code>effect</code>, <code>deletes</code>, <code>cannot_be_undone</code>,
+  <code>runs_caller_code</code>, <code>turns_off_safeguard</code>, <code>interrupts_service</code>) but has
+  a level below what the facts give also keeps its level, with the same
+  warning. Declare all six facts, and a level at or above what they give.
+  A level above what the facts give stays, with the warning
+  <code>operation_level_above_table</code>. The optional <code>level_reason</code> (kit 1.15 or
+  higher, one line of text) says why; the warning shows it.
 - <strong>Texts for agents:</strong> <code>summary</code>, <code>description</code>, <code>group_key</code>,
   <code>when_to_use</code> and <code>llm_instructions</code>. An agent picks your operation
   from these texts, so write them with care.

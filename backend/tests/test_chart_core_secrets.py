@@ -382,7 +382,8 @@ def test_publisher_has_the_pod_account_and_clean_up_of_the_secrets_job() -> None
 def test_making_the_tls_adds_exactly_one_right_in_a_release_role_of_its_own() -> None:
     """One rule, patch on the one CA ConfigMap, in a Role that Helm removes with the ConfigMap."""
     own_tls = _core_objects(_render(*_CORE_ON))["Role"]["rules"]
-    docs = _render(*_CORE_ON, *_MADE_TLS)
+    # A named namespace: helm otherwise takes the one of its surroundings.
+    docs = _render(*_CORE_ON, *_MADE_TLS, "--namespace", "meho-ns")
 
     assert _core_objects(docs)["Role"]["rules"] == own_tls
     ca_rights = {d["kind"]: d for d in docs if d["metadata"]["name"] == _CA_PUBLISH}
@@ -401,7 +402,7 @@ def test_making_the_tls_adds_exactly_one_right_in_a_release_role_of_its_own() ->
         "name": _CA_PUBLISH,
     }
     assert binding["subjects"] == [
-        {"kind": "ServiceAccount", "name": f"{_RELEASE}-core-bootstrap", "namespace": "default"}
+        {"kind": "ServiceAccount", "name": f"{_RELEASE}-core-bootstrap", "namespace": "meho-ns"}
     ]
     for obj in (role, binding):
         assert not any(

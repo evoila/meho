@@ -9,6 +9,8 @@ Three ways in, each with one login's token: REST (``/api/v1/...``), MCP
 :class:`Hider` first, so no token, password or other secret value is ever
 printed or written. No HTTP call follows a redirect: the answer is the
 redirect itself, so a token never goes to another address.
+
+A login with a refresh token renews its token during the run (:class:`Key`).
 """
 
 from __future__ import annotations
@@ -17,9 +19,11 @@ import http.client
 import json
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -109,6 +113,136 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 #: The one opener of every HTTP call of the runner.
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
+#: The clock of :class:`Key`, in seconds. A test may replace it.
+_now = time.monotonic
+
+
+def _open(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes, str]:
+    """Send *request*: the HTTP code (0 when there was none), headers, body, kind of fault."""
+    try:
+        with _OPENER.open(request, timeout=TIMEOUT) as answer:
+            return answer.status, dict(answer.headers.items()), answer.read(), ""
+    except urllib.error.HTTPError as exc:
+        with exc:
+            try:
+                return exc.code, dict(exc.headers.items()), exc.read(), ""
+            except (OSError, ValueError, http.client.HTTPException) as fault:
+                # The body broke off, but the HTTP code came: keep it, so a 401 stays a 401.
+                return exc.code, {}, b"", type(fault).__name__
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        # A broken answer is no answer. Only the kind of fault is kept.
+        return 0, {}, b"", type(exc).__name__
+
+
+class RenewalError(RuntimeError):
+    """The token of a login could not be renewed. Its text holds no value of an answer."""
+
+
+@dataclass(frozen=True)
+class Renewal:
+    """Where a login renews its token: the token address and the client name of the install."""
+
+    token_url: str
+    client_id: str
+
+
+class Key:
+    """The token of one login. With a refresh token, it renews the token during the run.
+
+    The life of the token from the environment is not known, so a login with
+    a refresh token renews at its first use. It renews again when half of the
+    new token's life (``expires_in``) has passed, and once more when MEHO
+    answers HTTP 401 (:meth:`Install.rest`). It asks the token address with a
+    form (the refresh token grant of OAuth 2.0, RFC 6749 section 6), never in
+    the address. Each token and refresh token it gets is hidden first.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        token: str,
+        hider: Hider,
+        refresh: str | None = None,
+        renewal: Renewal | None = None,
+    ) -> None:
+        self.name = name
+        self._token = token
+        self._refresh = refresh
+        self._renewal = renewal if refresh else None
+        self._hider = hider
+        #: When the next renewal is due; None: only on HTTP 401.
+        self._renew_at: float | None = 0.0 if self._renewal else None
+        self.renewals = 0
+        #: A due renewal that fails keeps the token in hand (:meth:`keep_token_on_failure`).
+        self._keep_on_failure = False
+        #: Why a due renewal failed while the token in hand was kept (None: none failed).
+        self.failed_renewal: RenewalError | None = None
+
+    @property
+    def can_renew(self) -> bool:
+        return self._renewal is not None
+
+    def token(self) -> str:
+        """The token to send now; renewed first when its renewal is due."""
+        if self._renew_at is not None and _now() >= self._renew_at:
+            try:
+                self.renew()
+            except RenewalError as exc:
+                if not self._keep_on_failure:
+                    raise
+                self.failed_renewal = exc
+                self._renew_at = None
+        return self._token
+
+    def keep_token_on_failure(self) -> None:
+        """From now on, a due renewal that fails keeps the token in hand, which may still work.
+
+        The error is kept in :attr:`failed_renewal`. Later calls renew only
+        when MEHO answers HTTP 401.
+        """
+        self._keep_on_failure = True
+
+    def renew_only_on_401(self) -> None:
+        """Send the token in hand from now on; renew it only when MEHO answers HTTP 401."""
+        self._renew_at = None
+
+    def renew(self) -> None:
+        """Get a new token, or raise :class:`RenewalError`."""
+        if self._renewal is None or self._refresh is None:
+            raise RenewalError(f"the login {self.name} has no refresh token")
+        form = {
+            "grant_type": "refresh_token",
+            "refresh_token": self._refresh,
+            "client_id": self._renewal.client_id,
+        }
+        request = urllib.request.Request(
+            self._renewal.token_url,
+            data=urllib.parse.urlencode(form).encode(),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+            },
+            method="POST",
+        )
+        code, _, raw, _ = _open(request)
+        body = _json(raw)
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if code != 200 or not isinstance(token, str) or not token:
+            raise RenewalError(
+                f"the token of the login {self.name} could not be renewed (HTTP {code})"
+            )
+        self._hider.add(token)
+        refresh = body.get("refresh_token")
+        if isinstance(refresh, str) and refresh:
+            # The token address may give a new refresh token with each renewal.
+            self._hider.add(refresh)
+            self._refresh = refresh
+        self._token = token
+        life = body.get("expires_in")
+        good_life = isinstance(life, int | float) and not isinstance(life, bool) and life > 0
+        self._renew_at = _now() + life / 2 if good_life else None
+        self.renewals += 1
+
 
 @dataclass
 class Reply:
@@ -140,18 +274,26 @@ class Install:
         self,
         method: str,
         path: str,
-        token: str,
+        token: str | Key,
         body: Any = None,
         work_ref: str | None = None,
     ) -> Reply:
-        """One REST call with *token*. Never raises for an HTTP or network fault."""
-        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-        if self.tenant:
-            headers["Meho-Tenant"] = self.tenant
-        if work_ref:
-            headers["Meho-Work-Ref"] = work_ref
-        code, _, raw, error = self._send(method, path, headers, body)
-        return Reply(code, _json(raw), error)
+        """One REST call with *token*. Never raises for an HTTP or network fault.
+
+        Raises :class:`RenewalError` when the token of a :class:`Key` is due
+        for renewal, or answered HTTP 401, and cannot be renewed.
+        """
+
+        def send(value: str) -> Reply:
+            headers = {"Authorization": f"Bearer {value}", "Accept": "application/json"}
+            if self.tenant:
+                headers["Meho-Tenant"] = self.tenant
+            if work_ref:
+                headers["Meho-Work-Ref"] = work_ref
+            code, _, raw, error = self._send(method, path, headers, body)
+            return Reply(code, _json(raw), error)
+
+        return _signed_in(token, send)
 
     def _send(
         self, method: str, path: str, headers: dict[str, str], body: Any
@@ -163,33 +305,32 @@ class Install:
         request = urllib.request.Request(
             self.url.rstrip("/") + path, data=data, headers=headers, method=method
         )
-        try:
-            with _OPENER.open(request, timeout=TIMEOUT) as answer:
-                return answer.status, dict(answer.headers.items()), answer.read(), ""
-        except urllib.error.HTTPError as exc:
-            with exc:
-                return exc.code, dict(exc.headers.items()), exc.read(), ""
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            # A broken answer is no answer. Only the kind of fault is kept.
-            return 0, {}, b"", type(exc).__name__
+        return _open(request)
 
     # --- MCP ----------------------------------------------------------------
 
-    def mcp(self, token: str, tool: str, arguments: dict[str, Any], work_ref: str) -> Reply:
-        """One MCP ``tools/call``; the body of the reply is the tool's result."""
-        session = self._mcp_session(token)
-        headers = self._mcp_headers(token, work_ref)
-        if session:
-            headers["Mcp-Session-Id"] = session
-        message = {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": tool, "arguments": arguments},
-        }
-        code, answer_headers, raw, error = self._send("POST", "/mcp", headers, message)
-        envelope = _mcp_message(raw, answer_headers)
-        return Reply(code, _tool_result(envelope), error)
+    def mcp(self, token: str | Key, tool: str, arguments: dict[str, Any], work_ref: str) -> Reply:
+        """One MCP ``tools/call``; the body of the reply is the tool's result.
+
+        A renewed token starts its own MCP session.
+        """
+
+        def send(value: str) -> Reply:
+            session = self._mcp_session(value)
+            headers = self._mcp_headers(value, work_ref)
+            if session:
+                headers["Mcp-Session-Id"] = session
+            message = {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments},
+            }
+            code, answer_headers, raw, error = self._send("POST", "/mcp", headers, message)
+            envelope = _mcp_message(raw, answer_headers)
+            return Reply(code, _tool_result(envelope), error)
+
+        return _signed_in(token, send)
 
     def _mcp_headers(self, token: str, work_ref: str) -> dict[str, str]:
         headers = {
@@ -248,6 +389,17 @@ class Install:
             # Only the exit code: the command line's error text may hold a value.
             return Reply(0, None, f"{CLI_FAILED} (exit code {done.returncode})")
         return Reply(200, _json(done.stdout.encode()))
+
+
+def _signed_in(token: str | Key, send: Callable[[str], Reply]) -> Reply:
+    """*send* with the token; a :class:`Key` that can renew renews once on HTTP 401."""
+    if isinstance(token, str):
+        return send(token)
+    reply = send(token.token())
+    if reply.code == 401 and token.can_renew:
+        token.renew()
+        reply = send(token.token())
+    return reply
 
 
 def _json(raw: bytes) -> Any:

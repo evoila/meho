@@ -22,8 +22,17 @@ tenant: lab-test
 # Leave it out, and the "explain" lines are "not covered".
 cli: meho
 
+# Optional: how a login gets a new token during the run. Needed only when
+# a login names refresh_token_env. token_url: the token address of the
+# install's sign-in. client_id: the client name the tokens were made for.
+# Without a refresh token, the whole run must be shorter than a token's life.
+renew:
+  token_url: https://sso.example.test/realms/meho/protocol/openid-connect/token
+  client_id: meho-cli
+
 # The logins. kind: person, agent or service. role: Reader, Operator, Admin
-# or Platform Admin. The runner uses REST and MCP. The console way is
+# or Platform Admin. refresh_token_env (optional): the variable that holds
+# the login's refresh token; the runner then renews the token during the run. The runner uses REST and MCP. The console way is
 # Task #7715: the console lines of the person column are "not covered".
 # The agent-rule cases and the standing-grant cases are Task #7732: they
 # are "not covered" too.
@@ -32,6 +41,7 @@ logins:
     kind: person
     role: Admin
     token_env: PPE_ADMIN_TOKEN
+    # refresh_token_env: PPE_ADMIN_REFRESH
   operator:
     kind: person
     role: Operator

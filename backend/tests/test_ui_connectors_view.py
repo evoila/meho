@@ -288,6 +288,7 @@ def _seed_audit_row(
     status_code: int = 200,
     occurred_at: datetime | None = None,
     event_class: AuditEventClass = AuditEventClass.OPERATION_EXECUTION,
+    payload: dict[str, Any] | None = None,
 ) -> None:
     """Insert one ``audit_log`` row associated with *target_id*."""
 
@@ -304,7 +305,7 @@ def _seed_audit_row(
                     status_code=status_code,
                     request_id=uuid.uuid4(),
                     duration_ms=Decimal("12.50"),
-                    payload={},
+                    payload=payload or {},
                     tenant_id=tenant_id,
                     target_id=target_id,
                     event_class=event_class.value,
@@ -661,6 +662,25 @@ _FAILED_PROBE: dict[str, Any] = {
 }
 
 
+def _seed_call(
+    *,
+    tenant_id: uuid.UUID,
+    target_id: uuid.UUID,
+    result_status: str = "ok",
+    event_class: AuditEventClass = AuditEventClass.OPERATION_EXECUTION,
+) -> None:
+    """One audit row of a run operation (``DISPATCH``) on *target_id*."""
+    _seed_audit_row(
+        tenant_id=tenant_id,
+        target_id=target_id,
+        method="DISPATCH",
+        path="op.read",
+        status_code=200 if result_status == "ok" else 500,
+        event_class=event_class,
+        payload={"result_status": result_status},
+    )
+
+
 def _never_answered_rows() -> dict[str, str]:
     """The target list's rows, by target name."""
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
@@ -676,22 +696,32 @@ def test_list_marks_a_target_that_has_never_answered() -> None:
     """A failed probe and no good call: the row has the "never answered" badge.
 
     A target that was never probed, a target whose probe worked, and a target
-    with one good call have no badge. A failed call does not count as an
-    answer, and a good call of another tenant on the same id does not count.
+    with one good call have no badge. These are no answer: a failed call, a
+    good call of another tenant on the same id, a request row, and a change
+    that stays inside MEHO (an annotation on the map) whose row names the
+    target with the status 200.
     """
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_tenant(_TENANT_B, "tenant-b")
     silent = _seed_target(tenant_id=_TENANT_A, name="silent", fingerprint=_FAILED_PROBE)
-    _seed_audit_row(tenant_id=_TENANT_A, target_id=silent, status_code=500)
-    _seed_audit_row(tenant_id=_TENANT_B, target_id=silent, status_code=200)
+    _seed_call(tenant_id=_TENANT_A, target_id=silent, result_status="error")
+    _seed_call(tenant_id=_TENANT_B, target_id=silent)
     _seed_audit_row(
         tenant_id=_TENANT_A,
         target_id=silent,
         status_code=200,
         event_class=AuditEventClass.LEGACY_REQUEST,
     )
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        target_id=silent,
+        method="ANNOTATE",
+        path="topology.annotate",
+        status_code=200,
+        payload={"result_status": "ok"},
+    )
     answered = _seed_target(tenant_id=_TENANT_A, name="answered", fingerprint=_FAILED_PROBE)
-    _seed_audit_row(tenant_id=_TENANT_A, target_id=answered, status_code=200)
+    _seed_call(tenant_id=_TENANT_A, target_id=answered)
     _seed_target(tenant_id=_TENANT_A, name="never-probed")
     _seed_target(
         tenant_id=_TENANT_A,
@@ -706,12 +736,21 @@ def test_list_marks_a_target_that_has_never_answered() -> None:
     assert "This target has never answered." in rows["silent"]
 
 
+def test_a_good_call_from_before_the_audit_classes_counts() -> None:
+    """A good call written before migration 0106 has the class ``legacy_request``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target_id = _seed_target(tenant_id=_TENANT_A, name="old", fingerprint=_FAILED_PROBE)
+    _seed_call(tenant_id=_TENANT_A, target_id=target_id, event_class=AuditEventClass.LEGACY_REQUEST)
+
+    assert "data-never-answered" not in _never_answered_rows()["old"]
+
+
 def test_list_drops_the_mark_after_the_first_good_call() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     target_id = _seed_target(tenant_id=_TENANT_A, name="silent", fingerprint=_FAILED_PROBE)
     assert "data-never-answered" in _never_answered_rows()["silent"]
 
-    _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, status_code=200)
+    _seed_call(tenant_id=_TENANT_A, target_id=target_id)
 
     assert "data-never-answered" not in _never_answered_rows()["silent"]
 
@@ -720,7 +759,7 @@ def test_detail_warns_for_a_target_that_has_never_answered() -> None:
     """The target page shows the warning until the first good call."""
     _seed_tenant(_TENANT_A, "tenant-a")
     target_id = _seed_target(tenant_id=_TENANT_A, name="silent", fingerprint=_FAILED_PROBE)
-    _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, status_code=500)
+    _seed_call(tenant_id=_TENANT_A, target_id=target_id, result_status="error")
     session_id = _seed_session_sync(tenant_id=_TENANT_A)
 
     with respx.mock(assert_all_called=False):
@@ -730,12 +769,64 @@ def test_detail_warns_for_a_target_that_has_never_answered() -> None:
     assert "data-never-answered" in before.text
     assert "This target has never answered." in before.text
 
-    _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, status_code=200)
+    _seed_call(tenant_id=_TENANT_A, target_id=target_id)
 
     with respx.mock(assert_all_called=False):
         after = client.get("/ui/connectors/silent")
     assert after.status_code == 200, after.text
     assert "data-never-answered" not in after.text
+    assert "This target has never answered." not in after.text
+
+
+def _never_answered_slot(body: str) -> str:
+    """The warning slot of the target page, up to the cards after it."""
+    start = body.index('<div\n    id="never-answered-slot"')
+    return body[start : body.index('<div class="grid gap-4', start)]
+
+
+def test_reprobe_that_works_removes_the_warning_without_a_reload() -> None:
+    """The warning reads itself again from the page after the card swap.
+
+    The slot asks the target page again when the re-probe swaps the
+    fingerprint card, and keeps only its own part of the answer. After a
+    probe that works, that part has no warning.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=_FakeConnector)
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="silent",
+        product="fakeprod",
+        fingerprint={**_FAILED_PROBE, "product": "fakeprod"},
+    )
+    client, mock, csrf = _authenticated_client_with_role_jwks(
+        tenant_id=_TENANT_A,
+        operator_sub=_OP_ADMIN,
+        role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        before = client.get("/ui/connectors/silent")
+        probe = client.post("/ui/connectors/silent/probe", headers=_csrf_headers(csrf))
+        after = client.get("/ui/connectors/silent", headers={"HX-Request": "true"})
+    finally:
+        mock.stop()
+    assert before.status_code == 200, before.text
+    slot = _never_answered_slot(before.text)
+    assert "data-never-answered" in slot
+    assert 'hx-get="/ui/connectors/silent"' in slot
+    assert 'hx-trigger="htmx:afterSwap from:#fingerprint-card-slot"' in slot
+    assert 'hx-select="#never-answered-slot"' in slot
+    assert 'hx-swap="outerHTML"' in slot
+    # The re-probe button sits in the card inside that slot, so the swap of
+    # its answer fires the event there.
+    card_slot = re.search(r'<div id="fingerprint-card-slot".*?</article>', before.text, re.S)
+    assert card_slot is not None
+    assert 'hx-post="/ui/connectors/silent/probe"' in card_slot.group(0)
+
+    assert probe.status_code == 200, probe.text
+    assert after.status_code == 200, after.text
+    slot_after = _never_answered_slot(after.text)
+    assert "data-never-answered" not in slot_after
     assert "This target has never answered." not in after.text
 
 

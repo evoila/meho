@@ -20,7 +20,9 @@
     requests          -- list[dict]: projected rows; ``chain`` is
                          {work_ref, step, total} for a pending row that is one
                          of two or more pending requests under one change
-                         ticket, else None (#3596)
+                         ticket, else None (#3596); ``chain_blocked`` names the
+                         earlier steps of that ticket that are finished and did
+                         not run OK, and is empty when there are none
     status_pill_class -- dict[str, str]: status -> DaisyUI badge modifier
     result_state_pill -- dict[str, tuple[str, str]]: run state of an
                          approved request -> (label, badge modifier) (#3543)

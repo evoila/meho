@@ -4040,7 +4040,7 @@ sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </
 </code></pre></div>
 <h3 id="finish-the-first-sign-in-in-the-web-console">Finish the first sign-in in the web console<a class="headerlink" href="#finish-the-first-sign-in-in-the-web-console" title="Permanent link">&para;</a></h3>
 <p>Do this before you run <code>meho login</code>. At the first sign-in, the login
-system (Keycloak) asks the first admin for three more steps. They can
+system (Keycloak) asks the first admin for four more steps. They can
 take longer than the code of <code>meho login</code> is valid (10 minutes). The
 web console uses no such code, so do them there.</p>
 <p>Have this ready:</p>
@@ -4077,11 +4077,17 @@ goes into your shell history.</p>
    not type the password.</li>
 <li>Sign in with the user name and the temporary password.</li>
 <li><strong>Set up the one-time code app.</strong> Scan the QR code with the app and
-   type the code that the app shows. Keycloak then shows twelve
-   recovery codes once. Save them in your safe place.</li>
+   type the code that the app shows.</li>
 <li><strong>Set a new password.</strong> Keep it in your own key store.</li>
 <li><strong>Fill in the profile:</strong> email, first name and last name.</li>
+<li><strong>Save the recovery codes.</strong> Keycloak shows twelve recovery codes
+   once. Save them in your safe place. Each works one time, instead of
+   the code from the app.</li>
 </ol>
+<p>Keycloak shows these pages in the order of its required actions
+(in the Keycloak admin console: <strong>Authentication</strong>, then <strong>Required
+actions</strong>). MEHO does not change that order. If someone changed it
+there, the same pages come in another order.</p>
 <p>The web console opens. The first sign-in is done, and the temporary
 password no longer works.</p>
 <h3 id="log-in-with-the-cli">Log in with the CLI<a class="headerlink" href="#log-in-with-the-cli" title="Permanent link">&para;</a></h3>

@@ -680,26 +680,37 @@ A Dashboard and its Sensors can move to another site as one JSON file
   target's secret. The `about` read of each SSH connector (`linux`,
   `bind9`, `hyperv`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`,
   `wsfc`) then fails with `ConnectorLoginRequiredError`, and the Sensor
-  reads `unknown` / `reason: dispatch_not_ok` with a `dispatch_error`
-  that starts `connector_error: ConnectorLoginRequiredError.` A real
+  reads `unknown` / `reason: dispatch_not_ok` with
+  `dispatch_error: connector_error: ConnectorLoginRequiredError`. A real
   network failure or a failed sign-in is still
   `ConnectorUnreachableError`. The probe route is unchanged: it answers
   `reachable=false` either way. The fix for the Sensor is to give the
   check runner a login (see above).
-- **A failed call keeps only MEHO's own text in the check result.** When
-  the call of a Sensor does not end `ok`, the result reads `unknown` /
-  `reason: dispatch_not_ok`. Its evidence holds `dispatch_status`,
-  `error_code`, the `http_status` or the `phase` when the error has one,
-  and `dispatch_error`: MEHO's own short sentence, in the shape
-  `<error_code>: <error class>. The call to the target failed with HTTP
-  403. A check result keeps no text from the target. Run the operation to
-  see the full error.` The text the vendor sent (which can repeat the
-  request path) is never stored there, so the console pages, the mail and
-  the investigator's briefing do not show it. A check that runs on a
-  runner keeps the same rule: its `runner_error` holds the `error_code`
-  and MEHO's own sentence, not the runner's error text. The caller of the operation
-  still gets the full error. There is no setting for this: the error code
-  and the status say what failed, and the operation itself shows the rest.
+- **The error text of a failed call in the check result.** When the call
+  of a Sensor does not end `ok`, the result reads `unknown` /
+  `reason: dispatch_not_ok`. Its `dispatch_error` holds:
+  - the error text as it is, when MEHO wrote all of it: an error code in
+    `_OWN_TEXT_CODES` (`checks/runner.py`; for example a refused probe, a
+    connector version outside its range, an unknown connector or
+    operation, a policy refusal), a text that is only
+    `<error_code>: <error class>` (for example
+    `connector_timeout: ConnectTimeout`), and an error that carries
+    MEHO's mark for its own sentence (`ConnectorOwnMessage`);
+  - any other text: the error code and one fixed sentence, for example
+    `connector_http_403: The full error is with the caller of the
+    operation and in the audit log.` For `connector_auth_failed` and
+    every other text with MEHO's words and other words in it, the code
+    stays and the text is the fixed sentence.
+
+  A step of the run that raises stores
+  `error: <error class>: The full error is in the MEHO server log.`, and
+  the log line `sensor_evaluation_raised` holds the error class and the
+  error text, with secrets removed and shortened the same way as the
+  `connector_error` text of a call (`connector_failure_text` in
+  `operations/_errors.py`). A target
+  that is not found keeps MEHO's text (`reason: no_target`). The console
+  pages, the mail and the investigator's briefing show the stored text.
+  There is no setting for this.
 - **A connector that refuses to execute must fail the dispatch, not
   return a reading.** The runner synthesizes only `unknown`, so a
   connector that answers `status="ok"` with a plausible-looking payload

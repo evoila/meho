@@ -61,7 +61,8 @@ from meho_backplane.checks.repository import (
 from meho_backplane.checks.runner import (
     _IN_FLIGHT,
     _SENSOR_RUNNER_ADVISORY_LOCK_KEY,
-    CHECK_ERROR_TEXT_NOTE,
+    AUDIT_LOG_NOTE,
+    SERVER_LOG_NOTE,
     _sensor_operator,
     _SensorSnapshot,
     reset_sensor_runner_state,
@@ -84,6 +85,7 @@ from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
 from meho_backplane.connectors.net.ops import register_net_typed_operations
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
+from meho_backplane.connectors.spaces.drift import _call_did_not_reach
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     EndpointDescriptor,
@@ -96,6 +98,7 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.own_message import ConnectorOwnMessage
 from meho_backplane.scheduler.cron import next_fire_after
 from meho_backplane.scheduler.loop import _SCHEDULER_ADVISORY_LOCK_KEY
 from meho_backplane.settings import get_settings
@@ -552,14 +555,103 @@ async def test_raising_dispatch_persists_unknown(
     sensor_id = await _create_interval_sensor(interval_seconds=300)
     await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
 
-    await run_one_sensor_tick()
-    await _drain_in_flight()
+    with structlog.testing.capture_logs() as logs:
+        await run_one_sensor_tick()
+        await _drain_in_flight()
 
     row = await _get_sensor(sensor_id)
     assert row.last_state == "unknown"
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_error"
-    assert "connector blew up" in row.last_evidence["error"]
+    assert row.last_evidence["error"] == f"RuntimeError: {SERVER_LOG_NOTE}"
+    raised = [entry for entry in logs if entry["event"] == "sensor_evaluation_raised"]
+    assert [(entry["sensor_id"], entry["error"]) for entry in raised] == [
+        (str(sensor_id), "connector blew up")
+    ]
+
+
+#: A made-up path value, put together at run time.
+_RAISED_PATH_VALUE = "-".join(("red", "field", "lamp"))
+
+
+@pytest.mark.asyncio
+async def test_raised_transport_error_keeps_no_text_of_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raised transport error stores its class and :data:`SERVER_LOG_NOTE`, and no path."""
+
+    async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
+        request = httpx.Request("GET", f"https://k8s.test/api/{_RAISED_PATH_VALUE}")
+        raise httpx.ConnectError(f"cannot connect to {request.url}", request=request)
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
+
+    sensor_id = await _create_interval_sensor(interval_seconds=300)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    await run_one_sensor_tick()
+    await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_evidence is not None
+    assert row.last_evidence["error"] == f"ConnectError: {SERVER_LOG_NOTE}"
+    assert _RAISED_PATH_VALUE not in repr(row.last_evidence)
+
+
+#: A made-up secret value and the error text that names it, put together at run time.
+_RAISED_SECRET_VALUE = "".join(("Plain", "Lamp", "Field", "42"))
+_RAISED_SECRET_TEXT = "login failed with " + "pass" + "word" + "=" + _RAISED_SECRET_VALUE
+
+
+@pytest.mark.asyncio
+async def test_raised_error_log_line_holds_no_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The log line of a raised error holds its class and the redacted text, not the secret."""
+
+    async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
+        raise RuntimeError(_RAISED_SECRET_TEXT)
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
+
+    sensor_id = await _create_interval_sensor(interval_seconds=300)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    with structlog.testing.capture_logs() as logs:
+        await run_one_sensor_tick()
+        await _drain_in_flight()
+
+    raised = [entry for entry in logs if entry["event"] == "sensor_evaluation_raised"]
+    assert len(raised) == 1
+    assert _RAISED_SECRET_VALUE not in repr(raised[0])
+    assert raised[0]["error_class"] == "RuntimeError"
+    assert "login failed with" in raised[0]["error"]
+
+
+class _OwnSentenceError(RuntimeError, ConnectorOwnMessage):
+    """An error whose sentence the connector wrote itself."""
+
+
+@pytest.mark.asyncio
+async def test_raised_error_with_meho_own_sentence_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A raised error with MEHO's own-message mark stores its sentence as it is."""
+
+    async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
+        raise _OwnSentenceError("the account may not read licences")
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
+
+    sensor_id = await _create_interval_sensor(interval_seconds=300)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    await run_one_sensor_tick()
+    await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_evidence is not None
+    assert row.last_evidence["error"] == "the account may not read licences"
 
 
 @pytest.mark.asyncio
@@ -1013,10 +1105,11 @@ async def test_netdiag_allowlist_refusal_persists_unknown_not_critical(
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert row.last_evidence["dispatch_status"] == "error"
-    # The stored evidence names the refusal, so the dashboard answers
+    # The stored evidence names the allowlist, so the dashboard answers
     # "why" in one glance instead of showing a phantom down host.
-    assert row.last_evidence["error_code"] == "connector_probe_refused"
-    assert row.last_evidence["dispatch_error"].startswith("connector_probe_refused: ")
+    dispatch_error = row.last_evidence["dispatch_error"]
+    assert "connector_probe_refused" in dispatch_error
+    assert PROBE_ALLOWLIST_ENV in dispatch_error
 
 
 @pytest.mark.asyncio
@@ -1473,6 +1566,9 @@ async def test_unresolvable_target_name_yields_no_target_evidence(
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "no_target"
     assert "no_connector" not in str(row.last_evidence)
+    assert row.last_evidence["dispatch_error"] == (
+        "no_target: no target matches 'ghost-cluster' in the tenant"
+    )
 
 
 @pytest.mark.asyncio
@@ -1731,7 +1827,7 @@ async def test_gsm_credential_failure_never_reports_a_vault_error(
     dispatch_error = str(row.last_evidence["dispatch_error"])
     assert "Vault" not in dispatch_error
     assert "vault" not in dispatch_error.lower()
-    assert dispatch_error.startswith("connector_error: GcpSecretManagerReadError.")
+    assert dispatch_error == "connector_error: GcpSecretManagerReadError"
 
 
 @pytest.mark.asyncio
@@ -2107,8 +2203,8 @@ async def test_certificate_failure_stores_the_phase(
     assert failed_call_line(evidence) == "Call failed with no answer, at: connect"
 
 
-#: A path segment the target repeats in its error text.
-_PATH_VALUE = "path-value-7f3a"
+#: A made-up path value, put together at run time.
+_PATH_VALUE = "-".join(("path", "value", "7f3a"))
 
 
 async def _forbidden_handler(
@@ -2116,7 +2212,7 @@ async def _forbidden_handler(
     target: Any,
     params: dict[str, Any],
 ) -> dict[str, Any]:
-    """Raise the 403 a vendor sends, with the request path in its body."""
+    """Raise a 403 whose body names the request path."""
     request = httpx.Request("GET", f"https://k8s.test/api/{_PATH_VALUE}/pods")
     response = httpx.Response(
         403,
@@ -2130,59 +2226,45 @@ async def _forbidden_handler(
 async def test_forbidden_answer_stores_no_text_from_the_target(
     _reset_registry: None,
     _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 403 whose body names the path stores no part of that path in the check result.
+    """A 403 whose body names the path stores the error code and :data:`AUDIT_LOG_NOTE`.
 
-    ``dispatch`` is not stubbed: the real dispatcher builds the 403 error
-    with the vendor's text, and the runner stores only MEHO's own sentence,
-    the error code and the HTTP status. The latest result and the history
-    row are what the console pages, the mail and the investigator show.
+    ``dispatch`` is not stubbed. The latest result and every history row
+    hold no part of the path and no word of the body. The keys are the
+    keys of any failed call: no key is added.
     """
-    register_connector_v2(
-        product=_K8S_MOULD_PRODUCT, version="", impl_id="", cls=_K8sMouldConnector
-    )
-    await register_typed_operation(
-        product=_K8S_MOULD_PRODUCT,
-        version="1.x",
-        impl_id=_K8S_MOULD_PRODUCT,
-        op_id=_K8S_MOULD_OP,
-        handler=_forbidden_handler,
-        summary="Count pods on the cluster.",
-        description="Return the pod count for the resolved cluster target.",
-        parameter_schema={"type": "object"},
-        when_to_use=None,
-        embedding_service=_embedding_stub,
-    )
-    await _seed_target(name="k8s-prod")
-    sensor_id = await _create_target_bound_sensor(target={"name": "k8s-prod"})
-    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+    evidence = await _tick_failing_op(_forbidden_handler, _embedding_stub, monkeypatch)
 
-    await run_one_sensor_tick()
-    await _drain_in_flight()
-
-    row = await _get_sensor(sensor_id)
-    assert row.last_state == "unknown"
-    evidence = row.last_evidence
-    assert evidence is not None
-    assert evidence["reason"] == "dispatch_not_ok"
-    assert evidence["error_code"] == "connector_http_403"
-    assert evidence["http_status"] == 403
-    assert evidence["dispatch_error"] == (
-        f"connector_http_403: The call to the target failed with HTTP 403. {CHECK_ERROR_TEXT_NOTE}"
-    )
-    assert _PATH_VALUE not in repr(evidence)
-    assert "Access denied" not in repr(evidence)
-
+    assert evidence == {
+        "reason": "dispatch_not_ok",
+        "dispatch_status": "error",
+        "dispatch_error": f"connector_http_403: {AUDIT_LOG_NOTE}",
+        "http_status": 403,
+    }
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        history = (
-            (
-                await session.execute(
-                    select(SensorResult.evidence).where(SensorResult.sensor_id == sensor_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
+        history = (await session.execute(select(SensorResult.evidence))).scalars().all()
     assert history
-    assert all(_PATH_VALUE not in repr(item) for item in history)
+    for item in history:
+        assert _PATH_VALUE not in repr(item)
+        assert "Access denied" not in repr(item)
+
+
+async def _raise_connect_timeout(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    raise httpx.ConnectTimeout("timed out", request=httpx.Request("GET", "https://k8s.test/"))
+
+
+@pytest.mark.asyncio
+async def test_connect_timeout_reads_as_not_reached(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connect timeout keeps MEHO's text, and the reach check reads it as not reached."""
+    evidence = await _tick_failing_op(_raise_connect_timeout, _embedding_stub, monkeypatch)
+
+    assert evidence["dispatch_error"] == "connector_timeout: ConnectTimeout"
+    assert _call_did_not_reach(evidence)

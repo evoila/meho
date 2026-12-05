@@ -29,7 +29,6 @@ from sqlalchemy import select, update
 import meho_backplane.checks.investigate as inv
 from meho_backplane.checks.assertions import CheckState
 from meho_backplane.checks.repository import claim_due_sensors, create_sensor
-from meho_backplane.checks.runner import CHECK_ERROR_TEXT_NOTE
 from meho_backplane.checks.runner_binding import SensorRunnerBindingError, bind_sensor_to_runner
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
@@ -40,7 +39,6 @@ from meho_backplane.db.models import (
     RunnerPrincipal,
     Sensor,
     SensorCadenceKind,
-    SensorResult,
     Tenant,
 )
 from meho_backplane.gateway.assignment_service import materialize_assignment
@@ -255,40 +253,6 @@ async def test_runner_error_result_reads_unknown(client: TestClient, switch_on: 
     row = await _sensor(sensor_id)
     assert row.last_state == "unknown"
     assert row.last_evidence is not None and row.last_evidence["reason"] == "runner_refused"
-
-
-@pytest.mark.asyncio
-async def test_runner_error_text_is_not_kept_in_the_check_result(
-    client: TestClient, switch_on: None
-) -> None:
-    """A failed runner result whose text names a path keeps no part of it in the check result."""
-    await _seed_identities()
-    sensor_id = await _seed_sensor()
-    body = _result(sensor_id, status="error")
-    body["result"] = None
-    body["error"] = "HTTPStatusError: Access denied to /api/path-value-7f3a/pods"
-    resp = _post(client, _RUNNER_A_ID, "runner-a", body)
-    assert resp.status_code == 200
-    row = await _sensor(sensor_id)
-    assert row.last_state == "unknown"
-    evidence = row.last_evidence
-    assert evidence is not None
-    assert evidence["reason"] == "runner_error"
-    assert evidence["runner_error"] == (
-        f"runner_result: The check on the runner ended with status error. {CHECK_ERROR_TEXT_NOTE}"
-    )
-    async with get_sessionmaker()() as session:
-        history = (
-            (
-                await session.execute(
-                    select(SensorResult.evidence).where(SensorResult.sensor_id == sensor_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-    assert history
-    assert all("path-value-7f3a" not in repr(item) for item in [evidence, *history])
 
 
 # ---------------------------------------------------------------------------

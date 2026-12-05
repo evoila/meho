@@ -268,8 +268,8 @@ was dropped at the assertion select — a redeploy that reverted
 `MEHO_NETDIAG_PROBE_ALLOWLIST` paged as an 11-hour fleet outage
 indistinguishable from a real one. As a dispatch error it now rides the
 check-runner's existing non-`ok` mapping (`checks/runner.py`) into
-`unknown` with `reason: dispatch_not_ok` and the error code
-`connector_probe_refused` in `dispatch_error` — the same truthful "I can't tell" a denied Vault
+`unknown` with `reason: dispatch_not_ok` and the allowlist named in
+`dispatch_error` — the same truthful "I can't tell" a denied Vault
 credential read yields. No checks-layer code changed.
 
 The error's `extras` carry `error_code` / `allowlist_env` / `host` /

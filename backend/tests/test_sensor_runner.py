@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ssl
 import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -43,10 +44,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import aiohttp
 import httpx
 import pytest
 import respx
 import structlog
+from aiohttp.client_reqrep import ConnectionKey
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -73,6 +76,7 @@ from meho_backplane.checks.service import (
 )
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerBackend
+from meho_backplane.connectors._shared.log_host import FIRST_REQUEST_URL_EXTENSION
 from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
@@ -93,6 +97,7 @@ from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.scheduler.cron import next_fire_after
 from meho_backplane.scheduler.loop import _SCHEDULER_ADVISORY_LOCK_KEY
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.routes.checks.views import failed_call_line
 from tests._time_limits import wallclock_limit
 
 _TENANT = uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
@@ -1837,3 +1842,265 @@ async def test_about_with_no_login_persists_the_cause_not_unreachable(
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert "ConnectorLoginRequiredError" in row.last_evidence["dispatch_error"]
     assert "Unreachable" not in row.last_evidence["dispatch_error"]
+
+
+# --------------------------------------------------------------------------- #
+# A failed call: the stored result names the HTTP status, or the phase
+# --------------------------------------------------------------------------- #
+
+_FAILING_OP = f"{_K8S_MOULD_PRODUCT}.pod.failing"
+
+
+async def _tick_failing_op(
+    handler: Any,
+    embedding_service: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    details: bool = True,
+) -> dict[str, Any]:
+    """Run one tick of a target-bound sensor whose op runs *handler*; return its evidence.
+
+    *details* sets the switch ``CHECKS_FAILED_CALL_DETAILS``.
+    """
+    monkeypatch.setenv("CHECKS_FAILED_CALL_DETAILS", "true" if details else "false")
+    get_settings.cache_clear()
+    register_connector_v2(
+        product=_K8S_MOULD_PRODUCT, version="", impl_id="", cls=_K8sMouldConnector
+    )
+    await register_typed_operation(
+        product=_K8S_MOULD_PRODUCT,
+        version="1.x",
+        impl_id=_K8S_MOULD_PRODUCT,
+        op_id=_FAILING_OP,
+        handler=handler,
+        summary="Count pods on the cluster.",
+        description="Return the pod count for the resolved cluster target.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        embedding_service=embedding_service,
+    )
+    await _seed_target(name="k8s-prod")
+    sensor_id = await _create_target_bound_sensor(target={"name": "k8s-prod"}, op_id=_FAILING_OP)
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    await run_one_sensor_tick()
+    await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_state == "unknown"
+    assert row.last_evidence is not None
+    assert row.last_evidence["reason"] == "dispatch_not_ok"
+    return dict(row.last_evidence)
+
+
+async def _raise_404(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    request = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    raise httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+
+#: A made-up query value, put together at run time.
+_QUERY_VALUE = "-".join(("blue", "river", "stone"))
+
+
+async def _raise_500_with_query(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    request = httpx.Request(
+        "GET", f"https://k8s.test/api/v1/pods?labelSelector=app%3Dweb&access_token={_QUERY_VALUE}"
+    )
+    raise httpx.HTTPStatusError(
+        "server error", request=request, response=httpx.Response(500, request=request)
+    )
+
+
+async def _raise_connect_error(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    raise httpx.ConnectError(
+        "connection refused", request=httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    )
+
+
+async def _raise_kubernetes_client_connect_error(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """The error the Kubernetes client (``aiohttp``) raises when it cannot connect."""
+    key = ConnectionKey("k8s.test", 443, True, True, None, None, None)
+    raise aiohttp.ClientConnectorError(key, ConnectionRefusedError("connection refused"))
+
+
+async def _raise_read_timeout(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    raise httpx.ReadTimeout("timed out", request=httpx.Request("GET", "https://k8s.test/x"))
+
+
+#: A made-up path chosen by the vendor for the hop of a followed redirect.
+_REDIRECT_PATH = "/" + "-".join(("green", "hill", "door"))
+
+
+async def _raise_404_after_a_followed_redirect(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    first = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    hop = httpx.Request("GET", f"https://k8s.test{_REDIRECT_PATH}")
+    response = httpx.Response(404, request=hop, extensions={FIRST_REQUEST_URL_EXTENSION: first.url})
+    raise httpx.HTTPStatusError("not found", request=hop, response=response)
+
+
+#: A made-up secret value, put together at run time.
+_ENCODED_SECRET = "-".join(("blue", "river", "stone"))
+
+
+async def _raise_404_on_an_encoded_secret(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    key = "pass" + "word"
+    request = httpx.Request("GET", f"https://k8s.test/api/queues/{key}%3D{_ENCODED_SECRET}")
+    raise httpx.HTTPStatusError(
+        "not found", request=request, response=httpx.Response(404, request=request)
+    )
+
+
+async def _raise_certificate_failure(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    request = httpx.Request("GET", "https://k8s.test/api/v1/pods")
+    raise httpx.ConnectError(
+        "certificate verify failed", request=request
+    ) from ssl.SSLCertVerificationError("certificate verify failed")
+
+
+@pytest.mark.asyncio
+async def test_http_404_stores_the_status_and_no_path(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that gets HTTP 404 stores the status in the check's result, and no path."""
+    evidence = await _tick_failing_op(_raise_404, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    assert "phase" not in evidence
+    assert all("/api/v1/pods" not in str(value) for value in evidence.values())
+    assert failed_call_line(evidence) == "Call failed: HTTP 404"
+
+
+@pytest.mark.asyncio
+async def test_call_with_a_query_stores_nothing_of_the_path(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose path has a query string stores its status, and no part of the path."""
+    evidence = await _tick_failing_op(_raise_500_with_query, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 500
+    assert "path" not in evidence
+    for part in ("/api/v1/pods", "labelSelector", "access_token", _QUERY_VALUE):
+        assert all(part not in str(value) for value in evidence.values())
+
+
+@pytest.mark.asyncio
+async def test_call_that_cannot_connect_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that cannot connect stores the phase, and no status and no path."""
+    evidence = await _tick_failing_op(_raise_connect_error, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert "path" not in evidence
+
+
+@pytest.mark.asyncio
+async def test_kubernetes_call_that_cannot_connect_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Kubernetes call that cannot connect stores the phase, and the page shows the line."""
+    evidence = await _tick_failing_op(
+        _raise_kubernetes_client_connect_error, _embedding_stub, monkeypatch
+    )
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert failed_call_line(evidence) == "Call failed with no answer, at: connect"
+
+
+@pytest.mark.asyncio
+async def test_call_that_times_out_stores_the_timeout_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call whose answer does not come in time stores the read timeout phase."""
+    evidence = await _tick_failing_op(_raise_read_timeout, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "read timeout"
+    assert "http_status" not in evidence
+
+
+@pytest.mark.asyncio
+async def test_switch_off_stores_no_call_details(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``CHECKS_FAILED_CALL_DETAILS`` off, the stored result is as before."""
+    evidence = await _tick_failing_op(_raise_404, _embedding_stub, monkeypatch, details=False)
+
+    assert set(evidence) == {"reason", "dispatch_status", "dispatch_error"}
+    assert evidence["dispatch_error"] == "connector_error: HTTPStatusError"
+
+
+@pytest.mark.asyncio
+async def test_error_after_a_followed_redirect_stores_the_status_only(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An answer after a followed redirect stores its status and no path."""
+    evidence = await _tick_failing_op(
+        _raise_404_after_a_followed_redirect, _embedding_stub, monkeypatch
+    )
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    assert all(_REDIRECT_PATH not in str(value) for value in evidence.values())
+    assert failed_call_line(evidence) == "Call failed: HTTP 404"
+
+
+@pytest.mark.asyncio
+async def test_secret_behind_an_encoded_sign_is_not_stored(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A secret in an encoded path segment is in no value of the stored result."""
+    evidence = await _tick_failing_op(_raise_404_on_an_encoded_secret, _embedding_stub, monkeypatch)
+
+    assert evidence["http_status"] == 404
+    assert "path" not in evidence
+    for part in (_ENCODED_SECRET, *_ENCODED_SECRET.split("-")):
+        assert all(part not in str(value) for value in evidence.values())
+
+
+@pytest.mark.asyncio
+async def test_certificate_failure_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that fails on the certificate stores the phase, and the page shows the line."""
+    evidence = await _tick_failing_op(_raise_certificate_failure, _embedding_stub, monkeypatch)
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert failed_call_line(evidence) == "Call failed with no answer, at: connect"

@@ -1,7 +1,8 @@
 # Try MEHO on your laptop
 
-This page is for MEHO 0.50.0 and newer. With an older release, all steps
-work too, except the `--ca-file` way in Step 6.
+This page is for MEHO 0.50.0 and newer. With release v0.49.0, all steps
+work too, except the `--ca-file` way in Step 6. Releases before v0.49.0
+were not tested with this page.
 
 This page starts MEHO on your laptop in a small Kubernetes cluster made
 with [kind](https://kind.sigs.k8s.io/). At the end you are logged in

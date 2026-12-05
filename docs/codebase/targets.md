@@ -28,7 +28,7 @@ optional `aliases`, `version`, `port`, `fqdn`, `secret_ref`,
 is refused.
 
 **Making a target always waits for a person**, like changing one
-(`targets.update`). `targets.register` is `caution` with
+(`targets.update`). `targets.register` is `dangerous` with
 `requires_approval`, and its `host` and `fqdn` carry the address marker
 (`x-meho-caller-address: true`). So every call waits until a person with
 `tenant_admin` approves it: an agent's call (also with an agent grant), a

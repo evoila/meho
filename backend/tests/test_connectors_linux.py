@@ -1397,7 +1397,7 @@ _READ_OP_IDS: frozenset[str] = frozenset(
 )
 
 #: ``linux.http.head`` takes an address the host connects to, so MEHO's address
-#: floor makes it caution + approval (tested in test_connectors_linux_diagnose.py).
+#: facts make it dangerous + approval (tested in test_connectors_linux_diagnose.py).
 _HTTP_HEAD_OP_ID = "linux.http.head"
 
 #: The T2 governed write verbs.
@@ -1444,10 +1444,7 @@ def test_linux_read_ops_all_safe_read_only_no_approval() -> None:
 
 
 def test_linux_write_ops_carry_the_correct_tier() -> None:
-    """AC: the four dangerous writes require approval; two writes are caution.
-
-    ``service.control`` runs at once in the web interface. ``firewall.confirm``
-    is ``caution`` but always waits for approval, as the contract check asks.
+    """AC: every write is dangerous and requires approval.
 
     No write op is registered ``destructive`` (so the destructive-tier
     blast-radius builder gate does not apply here), and none carries the
@@ -1459,9 +1456,9 @@ def test_linux_write_ops_carry_the_correct_tier() -> None:
         assert op.safety_level != "destructive", f"{op.op_id!r} must not be destructive"
         assert "read-only" not in op.tags, f"{op.op_id!r} must not be tagged read-only"
 
-    assert by_id["linux.service.control"].safety_level == "caution"
-    assert by_id["linux.service.control"].requires_approval is False
-    assert by_id["linux.firewall.confirm"].safety_level == "caution"
+    assert by_id["linux.service.control"].safety_level == "dangerous"
+    assert by_id["linux.service.control"].requires_approval is True
+    assert by_id["linux.firewall.confirm"].safety_level == "dangerous"
     assert by_id["linux.firewall.confirm"].requires_approval is True
 
     for op_id in _WRITE_OP_IDS - {"linux.service.control", "linux.firewall.confirm"}:

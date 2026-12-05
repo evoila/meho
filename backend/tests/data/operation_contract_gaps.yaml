@@ -111,12 +111,10 @@ bind9-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   bind9.config.reload:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   bind9.config.show:
     - llm_instructions
     - examples
@@ -310,12 +308,10 @@ hyperv-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   hyperv.power.stop:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   hyperv.vms.config:
     - summary
     - llm_instructions
@@ -622,12 +618,10 @@ linux-ssh:
     - summary
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   linux.service.control:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   linux.service.status:
     - summary
     - llm_instructions
@@ -731,11 +725,9 @@ msad-ssh:
   msad.computer.list:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   msad.computer.unjoin:
     - llm_instructions
     - examples
-    - requires_approval
   msad.domain.controllers:
     - llm_instructions
     - examples
@@ -787,11 +779,9 @@ msad-ssh:
   msad.user.delete:
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   msad.user.disable:
     - llm_instructions
     - examples
-    - requires_approval
   # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   msad.user.enable:
     - llm_instructions
@@ -818,12 +808,10 @@ msad-ssh:
     - examples
     - requires_approval
 mssql-tds:
-  # Writes a backup file; kept at caution without approval as today.
   mssql.backup.database:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   mssql.backup.history:
     - summary
     - llm_instructions
@@ -975,12 +963,10 @@ pfsense-ssh:
     - summary
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   pfsense.route.static.add:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   pfsense.route.static.delete:
     - summary
     - llm_instructions
@@ -1248,35 +1234,25 @@ tempo-api:
     - llm_instructions
     - examples
 topology-graph:
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.annotate:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.bulk_import:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.create_node:
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.delete_node:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   topology.unannotate:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
 vault:
   vault.auth.approle.delete:
     - summary
@@ -1362,12 +1338,10 @@ vault:
     - summary
     - llm_instructions
     - examples
-    - no_ticket_numbers
   vault.kv.put:
     - summary
     - llm_instructions
     - examples
-    - no_ticket_numbers
   vault.kv.read:
     - summary
     - llm_instructions
@@ -1488,11 +1462,9 @@ winsrv-ssh:
     - summary
     - llm_instructions
     - examples
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   winsrv.localuser.set:
     - llm_instructions
     - examples
-    - requires_approval
   winsrv.power.reboot:
     - summary
     - llm_instructions
@@ -1516,17 +1488,13 @@ winsrv-ssh:
     - llm_instructions
     - examples
     - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   winsrv.service.stop:
     - llm_instructions
     - examples
-    - requires_approval
-  # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   winsrv.storage.disk.format:
     - summary
     - llm_instructions
     - examples
-    - requires_approval
   winsrv.storage.disk.list:
     - llm_instructions
     - examples
@@ -1577,7 +1545,6 @@ wsfc-ssh:
     - examples
   # A caution change that a person runs at once today; the approval flag is a decision for the connector, not for this check.
   wsfc.groups.move:
-    - summary
     - llm_instructions
     - examples
     - requires_approval

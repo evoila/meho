@@ -640,7 +640,7 @@ _FIREWALL_CONFIRM_OP = LinuxOp(
     },
     group_key="firewall",
     tags=("write", "firewall", "linux"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="overwrites",
     changes_rights=True,

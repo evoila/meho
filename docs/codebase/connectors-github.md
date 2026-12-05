@@ -169,8 +169,9 @@ gh catalog ingest.
     repository, so it cannot always link the child back. Attributes: a
     change, deletes the old link, cannot be undone. An agent grant or
     deny rule for `sub_issue_add` does not cover the move. The rule table gives
-    `destructive`; its stored level stays `safe` until the registration
-    step moves every level up to the table.
+    `destructive`; it has no preview with a blast-radius statement yet, so
+    it registers at `dangerous` with `requires_approval=True`
+    (`operations/level_exceptions.py`). A call waits for approval.
   The caller names the parent (`issue_number`) and the child
   (`sub_issue_number`) by number. MEHO reads the child with
   `GET .../issues/{sub_issue_number}`, checks that the answer comes from
@@ -181,10 +182,9 @@ gh catalog ingest.
 - **`composites/_scope.py`** — the guard of the six ticket writes; see
   "Why ticket writes need no approval" below.
 
-**Governance posture.** All five are `safety_level="safe"` with
-`requires_approval=False`. `project_view` is a read. The four writes
-(`project_item_add`, `project_item_set_field`, `sub_issue_add`,
-`sub_issue_move`) are
+**Governance posture.** Four are `safety_level="safe"` with
+`requires_approval=False`. `project_view` is a read. The three writes
+(`project_item_add`, `project_item_set_field`, `sub_issue_add`) are
 ticket writes: they run at once for every caller, people and agents,
 but only inside the target's own repository and board. The rules and the
 reasons are in the next section, "Why ticket writes need no approval".
@@ -198,16 +198,19 @@ direct-session composite fans out to).
 Decision record:
 [`docs/decisions/2026-11-02-github-ticket-writes-are-safe.md`](../decisions/2026-11-02-github-ticket-writes-are-safe.md).
 
-Six GitHub writes are `safe` with `requires_approval=False`:
+Five GitHub writes are `safe` with `requires_approval=False`:
 
 | Write | Operation |
 |---|---|
 | File an issue | `gh.composite.issue_create` |
 | Comment on an issue | `gh.composite.issue_comment` |
 | Link a sub-issue | `gh.composite.sub_issue_add` |
-| Move a sub-issue to another parent | `gh.composite.sub_issue_move` |
 | Add an item to a board | `gh.composite.project_item_add` |
 | Set a board field | `gh.composite.project_item_set_field` |
+
+The move of a sub-issue (`gh.composite.sub_issue_move`) keeps the two
+guards below, but it is `dangerous` with `requires_approval=True`: it
+removes a link that MEHO cannot always make again.
 
 Why: since the approval rules of 2026-10-10, a call with a token runs only
 `safe` operations at once; every `caution` or higher operation waits until

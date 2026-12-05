@@ -65,7 +65,10 @@ widens the synthetic preview to more typed writes. It changes what an agent
 sees, so it stays off until a before-and-after measurement shows it helps.
 
 - **Off:** the same answers, the same `preview_hash` values and the same
-  tool texts as before the switch existed. The rules above hold.
+  tool texts as before the switch existed. The rules above hold. An op
+  that got its approval mark from its level move
+  (`preview_needs_switch.LEVEL_MOVE_OPS`) is judged as a copy without that
+  mark (`policy-classification.md`, "Registration checks the level").
 - **On:**
   - A typed or composite op that is not a read previews, also when it does
     not carry `requires_approval`. Example: `targets.register` runs at once

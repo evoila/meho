@@ -321,7 +321,7 @@ class MsadConnector(SshConnector):
     async def msad_user_create(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.user.create`` (caution)."""
+        """Bound-method shim for ``msad.user.create`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_users import msad_user_create as _h
 
         return await _h(self, target, params, operator)
@@ -337,7 +337,7 @@ class MsadConnector(SshConnector):
     async def msad_user_enable(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.user.enable`` (caution)."""
+        """Bound-method shim for ``msad.user.enable`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_users import msad_user_enable as _h
 
         return await _h(self, target, params, operator)
@@ -345,7 +345,7 @@ class MsadConnector(SshConnector):
     async def msad_user_disable(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.user.disable`` (caution)."""
+        """Bound-method shim for ``msad.user.disable`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_users import msad_user_disable as _h
 
         return await _h(self, target, params, operator)
@@ -387,7 +387,7 @@ class MsadConnector(SshConnector):
     async def msad_group_add_member(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.group.add-member`` (caution)."""
+        """Bound-method shim for ``msad.group.add-member`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_groups import msad_group_add_member as _h
 
         return await _h(self, target, params, operator)
@@ -395,7 +395,7 @@ class MsadConnector(SshConnector):
     async def msad_group_remove_member(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.group.remove-member`` (caution)."""
+        """Bound-method shim for ``msad.group.remove-member`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_groups import msad_group_remove_member as _h
 
         return await _h(self, target, params, operator)
@@ -429,7 +429,7 @@ class MsadConnector(SshConnector):
     async def msad_computer_join_prestage(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.computer.join-prestage`` (caution)."""
+        """Bound-method shim for ``msad.computer.join-prestage`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_computers import msad_computer_join_prestage as _h
 
         return await _h(self, target, params, operator)
@@ -437,7 +437,7 @@ class MsadConnector(SshConnector):
     async def msad_computer_unjoin(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for ``msad.computer.unjoin`` (caution)."""
+        """Bound-method shim for ``msad.computer.unjoin`` (dangerous)."""
         from meho_backplane.connectors.msad.ops_computers import msad_computer_unjoin as _h
 
         return await _h(self, target, params, operator)

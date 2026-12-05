@@ -635,7 +635,7 @@ def test_search_operations_admin_scores_conform(
     assert all("fused_score" in hit for hit in payload["hits"])
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
+@pytest.mark.usefixtures("marked_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 def test_call_operation_ok_envelope_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
@@ -665,7 +665,7 @@ def test_call_operation_ok_envelope_conforms(
     assert payload["delivery"] == "complete"
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
+@pytest.mark.usefixtures("marked_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 def test_call_operation_over_wire_ceiling_keeps_completed_status(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
@@ -804,13 +804,18 @@ def test_call_operation_rate_limited_envelope_conforms(
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
 def test_preview_operation_unavailable_envelope_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A typed op has no literal HTTP request: ``status="unavailable"``.
+    """A typed op with no preview surface: ``status="unavailable"``.
 
     A first-class non-ok envelope — exactly the kind of result shape a
     client-side validator rejects when the schema only imagined the
-    happy path.
+    happy path. ``topology.create_node`` waits for approval, so it has a
+    preview; the test takes that surface away to get the envelope.
     """
+    from meho_backplane.operations import _request_preview
+
+    monkeypatch.setattr(_request_preview, "_is_previewable", lambda _descriptor: False)
     client, _op = client_with_operator
     payload = _assert_conforms(
         "preview_operation",
@@ -1034,7 +1039,7 @@ async def test_meho_automation_list_conforms(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
+@pytest.mark.usefixtures("marked_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 async def test_topology_annotate_and_unannotate_conform(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
@@ -1064,7 +1069,7 @@ async def test_topology_annotate_and_unannotate_conform(
     assert removed == {"edge_id": annotated["edge_id"]}
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
+@pytest.mark.usefixtures("marked_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 def test_topology_create_node_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
@@ -1082,7 +1087,7 @@ def test_topology_create_node_conforms(
     assert payload["source"] == "curated"
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
+@pytest.mark.usefixtures("marked_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 async def test_topology_delete_node_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
@@ -1097,7 +1102,7 @@ async def test_topology_delete_node_conforms(
     assert payload == {"node_id": str(node_id), "kind": "vault-role", "name": "doomed"}
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once")
+@pytest.mark.usefixtures("marked_writes_run_at_once")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 async def test_topology_bulk_import_dry_run_and_apply_conform(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
@@ -1174,7 +1179,7 @@ async def test_topology_annotate_parked_branch_conforms(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("person_token_writes_run_at_once", "person_register_runs_as_approved")
+@pytest.mark.usefixtures("marked_writes_run_at_once", "person_register_runs_as_approved")
 @pytest.mark.parametrize("client_with_operator", [TenantRole.TENANT_ADMIN], indirect=True)
 async def test_meho_targets_register_executed_conforms(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811

@@ -40,16 +40,16 @@ Source: `backend/src/meho_backplane/connectors/wsfc/`.
 ## Op surface (19 ops across five groups)
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads
-= `safe` (ride satellite runners); writes = `caution` (satellite-
-executable only through the Stage-3 composed write gate, #2901); destructive =
+= `safe` (ride satellite runners); writes = `dangerous` by their declared
+facts (satellite-EXCLUDED, like the deletes); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).
 
-With the default settings, a call to a `caution` op without its own approval
-flag runs at once only when a person with the Operator role or higher sends it
-in the web console, or when a service login sends it and a standing grant or a
-run approval covers it (`_person_park_reason` in `operations/_validate.py`).
-Every other call that policy allows waits for approval. The paragraph "When
+With the default settings, a call to a `dangerous` op without its own
+approval flag runs at once only when a service login sends it and a standing
+grant or a run approval covers it (`_non_agent_park_reason` in
+`operations/_validate.py`). Every other call that policy allows waits for
+approval, also a person's call in the web console. The paragraph "When
 `wsfc.groups.move` waits for approval" below gives the rule for the move. An
 agent's call of any op that is not `safe` waits
 for a person (`auth/permissions.py`). An op with a caller-address field
@@ -62,21 +62,21 @@ covers it (`operations/caller_address.py`).
 | `wsfc.cluster.get` | safe | no | `Get-Cluster` + `Get-ClusterNode` + `Get-ClusterGroup` + `Get-ClusterResource` |
 | `wsfc.cluster.quorum` | safe | no | `Get-ClusterQuorum` |
 | `wsfc.cluster.validation-report` | safe | no | `Get-ChildItem %SystemRoot%\Cluster\Reports` |
-| `wsfc.cluster.test` | caution | no | `Test-Cluster` (**long-running**) |
+| `wsfc.cluster.test` | dangerous | no | `Test-Cluster` (**long-running**) |
 | `wsfc.nodes.list` | safe | no | `Get-ClusterNode` |
 | `wsfc.nodes.state` | safe | no | `Get-ClusterNode -Name` |
-| `wsfc.nodes.pause` | caution | no | `Suspend-ClusterNode -Drain` |
-| `wsfc.nodes.resume` | caution | no | `Resume-ClusterNode` |
+| `wsfc.nodes.pause` | dangerous | no | `Suspend-ClusterNode -Drain` |
+| `wsfc.nodes.resume` | dangerous | no | `Resume-ClusterNode` |
 | `wsfc.nodes.evict` | **dangerous** | **yes** | `Remove-ClusterNode -Force` |
 | `wsfc.groups.list` | safe | no | `Get-ClusterGroup` |
 | `wsfc.groups.state` | safe | no | `Get-ClusterGroup -Name` |
-| `wsfc.groups.move` | caution | no | `Move-ClusterGroup` |
+| `wsfc.groups.move` | dangerous | no | `Move-ClusterGroup` |
 | `wsfc.groups.offline` | **dangerous** | **yes** | `Stop-ClusterGroup` |
 | `wsfc.groups.online` | **dangerous** | **yes** | `Start-ClusterGroup` |
 | `wsfc.resources.list` | safe | no | `Get-ClusterResource` |
 | `wsfc.resources.dependency-report` | safe | no | `Get-ClusterResourceDependency` |
 | `wsfc.witness.get` | safe | no | `Get-ClusterQuorum` + `Get-ClusterResource` |
-| `wsfc.witness.set` | caution | **yes** | `Get-ClusterQuorum` + `Get-ClusterResource` first, then `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
+| `wsfc.witness.set` | dangerous | **yes** | `Get-ClusterQuorum` + `Get-ClusterResource` first, then `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
 
 The three `dangerous` ops (`nodes.evict`, `groups.offline`, `groups.online`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human
@@ -105,18 +105,17 @@ be a trivially-bypassable flag, not a safety boundary. An operator who wants a
 non-parked offline/online on a throwaway role uses the same approval path
 (a human still decides).
 
-**When `wsfc.groups.move` waits for approval.** The op is `caution` and has no
-approval flag of its own. With the default settings, a call runs at once in two
-cases only: a person with the Operator role or higher sends it in the web
-console, or a service login sends it and a standing grant or a run approval
+**When `wsfc.groups.move` waits for approval.** The op is `dangerous` and has
+no approval flag of its own. With the default settings, a call runs at once in
+one case only: a service login sends it and a standing grant or a run approval
 covers the call. Every other call that policy allows waits for approval.
-Examples: a call with a person's token from the CLI, MCP or REST, and an agent
-call. When the matching agent grant says `deny`, MEHO refuses the agent call and
+Examples: a person's call in the web console, a call with a person's token from
+the CLI, MCP or REST, and an agent call. When the matching agent grant says `deny`, MEHO refuses the agent call and
 asks no person to approve it. So an agent grant can deny the move, but it cannot
 make the move run at once. When `AGENT_GRANT_REQUIRED` is `on`, an agent with no
 matching grant is refused. A person with the Admin role can make the op
-stricter: raise its risk level or require approval. Then the web console call
-waits too. No setting lowers the risk level. So no setting lets a person's token
+stricter: raise its risk level or require approval. No setting lowers the risk
+level. So no setting lets a person's token
 call or an agent call run at once.
 
 ## Key types

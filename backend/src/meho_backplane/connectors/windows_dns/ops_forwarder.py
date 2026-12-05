@@ -229,7 +229,7 @@ FORWARDER_OPS: tuple[WindowsDnsOp, ...] = (
         },
         group_key="forwarder",
         tags=("write", "forwarder", "settings"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=True,

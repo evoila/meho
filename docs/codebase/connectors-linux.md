@@ -170,7 +170,7 @@ dispatch path's `JsonFluxReducer` wraps set-shaped results.
 | `linux.dir.list` | `file` | `path`, `depth?`, `include_hidden?` | `{rows, total, path, exists, truncated, incomplete}`; row = `{name, type, size_bytes, mtime, mode, owner}` |
 | `linux.tool.which` | `system` | `names` (1 to 20 program names) | `{tools: [{name, found, path}]}` |
 | `linux.identity.show` | `system` | — | `{user, uid, gid, groups, is_root, sudo_installed, sudo_passwordless, sudo_exit_code}` |
-| `linux.http.head` | `network` | `url` | `{url, reachable, status_code, status_line, headers, curl_exit_code, error}` — `caution` + approval (see below) |
+| `linux.http.head` | `network` | `url` | `{url, reachable, status_code, status_line, headers, curl_exit_code, error}` — `dangerous` + approval (see below) |
 | `linux.user.password_status` | `system` | `user` | `{user, last_change, expires, inactive, account_expires, min_days, max_days, warn_days, must_change, days_until_expiry, expired}` |
 
 `linux.about` is the identity canary (its handler wraps `fingerprint`).
@@ -403,8 +403,8 @@ read but the few values.
   characters.
 - **Approval for `linux.http.head`.** The URL is an address the host
   connects to. MEHO's address floor
-  (`operations/caller_address.py`) therefore makes the op `caution` with
-  approval, so a person approves each probe. The other two ops are `safe`.
+  (`operations/caller_address.py`) and the rule table make the op
+  `dangerous` with approval, so a person approves each probe. The other two ops are `safe`.
   Disk usage is the existing `linux.fs.usage`.
 
 ### Path confinement
@@ -547,11 +547,11 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 | op_id | group | Tier | Params | Returns |
 |---|---|---|---|---|
 | `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
-| `linux.service.control` | `service` | `caution`, `requires_approval=False`; a call with a token or from an agent waits | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
+| `linux.service.control` | `service` | `dangerous` + approval | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
 | `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
 | `linux.firewall.load` | `firewall` | `dangerous` + approval | `ruleset`, `backend?`, `rollback_after_seconds?` | `{applied, backend, validated}`, plus `{rollback_id, rollback_due_at}` with the timer |
-| `linux.firewall.confirm` | `firewall` | `caution` + approval | `rollback_id`, `install_path?` | `{confirmed, rollback_id, installed, install_path}` |
+| `linux.firewall.confirm` | `firewall` | `dangerous` + approval | `rollback_id`, `install_path?` | `{confirmed, rollback_id, installed, install_path}` |
 
 ### Tier rationale
 
@@ -649,10 +649,8 @@ adds `rollback_id` and `rollback_due_at` (UTC, from the host clock).
   must be inside the write roots of `linux.file.write`. An existing file
   keeps its mode.
 
-`linux.firewall.confirm` is `caution` with `requires_approval=true`. The
-operation contract check asks every operation that is not `safe` to wait
-for approval, and a call made with a token waits for a person's approval
-anyway. So a person approves the confirm too. Pick a timer long enough for
+`linux.firewall.confirm` is `dangerous` with `requires_approval=true`, so
+a person approves the confirm too. Pick a timer long enough for
 the checks and for that approval. If the approval comes too late, the
 confirm refuses and the old rules come back by themselves.
 

@@ -130,7 +130,7 @@ human decision).
 | `mssql.ha.fci` | ha | safe | `sys.dm_os_cluster_nodes` + `SERVERPROPERTY('IsClustered')` |
 | `mssql.ha.sync-health` | ha | safe | `sys.dm_hadr_database_replica_states` |
 | `mssql.backup.history` | backup | safe | `msdb.dbo.backupset` |
-| `mssql.backup.database` | backup | **caution** | `BACKUP DATABASE ... TO DISK`. It overwrites an older backup at the same path: that older backup is gone. |
+| `mssql.backup.database` | backup | **dangerous** | `BACKUP DATABASE ... TO DISK`. It overwrites an older backup at the same path: that older backup is gone. |
 | `mssql.backup.restore` | backup | **dangerous + approval** | `RESTORE DATABASE ... FROM DISK` (overwrites) |
 
 The `ha` group is the migration-validation surface: an operator confirms an

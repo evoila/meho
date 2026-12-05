@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""hyperv power ops — ``power.start`` / ``power.stop`` (both caution).
+"""hyperv power ops — ``power.start`` (caution) / ``power.stop`` (dangerous).
 
 The source-side cutover verbs. ``Start-VM`` / ``Stop-VM`` over the shared
 PowerShell-over-SSH transport
-(:func:`~meho_backplane.connectors._shared.pwsh.pwsh_run`). Both ``caution`` —
-recoverable (a stopped VM can be started again). Stop the source VM as the final
+(:func:`~meho_backplane.connectors._shared.pwsh.pwsh_run`). ``start`` is
+``caution`` and ``stop`` is ``dangerous`` — both recoverable (a stopped VM can
+be started again). Stop the source VM as the final
 cutover step once the target VMware VM is validated.
 
 ``Stop-VM`` modes (``mode`` param):
@@ -85,7 +86,7 @@ async def hyperv_power_stop(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``hyperv.power.stop`` (caution) — ``Stop-VM -Name`` (mode-selected)."""
+    """Handler for ``hyperv.power.stop`` (dangerous) — ``Stop-VM -Name`` (mode-selected)."""
     vm_name = params["vm_name"]
     mode = params.get("mode", "shutdown")
     if mode not in _STOP_MODE_SWITCH:
@@ -176,7 +177,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
             "``shutdown`` (default — graceful guest shutdown, ``-Force`` so it "
             "proceeds non-interactively), ``turnoff`` (hard power-off, "
             "``-TurnOff`` — can lose unsaved data), or ``save`` (suspend, "
-            "``-Save``). safety_level=caution — recoverable. Stop the source VM "
+            "``-Save``). Recoverable. Stop the source VM "
             "as the final cutover step once the target is validated."
         ),
         parameter_schema={
@@ -205,8 +206,8 @@ POWER_OPS: tuple[HypervOp, ...] = (
         },
         group_key="power",
         tags=("write", "power", "stop"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         effect="change",
         deletes=False,
         cannot_be_undone=False,
@@ -216,7 +217,7 @@ POWER_OPS: tuple[HypervOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Stop a Hyper-V VM — graceful shutdown (default), hard turn-off, "
-                "or save/suspend. Recoverable; safety_level=caution. The final "
+                "or save/suspend. Recoverable. The final "
                 "source-side cutover verb. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {

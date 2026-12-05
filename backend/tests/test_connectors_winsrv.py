@@ -162,27 +162,22 @@ def test_op_surface_ids_and_safety_tiers() -> None:
     safe = {k for k, v in by_id.items() if v.safety_level == "safe"}
     caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
     dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
-    assert dangerous == {
+    # The level comes from each operation's declared facts (the rule table).
+    waits = {
         "winsrv.power.reboot",
         "winsrv.power.shutdown",
         "winsrv.localuser.delete",
-        # #3288: uninstalling a role is disruptive-but-reversible → dangerous +
-        # requires_approval (NOT destructive — reinstall recovers it, so no
-        # blast-radius preview is required at this tier).
+        "winsrv.localuser.set",
         "winsrv.feature.remove",
-    }
-    # Every dangerous op requires approval, and so do the time-source change
-    # and the iSCSI connect (the host connects to a portal address the caller gives).
-    assert {k for k, v in by_id.items() if v.requires_approval} == dangerous | {
-        "winsrv.time.set",
+        "winsrv.service.stop",
+        "winsrv.storage.disk.format",
         "winsrv.storage.iscsi.connect",
+        "winsrv.time.set",
     }
-    assert "winsrv.storage.iscsi.connect" in caution
-    assert "winsrv.time.set" in caution
+    assert {k for k, v in by_id.items() if v.requires_approval} == waits
+    assert dangerous == waits | {"winsrv.localuser.create", "winsrv.service.restart"}
+    assert caution == {"winsrv.feature.install", "winsrv.service.start"}
     assert "winsrv.time.get" in safe
-    assert "winsrv.feature.install" in caution
-    assert "winsrv.feature.remove" not in caution
-    assert "winsrv.storage.disk.format" in caution
     assert {
         "winsrv.about",
         "winsrv.service.list",

@@ -321,7 +321,7 @@ Two-phase registration, identical to the bind9 pattern:
 | `pfsense.route.static.list` | `cat /cf/conf/config.xml` (`<staticroutes><route>`, allow-listed fields only) | `routing` | `safe` |
 | `pfsense.config.history` | one `sh` loop that reads only the `<revision>` block of `/cf/conf/config.xml` and each `/cf/conf/backup/config-<time>.xml`; with `revision`: `cat` of two revision files | `config` | `safe` |
 | `pfsense.gateway.add` | `cat /cf/conf/config.xml` guard + `pfSsh.php playback` fragment (append `gateway_item` + `write_config()`) | `routing` | `caution` |
-| `pfsense.route.static.add` | `cat /cf/conf/config.xml` guard + `pfSsh.php playback` fragment (append `staticroutes/route` + `write_config()` + `system_routing_configure()`) | `routing` | `caution` |
+| `pfsense.route.static.add` | `cat /cf/conf/config.xml` guard + `pfSsh.php playback` fragment (append `staticroutes/route` + `write_config()` + `system_routing_configure()`) | `routing` | `dangerous` |
 | `pfsense.nat.delete` | `cat /cf/conf/config.xml` guard (match one `<nat><rule>` by `<tracker>`) + `pfSsh.php playback` fragment (delete-by-tracker + `write_config()` + `filter_configure()`) + read-back verify | `nat` | `destructive` |
 | `pfsense.alias.delete` | `cat /cf/conf/config.xml` guard (match one `<aliases><alias>` by name + fail-closed reference scan) + `pfSsh.php playback` fragment (delete-by-name + `write_config()` + `filter_configure()`) + read-back verify | `alias` | `destructive` |
 | `pfsense.route.static.delete` | `cat /cf/conf/config.xml` guard (canonical-match one `<staticroutes><route>` by network) + `pfSsh.php playback` fragment (delete-by-network + `write_config()` + `system_routing_configure()`) + read-back verify | `routing` | `destructive` |
@@ -336,14 +336,15 @@ Two-phase registration, identical to the bind9 pattern:
 | `pfsense.openvpn.log` | `date` + `{ grep -E <whole common_name> /var/log/openvpn.log; echo <grep status>; } \| tail -n 5001` | `openvpn` | `safe` |
 
 The 11 read / identity ops plus the `pfsense.mgmt_flow.summary` classifier
-are `safety_level="safe"`. `pfsense.diag.ping` is `safety_level="caution"` /
+are `safety_level="safe"`. `pfsense.diag.ping` is `safety_level="dangerous"` /
 `requires_approval=True`, see "Diagnostics" below.
-The 2 write ops (`gateway.add`, `route.static.add`) are
-`safety_level="caution"` / `requires_approval=False`. `gateway.add` can be
-undone. `route.static.add` declares `cannot_be_undone`: a route works at once,
-so it can send MEHO's own SSH answers away, and then MEHO cannot remove it. A person's call made with a token (MCP, the command line,
-REST) still waits for an approval click for a `caution` op; in the web
-interface it runs at once. `pfsense.filter.rule.add` is
+`gateway.add` is `safety_level="caution"` / `requires_approval=False`, and
+it can be undone. A person's call made with a token (MCP, the command line,
+REST) waits for an approval click for a `caution` op; in the web
+interface it runs at once. `route.static.add` is `safety_level="dangerous"` /
+`requires_approval=True`: it declares `cannot_be_undone`, because a route
+works at once, so it can send MEHO's own SSH answers away, and then MEHO
+cannot remove it. Every call waits for a person's approval. `pfsense.filter.rule.add` is
 `safety_level="dangerous"` / `requires_approval=True`: a firewall rule changes
 what traffic the whole firewall lets through, so every add waits for a human
 approval, unless an operator gave a standing grant for this op.
@@ -1155,7 +1156,7 @@ the user has no certificate). They are in the group `vpn`.
 |---|---|---|
 | `pfsense.openvpn.address.next_free` | Finds the lowest address offset that is free on every user-login server. Read only. | `safe` |
 | `pfsense.openvpn.user.create` | Makes the user. The password is made on the firewall and written to Vault. | `dangerous`, approval of each call |
-| `pfsense.openvpn.csc.sync` | Creates or extends client overrides (fixed address and pushed routes). Has a compare-only mode. | `caution`, approval |
+| `pfsense.openvpn.csc.sync` | Creates or extends client overrides (fixed address and pushed routes). Has a compare-only mode. | `dangerous`, approval |
 | `pfsense.openvpn.rule.sync` | Adds the missing tagged per-user pass rules on the OpenVPN rule tab. Has a compare-only mode. | `dangerous`, approval |
 | `pfsense.openvpn.user.delete` | Removes a VPN user and the overrides with its name. | `dangerous`, approval of each call |
 

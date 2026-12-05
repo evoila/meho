@@ -10,8 +10,9 @@ function that reads a stored row), and the rule table gives the lowest level
 
 * A **built-in** operation (its handler is in MEHO's own code and in no
   connector package) is left out when a fact is missing, when a read says yes
-  to a change fact, when its level is below the table, or when it has a pin
-  and declares another level or approval mark. The checks are in
+  to a change fact, when its ``hard_to_undo`` mark does not agree with its
+  facts, when its level is below the table, or when it has a pin and declares
+  another level or approval mark. The checks are in
   :data:`~meho_backplane.operations.typed_register._MARK_FIT_CHECKS`.
 * Any **other** operation (a connector package, or code outside MEHO) keeps
   the level and the approval mark it declares. When it leaves out a fact, or
@@ -56,6 +57,7 @@ __all__ = [
     "Fit",
     "below_table_allowed",
     "fit_to_table",
+    "hard_to_undo_disagreement",
     "is_built_in",
     "missing_facts",
     "pin_of",
@@ -126,6 +128,17 @@ def below_table_allowed(fit: Fit) -> bool:
         and fit.level == "dangerous"
         and fit.requires_approval
     )
+
+
+def hard_to_undo_disagreement(hard_to_undo: str | None, facts: OperationFacts) -> str | None:
+    """Why the ``hard_to_undo`` mark does not agree with the facts, or ``None``."""
+    if hard_to_undo == "deletes" and not (facts.deletes and facts.cannot_be_undone):
+        return "hard_to_undo='deletes' needs deletes=True and cannot_be_undone=True"
+    if hard_to_undo == "overwrites" and not facts.cannot_be_undone:
+        return "hard_to_undo='overwrites' needs cannot_be_undone=True"
+    if hard_to_undo == "stops" and not (facts.interrupts_service or facts.changes_rights):
+        return "hard_to_undo='stops' needs interrupts_service=True or changes_rights=True"
+    return None
 
 
 def validate_level_reason(op_id: str, level_reason: str | None) -> None:

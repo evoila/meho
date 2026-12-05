@@ -262,8 +262,8 @@ def test_safety_tiers_match_the_satellite_table() -> None:
         assert by_id[op_id].requires_approval is False, op_id
         assert "read-only" in by_id[op_id].tags, op_id
 
-    assert by_id["mssql.backup.database"].safety_level == "caution"
-    assert by_id["mssql.backup.database"].requires_approval is False
+    assert by_id["mssql.backup.database"].safety_level == "dangerous"
+    assert by_id["mssql.backup.database"].requires_approval is True
 
     for op_id in ("mssql.databases.create", "mssql.databases.drop", "mssql.backup.restore"):
         assert by_id[op_id].safety_level == "dangerous", op_id

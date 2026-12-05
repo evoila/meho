@@ -616,6 +616,10 @@ operation and the reason, when:
 - it is a read (`effect="read"`) and says yes to `deletes`,
   `cannot_be_undone`, `interrupts_service`, `turns_off_safeguard` or
   `changes_rights`;
+- `hard_to_undo` does not agree with the facts: `deletes` needs
+  `deletes=True` and `cannot_be_undone=True`; `overwrites` needs
+  `cannot_be_undone=True`; `stops` needs `interrupts_service=True` or
+  `changes_rights=True`;
 - its level is below the table. The line names the table's level and its
   rule;
 - it has a pin in `AS_ON_MAIN` (below) and declares another level or
@@ -630,7 +634,7 @@ connector: the connector id (`<impl_id>-<version>`) and the operation id.
 Another connector, or another version of the same connector, that registers
 the same operation id gets no exception from an entry.
 
-- `AS_ON_MAIN`: 180 built-in operations, each with exactly one level and one
+- `AS_ON_MAIN`: 127 built-in operations, each with exactly one level and one
   approval mark. A pinned operation registers only at that level and mark.
   Any other level or mark, below, at or above the table, leaves it out, and
   no other list allows it another one. A change that moves a pinned
@@ -668,6 +672,31 @@ never leave it out:
 The older mark checks (`hard_to_undo` or `changes_rights` on a `safe`
 level, a delete with no `cannot_be_undone` answer) run on every operation.
 They read what the operation declares.
+
+Three built-in operations have the `hard_to_undo` mark their facts give:
+`keycloak.group.update_attributes` and `vault.auth.approle.write` are
+`stops` (each declares `cannot_be_undone=False` and `changes_rights=True`),
+and `spaces.member.disable` is `deletes` (it declares `deletes=True` and
+`cannot_be_undone=True`). The mark of each changes no level in force.
+
+An operation that got `requires_approval=True` in its code from its level
+move is in `operations/preview_needs_switch.py` (`LEVEL_MOVE_OPS`). Before
+the move, its code had no approval mark. While the switch
+`PREVIEW_TYPED_WRITES` is off (the default), its agent preview is the
+answer of the same rule for a copy of the operation without that mark.
+Every other input is the operation's own: a stored override of the install
+or the tenant, the classification and the floors
+(`EndpointDescriptor.preview_row_before_move`, set by
+`apply_effective_policy`). The call waits for approval in any case.
+`tests/test_level_fit_exceptions.py` compares an agent's preview answer of
+every operation with the answers of main before the move
+(`tests/data/agent_preview_answers_on_main.json`): for no stored override,
+for an approval override set to true or false for the tenant or for the
+install, and for all four pairs of `CUSTOM_POLICY` and
+`PREVIEW_TYPED_WRITES`. One operation differs, with the switch on only, and
+only where main gave no preview: `gh.composite.sub_issue_move`. It was
+`safe` and waits after the move, so it previews like every waiting
+operation; its preview sends nothing to the target.
 
 A level **above** the table registers as it is, with one
 `operation_level_above_table` warning. The optional keyword `level_reason`

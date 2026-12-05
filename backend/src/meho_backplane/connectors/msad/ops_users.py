@@ -3,7 +3,7 @@
 
 """msad user ops — ``list`` / ``get`` / ``search`` (safe) + guarded writes.
 
-``create`` / ``set`` / ``enable`` / ``disable`` are ``caution``. ``disable``
+``set`` is ``caution``; ``create`` / ``enable`` / ``disable`` are ``dangerous``. ``disable``
 declares ``cannot_be_undone``: a call can disable the account MEHO signs in
 with, and then MEHO cannot enable it again. ``delete`` is ``dangerous`` +
 ``requires_approval`` (the rke2 approval-parked mold). Driven by the
@@ -135,7 +135,7 @@ async def msad_user_create(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.create`` (caution) — ``New-ADUser`` (disabled, no password).
+    """Handler for ``msad.user.create`` (dangerous) — ``New-ADUser`` (disabled, no password).
 
     Creates the account WITHOUT a password, so it is created disabled (see the
     module docstring). Optional UPN / names / OU path / description / email.
@@ -207,7 +207,7 @@ async def msad_user_enable(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.enable`` (caution) — ``Enable-ADAccount``.
+    """Handler for ``msad.user.enable`` (dangerous) — ``Enable-ADAccount``.
 
     Enabling requires a password to already be set on the account (see the
     module docstring); on a passwordless account this surfaces as a real
@@ -224,7 +224,7 @@ async def msad_user_disable(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.user.disable`` (caution) — ``Disable-ADAccount``."""
+    """Handler for ``msad.user.disable`` (dangerous) — ``Disable-ADAccount``."""
     return await _account_action(
         connector, target, params["identity"], "Disable-ADAccount", "disable", operator
     )
@@ -519,12 +519,12 @@ USER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.user.create",
         handler_attr="msad_user_create",
-        summary="Create an AD user via ``New-ADUser`` (disabled, no password) (caution).",
+        summary="Create an AD user via ``New-ADUser`` (disabled, no password).",
         description=(
             "Runs ``New-ADUser -Name <name> -SamAccountName <sam>`` with optional "
             "UPN / display name / given / surname / OU path / description / email. "
             "Created WITHOUT a password, so it is **disabled** until a password is "
-            "set out of band (see the connector doc). safety_level=caution."
+            "set out of band (see the connector doc)."
         ),
         parameter_schema={
             "type": "object",
@@ -555,7 +555,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         response_schema=_WRITE_RESPONSE_SCHEMA,
         group_key="users",
         tags=("write", "user", "create"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -567,8 +567,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         llm_instructions={
             "when_to_use": (
                 "Create an AD user account (created disabled + passwordless — set "
-                "the password out of band, then enable). Recoverable; "
-                "safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "the password out of band, then enable). Recoverable. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "name": "Required. The account name / CN.",
@@ -626,7 +625,7 @@ USER_OPS: tuple[MsadOp, ...] = (
         "msad_user_enable",
         "enable",
         "Enable-ADAccount",
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         changes_rights=True,
         effect="change",
@@ -641,8 +640,8 @@ USER_OPS: tuple[MsadOp, ...] = (
         "msad_user_disable",
         "disable",
         "Disable-ADAccount",
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         changes_rights=True,
         effect="change",
         deletes=False,

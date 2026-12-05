@@ -311,45 +311,55 @@ def test_named_operations_and_group_texts_are_checked_with_the_right_facts() -> 
     }
 
 
-@pytest.mark.parametrize(
-    ("op_id", "verb", "cmdlet"),
-    [
-        ("winsrv.service.start", "Start", "Start-Service"),
-        ("winsrv.service.restart", "Restart", "Restart-Service"),
-    ],
-)
-def test_start_and_restart_keep_their_released_texts(op_id: str, verb: str, cmdlet: str) -> None:
-    """The v0.49.0 description and guidance: both can be undone."""
-    (op,) = [op for op in SERVICE_OPS if op.op_id == op_id]
+def test_start_keeps_its_released_texts() -> None:
+    """The v0.49.0 description and guidance: it can be undone, and it is ``caution``."""
+    (op,) = [op for op in SERVICE_OPS if op.op_id == "winsrv.service.start"]
     assert op.cannot_be_undone is False
+    assert op.safety_level == "caution"
     assert op.description == (
-        f"Runs ``{cmdlet} -Name <name>`` on the Windows Server host under "
+        "Runs ``Start-Service -Name <name>`` on the Windows Server host under "
         "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
         "service status. safety_level=caution (a recoverable service-state "
         "change; the production-path gate is policy territory keyed on this "
         "value)."
     )
     assert op.llm_instructions["when_to_use"] == (
-        f"{verb} a named Windows service (e.g. restart "
+        "Start a named Windows service (e.g. restart "
         "``MSSQLSERVER`` after a config change). Recoverable; "
         "safety_level=caution. " + WINSRV_TRANSPORT_NOTE
     )
 
 
-def test_add_member_keeps_its_released_texts() -> None:
-    """The v0.49.0 description and guidance: the inverse op restores the membership."""
+def test_restart_keeps_its_released_texts_without_the_old_level() -> None:
+    """The v0.49.0 texts of ``restart``; only the words of its old level are out."""
+    (op,) = [op for op in SERVICE_OPS if op.op_id == "winsrv.service.restart"]
+    assert op.cannot_be_undone is False
+    assert op.safety_level == "dangerous"
+    assert op.description == (
+        "Runs ``Restart-Service -Name <name>`` on the Windows Server host under "
+        "``$ErrorActionPreference = 'Stop'`` and reads back the resulting "
+        "service status (a recoverable service-state change)."
+    )
+    assert op.llm_instructions["when_to_use"] == (
+        "Restart a named Windows service (e.g. restart "
+        "``MSSQLSERVER`` after a config change). Recoverable. " + WINSRV_TRANSPORT_NOTE
+    )
+
+
+def test_add_member_keeps_its_released_texts_without_the_old_level() -> None:
+    """The v0.49.0 texts: the inverse op restores the membership; the old level is out."""
     (op,) = [op for op in GROUP_OPS if op.op_id == "msad.group.add-member"]
     assert op.cannot_be_undone is False
+    assert op.safety_level == "dangerous"
     assert op.description == (
         "Runs ``Add-ADGroupMember -Identity <group> -Members @(...) -Confirm:$false`` "
         "on the domain controller. Recoverable (the inverse op restores the "
-        "prior membership). safety_level=caution, requires_approval=True: "
-        "a person must approve each call first, also in the web interface."
+        "prior membership). A person must approve each call first, also in "
+        "the web interface."
     )
     assert op.llm_instructions["when_to_use"] == (
         "Add member of an AD group (e.g. "
-        "grant a service account into a role group). Recoverable; "
-        "safety_level=caution. " + MSAD_TRANSPORT_NOTE
+        "grant a service account into a role group). Recoverable. " + MSAD_TRANSPORT_NOTE
     )
 
 

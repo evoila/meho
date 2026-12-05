@@ -218,7 +218,7 @@ target 5.1 explicitly — the cmdlet surface is stable across Windows Server
     answers `status: "unavailable"` — the expected result, not a failure.
 
     The governed tiers *are* previewable. Every operation that waits for
-    approval (also a `caution` one such as `winsrv.time.set`) and every
+    approval (for example `winsrv.time.set`) and every
     `destructive` operation returns a synthetic preview carrying the same
     redacted proposed-effect the approval park shows the approver —
     resolved with nothing sent, no park, and no audit row — so you can
@@ -258,7 +258,7 @@ ladder:
 | Tier | Behavior | Estate examples |
 |---|---|---|
 | `safe` | Read-class; executes under default-allow. | `winsrv.service.list`, `msad.user.get`, `wsfc.cluster.get`, `mssql.databases.list`, `hyperv.vms.list` |
-| `caution` | Write. Runs at once in the web interface, unless the operation requires approval; waits for approval when it comes with a token or from an agent. | `winsrv.service.restart`, `msad.ou.create`, `wsfc.groups.move`, `mssql.backup.database`, `hyperv.export.vm` |
+| `caution` | Write. Runs at once in the web interface, unless the operation requires approval; waits for approval when it comes with a token or from an agent. | `winsrv.service.start`, `msad.ou.create`, `windns.record.add`, `hyperv.export.vm` |
 | `dangerous` + approval | Disruptive or destructive; **parks for a human** before it runs. | `winsrv.power.reboot`, `winsrv.feature.remove`, `msad.user.delete`, `wsfc.nodes.evict`, `wsfc.groups.offline`, `mssql.databases.drop`, `mssql.backup.restore`, `hyperv.checkpoints.revert` |
 | `destructive` + approval | Permanent delete. You must preview it first and pass the preview hash to the call. The call then waits for approval, and the approval request shows what will be deleted. | `windns.record.remove` |
 

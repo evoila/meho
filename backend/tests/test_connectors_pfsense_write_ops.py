@@ -705,20 +705,23 @@ def test_route_add_response_schema_accepts_both_outcomes() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_write_ops_are_caution_no_approval_with_write_tag() -> None:
-    write_ids = {"pfsense.gateway.add", "pfsense.route.static.add"}
+def test_write_ops_have_their_level_and_the_write_tag() -> None:
+    # A static route add cannot be undone, so it is dangerous and waits.
+    levels = {
+        "pfsense.gateway.add": ("caution", False),
+        "pfsense.route.static.add": ("dangerous", True),
+    }
     seen = set()
     for op in PFSENSE_OPS:
-        if op.op_id not in write_ids:
+        if op.op_id not in levels:
             continue
         seen.add(op.op_id)
-        assert op.safety_level == "caution", op.op_id
-        assert op.requires_approval is False, op.op_id
+        assert (op.safety_level, op.requires_approval) == levels[op.op_id], op.op_id
         assert "write" in op.tags, op.op_id
         assert op.group_key == "routing", op.op_id
         assert op.parameter_schema.get("additionalProperties") is False, op.op_id
         assert op.llm_instructions and op.llm_instructions.get("when_to_use"), op.op_id
-    assert seen == write_ids
+    assert seen == set(levels)
 
 
 @pytest.mark.parametrize(

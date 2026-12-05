@@ -247,31 +247,32 @@ def build_topology_hints(
     )
 
 
-register_declarative_rule(
-    DeclarativeProjectionRule(
-        product="kubernetes",
-        op_id_prefix="k8s.node.list",
-        items_path="rows",
-        node=NodeProjectionSpec(
-            kind="node",
-            name_path="name",
-            properties={
-                "status": "status",
-                "roles": "roles",
-                "version": "version",
-                "kernel": "kernel",
-                "os_image": "os_image",
-                "internal_ip": "internal_ip",
-                "system_uuid": "system_uuid",
-                "cpu_capacity": "cpu_capacity",
-                "memory_capacity": "memory_capacity",
-            },
-            identities=(
-                IdentityProjectionSpec(key_type="bios-uuid", path="system_uuid"),
-                IdentityProjectionSpec(key_type="ip", path="internal_ip"),
-                IdentityProjectionSpec(key_type="fqdn", path="name"),
+for _k8s_product in ("kubernetes", "k8s"):
+    register_declarative_rule(
+        DeclarativeProjectionRule(
+            product=_k8s_product,
+            op_id_prefix="k8s.node.list",
+            items_path="rows",
+            node=NodeProjectionSpec(
+                kind="node",
+                name_path="name",
+                properties={
+                    "status": "status",
+                    "roles": "roles",
+                    "version": "version",
+                    "kernel": "kernel",
+                    "os_image": "os_image",
+                    "internal_ip": "internal_ip",
+                    "system_uuid": "system_uuid",
+                    "cpu_capacity": "cpu_capacity",
+                    "memory_capacity": "memory_capacity",
+                },
+                identities=(
+                    IdentityProjectionSpec(key_type="bios-uuid", path="system_uuid"),
+                    IdentityProjectionSpec(key_type="ip", path="internal_ip"),
+                    IdentityProjectionSpec(key_type="fqdn", path="name"),
+                ),
+                edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
             ),
-            edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),
-        ),
+        )
     )
-)

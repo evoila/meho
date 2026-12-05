@@ -1,5 +1,8 @@
 # Try MEHO on your laptop
 
+This page is for MEHO 0.50.0 and newer. With an older release, all steps
+work too, except the `--ca-file` way in Step 6.
+
 This page starts MEHO on your laptop in a small Kubernetes cluster made
 with [kind](https://kind.sigs.k8s.io/). At the end you are logged in
 with the `meho` command line tool, and `meho status` is green. Run the
@@ -30,8 +33,8 @@ and a name that only your laptop knows. For a real install, see
     - [kubectl](https://kubernetes.io/docs/tasks/tools/)
     - [Helm](https://helm.sh/docs/intro/install/) 3.8 or newer
     - `curl` and `uuidgen` (both come with macOS and most Linux systems)
-- **A user that may run `sudo`**, for one line in your hosts file and to
-  install the CLI.
+- **A user that may run `sudo`**, to install the CLI, and maybe for one
+  line in your hosts file (Step 3).
 - **About 30 minutes.** The first start of MEHO takes up to 15 minutes.
 
 ## Step 1: Make the cluster
@@ -85,8 +88,17 @@ helm upgrade --install ingress-nginx ingress-nginx \
 
 ## Step 3: Give MEHO a name
 
-MEHO answers at `https://meho.localhost`. Point this name at your
-laptop with one line in your hosts file:
+MEHO answers at `https://meho.localhost`. On macOS and on most new
+Linux systems, a name that ends in `.localhost` already points to your
+laptop. Check it first:
+
+```bash
+ping -c 1 meho.localhost
+```
+
+If the first line shows `127.0.0.1` or `::1`, skip the rest of this
+step. If `ping` says that it does not know the name, point the name at
+your laptop with one line in your hosts file:
 
 ```bash
 echo "127.0.0.1 meho.localhost" | sudo tee -a /etc/hosts
@@ -228,6 +240,15 @@ Chrome, Edge and Safari use this trust store too. Firefox on Linux has
 its own: import `meho-ca.crt` under Settings, Privacy & Security,
 Certificates, or accept the warning when Firefox shows it.
 
+If you may not change the trust store of your laptop, skip the commands
+above. In Step 8, log in with
+`meho login https://meho.localhost --ca-file meho-ca.crt` instead (a
+CLI of MEHO 0.50.0 or newer has this option). The CLI saves the full
+path of the file and trusts it again for each later command against
+this MEHO, so keep the file where it is. Your browser does not know the
+file: it shows a certificate warning for `meho.localhost`, which you
+accept for this test install only.
+
 ## Step 7: Install the CLI
 
 ```bash
@@ -250,6 +271,7 @@ else
     elif sha256sum -c meho.sha256 2>/dev/null || shasum -a 256 -c meho.sha256; then
       tar xzf "$TARBALL" meho
       sudo install -m 0755 meho /usr/local/bin/meho
+      which meho
       meho --version
     else
       echo "The checksum does not match. Do not install this file." >&2
@@ -262,6 +284,10 @@ fi
 
 The CLI has builds for x86-64 and ARM64 only. On another processor
 type, the block prints that there is no build, and installs nothing.
+
+`which meho` prints `/usr/local/bin/meho`. If it prints another path,
+an older `meho` comes first on your `PATH`. Remove that file, or run
+`/usr/local/bin/meho` with its full path on this page.
 
 The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your
@@ -290,14 +316,15 @@ The CLI prints an address and a short code.
 
 1. Open the address in your browser and enter the code.
 2. Log in as `admin` with the password from above.
-3. Keycloak asks for a new password, a name and an email. Use an email
-   on a normal domain, such as `you@example.com`. MEHO refuses an email
-   that ends in `.local` or `.test`.
-4. Keycloak asks you to set up your authenticator app: scan the QR code
-   with the app and enter the code it shows.
-5. Keycloak shows twelve recovery codes once. Save them: each works one
-   time, instead of the code from the app.
-6. If the page asks you to grant access, click **Yes**.
+3. **Set up your authenticator app.** Scan the QR code with the app and
+   enter the code it shows.
+4. **Set a new password.**
+5. **Fill in your name and email.** Use an email on a normal domain,
+   such as `you@example.com`. MEHO refuses an email that ends in
+   `.local` or `.test`.
+6. **Save the recovery codes.** Keycloak shows twelve codes once. Each
+   works one time, instead of the code from the app.
+7. If the page asks you to grant access, click **Yes**.
 
 The CLI then says that you are logged in.
 
@@ -345,7 +372,8 @@ kind delete cluster --name meho
 
 Then undo the changes on your laptop:
 
-- Remove the line `127.0.0.1 meho.localhost` from `/etc/hosts`. On macOS:
+- If you added it in Step 3, remove the line `127.0.0.1 meho.localhost`
+  from `/etc/hosts`. On macOS:
   `sudo sed -i '' '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts`.
   On Linux:
   `sudo sed -i '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts`.
@@ -374,8 +402,8 @@ and remove the old one.
   message names the host. For `meho.localhost`, the hosts line of Step 3
   may be missing: an older `curl` says "Could not resolve host", a newer
   one says "Failed to connect". "Failed to connect" also comes when the
-  cluster is not running. Do both checks, in this order. First, run
-  `grep meho.localhost /etc/hosts`. No output: do Step 3. Then, in every
+  cluster is not running. Do both checks, in this order. First, do the
+  `ping` check of Step 3. Then, in every
   case, run `docker ps -a --filter name=meho-control-plane`. Its
   `STATUS` says `Up ...` when the cluster runs, and `Exited ...` when
   it is stopped. No container in the list means that the cluster is
@@ -385,6 +413,6 @@ and remove the old one.
   `api.github.com` (Step 4) or `github.com` (Step 7), your laptop cannot
   reach GitHub. Check the network and run the step again.
 - **`meho login` stops with a certificate error.** The file `meho-ca.crt`
-  is not in the trust store of your system (Step 6), or it is the file of
-  an older install.
+  is not in the trust store of your system and you did not pass
+  `--ca-file` (Step 6), or it is the file of an older install.
 - **More help:** [Common problems](common-problems.md).

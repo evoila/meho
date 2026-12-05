@@ -2485,6 +2485,8 @@ def test_reprobe_answer_for_each_way_a_secret_read_fails(
     assert _STORE_CLASS_MARK not in response.text
     if kind == "stores":
         assert response.status_code == 200, response.text
+        assert 'id="fingerprint-card"' in response.text
+        assert "fake-build-42" in response.text
         stored = _stored_fingerprint("read-way")
         assert (stored["version"], stored["build"]) == ("1.0", "fake-build-42"), stored
         return

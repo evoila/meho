@@ -171,11 +171,6 @@ from meho_backplane.db.models import Sensor, SensorStatus
 from meho_backplane.input_refusal import error_text
 from meho_backplane.metrics import note_loop_tick
 from meho_backplane.op_classes import call_always_waits, is_safe_write
-from meho_backplane.operations._errors import (
-    MESSAGE_SOURCE_KEY,
-    MESSAGE_SOURCE_MEHO,
-    connector_failure_text,
-)
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
 from meho_backplane.operations.dispatcher import dispatch
@@ -187,7 +182,6 @@ from meho_backplane.operations.failed_call import (
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.operations.reducer import FullResultCapture, full_result_capture_var
 from meho_backplane.operations.shutdown_drain import is_draining
-from meho_backplane.own_message import ConnectorOwnMessage
 from meho_backplane.scheduler.cron import (
     InvalidCronExpressionError,
     InvalidTimezoneError,
@@ -398,45 +392,25 @@ def _unknown_outcome(reason: str, **extra: object) -> AssertionOutcome:
     return AssertionOutcome(state="unknown", value=None, evidence=evidence)
 
 
-#: Error codes whose ``error`` text MEHO writes from its own words and records only.
-_OWN_TEXT_CODES: Final = frozenset(
-    {
-        "ambiguous_connector",
-        "connector_package_not_installed",
-        "connector_probe_refused",
-        "denied",
-        "handler_unreachable",
-        "invalid_params",
-        "no_connector",
-        "operation_left_out",
-        "rate_limited",
-        "unknown_connector",
-        "unknown_op",
-        "unqualified_target_version",
-    }
-)
-
-#: Follows the error code in ``dispatch_error`` in place of any other error text.
-AUDIT_LOG_NOTE: Final = "The full error is with the caller of the operation and in the audit log."
-
-#: Follows the error class in ``error`` when a step of the run raised.
-SERVER_LOG_NOTE: Final = "The full error is in the MEHO server log."
+#: The ``dispatch_error`` of a failed call whose result names no usable error code.
+UNNAMED_ERROR: Final = "error"
 
 
 def _check_error_text(error: str | None, extras: Mapping[str, object]) -> str | None:
-    """The ``dispatch_error`` of a check result: *error* when MEHO wrote all of it.
+    """The ``dispatch_error`` of a check result: the error code and the error class.
 
-    That is the text of a code in :data:`_OWN_TEXT_CODES`, of an error with
-    MEHO's own-message mark, and a text that is only ``<error_code>: <error
-    class>``. Any other text gives the error code and :data:`AUDIT_LOG_NOTE`.
+    It is ``<error_code>: <error class>`` when the class is one word, else the
+    error code alone. A result with no usable code gives :data:`UNNAMED_ERROR`.
+    The check result keeps no error text.
     """
+    if error is None:
+        return None
     code, name = extras.get("error_code"), extras.get("exception_class")
     if not (isinstance(code, str) and code.isidentifier()):
-        return AUDIT_LOG_NOTE
-    own_head = isinstance(name, str) and name.isidentifier() and error == f"{code}: {name}"
-    if own_head or code in _OWN_TEXT_CODES or extras.get(MESSAGE_SOURCE_KEY) == MESSAGE_SOURCE_MEHO:
-        return error
-    return f"{code}: {AUDIT_LOG_NOTE}"
+        return UNNAMED_ERROR
+    if isinstance(name, str) and name.isidentifier():
+        return f"{code}: {name}"
+    return code
 
 
 def _failed_call_evidence(call: FailedCall | None) -> dict[str, object]:
@@ -598,15 +572,10 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         # connector/transport bug must not strand the sensor's projection --
         # map it to ``unknown``, not a crashed task. (asyncio.CancelledError is
         # a BaseException, so cooperative cancellation still propagates.)
-        if isinstance(exc, ConnectorOwnMessage):
-            return _unknown_outcome("dispatch_error", error=str(exc))
         _log().warning(
-            "sensor_evaluation_raised",
-            sensor_id=str(snap.id),
-            error_class=type(exc).__name__,
-            error=connector_failure_text(exc, op_id=snap.op_id),
+            "sensor_evaluation_raised", sensor_id=str(snap.id), error_class=type(exc).__name__
         )
-        return _unknown_outcome("dispatch_error", error=f"{type(exc).__name__}: {SERVER_LOG_NOTE}")
+        return _unknown_outcome("dispatch_error", error=type(exc).__name__)
 
     if result.status != "ok":
         extra: dict[str, object] = {}

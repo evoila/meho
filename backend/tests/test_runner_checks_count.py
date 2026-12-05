@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 import respx
+import structlog
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from sqlalchemy import select, update
@@ -39,10 +40,12 @@ from meho_backplane.db.models import (
     RunnerPrincipal,
     Sensor,
     SensorCadenceKind,
+    SensorResult,
     Tenant,
 )
 from meho_backplane.gateway.assignment_service import materialize_assignment
 from meho_backplane.gateway.deadman import _run_one_tick
+from meho_backplane.gateway.runner_checks import error_class_only
 from meho_backplane.runner import wire
 from meho_backplane.settings import get_settings
 
@@ -253,6 +256,62 @@ async def test_runner_error_result_reads_unknown(client: TestClient, switch_on: 
     row = await _sensor(sensor_id)
     assert row.last_state == "unknown"
     assert row.last_evidence is not None and row.last_evidence["reason"] == "runner_refused"
+
+
+#: A made-up value, put together at run time.
+_MADE_UP_VALUE = "-".join(("blue", "stone", "river"))
+
+
+def _failed_result(sensor_id: uuid.UUID) -> dict[str, Any]:
+    """A failed runner result whose error text holds the made-up value."""
+    body = _result(sensor_id, status="error")
+    body.update(
+        result=None,
+        error=f"HTTPStatusError: {_MADE_UP_VALUE}",
+    )
+    return body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checks_on", [True, False], ids=["runner checks on", "runner checks off"])
+async def test_runner_error_text_is_cut_to_its_class(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, checks_on: bool
+) -> None:
+    monkeypatch.setenv("RUNNER_CHECKS_ENABLED", "true" if checks_on else "false")
+    get_settings.cache_clear()
+    await _seed_identities()
+    sensor_id = await _seed_sensor()
+
+    with structlog.testing.capture_logs() as logs:
+        resp = _post(client, _RUNNER_A_ID, "runner-a", _failed_result(sensor_id))
+
+    assert resp.status_code == 200
+    async with get_sessionmaker()() as session:
+        stored = (await session.execute(select(RunnerCheckResult.error))).scalars().all()
+        history = (await session.execute(select(SensorResult.evidence))).scalars().all()
+    assert stored == ["HTTPStatusError"]
+    row = await _sensor(sensor_id)
+    if checks_on:
+        assert row.last_evidence == {"reason": "runner_error", "runner_error": "HTTPStatusError"}
+        assert history
+    assert _MADE_UP_VALUE not in repr([row.last_evidence, history, logs])
+
+
+@pytest.mark.parametrize(
+    ("error", "kept"),
+    [
+        ("ValueError: the target said no", "ValueError"),
+        ("handler_unresolved: no module", "handler_unresolved"),
+        ("handler returned non-dict list", "error"),
+        (f"{_MADE_UP_VALUE} no: no", "error"),
+    ],
+)
+def test_runner_error_keeps_the_leading_class_name(error: str, kept: str) -> None:
+    item = wire.RunnerResult.model_validate(
+        {**_result(uuid.uuid4(), status="error"), "result": None, "error": error}
+    )
+
+    assert error_class_only(item).error == kept
 
 
 # ---------------------------------------------------------------------------

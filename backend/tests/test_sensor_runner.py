@@ -50,6 +50,7 @@ import pytest
 import respx
 import structlog
 from aiohttp.client_reqrep import ConnectionKey
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -61,8 +62,6 @@ from meho_backplane.checks.repository import (
 from meho_backplane.checks.runner import (
     _IN_FLIGHT,
     _SENSOR_RUNNER_ADVISORY_LOCK_KEY,
-    AUDIT_LOG_NOTE,
-    SERVER_LOG_NOTE,
     _sensor_operator,
     _SensorSnapshot,
     reset_sensor_runner_state,
@@ -80,7 +79,8 @@ from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerBackend
 from meho_backplane.connectors._shared.log_host import FIRST_REQUEST_URL_EXTENSION
 from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
-from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.base import Connector, ConnectorResourceNotFoundError
+from meho_backplane.connectors.keycloak.managed_realm_check import ManagedRealmReadRefusedError
 from meho_backplane.connectors.net.allowlist import PROBE_ALLOWLIST_ENV
 from meho_backplane.connectors.net.ops import register_net_typed_operations
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
@@ -97,6 +97,12 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations._errors import (
+    result_connector_http_403,
+    result_connector_not_found,
+    result_connector_redirect_on_change,
+    result_unqualified_target_version,
+)
 from meho_backplane.operations._lookup import parse_connector_id
 from meho_backplane.own_message import ConnectorOwnMessage
 from meho_backplane.scheduler.cron import next_fire_after
@@ -555,62 +561,82 @@ async def test_raising_dispatch_persists_unknown(
     sensor_id = await _create_interval_sensor(interval_seconds=300)
     await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
 
-    with structlog.testing.capture_logs() as logs:
-        await run_one_sensor_tick()
-        await _drain_in_flight()
+    await run_one_sensor_tick()
+    await _drain_in_flight()
 
     row = await _get_sensor(sensor_id)
     assert row.last_state == "unknown"
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_error"
-    assert row.last_evidence["error"] == f"RuntimeError: {SERVER_LOG_NOTE}"
-    raised = [entry for entry in logs if entry["event"] == "sensor_evaluation_raised"]
-    assert [(entry["sensor_id"], entry["error"]) for entry in raised] == [
-        (str(sensor_id), "connector blew up")
-    ]
+    assert row.last_evidence["error"] == "RuntimeError"
 
 
-#: A made-up path value, put together at run time.
-_RAISED_PATH_VALUE = "-".join(("red", "field", "lamp"))
+#: A made-up value, put together at run time.
+_MADE_UP_VALUE = "-".join(("plain", "lamp", "field"))
+
+
+class _OwnSentenceError(RuntimeError, ConnectorOwnMessage):
+    """An error with MEHO's own-message mark."""
+
+
+class _ShortForm(BaseModel):
+    """A form with one field of at most four characters."""
+
+    value: str = Field(max_length=4)
+
+
+def _validation_error() -> Exception:
+    try:
+        _ShortForm(value=_MADE_UP_VALUE)
+    except ValidationError as exc:
+        return exc
+    raise AssertionError("the form takes the long value")
+
+
+def _marked_error() -> Exception:
+    return _OwnSentenceError(_MADE_UP_VALUE)
+
+
+def _transport_error() -> Exception:
+    request = httpx.Request("GET", "https://k8s.test/api")
+    return httpx.ConnectError(_MADE_UP_VALUE, request=request)
+
+
+def _text_error() -> Exception:
+    return RuntimeError(_MADE_UP_VALUE)
+
+
+#: One raised error per case, with the class the check result keeps.
+_RAISED: dict[str, tuple[Callable[[], Exception], str]] = {
+    "a validation error": (_validation_error, "ValidationError"),
+    "an error with MEHO's mark": (_marked_error, "_OwnSentenceError"),
+    "a transport error": (_transport_error, "ConnectError"),
+    "a plain error": (_text_error, "RuntimeError"),
+}
+
+
+async def _stored_evidence() -> str:
+    """Every stored check result: the latest of each Sensor and every history row."""
+    async with get_sessionmaker()() as session:
+        latest = (await session.execute(select(Sensor.last_evidence))).scalars().all()
+        history = (await session.execute(select(SensorResult.evidence))).scalars().all()
+    assert history
+    return repr([*latest, *history])
 
 
 @pytest.mark.asyncio
-async def test_raised_transport_error_keeps_no_text_of_the_call(
+@pytest.mark.parametrize("case", sorted(_RAISED))
+async def test_raised_error_stores_and_logs_only_its_class(
+    case: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A raised transport error stores its class and :data:`SERVER_LOG_NOTE`, and no path."""
+    """A raised error stores its class only; the log line holds the Sensor id and the class."""
+    build, name = _RAISED[case]
+    error = build()
+    assert _MADE_UP_VALUE in str(error)
 
     async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
-        request = httpx.Request("GET", f"https://k8s.test/api/{_RAISED_PATH_VALUE}")
-        raise httpx.ConnectError(f"cannot connect to {request.url}", request=request)
-
-    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
-
-    sensor_id = await _create_interval_sensor(interval_seconds=300)
-    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
-
-    await run_one_sensor_tick()
-    await _drain_in_flight()
-
-    row = await _get_sensor(sensor_id)
-    assert row.last_evidence is not None
-    assert row.last_evidence["error"] == f"ConnectError: {SERVER_LOG_NOTE}"
-    assert _RAISED_PATH_VALUE not in repr(row.last_evidence)
-
-
-#: A made-up secret value and the error text that names it, put together at run time.
-_RAISED_SECRET_VALUE = "".join(("Plain", "Lamp", "Field", "42"))
-_RAISED_SECRET_TEXT = "login failed with " + "pass" + "word" + "=" + _RAISED_SECRET_VALUE
-
-
-@pytest.mark.asyncio
-async def test_raised_error_log_line_holds_no_secret(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The log line of a raised error holds its class and the redacted text, not the secret."""
-
-    async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
-        raise RuntimeError(_RAISED_SECRET_TEXT)
+        raise error
 
     monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
 
@@ -621,37 +647,110 @@ async def test_raised_error_log_line_holds_no_secret(
         await run_one_sensor_tick()
         await _drain_in_flight()
 
+    row = await _get_sensor(sensor_id)
+    assert row.last_evidence == {"reason": "dispatch_error", "error": name}
     raised = [entry for entry in logs if entry["event"] == "sensor_evaluation_raised"]
-    assert len(raised) == 1
-    assert _RAISED_SECRET_VALUE not in repr(raised[0])
-    assert raised[0]["error_class"] == "RuntimeError"
-    assert "login failed with" in raised[0]["error"]
+    assert raised == [
+        {
+            "event": "sensor_evaluation_raised",
+            "log_level": "warning",
+            "sensor_id": str(sensor_id),
+            "error_class": name,
+        }
+    ]
+    assert _MADE_UP_VALUE not in repr(logs)
+    assert _MADE_UP_VALUE not in await _stored_evidence()
 
 
-class _OwnSentenceError(RuntimeError, ConnectorOwnMessage):
-    """An error whose sentence the connector wrote itself."""
+def _forbidden_by_realm() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", f"https://kc.test/admin/realms/{_MADE_UP_VALUE}")
+    response = httpx.Response(403, request=request)
+    return ManagedRealmReadRefusedError(
+        httpx.HTTPStatusError("403", request=request, response=response)
+    )
+
+
+def _answer_307() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://k8s.test/api")
+    response = httpx.Response(
+        307, headers={"Location": f"https://{_MADE_UP_VALUE}.example.test/api"}, request=request
+    )
+    return httpx.HTTPStatusError("307", request=request, response=response)
+
+
+#: One failed call per case: the ``dispatch_error`` the check result keeps, and
+#: a part of the error text that is stored nowhere.
+_FAILED: dict[str, tuple[Callable[[], OperationResult], str, str]] = {
+    "a handler's text under a known code": (
+        lambda: OperationResult(
+            status="error",
+            op_id=_FAILING_OP,
+            error=f"invalid_params: {_MADE_UP_VALUE}",
+            duration_ms=1.0,
+            extras={"error_code": "invalid_params"},
+        ),
+        "invalid_params",
+        _MADE_UP_VALUE,
+    ),
+    "a resource that is not found": (
+        lambda: result_connector_not_found(
+            _FAILING_OP, ConnectorResourceNotFoundError(["pod-1"], f"{_MADE_UP_VALUE} is gone"), 1.0
+        ),
+        "not_found",
+        _MADE_UP_VALUE,
+    ),
+    "a 403 with MEHO's mark": (
+        lambda: result_connector_http_403(_FAILING_OP, _forbidden_by_realm(), 1.0),
+        "connector_http_403",
+        "realm-management role",
+    ),
+    "an HTTP 307": (
+        lambda: result_connector_redirect_on_change(_FAILING_OP, _answer_307(), 1.0),
+        "connector_error: HTTPStatusError",
+        _MADE_UP_VALUE,
+    ),
+    "unqualified_target_version": (
+        lambda: result_unqualified_target_version(
+            _FAILING_OP,
+            reason=_MADE_UP_VALUE,
+            target_product="vcenter",
+            target_version=_MADE_UP_VALUE,
+            duration_ms=1.0,
+        ),
+        "unqualified_target_version",
+        _MADE_UP_VALUE,
+    ),
+}
 
 
 @pytest.mark.asyncio
-async def test_raised_error_with_meho_own_sentence_keeps_it(
+@pytest.mark.parametrize("case", sorted(_FAILED))
+async def test_failed_call_stores_and_logs_no_error_text(
+    case: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A raised error with MEHO's own-message mark stores its sentence as it is."""
+    """A failed call stores the error code, or the code and class, and no error text."""
+    build, kept, marker = _FAILED[case]
+    result = build()
+    assert marker in str(result.error)
 
-    async def _raising_dispatch(**_kwargs: Any) -> OperationResult:
-        raise _OwnSentenceError("the account may not read licences")
+    async def _failing_dispatch(**_kwargs: Any) -> OperationResult:
+        return result
 
-    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _raising_dispatch)
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _failing_dispatch)
 
     sensor_id = await _create_interval_sensor(interval_seconds=300)
     await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
 
-    await run_one_sensor_tick()
-    await _drain_in_flight()
+    with structlog.testing.capture_logs() as logs:
+        await run_one_sensor_tick()
+        await _drain_in_flight()
 
     row = await _get_sensor(sensor_id)
     assert row.last_evidence is not None
-    assert row.last_evidence["error"] == "the account may not read licences"
+    assert row.last_evidence["dispatch_error"] == kept
+    assert marker not in repr(logs)
+    assert marker not in await _stored_evidence()
 
 
 @pytest.mark.asyncio
@@ -1105,11 +1204,9 @@ async def test_netdiag_allowlist_refusal_persists_unknown_not_critical(
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert row.last_evidence["dispatch_status"] == "error"
-    # The stored evidence names the allowlist, so the dashboard answers
+    # The stored evidence names the refused probe, so the dashboard answers
     # "why" in one glance instead of showing a phantom down host.
-    dispatch_error = row.last_evidence["dispatch_error"]
-    assert "connector_probe_refused" in dispatch_error
-    assert PROBE_ALLOWLIST_ENV in dispatch_error
+    assert row.last_evidence["dispatch_error"] == "connector_probe_refused: ProbeNotAllowedError"
 
 
 @pytest.mark.asyncio
@@ -2228,18 +2325,18 @@ async def test_forbidden_answer_stores_no_text_from_the_target(
     _embedding_stub: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 403 whose body names the path stores the error code and :data:`AUDIT_LOG_NOTE`.
+    """A refused call stores the error code only.
 
     ``dispatch`` is not stubbed. The latest result and every history row
-    hold no part of the path and no word of the body. The keys are the
-    keys of any failed call: no key is added.
+    hold no word of the answer. The keys are the keys of any failed call:
+    no key is added.
     """
     evidence = await _tick_failing_op(_forbidden_handler, _embedding_stub, monkeypatch)
 
     assert evidence == {
         "reason": "dispatch_not_ok",
         "dispatch_status": "error",
-        "dispatch_error": f"connector_http_403: {AUDIT_LOG_NOTE}",
+        "dispatch_error": "connector_http_403",
         "http_status": 403,
     }
     sessionmaker = get_sessionmaker()
@@ -2263,7 +2360,7 @@ async def test_connect_timeout_reads_as_not_reached(
     _embedding_stub: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A connect timeout keeps MEHO's text, and the reach check reads it as not reached."""
+    """A connect timeout keeps its code and class, and the reach check reads it as not reached."""
     evidence = await _tick_failing_op(_raise_connect_timeout, _embedding_stub, monkeypatch)
 
     assert evidence["dispatch_error"] == "connector_timeout: ConnectTimeout"

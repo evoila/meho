@@ -68,6 +68,7 @@ from meho_backplane.gateway.errors import (
 from meho_backplane.gateway.repository import ingest_results, lock_assignment_row
 from meho_backplane.gateway.runner_checks import (
     SetAsideNotSavedError,
+    error_class_only,
     ingest_and_count,
     mark_left_off_sensors,
     record_set_aside,
@@ -260,7 +261,7 @@ async def post_results(
             wire_version=wire_version,
             package_set=package_set,
         )
-        results = list(batch.results)
+        results = [error_class_only(item) for item in batch.results]
         if get_settings().runner_checks_enabled:
             # Clear the stale mark first, under the runner's row lock, then
             # store and count each result in its own transaction.

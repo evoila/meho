@@ -89,6 +89,7 @@ from meho_backplane.checks.investigate import (
 )
 from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
 from meho_backplane.checks.repository import accelerate_sensor_next_fire, record_sensor_result
+from meho_backplane.checks.runner import UNNAMED_ERROR
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     RunnerAssignmentRow,
@@ -119,6 +120,7 @@ __all__ = [
     "ScreenedBatch",
     "SetAsideNotSavedError",
     "after_commit",
+    "error_class_only",
     "ingest_and_count",
     "mark_left_off_sensors",
     "mark_runner_sensors_unknown",
@@ -225,6 +227,18 @@ def _answer_bytes(result: RunnerResult) -> int:
     if result.result is None:
         return 0
     return len(json.dumps(result.result, separators=(",", ":"), default=str).encode("utf-8"))
+
+
+def error_class_only(item: RunnerResult) -> RunnerResult:
+    """*item* with its error text cut to the leading error class name.
+
+    A text that does not start with ``<name>:`` gives :data:`UNNAMED_ERROR`.
+    """
+    if not item.error:
+        return item
+    head, colon, _ = item.error.partition(":")
+    kept = head if colon and head.isidentifier() else UNNAMED_ERROR
+    return item.model_copy(update={"error": kept})
 
 
 def screen_batch(

@@ -54,6 +54,7 @@ from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescript
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import approved_preview_var
 from meho_backplane.operations.approval_queue import (
+    ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
     approve_request,
     resume_dispatch_after_approval,
@@ -235,7 +236,7 @@ def _error_text(result: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def test_registered_as_a_caution_change_with_a_tenant_admin_floor() -> None:
+async def test_registered_as_a_dangerous_change_with_a_tenant_admin_floor() -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(
@@ -243,7 +244,7 @@ async def test_registered_as_a_caution_change_with_a_tenant_admin_floor() -> Non
             )
         ).scalar_one()
     assert (row.product, row.version, row.impl_id) == ("tools", "1.x", "tools-admin")
-    assert row.safety_level == "caution"
+    assert row.safety_level == "dangerous"
     assert row.requires_approval is True
     assert row.parameter_schema["required"] == ["user", "tool"]
     assert "web" not in row.parameter_schema["properties"]["tool"]["enum"]
@@ -323,7 +324,8 @@ async def test_an_operator_cannot_approve_the_sign_out() -> None:
         request_id = await _park()
         approver = _operator("p-op", role=TenantRole.OPERATOR, web_session=True)
         async with get_sessionmaker()() as session:
-            with pytest.raises(ApprovalRoleFloorError):
+            # The role floor and the rule for a dangerous change both refuse an operator.
+            with pytest.raises((ApprovalRoleFloorError, ApprovalGroupForbiddenError)):
                 await approve_request(session, request_id, operator=approver)
             await session.rollback()
 

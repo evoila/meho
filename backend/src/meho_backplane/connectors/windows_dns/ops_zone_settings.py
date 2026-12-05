@@ -287,7 +287,7 @@ ZONE_SETTINGS_OPS: tuple[WindowsDnsOp, ...] = (
         },
         group_key="zone",
         tags=("write", "zone", "settings"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,

@@ -16,7 +16,8 @@ JSONFlux envelope for list reads, and the ``rke2`` approval-parked-write mold
 for its destructive ops (checkpoint revert / delete).
 
 Op surface (19 ops across six groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``, destructive
+satellite table — reads ``safe``, recoverable writes ``caution`` (``power.stop``
+is ``dangerous`` + ``requires_approval`` by its facts), destructive
 ``dangerous`` + ``requires_approval``):
 
 * ``hyperv.about``              [safe]   identity canary (OS + Hyper-V module + hypervisor).
@@ -37,7 +38,7 @@ satellite table — reads ``safe``, recoverable writes ``caution``, destructive
 * ``hyperv.checkpoints.delete`` [dangerous+approval]   Remove-VMSnapshot.
 * ``hyperv.export.vm``          [caution]              Export-VM (the migration seed; long-running).
 * ``hyperv.power.start``        [caution]              Start-VM (source-side cutover verb).
-* ``hyperv.power.stop``         [caution]              Stop-VM (graceful / turn-off / save).
+* ``hyperv.power.stop``         [dangerous]              Stop-VM (graceful / turn-off / save).
 
 **Explicit non-goals in this increment** (named so the scoping is on record):
 VM create / delete on Hyper-V (we manage the source, we do not build on it),
@@ -129,7 +130,8 @@ HYPERV_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "Use for the source-side cutover verbs: start a VM "
         "(``hyperv.power.start``) and stop one (``hyperv.power.stop`` — graceful "
         "guest shutdown by default, ``turnoff`` for a hard power-off, or "
-        "``save`` to suspend). Both ``caution`` — recoverable (a stopped VM can "
+        "``save`` to suspend). Start is ``caution`` and stop is ``dangerous`` "
+        "with approval; both are recoverable (a stopped VM can "
         "be started again). Stop the source VM as the final cutover step once "
         "the target VMware VM is validated."
     ),

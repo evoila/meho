@@ -43,14 +43,14 @@ def test_the_operation_declares_the_fact_as_yes(op_id: str, fact: str) -> None:
     [
         ("bind9.config.apply_file", "dangerous", True),
         ("bind9.config.apply_views", "dangerous", True),
-        ("bind9.config.reload", "caution", False),
+        ("bind9.config.reload", "dangerous", True),
         ("bind9.record.delete", "destructive", True),
         ("bind9.record.remove", "destructive", True),
-        ("mssql.backup.database", "caution", False),
+        ("mssql.backup.database", "dangerous", True),
         ("mssql.backup.restore", "dangerous", True),
     ],
 )
-def test_the_risk_level_stays_the_same(op_id: str, level: str, needs_approval: bool) -> None:
+def test_the_risk_level_and_approval_mark(op_id: str, level: str, needs_approval: bool) -> None:
     op = _OPS[op_id]
     assert op.safety_level == level
     assert op.requires_approval is needs_approval

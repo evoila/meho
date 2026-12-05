@@ -17,9 +17,9 @@ Op surface (mirrors bind9's read + record-write groups):
   ``DnsServer`` module presence / version.
 * ``windns.zone.list``    [safe]    — ``Get-DnsServerZone``.
 * ``windns.zone.get``     [safe]    — one zone's settings + SOA timers.
-* ``windns.zone.set``     [caution + approval] — dynamic update / SOA minimum TTL.
+* ``windns.zone.set``     [dangerous + approval] — dynamic update / SOA minimum TTL.
 * ``windns.forwarder.list`` [safe]  — ``Get-DnsServerForwarder``.
-* ``windns.forwarder.set``  [caution + approval] — ``Set-DnsServerForwarder``.
+* ``windns.forwarder.set``  [dangerous + approval] — ``Set-DnsServerForwarder``.
 * ``windns.record.get``   [safe]    — ``Get-DnsServerResourceRecord``.
 * ``windns.record.add``   [caution] — ``Add-DnsServerResourceRecordA`` /
   ``Add-DnsServerResourceRecordCName``.

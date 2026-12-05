@@ -1193,7 +1193,11 @@ async def test_mcp_rolled_back_record_keeps_the_failed_attempt(
 async def test_mcp_bulk_import_dry_run_is_routine_and_apply_keeps_its_own_records(
     mcp: tuple[TestClient, dict[str, Operator]],
 ) -> None:
-    """The ``write`` tool is a preview by default and a change with ``dry_run: false``."""
+    """The ``write`` tool is a preview by default; with ``dry_run: false`` the change waits.
+
+    ``topology.bulk_import`` needs approval, so the apply writes one approval
+    request and changes nothing yet.
+    """
     client, holder = mcp
     holder["op"] = build_operator(TenantRole.TENANT_ADMIN)
     await _seed_topology_nodes()
@@ -1209,10 +1213,7 @@ async def test_mcp_bulk_import_dry_run_is_routine_and_apply_keeps_its_own_record
     )
     assert "error" not in applied, applied
     rows = await _audit_rows()
-    assert sorted(_shape(rows)) == [
-        _ANNOTATE_ROW,
-        ("operation_execution", "DISPATCH", "topology.bulk_import"),
-    ]
+    assert _shape(rows) == [("policy_decision", "APPROVAL", "approval.request")]
     assert {row.operator_sub for row in rows} == {holder["op"].sub}
 
     holder["op"] = build_operator(TenantRole.OPERATOR)

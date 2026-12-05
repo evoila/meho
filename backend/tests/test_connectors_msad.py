@@ -161,36 +161,31 @@ def test_connector_id_triple_round_trips() -> None:
 def test_op_surface_ids_and_safety_tiers() -> None:
     by_id = {op.op_id: op for op in MSAD_OPS}
     assert len(by_id) == 35
-    dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
-    assert dangerous == {
+    # The level comes from each operation's declared facts (the rule table).
+    waits = {
         "msad.user.delete",
-        "msad.group.delete",
-        "msad.computer.delete",
-    }
-    # The domain-build writes and the group membership writes wait for
-    # approval too; the other caution writes do not.
-    build_writes = {
+        "msad.user.disable",
+        "msad.user.set-password",
         "msad.group.create",
+        "msad.group.delete",
         "msad.group.add-member",
         "msad.group.remove-member",
+        "msad.computer.delete",
+        "msad.computer.unjoin",
         "msad.ou.grant-create-child",
         "msad.ou.revoke-create-child",
         "msad.domain.password-policy.set",
         "msad.domain.machine-account-quota.set",
-        "msad.user.set-password",
     }
-    assert {k for k, v in by_id.items() if v.requires_approval} == dangerous | build_writes
-    caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
-    assert caution == build_writes | {
+    assert {k for k, v in by_id.items() if v.requires_approval} == waits
+    dangerous = {k for k, v in by_id.items() if v.safety_level == "dangerous"}
+    assert dangerous == waits | {
         "msad.user.create",
-        "msad.user.set",
         "msad.user.enable",
-        "msad.user.disable",
         "msad.computer.join-prestage",
-        "msad.computer.unjoin",
-        "msad.ou.create",
-        "msad.ou.move",
     }
+    caution = {k for k, v in by_id.items() if v.safety_level == "caution"}
+    assert caution == {"msad.user.set", "msad.ou.create", "msad.ou.move"}
     safe = {k for k, v in by_id.items() if v.safety_level == "safe"}
     assert len(safe) == 16
     assert {"msad.about", "msad.domain.info", "msad.user.list"} <= safe

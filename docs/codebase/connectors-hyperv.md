@@ -51,7 +51,8 @@ verbs), plus checkpoint create / revert / delete.
 Safety tiers follow the Initiative #3259 satellite table: reads are `safe` (ride
 satellite runners into un-dialable customer networks); recoverable writes are
 `caution` (satellite-executable only through the Stage-3 composed write gate,
-#2901); destructive ops are `dangerous` + `requires_approval` (satellite-EXCLUDED
+#2901), except `hyperv.power.stop`, which is `dangerous` with approval by its
+declared facts (satellite-EXCLUDED); destructive ops are `dangerous` + `requires_approval` (satellite-EXCLUDED
 by the tier ladder — central-dial / on-site only).
 
 | op_id | group | safety | cmdlet(s) |
@@ -74,9 +75,9 @@ by the tier ladder — central-dial / on-site only).
 | `hyperv.checkpoints.delete` | checkpoints | dangerous + approval | `Remove-VMSnapshot` |
 | `hyperv.export.vm` | export | caution | `Export-VM -Name -Path` (long-running) |
 | `hyperv.power.start` | power | caution | `Start-VM` |
-| `hyperv.power.stop` | power | caution | `Stop-VM` (`shutdown` / `turnoff` / `save`) |
+| `hyperv.power.stop` | power | dangerous | `Stop-VM` (`shutdown` / `turnoff` / `save`) |
 
-13 `safe`, 4 `caution`, 2 `dangerous` + `requires_approval`. Every op carries an
+13 `safe`, 3 `caution`, 3 `dangerous` + `requires_approval`. Every op carries an
 `llm_instructions` block; every group carries a `_WHEN_TO_USE_BY_GROUP` entry
 (registration fails closed without one).
 

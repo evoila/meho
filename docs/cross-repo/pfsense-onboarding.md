@@ -43,15 +43,16 @@ local users and VPN access:
 | `network` | `pfsense.interface.list`, `pfsense.gateway.list` | read-only |
 | `dhcp` | `pfsense.dhcp.leases` | read-only |
 | `routing` | `pfsense.route.static.list` | read-only |
-| `routing` | `pfsense.route.static.add`, `pfsense.gateway.add` | `caution` writes; no approval |
+| `routing` | `pfsense.gateway.add` | `caution` write; no approval |
+| `routing` | `pfsense.route.static.add` | `dangerous` write; waits for approval |
 | `routing` | `pfsense.route.static.delete`, `pfsense.gateway.delete` | `destructive` writes; wait for approval |
 | `users` | `pfsense.user.list` | read-only |
 | `users` | `pfsense.user.disable`, `pfsense.user.enable` | `dangerous` writes; wait for approval |
 | `alias` | `pfsense.alias.delete`, `pfsense.alias.member.remove` | `destructive` writes; wait for approval |
-| `diagnostics` | `pfsense.diag.ping` | `caution`; waits for approval, because it connects to an address you give |
+| `diagnostics` | `pfsense.diag.ping` | `dangerous`; waits for approval, because it connects to an address you give |
 | `openvpn` | `pfsense.openvpn.clients`, `pfsense.openvpn.log` | read-only |
 | `vpn` | `pfsense.openvpn.address.next_free` | read-only |
-| `vpn` | `pfsense.openvpn.csc.sync` (`caution`), `pfsense.openvpn.rule.sync`, `pfsense.openvpn.user.create`, `pfsense.openvpn.user.delete` (`dangerous`) | writes; wait for approval, also with `compare_only` |
+| `vpn` | `pfsense.openvpn.csc.sync`, `pfsense.openvpn.rule.sync`, `pfsense.openvpn.user.create`, `pfsense.openvpn.user.delete` (`dangerous`) | writes; wait for approval, also with `compare_only` |
 
 Thirty-one ops total: fifteen `safe` reads and sixteen ops at `caution`
 or higher. The `meho pfsense` verbs below cover the reads, except

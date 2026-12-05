@@ -221,7 +221,7 @@ reason.
 | `bind9.config.apply_file` | `Bind9Connector.bind9_config_apply_file` | `dangerous` | Atomic single-fragment write via T3's primitive; validate = `named-checkconf -p`; verify = config still parses after live reload |
 | `bind9.config.apply_views` | `Bind9Connector.bind9_config_apply_views` | `dangerous` | Atomic multi-file tree write (tar mode of T3's primitive); validate = `named-checkconf -p`; verify = parse check, then for every staged file that a configured zone uses, `rndc zonestatus` per view must show the serial that `named-checkzone` reads from the file (`_served_check.py`; a staged zone file that no zone uses fails), then the optional caller-supplied `dig` of `verify_fqdn`, sent from `verify_source` when given so it reaches one view; staged files carry the apply time, because BIND skips a zone whose file is not newer than its last load |
 | `bind9.config.backup` | `Bind9Connector.bind9_config_backup` | `caution` | `tar -czf` of `/etc/bind/` under `/var/backups/meho-bind9/`; returns backup ID + listing of existing backups |
-| `bind9.config.reload` | `Bind9Connector.bind9_config_reload` | `caution` | `rndc reload` with structured success/failure envelope; captures `rndc status` before/after for audit |
+| `bind9.config.reload` | `Bind9Connector.bind9_config_reload` | `dangerous` | `rndc reload` with structured success/failure envelope; captures `rndc status` before/after for audit |
 
 The `dangerous` safety tier is reserved for T4's apply ops -- a bad
 views file can dark the whole resolver. The production-path gate

@@ -49,6 +49,7 @@ from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescript
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
+    ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
     approve_request,
     resume_dispatch_after_approval,
@@ -176,7 +177,7 @@ async def _approval_rows() -> list[ApprovalRequest]:
 # ---------------------------------------------------------------------------
 
 
-async def test_registered_as_a_caution_write_with_a_tenant_admin_floor() -> None:
+async def test_registered_as_a_dangerous_write_with_a_tenant_admin_floor() -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(
@@ -185,7 +186,7 @@ async def test_registered_as_a_caution_write_with_a_tenant_admin_floor() -> None
         ).scalar_one()
     assert row.source_kind == "typed"
     assert (row.product, row.version, row.impl_id) == ("targets", "1.x", "targets-registry")
-    assert row.safety_level == "caution"
+    assert row.safety_level == "dangerous"
     assert row.requires_approval is True
     properties = row.parameter_schema["properties"]
     assert properties["host"]["x-meho-caller-address"] is True
@@ -446,7 +447,8 @@ async def test_an_operator_cannot_approve_the_change() -> None:
     approver = _operator("p-op", role=TenantRole.OPERATOR, web_session=True)
 
     async with get_sessionmaker()() as session:
-        with pytest.raises(ApprovalRoleFloorError):
+        # The role floor and the rule for a dangerous change both refuse an operator.
+        with pytest.raises((ApprovalRoleFloorError, ApprovalGroupForbiddenError)):
             await approve_request(session, request_id, operator=approver)
         await session.rollback()
 

@@ -123,7 +123,7 @@ _EXPECTED_GROUP_KEY_BY_OP: dict[str, str] = {
     "gh.composite.branch_commit_files": "git",
 }
 
-# Governance posture per op: reads are safe, the three writes are caution;
+# Governance posture per op: reads are safe, the ticket writes are safe;
 # none floors to requires_approval (board-hygiene writes -- see _board /
 # _sub_issues module docstrings).
 _EXPECTED_SAFETY_BY_OP: dict[str, str] = {
@@ -133,7 +133,7 @@ _EXPECTED_SAFETY_BY_OP: dict[str, str] = {
     "gh.composite.project_item_set_field": "safe",
     "gh.composite.sub_issue_add": "safe",
     "gh.composite.repo_view": "safe",
-    "gh.composite.repo_create": "caution",
+    "gh.composite.repo_create": "dangerous",
     "gh.composite.git_ref_view": "safe",
     "gh.composite.git_tree_view": "safe",
     "gh.composite.branch_commit_files": "dangerous",
@@ -681,10 +681,10 @@ async def _load_contract(op_id: str) -> OperationContract:
 
 
 @pytest.mark.asyncio
-async def test_repo_create_is_a_caution_write_that_waits_for_approval(
+async def test_repo_create_is_a_dangerous_write_that_waits_for_approval(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """``gh.composite.repo_create`` is ``caution`` with ``requires_approval=True``."""
+    """``gh.composite.repo_create`` is ``dangerous`` with ``requires_approval=True``."""
     await register_github_composite_operations(embedding_service=stub_embedding_service)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as fresh:
@@ -695,7 +695,7 @@ async def test_repo_create_is_a_caution_write_that_waits_for_approval(
                 )
             )
         ).scalar_one()
-    assert row.safety_level == "caution"
+    assert row.safety_level == "dangerous"
     assert row.requires_approval is True
     assert row.handler_ref == _EXPECTED_HANDLER_REF_BY_OP["gh.composite.repo_create"]
     assert row.parameter_schema["properties"]["visibility"]["enum"] == ["private", "public"]

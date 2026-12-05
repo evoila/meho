@@ -288,8 +288,9 @@ The CLI has builds for x86-64 and ARM64 only. On another processor
 type, the block prints that there is no build, and installs nothing.
 
 `which meho` prints `/usr/local/bin/meho`. If it prints another path,
-an older `meho` comes first on your `PATH`. Remove that file, or run
-`/usr/local/bin/meho` with its full path on this page.
+another `meho` comes first on your `PATH`. Then type
+`/usr/local/bin/meho` instead of `meho` in the rest of this page. This
+runs the copy you just installed, and you delete nothing.
 
 The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your

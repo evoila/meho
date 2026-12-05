@@ -2295,6 +2295,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#count-only-the-rows-that-match-every-host-is-connected" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Count only the rows that match: every host is connected
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#when-the-connector-does-not-fit-the-target" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3478,6 +3489,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#count-only-the-rows-that-match-every-host-is-connected" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Count only the rows that match: every host is connected
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#when-the-connector-does-not-fit-the-target" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3749,6 +3771,34 @@ deliberately not a query language.</p>
 non-green when <code>value &lt;op&gt; bound</code> is true — here <code>degraded</code> as soon as
 any pod is off-phase (<code>&gt; 0</code>), <code>critical</code> at three or more (<code>&gt; 2</code>).
 The more severe band wins.</p>
+<h3 id="count-only-the-rows-that-match-every-host-is-connected">Count only the rows that match: every host is connected<a class="headerlink" href="#count-only-the-rows-that-match-every-host-is-connected" title="Permanent link">&para;</a></h3>
+<p>A <code>count</code> can keep only the rows where one field has, or has not, a
+given value. Add <code>where</code> to the <code>select</code>. This check counts the vCenter
+hosts that are not connected:</p>
+<div class="highlight"><pre><span></span><code>meho<span class="w"> </span>sensor<span class="w"> </span>create<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--name<span class="w"> </span>hosts-connected<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--connector-id<span class="w"> </span>vmware-rest-9.0<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--op-id<span class="w"> </span>GET:/vcenter/host<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--target<span class="w"> </span><span class="s1">'{"name": "&lt;vcenter-target&gt;"}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--assertion<span class="w"> </span><span class="s1">'{"select": {"path": "$[*]", "aggregate": "count",</span>
+<span class="s1">                           "where": {"field": "connection_state", "op": "ne", "value": "CONNECTED"}},</span>
+<span class="s1">                "compare": {"type": "threshold", "op": "gt", "critical": 0}}'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--cadence-kind<span class="w"> </span>interval<span class="w"> </span>--interval-seconds<span class="w"> </span><span class="m">300</span>
+</code></pre></div>
+<ul>
+<li>The host list is a plain list of rows, so the path is <code>$[*]</code>. Each
+  row has <code>name</code> and <code>connection_state</code> (<code>CONNECTED</code>,
+  <code>DISCONNECTED</code>, <code>NOT_RESPONDING</code>).</li>
+<li><code>op</code> is <code>eq</code> (keep the rows with the value) or <code>ne</code> (keep the rows
+  without it). A row that has no such field counts as <code>null</code>.</li>
+<li>All hosts connected: the count is 0 and the check is <code>ok</code>. One host
+  stops answering: the count is 1 and the check is <code>critical</code>.</li>
+<li>When the check fails, its result lists the matching rows (at most 5),
+  so you see which hosts. The result also says how many rows it checked
+  (<code>rows_checked</code>).</li>
+<li><code>where</code> works only with <code>"aggregate": "count"</code>. Each selected row must
+  be an object; otherwise the check is <code>unknown</code>.</li>
+</ul>
 <p>The other knobs:</p>
 <ul>
 <li><code>--cadence-kind interval --interval-seconds N</code> (5–86400) <strong>or</strong>

@@ -2356,6 +2356,7 @@ _FAULT_REFS: dict[str, str | None] = {
     "unknown_kind": "no-such-kind:tenants/x/read-way",
     "wrong_form": "vault:secret/data/tenants/x/read-way",
     "refused": "gsm:not-an-allowed-project/read-way",
+    "store_refused": f"vault:tenants/{_TENANT_A}/read-way",
 }
 
 #: What a connector does after the read of the target's secret failed.
@@ -2375,6 +2376,8 @@ def _main_answer(fault: str, after: str) -> _Outcome:
         return ("stores", 200, "")
     if fault == "store_http_status":
         return ("answers", 503, SECRET_READ_CAUGHT_MESSAGE)
+    if fault == "store_refused":
+        return ("answers", 422, "MEHO cannot read the target")
     return _FIXED_LEAVES
 
 
@@ -2414,7 +2417,12 @@ def _set_up_read_way(monkeypatch: pytest.MonkeyPatch, way: str) -> str | None:
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
     monkeypatch.setenv("GSM_PARAM_ALLOWED_PROJECTS", "an-allowed-project")
     get_settings.cache_clear()
-    install_fake_client(monkeypatch, secret={"user": "made-up-user"})
+    refused = hvac.exceptions.Forbidden(f"permission denied {_STORE_PASSWORD}")
+    install_fake_client(
+        monkeypatch,
+        secret={"user": "made-up-user"},
+        read_exc=refused if secret_ref == _FAULT_REFS["store_refused"] else None,
+    )
     register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=cls)
     return secret_ref
 

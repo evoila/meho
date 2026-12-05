@@ -143,13 +143,16 @@ def _operator() -> Operator:
     )
 
 
-async def _call(op_id: str = OP_ID, params: dict[str, Any] | None = None) -> Any:
+async def _call(
+    op_id: str = OP_ID, params: dict[str, Any] | None = None, *, web_session: bool = False
+) -> Any:
     return await dispatch(
-        operator=_operator(),
+        operator=_operator().model_copy(update={"web_session": web_session}),
         connector_id=CONNECTOR_ID,
         op_id=op_id,
         target=None,
         params=params or {},
+        console_value_page=web_session,
     )
 
 
@@ -603,7 +606,8 @@ async def test_a_short_row_keeps_the_reveal_choice(demo_op: None) -> None:
     answer["value"] = {"secret": "s"}
     listener = _refuse_audit_inserts(_data_error(), times=1)
     try:
-        result = await _call(params={"reveal_secret": True})
+        # Only a call from a console value page runs with ``reveal_secret``.
+        result = await _call(params={"reveal_secret": True}, web_session=True)
     finally:
         _stop_refusing(listener)
     assert result.status == "ok", result.error

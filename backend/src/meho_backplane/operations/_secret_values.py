@@ -231,7 +231,8 @@ def reveal_requested() -> bool:
     """True inside a call whose caller asked for the hidden values.
 
     The dispatcher sets this only for a ``reveal_secret: true`` call that it
-    lets run: an agent's is refused before the connector is called. A
+    lets run: a call that does not come from a console value page is refused
+    before the connector is called. A
     connector that must hide a value before it cuts a text reads this to
     keep the value whole when the text is not cut, so the reveal can give
     it back.

@@ -10,10 +10,11 @@
   ``client_secret``) in its answer and in the rows stored behind a result
   handle. An operation declares the fields that hold no secret although
   their name says so (``register_plain_fields``); they stay.
-* ``reveal_secret: true`` returns the raw values to a person, a PEM private
-  key included. An agent, or a hosted agent run, is refused with an audit row.
-  A service principal's call waits for a person's approval first, also on a
-  read that would run at once.
+* ``reveal_secret: true`` returns the raw values to a person in the web
+  console, a PEM private key included. Every other call with it (a person's
+  token, an agent, a hosted agent run, a service login) does not run and
+  makes no approval request: it gets one sentence with the console address,
+  and writes one audit row.
 * A call that waits for approval keeps the reveal choice: the approved run
   returns the values the person asked for. The choice is stored with the
   params on the approval request, outside the hash that ties the approval
@@ -33,7 +34,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+import httpx
 import pytest
+from httpx import ASGITransport
 from sqlalchemy import select
 
 import meho_backplane.operations._audit as audit_module
@@ -49,9 +52,12 @@ from meho_backplane.connectors.registry import clear_registry, register_connecto
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
+from meho_backplane.main import app
+from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations import (
     PassThroughReducer,
     _validate,
+    approval_rerun,
     dispatch,
     register_plain_fields,
     register_typed_operation,
@@ -71,18 +77,25 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.approval_rerun import RerunNotAllowedError, rerun_failed_request
+from meho_backplane.operations.approval_rerun import (
+    RerunNotAllowedError,
+    rerun_failed_request,
+)
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
     RevealFetchRefusedError,
-    fetch_approved_reveal,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
+from meho_backplane.operations.reveal_console_only import (
+    AGENT_REVEAL_REFUSED_TEXT,
+    console_address,
+    reveal_refusal_text,
+)
 from meho_backplane.redaction import redact
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
-from tests._people_behind_helpers import give_known_person
 from tests._result_store_helpers import MemoryResultStore
+from tests._reveal_fetch_helpers import fetch_on_value_page
 
 _HIDDEN = SECRET_VALUE_PLACEHOLDER
 _HIDDEN_FIELD = "[REDACTED:param_name]"
@@ -147,9 +160,13 @@ def stub_embedding_service() -> AsyncMock:
 
 
 def _operator(
-    principal_kind: PrincipalKind = PrincipalKind.USER, *, sub: str = "op-secret-values-test"
+    principal_kind: PrincipalKind = PrincipalKind.USER,
+    *,
+    sub: str = "op-secret-values-test",
+    web_session: bool = False,
 ) -> Operator:
     return Operator(
+        web_session=web_session,
         sub=sub,
         name="Test Operator",
         email=None,
@@ -219,7 +236,12 @@ async def _register(
 
 
 async def _read(
-    operator: Operator, *, reveal: bool, op_id: str = "vault.kv.read", approved: bool = False
+    operator: Operator,
+    *,
+    reveal: bool,
+    op_id: str = "vault.kv.read",
+    approved: bool = False,
+    console_value_page: bool = False,
 ) -> Any:
     params: dict[str, Any] = {"path": "app/db"}
     if reveal:
@@ -231,6 +253,7 @@ async def _read(
         target=None,
         params=params,
         _approved=approved,
+        console_value_page=console_value_page,
     )
 
 
@@ -403,27 +426,98 @@ async def test_kv_read_default_answer_has_names_and_no_values(
     assert [value for value in _planted_values() if value in dumped] == []
 
 
-@pytest.mark.parametrize("principal_kind", [PrincipalKind.AGENT, PrincipalKind.USER])
-async def test_reveal_by_an_agent_is_refused(
-    principal_kind: PrincipalKind, stub_embedding_service: AsyncMock
-) -> None:
-    """An agent principal, and a person's hosted agent run, get no raw value."""
-    await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
-    operator = _operator(principal_kind)
+#: Every kind of login outside the web console: (kind, in a hosted agent run).
+_CALLERS_OUTSIDE_THE_CONSOLE = pytest.mark.parametrize(
+    ("principal_kind", "delegated"),
+    [
+        pytest.param(PrincipalKind.USER, False, id="person-token"),
+        pytest.param(PrincipalKind.USER, True, id="hosted-agent-run"),
+        pytest.param(PrincipalKind.AGENT, False, id="agent"),
+        pytest.param(PrincipalKind.SERVICE, False, id="service"),
+    ],
+)
 
-    if principal_kind is PrincipalKind.AGENT:
-        result = await _read(operator, reveal=True)
-    else:
-        with actor_delegation("agent:planner"):
-            result = await _read(operator, reveal=True)
 
+def _assert_refused_outside_the_console(result: Any, *, agent: bool = False) -> None:
+    """*result* is the answer to a ``reveal_secret`` call outside the console.
+
+    The shape of every refused call: ``denied``, one reason code, one text.
+    An agent keeps the agent refusal of release v0.49.0; every other caller
+    gets the fixed sentence with the console address. No new field, no
+    target, no tenant.
+    """
+    code, text = (
+        ("agent_reveal_refused", AGENT_REVEAL_REFUSED_TEXT)
+        if agent
+        else ("reveal_console_only", reveal_refusal_text())
+    )
     assert result.status == "denied"
     assert result.result is None
-    assert "reveal_secret is for people only" in (result.error or "")
-    assert [value for value in _planted_values() if value in result.model_dump_json()] == []
-    (row,) = await _audit_rows("vault.kv.read")
+    assert result.error == f"denied: {text}"
+    assert dict(result.extras) == {"error_code": "denied", "reason_code": code, "reason": text}
+    # No parameter value, no target and no tenant is in the answer.
+    assert "app/db" not in result.error
+    assert "00000000-0000-0000-0000-00000000a5ec" not in result.model_dump_json()
+
+
+@_CALLERS_OUTSIDE_THE_CONSOLE
+@pytest.mark.parametrize(
+    ("op_id", "requires_approval"),
+    [("vault.kv.read", False), ("vault.device.list_from_package", True)],
+    ids=["secret-read", "waits-for-approval"],
+)
+async def test_reveal_outside_the_console_is_refused_and_runs_nothing(
+    principal_kind: PrincipalKind,
+    delegated: bool,
+    op_id: str,
+    requires_approval: bool,
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """A token call with ``reveal_secret`` does not run and makes no approval request.
+
+    The same answer for a person's token, a hosted agent run, an agent and a
+    service login, at a level that would run at once and at one that would
+    wait. One audit row, with no value.
+    """
+    handler = _planted_secret_handler if op_id == "vault.kv.read" else _package_device_list
+    await _register(op_id, handler, stub_embedding_service, requires_approval=requires_approval)
+    operator = _operator(principal_kind)
+
+    if delegated:
+        with actor_delegation("agent:planner"):
+            result = await _read(operator, reveal=True, op_id=op_id)
+    else:
+        result = await _read(operator, reveal=True, op_id=op_id)
+
+    _assert_refused_outside_the_console(
+        result, agent=delegated or principal_kind is PrincipalKind.AGENT
+    )
+    dumped = result.model_dump_json()
+    assert [value for value in (*_planted_values(), *_field_values()) if value in dumped] == []
+    assert await _approval_requests() == []
+    (row,) = await _audit_rows(op_id)
     assert row.payload["result_status"] == "denied"
     assert row.payload["reveal_secret"] is True
+    assert row.raw_payload is None
+
+
+def test_the_console_address_starts_with_the_backplane_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.example.test/")
+    get_settings.cache_clear()
+
+    assert console_address() == "https://meho.example.test/ui/"
+    assert reveal_refusal_text().endswith(" https://meho.example.test/ui/")
+
+
+def test_without_the_backplane_url_the_address_is_the_path_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BACKPLANE_URL", "")
+    get_settings.cache_clear()
+
+    assert console_address() == "/ui/"
 
 
 async def test_reveal_by_a_person_returns_values_and_audit_stores_fingerprints(
@@ -466,7 +560,11 @@ async def test_reveal_returns_no_value_when_the_audit_row_cannot_commit(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
-    parked = await _read(_operator(PrincipalKind.USER, sub="requester"), reveal=True)
+    parked = await _read(
+        _operator(PrincipalKind.USER, sub="requester", web_session=True),
+        reveal=True,
+        console_value_page=True,
+    )
     assert parked.status == "awaiting_approval", parked.error
     reviewer = _operator(PrincipalKind.USER, sub="reviewer")
     async with get_sessionmaker()() as session:
@@ -483,9 +581,7 @@ async def test_reveal_returns_no_value_when_the_audit_row_cannot_commit(
 
     monkeypatch.setattr(audit_module, "write_audit_row", _raise_audit_commit)
 
-    result = await fetch_approved_reveal(
-        _operator(PrincipalKind.USER, sub="requester"), approved.id
-    )
+    result = await fetch_on_value_page(_operator(PrincipalKind.USER, sub="requester"), approved.id)
 
     assert result.status == "error"
     assert (result.error or "").startswith("audit_commit_failed:")
@@ -702,7 +798,12 @@ async def test_package_read_hides_secret_named_fields_and_keeps_its_plain_fields
         assert device["password_expires_at"] == _EXPIRES_AT
     assert [value for value in _field_values() if value in hidden.model_dump_json()] == []
 
-    revealed = await _read(_operator(PrincipalKind.USER), reveal=True, op_id=op_id)
+    revealed = await _read(
+        _operator(PrincipalKind.USER, web_session=True),
+        reveal=True,
+        op_id=op_id,
+        console_value_page=True,
+    )
 
     assert revealed.status == "ok", revealed.error
     assert revealed.result["devices"][0]["password"] == _PASSWORD
@@ -763,9 +864,14 @@ async def _approval_requests() -> list[ApprovalRequest]:
 
 
 async def _park_approve_and_run(op_id: str, *, reveal: bool) -> Any:
-    """A person's call waits for approval; another person approves and runs it."""
+    """A person's call in the console waits for approval; another person approves it."""
     requester = _operator(PrincipalKind.USER, sub="requester")
-    parked = await _read(requester, reveal=reveal, op_id=op_id)
+    parked = await _read(
+        requester.model_copy(update={"web_session": True}),
+        reveal=reveal,
+        op_id=op_id,
+        console_value_page=True,
+    )
     assert parked.status == "awaiting_approval", parked.error
     request_id = UUID(parked.extras["approval_request_id"])
 
@@ -778,7 +884,7 @@ async def _park_approve_and_run(op_id: str, *, reveal: bool) -> Any:
         return answer
     # A request with a reveal runs only when the person who asked fetches it.
     assert answer.result is None
-    return await fetch_approved_reveal(requester, request_id)
+    return await fetch_on_value_page(requester, request_id)
 
 
 async def test_reveal_choice_survives_the_wait_for_approval(
@@ -843,6 +949,26 @@ def _no_vault_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delitem(_preview._PERMISSION_PREFLIGHTS, "vault.kv.put", raising=False)
 
 
+async def _rerun_over_rest(
+    operator: Operator, request_id: UUID, params: dict[str, Any]
+) -> httpx.Response:
+    """Send a re-run through ``POST /api/v1/approvals/{id}/rerun`` as *operator*."""
+
+    async def _caller() -> Operator:
+        return operator
+
+    app.dependency_overrides[verify_jwt_and_bind] = _caller
+    try:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://testserver"
+        ) as client:
+            return await client.post(
+                f"/api/v1/approvals/{request_id}/rerun", json={"params": params}
+            )
+    finally:
+        app.dependency_overrides.pop(verify_jwt_and_bind, None)
+
+
 async def _register_failing_credential_write(embedding_service: AsyncMock) -> str:
     _credential_write_runs.clear()
     op_id = "vault.kv.put"
@@ -877,89 +1003,70 @@ async def test_a_failed_credential_write_with_a_reveal_does_not_run_again(
             params={"path": "app/db", "reveal_secret": True},
         )
     with pytest.raises(RevealFetchRefusedError) as refused:
-        await fetch_approved_reveal(requester, request.id)
+        await fetch_on_value_page(requester, request.id)
     assert refused.value.code == "already_used"
     assert len(_credential_write_runs) == 1
 
 
 @pytest.mark.usefixtures("_no_vault_preflight")
-async def test_rerun_flag_does_not_turn_on_a_reveal_the_call_did_not_ask_for(
+async def test_a_rerun_with_reveal_secret_is_refused_and_runs_nothing(
     stub_embedding_service: AsyncMock,
 ) -> None:
+    """A person's token sends a failed request again with the flag: refused before the claim."""
     op_id = await _register_failing_credential_write(stub_embedding_service)
     failed = await _park_approve_and_run(op_id, reveal=False)
     assert failed.status == "error", failed.error
     (request,) = await _approval_requests()
     assert request.reveal_secret is False
 
-    outcome = await rerun_failed_request(
-        operator=_operator(PrincipalKind.USER, sub="requester"),
-        request_id=request.id,
-        params={"path": "app/db", "reveal_secret": True},
+    response = await _rerun_over_rest(
+        _operator(PrincipalKind.USER, sub="requester"),
+        request.id,
+        {"path": "app/db", "reveal_secret": True},
     )
 
-    assert outcome.result.status == "ok", outcome.result.error
-    assert outcome.result.result["devices"][0]["password"] == _HIDDEN_FIELD
-    assert [value for value in _field_values() if value in outcome.result.model_dump_json()] == []
+    assert response.status_code == 403, response.text
+    answer = response.json()["detail"]
+    assert answer["status"] == "denied"
+    assert answer["error"] == f"denied: {reveal_refusal_text()}"
+    assert answer["extras"]["reason_code"] == "reveal_console_only"
+    # The handler did not run again: one run, the failed first one.
+    assert len(_credential_write_runs) == 1
+    (still,) = await _approval_requests()
+    assert still.rerun_count == request.rerun_count
+    rows = await _audit_rows("approval.rerun")
+    assert [row.payload["refusal"] for row in rows] == ["reveal_console_only"]
+    assert [value for value in _field_values() if value in response.text] == []
 
 
-async def test_reveal_by_an_agent_is_refused_before_the_call_waits_for_approval(
-    stub_embedding_service: AsyncMock,
+@pytest.mark.usefixtures("_no_vault_preflight")
+async def test_a_rerun_with_reveal_secret_whose_row_fails_gives_the_audit_error(
+    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    op_id = "vault.device.list_from_package"
-    await _register(op_id, _package_device_list, stub_embedding_service, requires_approval=True)
-
-    result = await _read(_operator(PrincipalKind.AGENT), reveal=True, op_id=op_id)
-
-    assert result.status == "denied"
-    assert await _approval_requests() == []
-    (row,) = await _audit_rows(op_id)
-    assert row.payload["result_status"] == "denied"
-
-
-# ---------------------------------------------------------------------------
-# A service principal's reveal waits for a person's approval
-# ---------------------------------------------------------------------------
-
-
-async def test_reveal_by_a_service_principal_waits_for_approval_on_a_read(
-    stub_embedding_service: AsyncMock,
-) -> None:
-    """A read that runs at once for a person waits when a service login asks for the values.
-
-    Nothing runs and no value comes back until a person approves. The
-    approved run returns the values to the requester.
-    """
-    await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
-    service = _operator(PrincipalKind.SERVICE, sub="svc-reader")
-    await give_known_person(service)
-
-    parked = await _read(service, reveal=True)
-
-    assert parked.status == "awaiting_approval", parked.error
-    assert parked.result is None
-    assert [value for value in _planted_values() if value in parked.model_dump_json()] == []
+    """The refusal leaves only after its row is saved; else the audit failure error."""
+    op_id = await _register_failing_credential_write(stub_embedding_service)
+    failed = await _park_approve_and_run(op_id, reveal=False)
+    assert failed.status == "error", failed.error
     (request,) = await _approval_requests()
-    assert request.principal_sub == "svc-reader"
-    assert request.reveal_secret is True
-    assert request.params == {"path": "app/db"}
-    assert all(
-        row.payload.get("result_status") != "ok" for row in await _audit_rows("vault.kv.read")
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr(approval_rerun, "_write_audit_row", _fail)
+    response = await _rerun_over_rest(
+        _operator(PrincipalKind.USER, sub="requester"),
+        request.id,
+        {"path": "app/db", "reveal_secret": True},
     )
 
-    reviewer = _operator(PrincipalKind.USER, sub="reviewer")
-    async with get_sessionmaker()() as session:
-        approved = await approve_request(session, request.id, operator=reviewer)
-        await session.commit()
-    answer = await resume_dispatch_after_approval(operator=reviewer, request=approved, params=None)
-    assert answer.status == WAITING_FOR_REQUESTER
-    assert [value for value in _planted_values() if value in answer.model_dump_json()] == []
-
-    result = await fetch_approved_reveal(service, request.id)
-
-    assert result.status == "ok", result.error
-    assert result.result["data"]["password"] == _PASSWORD
-    assert result.result["data"]["private_key"] == _PRIVATE_KEY
+    assert response.status_code == 503, response.text
+    answer = response.json()["detail"]
+    assert answer["status"] == "error"
+    assert answer["extras"]["error_code"] == "audit_commit_failed"
+    assert answer["extras"]["execution_outcome"] == "not_started"
+    assert answer["extras"]["retry"] is True
+    assert reveal_refusal_text() not in response.text
+    assert len(_credential_write_runs) == 1
 
 
 async def test_service_principal_read_without_the_flag_still_runs_at_once(
@@ -977,12 +1084,12 @@ async def test_service_principal_read_without_the_flag_still_runs_at_once(
 async def test_person_reveal_on_a_secret_read_waits_for_approval(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """``vault.kv.read`` runs at once without the flag; a reveal waits for a person."""
+    """``vault.kv.read`` runs at once without the flag; a reveal in the console waits."""
     await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
-    person = _operator(PrincipalKind.USER)
+    person = _operator(PrincipalKind.USER, web_session=True)
 
     hidden = await _read(person, reveal=False)
-    parked = await _read(person, reveal=True)
+    parked = await _read(person, reveal=True, console_value_page=True)
 
     assert hidden.status == "ok", hidden.error
     assert parked.status == "awaiting_approval", parked.error
@@ -995,39 +1102,16 @@ async def test_person_reveal_on_a_secret_read_waits_for_approval(
 async def test_person_reveal_on_a_plain_read_still_runs_at_once(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """The floor is for a credential read; a plain read's reveal runs at once for a person."""
+    """The floor is for a credential read; a plain read's reveal runs at once in the console."""
     op_id = "vault.device.list_from_package"
     await _register(op_id, _package_device_list, stub_embedding_service)
 
-    result = await _read(_operator(PrincipalKind.USER), reveal=True, op_id=op_id)
-
-    assert result.status == "ok", result.error
-    assert await _approval_requests() == []
-
-
-async def test_reveal_by_a_service_principal_on_a_plain_read_waits_too(
-    stub_embedding_service: AsyncMock,
-) -> None:
-    """Not only a secret read: any operation's reveal waits for a person."""
-    op_id = "vault.device.list_from_package"
-    await _register(op_id, _package_device_list, stub_embedding_service)
-
-    parked = await _read(
-        _operator(PrincipalKind.SERVICE, sub="svc-reader"), reveal=True, op_id=op_id
+    result = await _read(
+        _operator(PrincipalKind.USER, web_session=True),
+        reveal=True,
+        op_id=op_id,
+        console_value_page=True,
     )
 
-    assert parked.status == "awaiting_approval", parked.error
-    assert [value for value in _field_values() if value in parked.model_dump_json()] == []
-    (request,) = await _approval_requests()
-    assert request.reveal_secret is True
-
-
-async def test_agent_reveal_is_still_refused_and_does_not_wait(
-    stub_embedding_service: AsyncMock,
-) -> None:
-    await _register("vault.kv.read", _planted_secret_handler, stub_embedding_service)
-
-    result = await _read(_operator(PrincipalKind.AGENT), reveal=True)
-
-    assert result.status == "denied"
+    assert result.status == "ok", result.error
     assert await _approval_requests() == []

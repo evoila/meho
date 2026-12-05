@@ -938,7 +938,9 @@ def _patch_call_operation(
     """
     received: list[dict[str, Any]] = []
 
-    async def _fake_call_operation(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _fake_call_operation(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         received.append(arguments)
         return envelope
 
@@ -1054,7 +1056,9 @@ def test_operations_ui_run_call_says_no_store_only_when_it_reveals(
     _seed_ingested_op(tenant_id=None)
     _seed_gh_target(tenant_id=_TENANT_A)
 
-    async def _fake_call_operation(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _fake_call_operation(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         if arguments["params"].get("reveal_secret"):
             mark_answer_holds_secret()
         return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
@@ -1116,7 +1120,9 @@ def test_operations_ui_reveal_call_without_fresh_sign_in_runs_nothing(
     _seed_tenant(_TENANT_A, "tenant-a")
     received: list[dict[str, Any]] = []
 
-    async def _recording_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _recording_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         received.append(arguments)
         return {"status": "ok", "op_id": "GET:/user", "result": {}, "extras": {}}
 
@@ -1161,7 +1167,9 @@ def test_operations_ui_reveal_call_with_fresh_sign_in_writes_one_released_row(
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
-    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         mark_answer_holds_secret()
         result = {"name": "app", "password": value}
         return {"status": "ok", "op_id": "GET:/user", "result": result, "extras": {}}
@@ -1220,7 +1228,9 @@ def _post_marked_reveal_call(
 ) -> Any:
     """Post one reveal call whose answer the dispatcher marked; return the response."""
 
-    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         mark_answer_holds_secret()
         return envelope
 
@@ -1382,7 +1392,9 @@ def test_operations_ui_reveal_call_shows_nothing_when_the_sign_in_gets_too_old_d
     _seed_tenant(_TENANT_A, "tenant-a")
     value = "made-up-" + "token-7616"
 
-    async def _revealing_call(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _revealing_call(
+        operator: Any, arguments: dict[str, Any], **_kwargs: Any
+    ) -> dict[str, Any]:
         mark_answer_holds_secret()
         return {"status": "ok", "op_id": "GET:/user", "result": {"password": value}}
 
@@ -1456,7 +1468,7 @@ _OPERATIONS_STAND_IN_RUNS: dict[str, tuple[str, bool]] = {
 def _stand_in_run(monkeypatch: pytest.MonkeyPatch, status: str, *, marked: bool) -> None:
     """The run ends with *status*; the dispatcher marks the answer when *marked*."""
 
-    async def _run(operator: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _run(operator: Any, arguments: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
         if marked:
             mark_answer_holds_secret()
         return {

@@ -309,8 +309,13 @@ async def test_agent_without_connector_id_finds_linux_and_calls_about(
     dispatched: list[dict[str, Any]] = []
 
     async def _fake_call(
-        operator: Operator, arguments: dict[str, Any], *, approved: bool
+        operator: Operator,
+        arguments: dict[str, Any],
+        *,
+        approved: bool,
+        console_value_page: bool = False,
     ) -> dict[str, Any]:
+        assert console_value_page is False
         dispatched.append(arguments)
         return {"status": "ok", "data": {"hostname": "example"}}
 

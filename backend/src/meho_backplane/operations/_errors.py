@@ -975,6 +975,7 @@ def result_audit_commit_failed(
     duration_ms: float,
     *,
     approval_request_id: str | None = None,
+    not_started: bool = False,
 ) -> OperationResult:
     """The handler finished, but its audit record could not be saved.
 
@@ -995,7 +996,30 @@ def result_audit_commit_failed(
     *approval_request_id* is set when the run stopped because a step waits
     for approval. That request was saved before the row and still waits, so
     the caller keeps its id under ``extras.approval_request_id``.
+
+    *not_started* is set for a refusal that ran nothing, such as a refused
+    ``reveal_secret`` call: the refusal leaves only after its audit row is
+    saved. Then ``extras.execution_outcome`` is ``not_started`` and
+    ``extras.retry`` is ``True``, and the answer says the operation did not
+    run. It has no refusal text.
     """
+    if not_started:
+        text = (
+            "MEHO could not save the audit record of this call. "
+            "The operation did not run. It is safe to send the call once more."
+        )
+        return OperationResult(
+            status="error",
+            op_id=op_id,
+            error=f"audit_commit_failed: {text}",
+            duration_ms=duration_ms,
+            extras={
+                "error_code": "audit_commit_failed",
+                "execution_outcome": "not_started",
+                "retry": True,
+                "remediation": text,
+            },
+        )
     remediation = (
         "The operation may have changed the target. Do not run it again. "
         "Check the target's current state, and ask an operator to check "

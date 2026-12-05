@@ -1,21 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A person on MCP gets the value of an approved secret reveal (#6273).
+"""An MCP fetch of an approved secret reveal is refused and uses up nothing.
 
-``call_operation(connector_id, op_id, approval_request_id)`` runs the
-approved ``reveal_secret`` request once for the person who asked, behind the
-``MCP_REVEAL_FETCH`` switch (off by default). These tests check:
+``call_operation(connector_id, op_id, approval_request_id)``, behind the
+``MCP_REVEAL_FETCH`` switch (off by default), runs nothing for an approved
+``reveal_secret`` request: the answer is the fixed sentence and the address
+of the web console. These tests check:
 
 * with the switch off, ``call_operation`` lists no such input and no text
   about it, and a call that sends it is refused as bad input;
-* with it on, an MCP client fetches the value once; the HTTP answer says
-  ``Cache-Control: no-store``; a second fetch is refused with no value;
+* with it on, an MCP fetch is refused, also a second time; nothing is
+  used up, and the value page still gives the value;
 * a wrong operation, extra inputs, another person and an agent are refused
   and do not use up the one-time permission;
-* a person's ``reveal_secret: true`` on a plain read runs at once, with the
-  switch on or off, and its HTTP answer says no-store; the same call
-  without ``reveal_secret`` does not;
+* a person's ``reveal_secret: true`` on a plain read does not run, with the
+  switch on or off: it is refused, and its HTTP answer does not say
+  no-store, as the same call without ``reveal_secret``;
 * a reveal call cannot run in the background: ``reveal_secret: true``
   with ``async: true`` is refused as bad input, and no run starts.
 """
@@ -38,7 +39,7 @@ from meho_backplane.db.models import OperationRun
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.operations import _validate, reset_dispatcher_caches
-from meho_backplane.operations.approved_reveal import fetch_approved_reveal
+from meho_backplane.operations.reveal_console_only import reveal_refusal_text
 from meho_backplane.settings import get_settings
 from tests._reveal_fetch_helpers import (
     CONNECTOR_ID,
@@ -47,6 +48,7 @@ from tests._reveal_fetch_helpers import (
     READ_OP,
     SECRET_VALUE,
     approved_reveal,
+    fetch_on_value_page,
     register_mint_op,
     register_plain_read,
     register_vault_read,
@@ -131,8 +133,8 @@ def _listed_call_operation(client: TestClient) -> dict[str, Any]:
 
 
 async def _value_still_there(request_id: UUID) -> None:
-    """The refused calls did not use up the permission: the owner still gets the value."""
-    result = await fetch_approved_reveal(_REQUESTER, request_id)
+    """The refused calls did not use up the permission: the value page still gives the value."""
+    result = await fetch_on_value_page(_REQUESTER, request_id)
     assert result.status == "ok", result.error
     assert result.result is not None
     assert result.result["data"]["password"] == SECRET_VALUE
@@ -181,42 +183,32 @@ async def test_switch_on_lists_the_input_and_its_text(
 
 
 @pytest.mark.usefixtures("vault_read")
-async def test_mcp_client_fetches_the_value_once_and_a_second_fetch_is_refused(
+async def test_an_mcp_fetch_is_refused_and_uses_up_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, on=True)
     request_id = await approved_reveal(_REQUESTER)
 
-    first = _fetch(client, request_id)
-    assert first.status_code == 200, first.text
-    assert first.headers["cache-control"] == "no-store"
-    assert first.headers["pragma"] == "no-cache"
-    result = first.json()["result"]
-    assert result["isError"] is False
-    assert result["structuredContent"]["status"] == "ok"
-    assert result["structuredContent"]["result"]["data"]["password"] == SECRET_VALUE
-
-    second = _refusal(_fetch(client, request_id))
-    assert second["extras"]["error_code"] == "reveal_already_used"
-    assert second["extras"]["approval_request_id"] == str(request_id)
-    assert "already fetched" in second["error"]
+    for _ in range(2):
+        refused = _refusal(_fetch(client, request_id))
+        assert refused["extras"]["error_code"] == "reveal_console_only"
+        assert refused["extras"]["approval_request_id"] == str(request_id)
+        assert refused["error"] == f"reveal_console_only: {reveal_refusal_text()}"
+    await _value_still_there(request_id)
 
 
 @pytest.mark.usefixtures("vault_read")
 async def test_a_fetch_of_a_new_credential_shows_no_value(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An approved reveal of an operation that makes a new credential shows no value."""
+    """An approved reveal of an operation that makes a new credential is refused too."""
     _switch(monkeypatch, on=True)
     # The stand-in takes no store place: the real operation's params check is not under test.
     monkeypatch.delitem(_validate._PARAMS_CHECKS, MINT_OP, raising=False)
     request_id = await approved_reveal(_REQUESTER, None)
 
-    response = _fetch(client, request_id, op_id=MINT_OP)
-    assert response.status_code == 200, response.text
-    structured = response.json()["result"]["structuredContent"]
-    assert structured["status"] == "ok", structured
-    assert SECRET_VALUE not in response.text
+    refused = _refusal(_fetch(client, request_id, op_id=MINT_OP))
+    assert refused["extras"]["error_code"] == "reveal_console_only"
 
 
 @pytest.mark.usefixtures("vault_read")
@@ -333,7 +325,7 @@ async def test_another_person_or_an_agent_is_refused(
 @pytest.mark.usefixtures("vault_read")
 @pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
 @pytest.mark.parametrize("reveal", [True, False], ids=["reveal", "no-reveal"])
-async def test_an_immediate_reveal_says_no_store(
+async def test_a_token_call_never_says_no_store(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, reveal: bool, switch_on: bool
 ) -> None:
     _switch(monkeypatch, on=switch_on)
@@ -352,15 +344,10 @@ async def test_an_immediate_reveal_says_no_store(
     )
 
     assert response.status_code == 200, response.text
-    result = response.json()["result"]
-    assert result["isError"] is False, result
-    assert (SECRET_VALUE in response.text) is reveal
-    if reveal:
-        assert response.headers["cache-control"] == "no-store"
-        assert response.headers["pragma"] == "no-cache"
-    else:
-        assert response.headers.get("cache-control") != "no-store"
-        assert "pragma" not in response.headers
+    assert ("console_only" in response.text) is reveal
+    assert SECRET_VALUE not in response.text
+    assert response.headers.get("cache-control") != "no-store"
+    assert "pragma" not in response.headers
 
 
 @pytest.mark.usefixtures("vault_read")

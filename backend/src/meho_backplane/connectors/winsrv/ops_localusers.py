@@ -446,12 +446,12 @@ register_plain_fields("winsrv.localuser.list", ("PasswordLastSet", "PasswordExpi
 
 
 def _localuser_set_commands(params: Mapping[str, Any]) -> list[str]:
-    name = params.get("name")
+    name = ps_single_quote(str(params.get("name")))
     values: list[str] = []
     if params.get("full_name") is not None:
-        values.append(f"-FullName '{params['full_name']}'")
+        values.append(f"-FullName {ps_single_quote(str(params['full_name']))}")
     if params.get("description") is not None:
-        values.append(f"-Description '{params['description']}'")
+        values.append(f"-Description {ps_single_quote(str(params['description']))}")
     if params.get("password_never_expires") is not None:
         flag = "$true" if params["password_never_expires"] else "$false"
         values.append(f"-PasswordNeverExpires {flag}")
@@ -470,7 +470,12 @@ def _localuser_set_sentence(params: Mapping[str, Any]) -> str:
             "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
             "description, password_never_expires or enabled. MEHO cannot undo this change."
         )
-    return f"Runs {'; '.join(commands)} on the Windows server. MEHO cannot undo this change."
+    return (
+        "MEHO checks that the call sets at least one of full_name, description, "
+        "password_never_expires or enabled. When a check fails, MEHO refuses the call and "
+        f"sends nothing. Otherwise it runs {'; '.join(commands)} on the Windows server. "
+        "MEHO cannot undo this change."
+    )
 
 
 register_effect_sentence("winsrv.localuser.set", _localuser_set_sentence)

@@ -357,11 +357,12 @@ def _move_sentence(params: Mapping[str, Any]) -> str:
     owner, repo = params.get("owner"), params.get("repo")
     child = params.get("sub_issue_number")
     return (
-        f"Sends POST /repos/{owner}/{repo}/issues/{params.get('issue_number')}/sub_issues "
-        f"to GitHub with the issue #{child} and replace_parent=true. Before it sends, MEHO "
-        f"checks that {owner}/{repo} is the repository of the target and reads #{child}: "
-        "it refuses a pull request and an issue of another repository. "
-        "MEHO cannot undo this change."
+        f"MEHO checks that {owner}/{repo} is the repository of the target. When a check "
+        f"fails, MEHO refuses the call and sends nothing. Otherwise it reads #{child} on "
+        f"GitHub. When #{child} is a pull request or an issue of another repository, MEHO "
+        "refuses the call and sends nothing more. Otherwise it sends POST "
+        f"/repos/{owner}/{repo}/issues/{params.get('issue_number')}/sub_issues to GitHub "
+        f"with the issue #{child} and replace_parent=true. MEHO cannot undo this change."
     )
 
 

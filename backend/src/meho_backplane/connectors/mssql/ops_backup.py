@@ -22,6 +22,7 @@ from meho_backplane.connectors.mssql.ops import (
     MssqlOp,
     _write_response_schema,
 )
+from meho_backplane.connectors.mssql.session import quote_identifier
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 BACKUP_OPS: tuple[MssqlOp, ...] = (
@@ -180,9 +181,12 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
 
 
 def _backup_sentence(params: Mapping[str, Any]) -> str:
+    database = quote_identifier(params.get("database"))
     return (
-        f"Runs BACKUP DATABASE [{params.get('database')}] TO DISK = "
-        f"'{params.get('path')}' WITH INIT on the SQL Server. MEHO cannot undo this change."
+        "MEHO checks the database name. When a check fails, MEHO refuses the call and sends "
+        f"nothing. Otherwise it runs BACKUP DATABASE {database} TO DISK = @P1 WITH INIT on "
+        f"the SQL Server, with @P1 set to the path {params.get('path')}. "
+        "MEHO cannot undo this change."
     )
 
 

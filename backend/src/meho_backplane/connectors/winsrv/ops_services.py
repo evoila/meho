@@ -382,8 +382,9 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
 
 
 def _service_stop_sentence(params: Mapping[str, Any]) -> str:
+    name = ps_single_quote(str(params.get("name")))
     return (
-        f"Runs Stop-Service -Name {params.get('name')} on the Windows server, then reads the "
+        f"Runs Stop-Service -Name {name} on the Windows server, then reads the "
         "state of the service (Get-Service). MEHO cannot undo this change."
     )
 

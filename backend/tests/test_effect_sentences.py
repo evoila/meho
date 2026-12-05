@@ -75,16 +75,16 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
         (
             "POST /repos/example-org/example-repo/issues/80/sub_issues",
             "issue #88 and replace_parent=true",
-            "it refuses a pull request",
+            "When #88 is a pull request",
         ),
     ),
-    "hyperv.power.stop": ({"vm_name": "vm-a"}, ("Runs Stop-VM -Name vm-a -Force",)),
+    "hyperv.power.stop": ({"vm_name": "vm-a"}, ("runs Stop-VM -Name 'vm-a' -Force",)),
     "linux.service.control": (
         {"action": "stop", "unit": "nginx.service"},
-        ("Runs systemctl stop nginx.service", "MEHO checks the action and the unit name"),
+        ("runs systemctl stop nginx.service", "MEHO checks the action and the unit name"),
     ),
-    "msad.computer.unjoin": ({"identity": "PC-01"}, ("Runs Disable-ADAccount -Identity PC-01",)),
-    "msad.user.disable": ({"identity": "jdoe"}, ("Runs Disable-ADAccount -Identity jdoe",)),
+    "msad.computer.unjoin": ({"identity": "PC-01"}, ("Runs Disable-ADAccount -Identity 'PC-01'",)),
+    "msad.user.disable": ({"identity": "jdoe"}, ("Runs Disable-ADAccount -Identity 'jdoe'",)),
     "mssql.backup.database": (
         {"database": "sales", "path": "D:\\backup\\sales.bak"},
         ("BACKUP DATABASE [sales]", "WITH INIT"),
@@ -96,7 +96,7 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "topology.annotate": (
         {"from_name": "svc-a", "kind": "depends-on", "to_name": "db-a"},
         (
-            "Adds the link 'svc-a depends-on db-a'",
+            "adds the link 'svc-a depends-on db-a'",
             "MEHO replaces its note and its evidence link",
             "becomes one that a person owns",
             "It sends nothing to any target",
@@ -109,7 +109,7 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
                 {"from_name": "c", "kind": "depends-on", "to_name": "d"},
             ]
         },
-        ("Sends 2 rows", "Each row adds a link, or changes the link that is there"),
+        ("writes the 2 rows", "Each row adds a link, or changes the link that is there"),
     ),
     "topology.create_node": (
         {"kind": "dns-record", "name": "www"},
@@ -118,20 +118,20 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
     "topology.delete_node": (
         {"node_id": "8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834"},
         (
-            "Deletes the node 8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834",
-            "when a live link still uses it",
-            "The stale links of the node and their notes are deleted with it",
+            "MEHO checks that the node 8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834",
+            "no live link still uses it",
+            "deletes the node from the graph, with its stale links and their notes",
         ),
     ),
     "topology.unannotate": (
         {"edge_id": "3f2d0f1e-4b8a-4c1e-9a55-0e2b7c9d7834"},
-        ("Deletes the link 3f2d0f1e-4b8a-4c1e-9a55-0e2b7c9d7834",),
+        ("MEHO checks that the link 3f2d0f1e-4b8a-4c1e-9a55-0e2b7c9d7834",),
     ),
     "winsrv.localuser.set": (
         {"name": "svc-backup", "enabled": False},
-        ("Runs Disable-LocalUser -Name svc-backup",),
+        ("runs Disable-LocalUser -Name 'svc-backup'",),
     ),
-    "winsrv.service.stop": ({"name": "Spooler"}, ("Runs Stop-Service -Name Spooler",)),
+    "winsrv.service.stop": ({"name": "Spooler"}, ("Runs Stop-Service -Name 'Spooler'",)),
     "winsrv.storage.disk.format": (
         {"disk_number": 2},
         (
@@ -139,7 +139,7 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
             "stops when the disk is not RAW",
             "Initialize-Disk -PartitionStyle GPT",
             "New-Partition -UseMaximumSize -AssignDriveLetter",
-            "Format-Volume -FileSystem NTFS",
+            "Format-Volume -FileSystem 'NTFS'",
         ),
     ),
 }
@@ -265,7 +265,7 @@ async def test_a_secret_shaped_value_is_hidden_in_the_sentence_and_the_echo() ->
     )
     assert effect is not None
     assert "eyJzdWIiOiI3ODM0In0" not in json.dumps(effect)
-    assert "Set-LocalUser -Name svc-backup -Description" in effect["preview"][SENTENCE_KEY]
+    assert "Set-LocalUser -Name 'svc-backup' -Description" in effect["preview"][SENTENCE_KEY]
 
 
 @pytest.mark.asyncio
@@ -283,13 +283,13 @@ async def test_a_secret_shaped_value_is_hidden_in_the_sentence_and_the_echo() ->
             "winsrv.storage.disk.format",
             {"disk_number": 2},
             {"filesystem": "NTFS", "force": False},
-            "Format-Volume -FileSystem NTFS",
+            "Format-Volume -FileSystem 'NTFS'",
         ),
         (
             "linux.service.control",
             {"action": "restart", "unit": "nginx.service"},
             {"daemon_reload": False},
-            "Runs systemctl restart",
+            "runs systemctl restart",
         ),
     ],
 )
@@ -325,7 +325,7 @@ async def test_a_sent_value_wins_over_the_default() -> None:
     )
     assert effect is not None
     assert effect["preview"]["params_echo"]["mode"] == "turnoff"
-    assert "Stop-VM -Name vm-a -TurnOff -Force" in effect["preview"][SENTENCE_KEY]
+    assert "Stop-VM -Name 'vm-a' -TurnOff -Force" in effect["preview"][SENTENCE_KEY]
 
 
 @pytest.mark.asyncio
@@ -344,8 +344,8 @@ async def test_a_parked_call_stores_the_sentence_on_its_approval_request() -> No
     async with get_sessionmaker()() as session:
         row = (await session.execute(select(ApprovalRequest))).scalars().one()
     sentence = row.proposed_effect["preview"][SENTENCE_KEY]
-    assert "Deletes the node 8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834" in sentence
-    assert "a live link still uses it" in sentence
+    assert "MEHO checks that the node 8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834" in sentence
+    assert "no live link still uses it" in sentence
 
 
 async def _card(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -381,6 +381,88 @@ async def test_a_local_user_call_with_only_a_name_says_meho_refuses_it() -> None
         "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
         "description, password_never_expires or enabled. MEHO cannot undo this change."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op_id", "params", "shown"),
+    [
+        (
+            "hyperv.power.stop",
+            {"vm_name": "Build -TurnOff"},
+            "Stop-VM -Name 'Build -TurnOff' -Force",
+        ),
+        (
+            "linux.service.control",
+            {"action": "stop", "unit": "web -x.service"},
+            "systemctl stop 'web -x.service' on",
+        ),
+        ("msad.computer.unjoin", {"identity": "PC -01"}, "-Identity 'PC -01' on"),
+        ("msad.user.disable", {"identity": "j doe -x"}, "-Identity 'j doe -x' on"),
+        (
+            "mssql.backup.database",
+            {"database": "sales -x]y", "path": "D:\\b k\\it's.bak"},
+            "BACKUP DATABASE [sales -x]]y] TO DISK = @P1 WITH INIT",
+        ),
+        (
+            "winsrv.localuser.set",
+            {"name": "svc -x", "description": "it's -Enabled"},
+            "Set-LocalUser -Name 'svc -x' -Description 'it''s -Enabled'",
+        ),
+        ("winsrv.service.stop", {"name": "My -Svc"}, "Stop-Service -Name 'My -Svc' on"),
+        (
+            "winsrv.storage.disk.format",
+            {"disk_number": 2, "drive_letter": "e", "label": "Data -Force"},
+            "-DriveLetter E; and runs Format-Volume -FileSystem 'NTFS' "
+            "-NewFileSystemLabel 'Data -Force'.",
+        ),
+    ],
+)
+async def test_a_value_in_a_shown_command_looks_the_way_meho_sends_it(
+    op_id: str, params: dict[str, Any], shown: str
+) -> None:
+    assert shown in (await _card(op_id, params))[SENTENCE_KEY]
+
+
+#: The texts that name a check of MEHO, and the words that say what a failed check does.
+_CHECKED: dict[str, str] = {
+    "gh.composite.sub_issue_move": "MEHO refuses the call and sends nothing.",
+    "hyperv.power.stop": "MEHO refuses the call and sends nothing.",
+    "linux.service.control": "MEHO refuses the call and sends nothing.",
+    "mssql.backup.database": "MEHO refuses the call and sends nothing.",
+    "pfsense.route.static.add": "MEHO refuses the call and sends nothing.",
+    "winsrv.localuser.set": "MEHO refuses the call and sends nothing.",
+    "winsrv.storage.disk.format": "MEHO refuses the call and sends nothing.",
+    "topology.annotate": "MEHO refuses the call and changes nothing.",
+    "topology.bulk_import": "MEHO refuses the call and changes nothing.",
+    "topology.delete_node": "MEHO refuses the call and changes nothing.",
+    "topology.unannotate": "MEHO refuses the call and changes nothing.",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", sorted(_CASES))
+async def test_a_text_says_what_a_failed_check_does_before_what_the_call_sends(
+    op_id: str,
+) -> None:
+    sentence = (await _card(op_id, dict(_CASES[op_id][0])))[SENTENCE_KEY]
+    if op_id not in _CHECKED:
+        assert "Otherwise" not in sentence, (op_id, sentence)
+        return
+    refused = f"When a check fails, {_CHECKED[op_id]} Otherwise it "
+    assert refused in sentence, (op_id, sentence)
+    assert sentence.index(refused) < sentence.index("Otherwise"), (op_id, sentence)
+
+
+@pytest.mark.asyncio
+async def test_a_route_with_a_wrong_network_is_refused_before_the_firewall_is_read() -> None:
+    sentence = (
+        await _card("pfsense.route.static.add", {"network": "invalid", "gateway": "WAN_GW"})
+    )[SENTENCE_KEY]
+    refused = sentence.index("When a check fails, MEHO refuses the call and sends nothing.")
+    assert refused < sentence.index("reads config.xml")
+    assert "Otherwise it reads config.xml" in sentence
+    assert "It reads config.xml" not in sentence
 
 
 _NETWORK_RULE = """
@@ -484,7 +566,7 @@ async def test_with_the_switch_off_an_agent_reads_the_request_as_without_the_tex
     assert _agent_reads(with_text) == released_reads
     assert SENTENCE_KEY not in json.dumps(released_reads)
     person = _proposed_effect_for(_operator(PrincipalKind.USER), with_text)
-    assert "a live link still uses it" in person["preview"][SENTENCE_KEY]
+    assert "no live link still uses it" in person["preview"][SENTENCE_KEY]
 
 
 def test_an_op_without_a_text_reads_as_before() -> None:

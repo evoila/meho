@@ -672,8 +672,9 @@ USER_OPS: tuple[MsadOp, ...] = (
 
 
 def _user_disable_sentence(params: Mapping[str, Any]) -> str:
+    identity = ps_single_quote(str(params.get("identity")))
     return (
-        f"Runs Disable-ADAccount -Identity {params.get('identity')} on the domain "
+        f"Runs Disable-ADAccount -Identity {identity} on the domain "
         "controller. MEHO cannot undo this change."
     )
 

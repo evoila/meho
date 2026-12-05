@@ -1130,8 +1130,9 @@ def _route_static_add_defaults(params: Mapping[str, Any]) -> dict[str, Any]:
 def _route_static_add_sentence(params: Mapping[str, Any]) -> str:
     network, gateway = params.get("network"), params.get("gateway")
     return (
-        "Before it sends, MEHO checks the network, the gateway name and the description. "
-        f"It reads config.xml on the firewall. MEHO refuses the call when the gateway {gateway} "
+        "MEHO checks the network, the gateway name and the description. When a check fails, "
+        "MEHO refuses the call and sends nothing. Otherwise it reads config.xml on the "
+        f"firewall. MEHO refuses the call when the gateway {gateway} "
         f"is not in it, or when a route to {network} uses another gateway. When a route to "
         f"{network} through {gateway} is there, it sends nothing more. Else it runs a "
         f"pfSsh.php script that adds the route to {network} through the gateway {gateway} "

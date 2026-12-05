@@ -239,7 +239,11 @@ def _stop_sentence(params: Mapping[str, Any]) -> str:
     if mode not in _STOP_MODE_SWITCH:
         return f"MEHO refuses the mode {mode}: it takes shutdown, turnoff or save."
     switch = " ".join(part for part in (_STOP_MODE_SWITCH[mode], "-Force") if part)
-    return f"Runs Stop-VM -Name {params.get('vm_name')} {switch} on the Hyper-V host (mode {mode})."
+    name = ps_single_quote(str(params.get("vm_name")))
+    return (
+        "MEHO checks the mode. When a check fails, MEHO refuses the call and sends nothing. "
+        f"Otherwise it runs Stop-VM -Name {name} {switch} on the Hyper-V host (mode {mode})."
+    )
 
 
 register_effect_sentence(

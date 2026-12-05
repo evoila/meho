@@ -1880,10 +1880,11 @@ register_linux_write_previews()
 
 def _service_control_sentence(params: Mapping[str, Any]) -> str:
     first = "systemctl daemon-reload, then " if params.get("daemon_reload") is True else ""
+    unit = shlex.quote(str(params.get("unit")))
     return (
-        f"Runs {first}systemctl {params.get('action')} {params.get('unit')} on the host, "
-        "over SSH with sudo. Before it sends, MEHO checks the action and the unit name. "
-        "MEHO cannot undo this change."
+        "MEHO checks the action and the unit name. When a check fails, MEHO refuses the "
+        f"call and sends nothing. Otherwise it runs {first}systemctl {params.get('action')} "
+        f"{unit} on the host, over SSH with sudo. MEHO cannot undo this change."
     )
 
 

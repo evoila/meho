@@ -534,19 +534,25 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
 def _disk_format_sentence(params: Mapping[str, Any]) -> str:
     disk = params.get("disk_number")
     letter = params.get("drive_letter")
-    letter_text = f"-DriveLetter {letter}" if letter else "-AssignDriveLetter"
-    label = f" -NewFileSystemLabel '{params['label']}'" if params.get("label") else ""
+    letter_text = f"-DriveLetter {str(letter).upper()}" if letter else "-AssignDriveLetter"
+    label = (
+        f" -NewFileSystemLabel {ps_single_quote(str(params['label']))}"
+        if params.get("label")
+        else ""
+    )
     raw_check = (
         "goes on also when the disk is not RAW (force=true)"
         if params.get("force") is True
         else "stops when the disk is not RAW"
     )
+    filesystem = ps_single_quote(str(params.get("filesystem")))
     return (
-        f"Runs one PowerShell script on the Windows server for disk {disk}. It {raw_check}; "
+        "MEHO checks the disk number, the file system and the drive letter. When a check "
+        "fails, MEHO refuses the call and sends nothing. Otherwise it runs one PowerShell "
+        f"script on the Windows server for disk {disk}. It {raw_check}; "
         "runs Initialize-Disk -PartitionStyle GPT when the disk is RAW; runs New-Partition "
         f"-UseMaximumSize {letter_text}; and runs Format-Volume -FileSystem "
-        f"{params.get('filesystem')}{label}. Before it sends, MEHO checks the disk number, "
-        "the file system and the drive letter. MEHO cannot undo this change."
+        f"{filesystem}{label}. MEHO cannot undo this change."
     )
 
 

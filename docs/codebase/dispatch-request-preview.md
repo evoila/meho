@@ -69,8 +69,9 @@ sees, so it stays off until a before-and-after measurement shows it helps.
   that got its approval mark from its level move
   (`preview_needs_switch.LEVEL_MOVE_OPS`, one connector and one operation
   each) opens its preview as a copy without that mark would; the answer
-  names its new level, reason and verdict (`policy-classification.md`,
-  "Registration checks the level").
+  names its new level, reason and verdict, and with
+  `POLICY_ENGINE_SHADOW` on also its rule and who may approve
+  (`policy-classification.md`, "Registration checks the level").
 - **On:**
   - A typed or composite op that is not a read previews, also when it does
     not carry `requires_approval`. Example: `msad.ou.create` runs at once

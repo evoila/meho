@@ -157,9 +157,11 @@ Two honest limits:
   destructive (for example `vault.kv.put`) is not previewable. It stays
   `status: "unavailable"`, so its secret params never surface.
   An operation that got its approval mark in release 0.50 with its level
-  move (for example `winsrv.service.stop`) also stays
-  `status: "unavailable"` while `PREVIEW_TYPED_WRITES` is off; its call
-  still waits for approval.
+  move (for example `winsrv.service.stop`): while `PREVIEW_TYPED_WRITES`
+  is off, that new mark alone does not open its preview. A rule that
+  opened its preview before still opens it, for example a stored tenant
+  rule that already asks for approval. Its call waits for approval in any
+  case.
   With the backplane switch `PREVIEW_TYPED_WRITES` on (off by default),
   every typed or composite write previews, also one that waits for
   approval only for some callers. The exception is a typed or composite

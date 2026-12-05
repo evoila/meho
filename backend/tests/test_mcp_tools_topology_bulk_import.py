@@ -12,8 +12,9 @@ loop is covered in :mod:`tests.test_topology_ops_approval`):
 * Free dry-run — ``dry_run`` defaults to true; returns the per-row
   create/update/conflict plan, writes nothing (no ``graph_edge`` rows,
   no service audit rows), never parks.
-* Human apply — a human tenant_admin ``dry_run=false`` applies the whole
-  batch immediately (T3 dial inherited), landing every edge.
+* Human apply — a human tenant_admin ``dry_run=false`` call waits for
+  approval (the write has the approval mark). Once approved, the run
+  applies the whole batch and lands every edge.
 * Validation-failing batch — a row naming a missing endpoint surfaces
   every row's diagnostic together on the -32602 ``error.data`` (the
   REST ``422 invalid_bulk`` analogue) and writes nothing.
@@ -46,6 +47,7 @@ from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
+    approve_and_run,
     client_with_operator,  # noqa: F401 — pytest-discovered fixture
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
@@ -200,7 +202,7 @@ async def test_bulk_import_default_dry_run_returns_plan_and_writes_nothing(
 
 
 # ---------------------------------------------------------------------------
-# Human apply — immediate, atomic, all rows land
+# Human apply — waits for approval, then all rows land
 # ---------------------------------------------------------------------------
 
 
@@ -210,7 +212,7 @@ async def test_bulk_import_human_apply_lands_all_edges(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     _seeded_tenant: None,
 ) -> None:
-    """A human tenant_admin ``dry_run=false`` applies the whole batch immediately."""
+    """A human tenant_admin ``dry_run=false`` call waits, then the approved run applies it."""
     client, _op = client_with_operator
     await _seed_node(kind="service", name="svc-a")
     await _seed_node(kind="database", name="db-b")
@@ -230,7 +232,11 @@ async def test_bulk_import_human_apply_lands_all_edges(
 
     body = response.json()
     assert body["result"]["isError"] is False, body
-    payload = json.loads(body["result"]["content"][0]["text"])
+    waiting = json.loads(body["result"]["content"][0]["text"])
+    assert await _count_edges() == 0
+    result = await approve_and_run(waiting)
+    assert result.status == "ok", result
+    payload = result.result
     assert payload["dry_run"] is False
     assert payload["created"] == 2
     # Applied rows carry real edge ids.

@@ -669,11 +669,9 @@ The older mark checks (`hard_to_undo` or `changes_rights` on a `safe`
 level, a delete with no `cannot_be_undone` answer) run on every operation.
 They read what the operation declares.
 
-Two built-in operations of the moved groups have the `hard_to_undo` mark
-their facts give: `vault.auth.approle.write` is `stops` (it declares
-`changes_rights=True` and `cannot_be_undone=False`), and
+One moved operation has the `hard_to_undo` mark its facts give:
 `spaces.member.disable` is `deletes` (it declares `deletes=True` and
-`cannot_be_undone=True`). The mark of each changes no level in force.
+`cannot_be_undone=True`). The mark changes no level in force.
 
 An operation that got `requires_approval=True` in its code from its level
 move is in `operations/preview_needs_switch.py` (`LEVEL_MOVE_OPS`). Each
@@ -697,7 +695,12 @@ in exactly four fields: `safety_level` and `requires_approval` are those of
 the row in force, `policy_verdict` is the verdict that row gives, and
 `policy_reason` is main's text with the new level and verdict. Only one
 verdict changes: `gh.composite.sub_issue_move` was `safe` and ran at once
-for an agent, and it is `dangerous` and waits. The keyed fields
+for an agent, and it is `dangerous` and waits. The test runs once more
+with `POLICY_ENGINE_SHADOW` on. That switch adds two fields, and for a
+moved operation both name the row in force too: `approvers` lists who may
+approve at the level in force, and `policy_rule` is main's rule with the
+new level word. For `gh.composite.sub_issue_move` the rule is the one for a
+call made with a token at `dangerous`. The keyed fields
 `preview_hash` and `params_digest` are not compared: their key is new in
 every process. The same test file compares whether the preview opens for
 every operation: for no stored override, for an approval override set to

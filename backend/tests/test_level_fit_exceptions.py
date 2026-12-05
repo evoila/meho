@@ -65,6 +65,7 @@ from meho_backplane.operations.typed_register import (
     register_typed_operation,
 )
 from meho_backplane.policy.store import connector_id_of
+from meho_backplane.policy.who_approves import approvers_from_routes
 from meho_backplane.settings import get_settings
 from tests.approval_table import register_all_descriptors
 from tests.test_operations_request_preview import _FakeTarget, _make_operator
@@ -471,6 +472,9 @@ async def test_a_stored_always_wait_gives_the_moved_operations_main_s_preview_an
 _KEYED_FIELDS = frozenset({"preview_hash", "params_digest"})
 #: The fields of a moved operation's answer that name the row in force.
 _LEVEL_FIELDS = frozenset({"safety_level", "requires_approval", "policy_reason", "policy_verdict"})
+#: The two fields that ``POLICY_ENGINE_SHADOW`` adds to a preview answer.
+#: For a moved operation they name the row in force too.
+_SHADOW_FIELDS = frozenset({"policy_rule", "approvers"})
 
 
 async def _full_preview_answers(rows: list[EndpointDescriptor]) -> dict[str, dict[str, Any]]:
@@ -501,20 +505,49 @@ def _sha256(answer: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(answer, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+def _rule_in_force(
+    on_main: dict[str, Any], main_rule: dict[str, Any] | None, level: str, verdict: str
+) -> dict[str, Any] | None:
+    """The ``policy_rule`` that a moved op's answer gives at the level in force.
+
+    When the verdict stays, it is main's rule with the new level word. When
+    the verdict changes, it is the rule of a call made with a token, at the
+    new level.
+    """
+    if verdict != on_main["policy_verdict"]:
+        return {
+            "decided": False,
+            "rule_id": "token_runs_only_safe",
+            "source": "floor",
+            "text": (
+                f"risk level {level}: a call made with a token runs only safe operations at once"
+            ),
+        }
+    if main_rule is None:
+        return None
+    old = f"risk level {on_main['safety_level']}:"
+    return {**main_rule, "text": main_rule["text"].replace(old, f"risk level {level}:")}
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shadow", ["false", "true"])
 async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, shadow: str
 ) -> None:
-    """Switch off: every answer equals main's; a moved op differs only in its four level fields.
+    """Switch off: every answer equals main's; a moved op differs only in its level fields.
 
     A moved op's ``safety_level`` and ``requires_approval`` are those of the
     row in force, its ``policy_verdict`` is the one its row in force gives,
     and its ``policy_reason`` is main's text with the new level word and the
-    new verdict word.
+    new verdict word. With ``POLICY_ENGINE_SHADOW`` on, two more fields name
+    the row in force: ``approvers`` lists who may approve at the level in
+    force, and ``policy_rule`` is main's rule with the new level word.
     """
     monkeypatch.setenv("CUSTOM_POLICY", "false")
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
+    monkeypatch.setenv("POLICY_ENGINE_SHADOW", shadow)
     get_settings.cache_clear()
+    on = shadow == "true"
     stored = json.loads(_ON_MAIN.read_text(encoding="utf-8"))
     moved = stored["full_answers_moved"]
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
@@ -526,7 +559,8 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     # sorted JSON object; on a difference, the digest of each answer of this
     # run is listed, to compare with a dump of main.
     unmoved = {key: answer for key, answer in sorted(answers.items()) if key not in moved}
-    assert _sha256(unmoved) == stored["unmoved_answers_sha256"], "\n".join(
+    digest = stored["unmoved_answers_sha256_shadow" if on else "unmoved_answers_sha256"]
+    assert _sha256(unmoved) == digest, "\n".join(
         f"{key} {_sha256(answer)}" for key, answer in unmoved.items()
     )
     verdict_changed = set()
@@ -535,7 +569,8 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
             continue
         on_main = moved[key]
         differ = {f for f in set(answer) | set(on_main) if answer.get(f) != on_main.get(f)}
-        assert differ <= _LEVEL_FIELDS, (key, sorted(differ - _LEVEL_FIELDS))
+        allowed = _LEVEL_FIELDS | _SHADOW_FIELDS if on else _LEVEL_FIELDS
+        assert differ <= allowed, (key, sorted(differ - allowed))
         connector_id, op_id = key.split(" ")
         row = next(r for r in rows if connector_id_of(r) == connector_id and r.op_id == op_id)
         in_force = await lookup_descriptor(
@@ -559,6 +594,24 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
             .replace(f"({on_main['safety_level']})", f"({in_force.safety_level})")
             .replace(f"verdict={on_main['policy_verdict']}", f"verdict={expected}")
         ), key
+        if on:
+            assert answer["policy_rule"] == _rule_in_force(
+                on_main,
+                stored["policy_rules_moved_shadow"][key],
+                in_force.safety_level,
+                expected,
+            ), key
+            who = approvers_from_routes(
+                None,
+                connector_id=connector_id,
+                op_id=op_id,
+                level=in_force.safety_level,
+                category=in_force.policy_category,
+                install_category=in_force.policy_install_category,
+            )
+            assert answer["approvers"] == (
+                list(who.groups) if expected == "needs-approval" else []
+            ), key
         if answer["policy_verdict"] != on_main["policy_verdict"]:
             verdict_changed.add(key)
     assert verdict_changed == {"gh-rest-3 gh.composite.sub_issue_move"}

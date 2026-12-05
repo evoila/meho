@@ -1768,5 +1768,322 @@
       "source_kind": "typed",
       "status": "error"
     }
+  },
+  "shadow_how": "The same answers with POLICY_ENGINE_SHADOW on: it adds the fields policy_rule and approvers and changes no other field. unmoved_answers_sha256_shadow: one sha256 of the answers of every operation that does not move its level, made as unmoved_answers_sha256. policy_rules_moved_shadow: the policy_rule of each operation that moves its level.",
+  "unmoved_answers_sha256_shadow": "75a14c246a7127ba037541e8deac77ef301d55d880c8c8ea9c2a25afefdd0239",
+  "policy_rules_moved_shadow": {
+    "bind9-ssh-9.x bind9.config.reload": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "gh-rest-3 gh.composite.repo_create": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "gh-rest-3 gh.composite.sub_issue_move": {
+      "decided": false,
+      "rule_id": "agent.safe",
+      "source": "default",
+      "text": "agent default for safe"
+    },
+    "hyperv-ssh-2022.x hyperv.power.stop": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "linux-ssh-1.x linux.firewall.confirm": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "linux-ssh-1.x linux.http.head": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "linux-ssh-1.x linux.service.control": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.computer.join-prestage": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.computer.unjoin": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.domain.machine-account-quota.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.domain.password-policy.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.group.add-member": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.group.create": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.group.remove-member": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.ou.grant-create-child": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.ou.revoke-create-child": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.user.create": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.user.disable": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.user.enable": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.user.set-password": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "mssql-tds-2022.x mssql.backup.database": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "pfsense-ssh-2.7 pfsense.diag.ping": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "pfsense-ssh-2.7 pfsense.openvpn.csc.sync": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "pfsense-ssh-2.7 pfsense.route.static.add": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "spaces-records-1.x spaces.import": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "spaces-records-1.x spaces.member.disable": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "spaces-records-1.x spaces.reassign": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "spaces-records-1.x spaces.unassign": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "targets-registry-1.x targets.register": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "targets-registry-1.x targets.update": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "tools-admin-1.x tools.sign_out": null,
+    "topology-graph-1.x topology.annotate": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "topology-graph-1.x topology.bulk_import": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "topology-graph-1.x topology.create_node": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "topology-graph-1.x topology.delete_node": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "topology-graph-1.x topology.unannotate": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "vault-1.x vault.kv.generate": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "vault-1.x vault.kv.patch": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "vault-1.x vault.kv.put": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "windns-ssh-2016.x windns.forwarder.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "windns-ssh-2016.x windns.zone.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.localuser.create": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.localuser.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.service.restart": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.service.stop": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.storage.disk.format": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.storage.iscsi.connect": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "winsrv-ssh-2022.x winsrv.time.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "wsfc-ssh-2022.x wsfc.cluster.test": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "wsfc-ssh-2022.x wsfc.groups.move": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "wsfc-ssh-2022.x wsfc.nodes.pause": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "wsfc-ssh-2022.x wsfc.nodes.resume": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "wsfc-ssh-2022.x wsfc.witness.set": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    }
   }
 }

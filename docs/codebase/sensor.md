@@ -353,7 +353,11 @@ before a `count`: `{"field": "connection_state", "op": "ne", "value":
   tick the offender sample (next section) holds the matching rows, so
   it names the hosts.
 - A rule without `where` evaluates as before; its evidence
-  has no new keys.
+  has no new keys. Its stored form, export file and API replies have no
+  `where` key either, so the file still imports on an older release.
+- `value` is required; `null` is a valid value (it matches rows without
+  the field). The CLI refuses a `where` without `value`, and an edit
+  keeps a `value` of `null`.
 
 Tests: `tests/test_checks_assertion_where.py`.
 

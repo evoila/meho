@@ -18,7 +18,10 @@ import pytest
 from pydantic import ValidationError
 
 from meho_backplane.checks import AssertionOutcome, AssertionSpec, evaluate_assertion
+from meho_backplane.checks.dashboard_file import _file_sensor
 from meho_backplane.checks.evaluate import _EVIDENCE_SAMPLE_LIMIT
+from meho_backplane.checks.sensor_edit import SensorUpdate, _merge
+from meho_backplane.db.models import Sensor
 
 NOW = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
 
@@ -178,3 +181,56 @@ def test_a_stored_rule_without_where_still_parses() -> None:
     spec = AssertionSpec.model_validate(stored)
     assert spec.select.where is None
     assert evaluate_assertion(spec, {"total": 3}, now=NOW).state == "critical"
+
+
+_NO_FILTER: dict[str, Any] = {
+    "select": {"path": "$.total"},
+    "compare": {"type": "threshold", "op": "gt", "critical": 0},
+}
+
+
+def _sensor_row(assertion: dict[str, Any]) -> Sensor:
+    return Sensor(
+        name="hosts",
+        connector_id="vmware-rest-9.0",
+        op_id="vmware.host.list",
+        target=None,
+        params={},
+        assertion=assertion,
+        cadence_kind="interval",
+        interval_seconds=60,
+        cron_expr=None,
+        timezone="UTC",
+        severity="critical",
+        for_seconds=0,
+        retry_times=0,
+        retry_backoff_seconds=15,
+        identity_sub="__sensor__",
+    )
+
+
+def test_a_rule_without_where_dumps_without_the_key() -> None:
+    dumped = AssertionSpec.model_validate(_NO_FILTER).model_dump(mode="json")
+    assert dumped["select"] == {"path": "$.total", "aggregate": None}
+
+
+def test_a_rule_with_where_dumps_the_filter() -> None:
+    spec = AssertionSpec.model_validate({"select": _NOT_CONNECTED, "compare": _ANY_IS_CRITICAL})
+    assert spec.model_dump(mode="json")["select"]["where"] == _NOT_CONNECTED["where"]
+
+
+def test_export_of_a_rule_without_where_has_no_where_key() -> None:
+    exported = _file_sensor(_sensor_row(_NO_FILTER)).model_dump(mode="json")
+    assert "where" not in exported["assertion"]["select"]
+
+
+def test_an_edit_keeps_a_where_value_of_null() -> None:
+    row = _sensor_row(_NO_FILTER)
+    where = {"field": "state", "op": "eq", "value": None}
+    patch = SensorUpdate.model_validate(
+        {"assertion": {"select": {**_NOT_CONNECTED, "where": where}, "compare": _ANY_IS_CRITICAL}}
+    )
+    merged = _merge(row, patch)
+    assert merged.assertion.select.where is not None
+    assert merged.assertion.select.where.value is None
+    assert merged.assertion.model_dump(mode="json")["select"]["where"] == where

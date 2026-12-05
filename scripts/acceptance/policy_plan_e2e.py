@@ -366,14 +366,15 @@ class Runner:
 
         It renews the admin's token first, so it can reject also after a long
         run. When that fails, it keeps the error in :attr:`cleanup_renewal`
-        and still makes every call below; a call that fails is a ``[left]``
-        line.
+        and still makes every call below with the token in hand, which may
+        still work; a call that fails is a ``[left]`` line.
         """
         if self.s.admin.key.can_renew:
             try:
                 self.s.admin.key.renew()
             except RenewalError as exc:
                 self.cleanup_renewal = exc
+                self.s.admin.key.renew_only_on_401()
         for ref, name in self.open_refs.items():
             try:
                 self._look_up(ref, name)

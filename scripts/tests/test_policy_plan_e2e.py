@@ -1217,9 +1217,51 @@ class RenewalTest(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn(
             "the clean-up could not renew a token: "
-            "the token of the login admin could not be renewed (HTTP 0)",
+            "the token of the login admin could not be renewed (HTTP 503)",
             err,
         )
+
+    def test_a_failed_cleanup_renewal_still_rejects_with_the_token_in_hand(self) -> None:
+        # Each token lives 300 seconds. At the clean-up it is 151 seconds old, so its
+        # renewal is due, but it still works. The token address answers HTTP 503.
+        clock = [0.0]
+        self.install.expires_in = 300
+        real_reject_all = runner_module.Runner.reject_all
+        fake = self.install
+
+        def reject_all(runner: Any) -> None:
+            clock[0] = 151.0
+            fake.token_answer = (503, {"error": "temporarily_unavailable"})
+            real_reject_all(runner)
+
+        with (
+            unittest.mock.patch("policy_plan_install._now", lambda: clock[0]),
+            unittest.mock.patch.object(runner_module.Runner, "reject_all", reject_all),
+        ):
+            code, text, err, _ = self.renewing_run()
+        self.assertEqual(len(self.install.renewals), len(LOGINS))
+        self.assertTrue(self.install.requests)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn(f"rejected at the end: {len(self.install.requests)}; may still wait: 0", text)
+        self.assertNotIn("[left]", text)
+        self.assertEqual(code, 1, text)
+        self.assertIn("could not be renewed (HTTP 503)", err)
+
+    def test_a_reject_with_http_401_and_a_broken_body_renews_and_retries_once(self) -> None:
+        self.install.broken_reject_401_once = True
+        code, text, _, _ = self.renewing_run()
+        self.assertEqual(code, 0, text)
+        # One renewal per login at its first use, the clean-up's renewal, and one after the 401.
+        self.assertEqual(self.install.token_paths.count(TOKEN_PATH), len(LOGINS) + 2)
+        self.assertEqual(self.install.renewals[-2:], ["admin", "admin"])
+        paths = [x["path"] for x in self.install.log]
+        rejects = [path for path in paths if path.endswith("/reject")]
+        self.assertEqual(len(rejects), len(self.install.requests) + 1)
+        self.assertEqual(rejects[0], rejects[1])
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn(f"rejected at the end: {len(self.install.requests)}; may still wait: 0", text)
 
     def test_a_renewal_that_fails_before_a_call_leaves_no_work_reference_open(self) -> None:
         real_rest = runner_module.Install.rest
@@ -1279,8 +1321,8 @@ class KeyTest(unittest.TestCase):
             install.broken_renewals_after = 0
             broken = Renewal(install.url + TOKEN_PATH, CLIENT_ID)
             key = Key("admin", TOKENS["admin"], Hider(), REFRESH["admin"], broken)
-            # An HTTP 503 whose body breaks off.
-            with self.assertRaisesRegex(RenewalError, r"could not be renewed \(HTTP 0\)"):
+            # An HTTP 503 whose body breaks off keeps its HTTP code.
+            with self.assertRaisesRegex(RenewalError, r"could not be renewed \(HTTP 503\)"):
                 key.token()
         # No answer at all: nothing listens on that address any more.
         key = Key("admin", TOKENS["admin"], Hider(), REFRESH["admin"], renewal)

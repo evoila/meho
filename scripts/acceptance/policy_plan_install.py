@@ -127,8 +127,8 @@ def _open(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes, 
             try:
                 return exc.code, dict(exc.headers.items()), exc.read(), ""
             except (OSError, ValueError, http.client.HTTPException) as fault:
-                # An error answer whose body breaks off is no answer either.
-                return 0, {}, b"", type(fault).__name__
+                # The body broke off, but the HTTP code came: keep it, so a 401 stays a 401.
+                return exc.code, {}, b"", type(fault).__name__
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # A broken answer is no answer. Only the kind of fault is kept.
         return 0, {}, b"", type(exc).__name__
@@ -183,6 +183,10 @@ class Key:
         if self._renew_at is not None and _now() >= self._renew_at:
             self.renew()
         return self._token
+
+    def renew_only_on_401(self) -> None:
+        """Send the token in hand from now on; renew it only when MEHO answers HTTP 401."""
+        self._renew_at = None
 
     def renew(self) -> None:
         """Get a new token, or raise :class:`RenewalError`."""

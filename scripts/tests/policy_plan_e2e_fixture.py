@@ -207,6 +207,8 @@ class FakeInstall:
         self.all_expired = False
         #: (code, body) of every answer of the token address, when set.
         self.token_answer: tuple[int, Any] | None = None
+        #: The next reject answers HTTP 401 with a body that breaks off.
+        self.broken_reject_401_once = False
         #: After this many renewals, the token address gives an HTTP 503 whose body breaks off.
         self.broken_renewals_after: int | None = None
         #: Renewed token -> login; refresh token that still works -> login.
@@ -492,6 +494,15 @@ class FakeInstall:
             return
         if path == "/api/v1/operations/preview" and LOGINS[login]["role"] == "Reader":
             h._send(403, {"detail": "insufficient_role"})
+            return
+        if path.endswith("/reject") and self.broken_reject_401_once:
+            self.broken_reject_401_once = False
+            h.send_response(401)
+            h.send_header("Content-Type", "application/json")
+            h.send_header("Content-Length", "100")
+            h.end_headers()
+            h.wfile.write(b'{"de')
+            h.close_connection = True
             return
         if path.endswith("/reject") and self.broken_reject_once:
             self.broken_reject_once = False

@@ -92,6 +92,41 @@ def test_each_kind_fails_and_names_the_row(
     assert "1 change(s), 1 not approved" in out
 
 
+_WHO_MAY = {
+    "never_covered_custom_policy": "delete_shaped",
+    "role_floor": "tenant_admin",
+    "requester_check": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "change"),
+    [
+        ("lost_never_custom_policy", {"never_covered_custom_policy": None}),
+        ("lost_role", {"role_floor": None}),
+        ("lost_role", {"role_floor": "operator"}),
+        ("lost_requester_check", {"requester_check": False}),
+    ],
+)
+def test_who_may_call_and_what_a_grant_covers_never_widen(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], kind: str, change: dict[str, Any]
+) -> None:
+    assert _judge(tmp_path, [_row(**_WHO_MAY)], [_row(**{**_WHO_MAY, **change})]) == 1
+    out = capfd.readouterr().out
+    assert f"vault.kv.put (vault-1.x): {kind}" in out
+    assert "1 change(s), 1 not approved" in out
+
+
+def test_who_may_call_is_compared_only_when_the_base_has_the_column(tmp_path: Path) -> None:
+    assert _judge(tmp_path, [_row()], [_row(role_floor=None, requester_check=False)]) == 0
+    assert _judge(tmp_path, [_row(role_floor=None)], [_row(**_WHO_MAY)]) == 0
+
+
+def test_an_unknown_role_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit, match="unknown role"):
+        _judge(tmp_path, [_row(**_WHO_MAY)], [_row(**{**_WHO_MAY, "role_floor": "boss"})])
+
+
 def test_a_credential_use_row_that_becomes_a_read_left_credential(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:

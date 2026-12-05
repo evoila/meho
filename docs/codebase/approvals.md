@@ -6452,7 +6452,8 @@ of the steps each run went through (`operations/composite_steps.py`):
     that hides its values) is `run_again` only when both hold:
     - the read is on the short list of reads that only read, and change and
       store nothing on any system (`_READS_SAFE_TO_SEND_AGAIN`:
-      `vault.kv.read`, `vault.kv.list`, `vault.kv.compare`);
+      `vault.kv.read`, `vault.kv.list`, `vault.kv.compare`,
+      `vault.kv.read_hidden`);
     - its policy let it go ahead with no person: the verdict was "go
       ahead", and no person's approval cleared it (its own, or the approval
       of the run). For a `dispatch_child` read the dispatcher tells the
@@ -6974,9 +6975,13 @@ Details: [`service-principal-grants.md`](service-principal-grants.md#sandbox-mod
 
 The table holds, for every operation of the core: its class, its risk
 level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). It also holds ten facts that the
-operation declares in its code (see "What a call does" in
-[policy-classification.md](policy-classification.md)):
+from `never_covered_reason`, or `null`). That answer has two columns:
+
+- `never_covered`: the answer with the policy switch `CUSTOM_POLICY` off.
+- `never_covered_custom_policy`: the answer with the switch on.
+
+It also holds ten facts that the operation declares in its code (see
+"What a call does" in [policy-classification.md](policy-classification.md)):
 
 - `effect`: `read`, `change` or `null` (not declared).
 - `deletes`: `true`, `false` or `null` (not declared).

@@ -732,8 +732,9 @@ target registration) is documented in
 | `vault.kv.folder.delete` | `list_secrets` + `read_secret_metadata` + `delete_secret_versions` | dangerous | `write` |
 | `vault.kv.compare` | `read_secret_version` (per copy) | safe | `credential_read` |
 | `vault.kv.generate` | `read_secret_version` + `create_or_update_secret` | caution | `credential_mint` |
+| `vault.kv.read_hidden` | `read_secret_version` | safe | `credential_read` |
 
-All ten register into operation group `kv`.
+All eleven register into operation group `kv`.
 
 **What `vault.kv.read` returns.** The answer keeps the key names under
 `data` and the `version`. Every value is hidden as
@@ -748,9 +749,50 @@ value with "Show value" in the console or
 `meho secret read --approval <id> --field <name>`: the read runs then,
 once, within 15 minutes of the approval, and MEHO stores no value
 ([approvals.md](approvals.md#an-approved-secret-reveal-runs-when-the-person-who-asked-fetches-it)).
-`vault.kv.list` and `vault.kv.compare` return no secret value, so they
-stay `safe` and run at once. See
+`vault.kv.list`, `vault.kv.compare` and `vault.kv.read_hidden` return
+no secret value, so they stay `safe` and run at once. See
 [redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals).
+
+**Key names only (`vault.kv.read_hidden`, `ops_kv_read_hidden.py`).**
+Reads one entry with the caller's own Vault login and the same tenant guard
+as `vault.kv.read`, and returns only the key names and the version
+metadata. It never returns a value.
+
+- Params: those of `vault.kv.read`. A call with `reveal_secret` is refused
+  with `invalid_params` (`register_reveal_refused` in
+  `operations/_secret_values.py`). The mark is set when
+  `ops_kv_read_hidden.py` is loaded, so it does not depend on the order in
+  which a process starts.
+- Answer: `{keys, version, created_time, deletion_time, destroyed}`.
+  `keys` are the sorted key names of `data.data`. `custom_metadata` is
+  left out: a person may have filled it with anything.
+- Each part of Vault's answer is checked for its type and format:
+  `data.data` is a map with text keys, `version` a whole number of 1 or
+  more (not true or false), `created_time` an RFC 3339 timestamp,
+  `deletion_time` empty or such a timestamp, `destroyed` true or false.
+  A timestamp is a date, a time, and `Z` or an offset with hours 00 to 23
+  and minutes 00 to 59. The offset is checked before the time is read.
+  The answer holds the parsed values: times are written again in UTC, and
+  an empty `deletion_time` becomes `null`.
+- `data.data` may be missing only when the version is destroyed, or its
+  `deletion_time` has passed. Such a version has `keys: []`, also when
+  `data.data` is there; its shape is still checked. A missing `data.data`
+  with a deletion time in the future is an error.
+- Anything else is an error for the whole call. The error names the part
+  (for example `data.metadata.deletion_time`), never a value.
+- Vault answers a deleted or destroyed version with a `404` that still
+  holds the metadata. The op asks hvac to raise every `404`. It keeps the
+  body only when the body proves that the version is gone: `data.data` is
+  missing or null, and `destroyed` is true or `deletion_time` is a valid
+  timestamp that has passed. Any other `404` stays an error, also one with
+  a data map or a deletion time in the future. That error holds nothing of
+  the body: the op raises a new hvac `InvalidPath` with only the method and
+  the address, and no link to hvac's own error. The caller gets the same
+  error as `vault.kv.read` gives for a `404` with an empty body, and the
+  body reaches no log, audit row or traceback.
+- The op id is on `_CREDENTIAL_READ_OPS` and on
+  `_VAULT_NO_SECRET_VALUE_OPS`: the backplane gets the values from Vault
+  and drops them, so the flight recorder never stores the vendor body.
 
 **Make a password (`vault.kv.generate`, `ops_kv_generate.py`).** Makes a
 random password that meets a product's rules and stores it in one KV field.
@@ -983,7 +1025,7 @@ The G6 broadcast publisher emits an aggregate-only payload for
 derived **from the op-id**, not a per-descriptor field:
 `broadcast.events.classify_op` consults the `_CREDENTIAL_READ_OPS`
 allowlist (for this connector `{vault.kv.read, vault.kv.list,
-vault.kv.compare}`), the
+vault.kv.compare, vault.kv.read_hidden}`), the
 `_CREDENTIAL_WRITE_OPS` allowlist (for this connector `{vault.kv.put,
 vault.kv.patch, vault.auth.userpass.write,
 vault.auth.userpass.update_password}`; the Kubernetes connector declares
@@ -1050,7 +1092,8 @@ once G11.7-T1 (#1401) routed human principals hitting a
 `requires_approval` op to the **approval queue** (park for review)
 instead of hard-denying — so the gate no longer blocks the operator,
 it parks the write. The read ops (`vault.kv.read` / `vault.kv.list` /
-`vault.kv.versions`, and `vault.kv.compare`) set it `False`. Every
+`vault.kv.versions`, `vault.kv.compare` and `vault.kv.read_hidden`) set
+it `False`. Every
 spec in `_KV_OP_SPECS` states `safety_level` and `requires_approval`,
 and the registration loop passes the spec through as it is.
 `safety_level` also decides what runs at once (`operations/_validate.py`):
@@ -1280,6 +1323,45 @@ login-phase failure (any `VaultClientError` subclass:
 `VaultUnreachableError`, `VaultRoleDeniedError`) from read-phase
 failure (anything else). An unreachable or sealed Vault therefore never
 surfaces a raw traceback to the agent.
+
+The Vault client follows no redirect, also not on the same host. Both
+places that build a Vault client set this: `_build_client` in
+`auth/vault.py` and the unwrap client of the satellite runner in
+`connectors/_shared/wrapped_creds.py`. Each passes
+`allow_redirects=False` to hvac and adds one response hook
+(`stop_at_redirect`) to the session that hvac makes itself. So the client
+keeps the transport settings of hvac: the CA file (`VAULT_CACERT`), the
+client certificate, the proxies and the timeout.
+
+A 3xx answer ends the call with `VaultRedirectError` (a
+`VaultClientError`), and no request goes to the redirect address. The
+answer holds the fixed sentence "The secret store answered with a
+redirect. MEHO does not follow a redirect." It names no address. The
+server log event `vault_redirect_not_followed` holds the status
+(`store_status`) and the host of the redirect (`redirect_host`), with no
+path and no query. A `Location` that cannot be read gives the same
+sentence and the same event, with `<unparseable-location>` as the host.
+
+Every caller answers this error as a failed Vault call:
+
+- The scheduler's token check answers "not ok" with the reason
+  `redirect_not_followed`. It writes no `scheduler_vault_token_dead`
+  event, as a redirect says nothing about the token. Its renew logs the
+  failure. Neither raises.
+- A scheduler read or write raises `SchedulerVaultBrokerError`, so the
+  read falls back to the environment value.
+- The health probe answers "not ok".
+- The token revoke at the end of a call is a clean-up. A redirect there
+  is logged and not followed, and the call keeps its own result.
+- The runner's unwrap error holds the fixed redirect sentence.
+
+The address settings must be the final address of Vault: `VAULT_ADDR` for
+the backplane and `MEHO_RUNNER_VAULT_ADDR` for the satellite runner. A
+proxy in front of Vault that answers with a redirect (for example from
+http to https) ends the call. A standby node of a Vault cluster forwards
+a request to the active node and sends no redirect. It answers with a
+redirect to the active node only when it cannot forward the request. In
+that case, point the address at the active node.
 
 Two pre-flight rejections raise **before** any Vault round-trip and so
 land as read-phase `connector_error`s with their own

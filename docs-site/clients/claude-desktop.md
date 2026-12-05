@@ -296,7 +296,10 @@ public-CA deploy needs neither.
 ## Prerequisites
 
 - Claude Desktop on a machine **on the internal network / VPN**.
-- [Node.js](https://nodejs.org/) (for `npx`), which spawns the shim.
+- [Node.js](https://nodejs.org/) 20.18.1 or newer (for `npx`), which
+  spawns the shim. On an older Node.js the shim stops with an error.
+  Check the version with `node --version`. Some Linux systems ship an
+  older one: Ubuntu 24.04, for example, ships Node.js 18.
 - The `meho` CLI installed and `meho login` working from the same
   machine ([The meho CLI](cli.md)) — it proves TLS trust and the realm
   before you add the shim's moving parts.

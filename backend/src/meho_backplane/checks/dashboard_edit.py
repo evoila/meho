@@ -30,6 +30,7 @@ from meho_backplane.checks.dashboard_schemas import (
     _MAX_MEMBERS,
     _NAME_MAX_LENGTH,
     DashboardDetail,
+    NoAnswerState,
     NotifyMinState,
     normalise_notify_email,
 )
@@ -63,6 +64,8 @@ class DashboardUpdate(BaseModel):
       string turns mail off.
     * ``notify_min_state`` -- the state a change must reach before mail is
       sent.
+    * ``no_answer_state`` -- what a member check without an answer counts
+      as: ``degraded`` or ``critical``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -72,6 +75,7 @@ class DashboardUpdate(BaseModel):
     remove_sensor_ids: list[uuid.UUID] | None = Field(default=None, max_length=_MAX_MEMBERS)
     notify_email: str | None = None
     notify_min_state: NotifyMinState | None = None
+    no_answer_state: NoAnswerState | None = None
 
     @field_validator("notify_email", mode="after")
     @classmethod
@@ -116,6 +120,7 @@ def _settings(row: CheckDashboard) -> dict[str, Any]:
         "name": row.name,
         "notify_email": row.notify_email,
         "notify_min_state": row.notify_min_state,
+        "no_answer_state": row.no_answer_state,
     }
 
 
@@ -127,6 +132,8 @@ def _new_settings(row: CheckDashboard, patch: DashboardUpdate) -> dict[str, Any]
         new["notify_email"] = patch.notify_email or None
     if patch.notify_min_state is not None:
         new["notify_min_state"] = patch.notify_min_state
+    if patch.no_answer_state is not None:
+        new["no_answer_state"] = patch.no_answer_state
     return new
 
 
@@ -161,6 +168,7 @@ async def _apply(
     row.name = new["name"]
     row.notify_email = new["notify_email"]
     row.notify_min_state = new["notify_min_state"]
+    row.no_answer_state = new["no_answer_state"]
     if to_remove:
         await session.execute(
             delete(CheckDashboardSensor).where(

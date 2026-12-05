@@ -247,6 +247,8 @@ _MARKED_TYPES = {
     "PasswordStoredNotSetError",
     # bind9.record.add: fixed sentences about a refused zone edit; no zone data, no value.
     "ZoneEditRefusedError",
+    # Vault: a fixed sentence about a redirect it did not follow; no address.
+    "VaultRedirectError",
 }
 
 

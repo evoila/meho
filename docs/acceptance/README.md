@@ -23,6 +23,7 @@ Copyright (c) 2026 evoila Group
 | [`rollback.md`](./rollback.md) | 3 — `helm rollback meho` verified end-to-end with a non-trivial schema diff |
 | [`green-counter.md`](./green-counter.md) | 4 + 5 — 5-consecutive-merged-PR green-smoke counter + a `targets.yaml` entry for the lab's MEHO |
 | [`custom-policy-check.md`](./custom-policy-check.md) | The custom policy checks on a sandbox install (`scripts/acceptance/custom-policy-check.sh`) |
+| [`policy-plan-e2e.md`](./policy-plan-e2e.md) | The policy plan's tables, run as test cases on a test install (`scripts/acceptance/policy_plan_e2e.py`) |
 
 The `green-counter.md` contract is the producer-side spec; the
 counter implementation and the `targets.yaml` entry land on the

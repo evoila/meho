@@ -13,6 +13,9 @@ The grid, in this order (the first step that fits decides):
 
 1. ``destructive`` waits (``model:destructive_waits``). Nothing below
    changes it.
+   A call whose level in force always waits (*always_waits*, an imported
+   operation with no preview) waits too (``model:always_waits``): no cell
+   and no cover lets it run.
 2. An operation rule (``approvals.operations``) waits
    (``model:operation_waits``).
 3. ``safe`` runs (``model:safe_runs``).
@@ -157,13 +160,19 @@ def decide(
     limits: AgentLimits,
     op_rule: OperationRule | None,
     cover: Cover | None,
+    *,
+    always_waits: bool,
 ) -> ModelAnswer:
     """Run or wait for one call; see the grid in the module docstring.
 
     A *level* that is not one of the four counts as ``destructive``.
+    *always_waits* is :attr:`~meho_backplane.policy.level.LevelInForce.always_waits`.
+    It has no default: every caller must say it.
     """
     if level not in LEVELS or level == "destructive":
         return ModelAnswer("wait", "model:destructive_waits")
+    if always_waits:
+        return ModelAnswer("wait", "model:always_waits")
     if op_rule is not None:
         return ModelAnswer("wait", "model:operation_waits")
     if level == "safe":

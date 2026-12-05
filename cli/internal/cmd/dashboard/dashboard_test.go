@@ -214,6 +214,9 @@ func TestBuildCreateBodyMinimal(t *testing.T) {
 	if body.NotifyMinState != nil {
 		t.Errorf("notify_min_state should stay nil when omitted; got %+v", body.NotifyMinState)
 	}
+	if body.NoAnswerState != nil {
+		t.Errorf("no_answer_state should stay nil when omitted; got %+v", body.NoAnswerState)
+	}
 	// Omitted investigator_prompt keeps the pre-#2721 briefing.
 	if body.InvestigatorPrompt != nil {
 		t.Errorf("investigator_prompt should stay nil when omitted; got %+v", body.InvestigatorPrompt)
@@ -229,10 +232,14 @@ func TestBuildCreateBodyFull(t *testing.T) {
 			Description:        "prod glance",
 			NotifyEmail:        "oncall@example.com",
 			NotifyMinState:     "degraded",
+			NoAnswerState:      "critical",
 			InvestigatorPrompt: "check the SAN controller first",
 		},
 		sensorIDs, &tenantID,
 	)
+	if body.NoAnswerState == nil || string(*body.NoAnswerState) != "critical" {
+		t.Errorf("no_answer_state not forwarded; got %+v", body.NoAnswerState)
+	}
 	if body.Description == nil || *body.Description != "prod glance" {
 		t.Errorf("description not forwarded; got %+v", body.Description)
 	}
@@ -282,6 +289,30 @@ func TestValidateNotifyMinState(t *testing.T) {
 		if err := validateNotifyMinState(bad); err == nil {
 			t.Errorf("validateNotifyMinState(%q) = nil; want an error", bad)
 		}
+	}
+}
+
+func TestValidateNoAnswerState(t *testing.T) {
+	for _, ok := range []string{"", "degraded", "critical"} {
+		if err := validateNoAnswerState(ok); err != nil {
+			t.Errorf("validateNoAnswerState(%q) = %v; want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"ok", "unknown", "CRITICAL", "skip"} {
+		if err := validateNoAnswerState(bad); err == nil {
+			t.Errorf("validateNoAnswerState(%q) = nil; want an error", bad)
+		}
+	}
+}
+
+func TestRunCreateRejectsInvalidNoAnswerState(t *testing.T) {
+	cmd, _, stderr := newRunCmd(t)
+	err := runCreate(cmd, createOptions{Name: "prod-health", NoAnswerState: "unknown"})
+	if err == nil {
+		t.Fatalf("expected an error for an out-of-vocabulary --no-answer-state")
+	}
+	if !strings.Contains(stderr.String(), "no-answer-state") {
+		t.Errorf("expected the flag name in the refusal; got %q", stderr.String())
 	}
 }
 

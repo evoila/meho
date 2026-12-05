@@ -2,51 +2,24 @@
   SPDX-License-Identifier: Apache-2.0
   Copyright (c) 2026 evoila Group
 
-  Broadcast feed fragment (Task #868 work items #3/#4). This is BOTH the
-  feed body included by ``feed.html`` on initial page load AND the
-  standalone fragment ``GET /ui/broadcast/feed`` returns on a filter
-  submit. The filter bar ``hx-get``s the fragment route and swaps it
-  into ``#broadcast-feed`` with ``hx-swap="outerHTML"``; HTMX
-  auto-processes the swapped content, so the ``sse`` extension tears
-  down the prior subscription (the replaced node) and opens the new one
-  pointed at ``stream_endpoint`` -- the bridge URL carrying the active
-  server-side filters (principal/target).
-
-  The feed shows only announcements that trusted agents publish on
-  purpose (#3736, #3762). People read them here; they cannot publish.
-  Operations are not on Broadcast: the audit log is their record.
-
-  The ``broadcastFeed`` Alpine controller wraps the WHOLE fragment so a
-  filter re-render replaces the SSE subscription AND resets the in-DOM
-  ``events`` array (the prior filter's rows must not linger).
-
-  Wall-monitor variant (Task #869, work item #5)
-  ----------------------------------------------
-  When included with ``wall=True`` (from ``broadcast/wall.html``) the
-  fragment renders the maximised team-room layout: the list scrolls
-  within the available height and ``autoScroll`` keeps the newest event
-  in view, and the rows render taller (the ``wall`` flag is forwarded to
-  ``_event_row.html``). The SSE wiring, controller and 1000-row cap
-  are all unchanged -- only the visual density differs.
-  ``wall`` defaults to ``False`` so the in-chrome feed view (which never
-  passes it) renders exactly as before.
+  Broadcast live feed fragment. Seeds recent announcements from a JSON
+  data island so the Live tab opens populated immediately, then prepends
+  real-time SSE events from ``stream_endpoint``.
 -#}
 {% set wall = wall | default(false) %}
+{% set _seed_events = initial_events | default([]) %}
 <div
   id="broadcast-feed"
   class="rounded-box border border-base-300 bg-base-100 {% if wall %}flex h-full flex-col overflow-hidden{% else %}overflow-hidden{% endif %}"
   x-data='broadcastFeed({
     cap: {{ in_dom_row_cap }},
-    autoScroll: {{ wall | tojson }}
+    autoScroll: {{ wall | tojson }},
+    seedFrom: "broadcast-live-data"
   })'
 >
-  {# ---------- SSE sink ----------
-     Hidden element the sse extension binds the EventSource listener to.
-     ``sse-connect`` points at the bridge with the active server-side
-     filters embedded; ``sse-swap="broadcast"`` subscribes to the feed's
-     ``event: broadcast`` frames. We cancel the default swap in
-     ``htmx:sse-before-message`` and route the data through Alpine.
-  -#}
+  <script type="application/json" id="broadcast-live-data">{{ _seed_events | tojson }}</script>
+
+  {# ---------- SSE sink ---------- #}
   <div
     hx-ext="sse"
     sse-connect="{{ stream_endpoint }}"
@@ -58,50 +31,42 @@
     x-on:htmx:sse-error="onSseError()"
   ></div>
 
-  {# ---------- Status bar -- connection + visible/cap row counts ---------- #}
+  {# ---------- Status bar ---------- #}
   <div
-    class="flex items-center justify-end gap-3 border-b border-base-300 px-3 py-1.5 text-xs text-muted"
+    class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300 bg-base-200/40 px-4 py-2 text-xs text-muted"
   >
-    <span class="flex items-center gap-1" aria-live="polite">
+    <span class="flex items-center gap-2" aria-live="polite">
       <span
         class="inline-block h-2 w-2 rounded-full"
         :class="connected ? 'bg-success' : 'bg-warning'"
         aria-hidden="true"
       ></span>
-      <span x-text="connected ? 'live' : 'connecting…'"></span>
+      <span class="font-medium" x-text="connected ? 'Live stream connected' : 'Connecting to live stream…'"></span>
     </span>
-    <span aria-live="polite" x-text="visibleEvents.length + ' / {{ in_dom_row_cap }} rows'"></span>
+    <div class="flex items-center gap-3 tabular-nums">
+      <span
+        aria-live="polite"
+        x-text="visibleEvents.length === totalAnnouncements ? (visibleEvents.length + ' / {{ in_dom_row_cap }} announcements') : ('Showing ' + visibleEvents.length + ' of ' + totalAnnouncements)"
+      ></span>
+    </div>
   </div>
 
-  {# ---------- Column header row -- mirrors the grid in _event_row.html. ---------- #}
-  <div
-    class="hidden grid-cols-12 gap-2 border-b border-base-300 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-subtle sm:grid"
-  >
-    <span class="col-span-2">Time</span>
-    <span class="col-span-2">Agent</span>
-    <span class="col-span-3">Announcement</span>
-    <span class="col-span-1">Phase</span>
-    <span class="col-span-2">Targets</span>
-    <span class="col-span-2">Claim</span>
-  </div>
-
-  {# ---------- Empty state (work item #8) ----------
-     Shown until the first matching announcement lands. -#}
+  {# ---------- Empty state ---------- #}
   <div
     x-show="visibleEvents.length === 0"
-    class="px-3 py-10 text-center text-sm text-muted"
+    class="px-4 py-12 text-center text-sm text-muted"
     id="broadcast-empty-state"
   >
-    No agent announcements match your filters yet. Agents publish them when
-    they start, update or finish work. Try another principal or target, or
-    wait for new announcements.
+    <p
+      class="font-medium text-base-content"
+      x-text="totalAnnouncements > 0 ? 'No announcements match your search or phase filter.' : 'No agent announcements match your filters yet.'"
+    >No agent announcements match your filters yet.</p>
+    <p class="mt-1 text-xs text-subtle">
+      Agents publish notes here when they start, update, or finish work.
+    </p>
   </div>
 
-  {# ---------- Live list -- newest first ----------
-     Each event renders via the server-authored row partial. ``:key``
-     keeps Alpine's DOM diff stable as rows prepend + trim. In wall mode the list scrolls within the available height
-     and ``x-ref="list"`` lets the controller keep the newest (top) row
-     in view as events prepend. -#}
+  {# ---------- Live list -- newest first ---------- #}
   <ul
     x-show="visibleEvents.length > 0"
     class="divide-y divide-base-300{% if wall %} min-h-0 flex-1 overflow-y-auto{% endif %}"

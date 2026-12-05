@@ -37,6 +37,7 @@
   server-authored ``broadcast/_event_row.html`` partial.
 -#}
 {% extends "base.html" %}
+{% from "_icons.html" import icon %}
 {% from "_tenant_label.html" import tenant_label %}
 
 {% block page_title %}Broadcast &middot; MEHO Operator Console{% endblock %}
@@ -59,15 +60,15 @@
        Opens the no-chrome full-screen wall view in a new tab so the
        team-room monitor can be cast independently of the operator's
        working session. -#}
-    <a
-      href="/ui/broadcast?wall=1"
-      target="_blank"
-      rel="noopener"
-      class="btn btn-outline btn-sm"
-    >
-      <span aria-hidden="true">&#x1F5B5;</span>
-      Wall mode
-    </a>
+      <a
+        href="/ui/broadcast?wall=1"
+        target="_blank"
+        rel="noopener"
+        class="btn btn-outline btn-sm gap-1.5"
+      >
+        {{ icon("monitor", class="size-4") }}
+        Wall mode
+      </a>
   </header>
 
   {# ---------- Live / Last-24h tabs (work item #6) ----------

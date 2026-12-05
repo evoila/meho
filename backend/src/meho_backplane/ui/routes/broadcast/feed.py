@@ -339,7 +339,7 @@ def build_feed_router() -> APIRouter:
     router.add_api_route(
         "/ui/broadcast",
         _page_handler,
-        methods=["GET"],
+        methods=["GET", "HEAD"],
         name="ui_broadcast_feed",
         response_class=HTMLResponse,
     )

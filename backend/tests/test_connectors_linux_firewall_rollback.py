@@ -861,10 +861,10 @@ async def test_confirm_refuses_a_bad_rollback_id_before_ssh(rollback_id: Any) ->
     dial.assert_not_awaited()
 
 
-def test_confirm_op_is_caution_and_waits_for_approval() -> None:
+def test_confirm_op_is_dangerous_and_waits_for_approval() -> None:
     (op,) = FIREWALL_ROLLBACK_OPS
     assert op.op_id == "linux.firewall.confirm"
     assert op.group_key == "firewall"
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
     assert op.parameter_schema["required"] == ["rollback_id"]

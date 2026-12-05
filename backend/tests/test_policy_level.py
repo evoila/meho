@@ -283,7 +283,7 @@ def test_a_credential_write_on_a_high_risk_target_is_destructive() -> None:
     assert level_in_force(put, high_risk=True) == LevelInForce(
         "destructive", ("code_level", "high_risk_target")
     )
-    assert level_in_force(put, high_risk=False).level == "caution"
+    assert level_in_force(put, high_risk=False).level == "dangerous"
 
 
 def test_a_credential_mint_on_a_high_risk_target_is_destructive() -> None:
@@ -323,7 +323,7 @@ def test_a_change_of_rights_inside_meho_is_destructive_without_a_target() -> Non
         "destructive", ("code_level", "inside_meho")
     )
     assert level_in_force(_op("topology.annotate"), high_risk=False) == LevelInForce(
-        "caution", ("code_level",)
+        "dangerous", ("code_level",)
     )
 
 

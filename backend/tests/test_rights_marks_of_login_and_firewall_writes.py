@@ -331,7 +331,7 @@ _REMOVE = "windns.record.remove"
 async def test_a_grant_or_a_run_approval_covers_a_call_that_changes_rights(
     monkeypatch: pytest.MonkeyPatch, handler_calls: list[str], switch_on: bool, cover: str
 ) -> None:
-    """A ``caution`` operation with ``changes_rights`` and a service login's grant or run approval.
+    """A ``dangerous``, rights-changing operation and a service login's grant or run approval.
 
     With the switch off, the call runs at once. With ``CUSTOM_POLICY`` on, the
     fixed rule ``target_rights_waits`` holds: the call waits for a person.
@@ -343,7 +343,7 @@ async def test_a_grant_or_a_run_approval_covers_a_call_that_changes_rights(
         if row.tenant_id is None and row.op_id == _ENABLE
     ]
     assert (row.safety_level, row.changes_rights, row.requires_approval) == (
-        "caution",
+        "dangerous",
         True,
         False,
     )

@@ -25,7 +25,7 @@ Bounded on purpose
 
 The op changes nothing on the firewall. ``host`` is an address the caller
 gives and the firewall connects to it, so the field carries the
-caller-address marker: the op runs at risk level ``caution`` and waits for
+caller-address marker: the op runs at risk level ``dangerous`` and waits for
 a person's approval (:mod:`meho_backplane.operations.caller_address`).
 
 FreeBSD ``ping(8)`` (pfSense 2.7 runs FreeBSD 14) takes ``-4`` / ``-6``,
@@ -396,7 +396,7 @@ DIAG_OPS: tuple[PfSenseOp, ...] = (
         response_schema=_PING_RESPONSE_SCHEMA,
         group_key="diagnostics",
         tags=("read-only", "diagnostics", "ping", "routing", "pfsense"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         llm_instructions=_PING_LLM_INSTRUCTIONS,
         effect="read",

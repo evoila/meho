@@ -470,7 +470,7 @@ class WindowsDnsConnector(SshConnector):
     async def windows_dns_zone_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for the ``windns.zone.set`` op (caution, approval)."""
+        """Bound-method shim for the ``windns.zone.set`` op (dangerous, approval)."""
         from meho_backplane.connectors.windows_dns.ops_zone_settings import (
             windows_dns_zone_set as _h,
         )
@@ -490,7 +490,7 @@ class WindowsDnsConnector(SshConnector):
     async def windows_dns_forwarder_set(
         self, target: Target, params: dict[str, Any], operator: Operator | None = None
     ) -> dict[str, Any]:
-        """Bound-method shim for the ``windns.forwarder.set`` op (caution, approval)."""
+        """Bound-method shim for the ``windns.forwarder.set`` op (dangerous, approval)."""
         from meho_backplane.connectors.windows_dns.ops_forwarder import (
             windows_dns_forwarder_set as _h,
         )

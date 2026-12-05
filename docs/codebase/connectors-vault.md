@@ -725,13 +725,13 @@ target registration) is documented in
 | `vault.kv.read` | `read_secret_version` | safe | `credential_read` |
 | `vault.kv.list` | `list_secrets` | safe | `credential_read` |
 | `vault.kv.versions` | `read_secret_metadata` | safe | `read` |
-| `vault.kv.put` | `create_or_update_secret` | caution | `credential_write` |
-| `vault.kv.patch` | `patch` | caution | `credential_write` |
+| `vault.kv.put` | `create_or_update_secret` | dangerous | `credential_write` |
+| `vault.kv.patch` | `patch` | dangerous | `credential_write` |
 | `vault.kv.delete` | `delete_secret_versions` | dangerous | `write` |
 | `vault.kv.metadata.delete` | `delete_metadata_and_all_versions` | destructive | `write` |
 | `vault.kv.folder.delete` | `list_secrets` + `read_secret_metadata` + `delete_secret_versions` | dangerous | `write` |
 | `vault.kv.compare` | `read_secret_version` (per copy) | safe | `credential_read` |
-| `vault.kv.generate` | `read_secret_version` + `create_or_update_secret` | caution | `credential_mint` |
+| `vault.kv.generate` | `read_secret_version` + `create_or_update_secret` | dangerous | `credential_mint` |
 | `vault.kv.read_hidden` | `read_secret_version` | safe | `credential_read` |
 
 All eleven register into operation group `kv`.
@@ -1084,9 +1084,9 @@ A name that a Vault operation puts into a Vault path (for example `username`, `r
 
 ## Approval gating
 
-The mutating KV ops — `vault.kv.put` (`caution`), `vault.kv.patch`
-(`caution`), `vault.kv.delete` (`dangerous`), `vault.kv.metadata.delete`
-(`destructive`, #3424), `vault.kv.folder.delete` (`dangerous`), `vault.kv.generate` (`caution`) — register `requires_approval=True` (G3.15-T1
+The mutating KV ops — `vault.kv.put` (`dangerous`), `vault.kv.patch`
+(`dangerous`), `vault.kv.delete` (`dangerous`), `vault.kv.metadata.delete`
+(`destructive`, #3424), `vault.kv.folder.delete` (`dangerous`), `vault.kv.generate` (`dangerous`) — register `requires_approval=True` (G3.15-T1
 #1409). The flag became meaningful
 once G11.7-T1 (#1401) routed human principals hitting a
 `requires_approval` op to the **approval queue** (park for review)

@@ -636,7 +636,7 @@ async def vault_kv_put(operator: Operator, target: Any, params: dict[str, Any]) 
     """Write a new version of a KV v2 secret.
 
     Op-id: ``vault.kv.put``. Mutating (``op_class=write``,
-    ``safety_level=caution``). Delegates to hvac's
+    ``safety_level=dangerous``). Delegates to hvac's
     ``secrets.kv.v2.create_or_update_secret`` (``POST
     /v1/<mount>/data/<path>``). The structural unwrap raises on a
     malformed hvac payload so the dispatcher reports a structured
@@ -783,7 +783,7 @@ async def vault_kv_patch(operator: Operator, target: Any, params: dict[str, Any]
     """Merge fields onto the current version of a KV v2 secret.
 
     Op-id: ``vault.kv.patch``. Mutating (``op_class=credential_write``,
-    ``safety_level=caution``, ``requires_approval=True``). Delegates to
+    ``safety_level=dangerous``, ``requires_approval=True``). Delegates to
     hvac's ``secrets.kv.v2.patch``. hvac 2.4.0 does not send Vault's
     native ``PATCH``; it runs two requests:
 
@@ -1548,7 +1548,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "path via the operator's OIDC-forwarded JWT. Mutating — KV "
             "v2 keeps version history; the write replaces the latest "
             "version wholesale (no merge). Optional Check-And-Set guard "
-            "('cas'). safety_level=caution; the production-path "
+            "('cas'). The production-path "
             "approval gate routes humans to the approval queue "
             "(G11.7-T1 #1401). Failures land as a connector_error "
             "OperationResult with extras.exception_class naming the "
@@ -1558,7 +1558,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PUT_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "caution",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PUT_LLM_INSTRUCTIONS,
     },
@@ -1578,7 +1578,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
             "JWT, writing the result as a new version. Mutating partial "
             "write — top-level keys absent from the request are kept (unlike "
             "kv.put, which replaces wholesale). The secret must already "
-            "exist. safety_level=caution; requires_approval=True routes "
+            "exist. requires_approval=True routes "
             "humans to the approval queue (G11.7-T1 #1401). Failures "
             "land as a connector_error OperationResult with "
             "extras.exception_class naming the failure class."
@@ -1587,7 +1587,7 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "response_schema": _VAULT_KV_PATCH_RESPONSE_SCHEMA,
         "hard_to_undo": "overwrites",
         "tags": ["write", "secret-write"],
-        "safety_level": "caution",
+        "safety_level": "dangerous",
         "requires_approval": True,
         "llm_instructions": _VAULT_KV_PATCH_LLM_INSTRUCTIONS,
     },
@@ -1721,7 +1721,7 @@ async def register_vault_typed_operations(
     approval queue instead of hard-denying — so the gate parks the write
     for review rather than blocking the operator. The read ops
     (``kv.read`` / ``kv.list`` / ``kv.versions``) omit the key and default
-    ``False``. ``safety_level`` (``caution`` for ``kv.put`` /
+    ``False``. ``safety_level`` (``dangerous`` for ``kv.put`` /
     ``kv.patch``, ``dangerous`` for ``kv.delete``, ``destructive`` for
     the permanent ``kv.metadata.delete``, #3424) is the orthogonal posture
     signal.

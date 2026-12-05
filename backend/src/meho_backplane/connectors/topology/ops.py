@@ -18,21 +18,15 @@ their audit rows (``audit_log.path``), so the dispatcher's own
 ``method="DISPATCH"`` row and the service's domain row correlate on the
 same ``path`` value.
 
-Approval posture — the load-bearing dial (#2537):
+Approval:
 
-* ``safety_level="caution"`` + ``requires_approval=False`` decides who
-  waits for approval in
-  :func:`~meho_backplane.operations._validate.policy_gate`. The write
-  goes to the durable :class:`~meho_backplane.db.models.ApprovalRequest`
-  queue for:
-
-  - an agent (the AGENT verdict floor, ``_SAFETY_DEFAULT["caution"]`` →
-    ``needs-approval`` in :mod:`meho_backplane.auth.permissions`);
-  - a service login without a standing grant that covers the write;
-  - a person's call made with a token (MCP, the CLI, the REST dispatch
-    route).
-
-  A person in the web interface runs the write at once.
+* Each write declares that it cannot be undone (``cannot_be_undone=True``).
+  It registers at ``safety_level="dangerous"`` with
+  ``requires_approval=True`` until it has a preview with a blast-radius
+  statement (``operations/level_exceptions.py``). A call waits until a
+  person approves it, unless a standing grant or a run approval covers it,
+  in the durable :class:`~meho_backplane.db.models.ApprovalRequest` queue
+  (:func:`~meho_backplane.operations._validate.policy_gate`).
 * The REST graph writes in :mod:`meho_backplane.api.v1.topology` do not
   go through this gate. They are for people only: a machine login gets
   403 there and uses these operations instead.
@@ -42,11 +36,7 @@ Approval posture — the load-bearing dial (#2537):
   the policy gate refuses a person with a lower role on every path
   (``call_operation``, the REST dispatch route, the CLI), and the
   approval queue refuses an approver with a lower role.
-* NOT ``requires_approval=True`` — that would park humans too (G11.7-T1
-  #1401), which the task explicitly rejects.
-* NOT ``safety_level="dangerous"`` — that would DENY agents by default
-  rather than park them, defeating the propose-then-approve loop. The
-  graph writes still declare ``cannot_be_undone``: for example
+* The graph writes declare ``cannot_be_undone``: for example
   ``topology.create_node`` makes a discovered node curated, with a new
   owner, and no operation sets that back.
 * ``topology.delete_node`` sets ``hard_to_undo="deletes"``: a node made
@@ -377,9 +367,8 @@ async def topology_bulk_import(
 # ---------------------------------------------------------------------------
 
 #: Per-op registration payloads. The shared coordinates (product /
-#: version / impl_id / group / safety posture) are applied by the
-#: registrar loop below so the agents-park / humans-immediate dial is
-#: set in exactly one place.
+#: version / impl_id / group / risk level) are applied by the
+#: registrar loop below, in one place.
 _OPERATION_SPECS: tuple[dict[str, Any], ...] = (
     {
         "op_id": TOPOLOGY_ANNOTATE_OP_ID,
@@ -592,11 +581,8 @@ async def register_topology_graph_operations(
     ``embedding_service`` kwarg is the test seam every connector
     registrar carries.
 
-    ``safety_level="caution"`` + ``requires_approval=False`` makes agents,
-    service logins without a grant and token calls wait, while a person
-    in the web interface runs the write at once — see the module
-    docstring for why neither ``requires_approval=True`` nor
-    ``safety_level="dangerous"`` fits.
+    Every write is ``dangerous`` and waits for a person's approval, unless a
+    standing grant or a run approval covers it (see the module docstring).
     """
     for spec in _OPERATION_SPECS:
         await register_typed_operation(
@@ -605,8 +591,8 @@ async def register_topology_graph_operations(
             impl_id="topology-graph",
             group_key=_GROUP_KEY,
             when_to_use=_GROUP_WHEN_TO_USE,
-            safety_level="caution",
-            requires_approval=False,
+            safety_level="dangerous",
+            requires_approval=True,
             embedding_service=embedding_service,
             **spec,
         )

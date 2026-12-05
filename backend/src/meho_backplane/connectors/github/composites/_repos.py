@@ -37,7 +37,7 @@ only ever name one path part.
 Governance posture
 ------------------
 
-A change, registered ``safety_level="caution"`` /
+A change, registered ``safety_level="dangerous"`` /
 ``requires_approval=True`` (see :mod:`._register`). Every write waits
 for approval. The composite is the reviewed unit: the dispatcher gates
 it via ``policy_gate`` before invoking the handler, so the one write it

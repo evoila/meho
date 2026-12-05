@@ -208,8 +208,8 @@ async def spaces_member_disable(
     Op-id: ``spaces.member.disable``. The member's current row ends and a
     new row with state ``disabled`` starts. When that leaves the space with
     no active owner, the answer lists the space's current assignments: they
-    wait for reassignment. Nothing is deleted. The person's company account
-    is not touched, and no Keycloak call is made.
+    wait for reassignment. The ended row stays as history. The person's
+    company account is not touched, and no Keycloak call is made.
     """
     require_enabled()
     space_id = parse_uuid(params, "space_id")

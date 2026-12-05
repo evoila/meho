@@ -332,7 +332,7 @@ async def fetch_backup_history(
 async def backup_database(
     target: Any, operator: Operator | None, database: str, path: str
 ) -> dict[str, Any]:
-    """``BACKUP DATABASE ... TO DISK`` — caution (creates a file, overwrites an older one).
+    """``BACKUP DATABASE ... TO DISK`` — dangerous (creates a file, overwrites an older one).
 
     The database name rides :func:`quote_identifier_for_bound_statement`
     (identifier, not bindable — bracket-escaped **and** ``%``-doubled because

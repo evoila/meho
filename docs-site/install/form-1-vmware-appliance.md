@@ -237,9 +237,10 @@ own disk.
    for example `https://meho.example.com/ui/`. When the browser still
    warns about the certificate, stop: it does not trust the CA yet. Some
    browsers keep their own list of CAs. Then add the file there too.
-   Log in with the first-login password. The login page asks you to set a
-   new password and to set up an authenticator app for one-time codes.
-   Then it shows twelve recovery codes. Keep them in your key store.
+   Log in with the first-login password. The login page asks you to set
+   up an authenticator app for one-time codes, then to set a new
+   password, then for your email, first name and last name. Then it
+   shows twelve recovery codes. Keep them in your key store.
 
 7. **Delete the three files.** MEHO does not need them, and an update
    does not write them again:

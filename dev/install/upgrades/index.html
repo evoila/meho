@@ -4492,6 +4492,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>With the built-in parts and the certificate the install makes, the CA of that certificate is in the ConfigMap <code>&lt;release&gt;-core-ca</code> (key <code>ca.crt</code>), so a person needs no right to read Secrets to get it. A new Job fills it after each install, upgrade and rollback, and the key <code>status</code> says why when <code>ca.crt</code> is empty. With your own TLS Secret there is no such ConfigMap: you hand out your own CA. The certificate MEHO sends is the same.</td>
+<td>Update the image tag, and a pinned image digest, together with the chart. With an older image the new Job only prints one line, the upgrade goes on, and the ConfigMap stays empty. To get the CA, run <code>kubectl -n &lt;namespace&gt; get configmap &lt;release&gt;-core-ca -o jsonpath='{.data.ca\.crt}' &gt; meho-ca.crt</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td><code>APPROVAL_ALLOW_DELEGATED_DECISION</code> is gone. A delegated decision (an approve or reject whose reason ends with an <code>Instructed-by:</code> block) is allowed only while test mode <code>YOLO_MODE</code> is on. The chart key <code>config.approvalAllowDelegatedDecision</code> is refused by Helm. <code>features.approval_queue.delegated_decision_posture</code> on <code>GET /ready</code> is gone; <code>features.approval_queue.yolo_mode</code> shows test mode instead. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.</td>
 <td>Remove <code>config.approvalAllowDelegatedDecision</code> from your Helm values before the upgrade, else <code>helm upgrade</code> fails. An install that needs delegated decisions must be a test install with test mode on.</td>
 </tr>

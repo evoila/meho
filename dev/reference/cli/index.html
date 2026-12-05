@@ -21117,7 +21117,7 @@
 <div class="highlight"><pre><span></span><code>meho login &lt;backplane-url&gt; [flags]
 </code></pre></div>
 <ul>
-<li><code>--ca-file</code> — PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the <release>-core-tls Secret on a fresh install, or the customer's CA. Later commands against this backplane keep using it</li>
+<li><code>--ca-file</code> — PEM file with the CA to trust for this backplane, next to the system roots: ca.crt of the <release>-core-ca ConfigMap on a fresh install, or the customer's CA. Later commands against this backplane keep using it</li>
 <li><code>--client-id</code> — OAuth client_id to use for the device-code flow (auto-discovered when blank)</li>
 <li><code>--insecure-allow-http</code> — permit a plaintext http:// backplane URL for a localhost backplane only (local-dev convenience; the bearer token is sent in the clear — never use against a remote host)</li>
 <li><code>--issuer</code> — Keycloak realm issuer URL (auto-discovered from the backplane when blank)</li>

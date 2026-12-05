@@ -3703,10 +3703,9 @@ command waits that long:</p>
 <p>To watch it from a second terminal: <code>kubectl -n meho get pods -w</code>.</p>
 <h2 id="step-5-check-that-meho-answers">Step 5: Check that MEHO answers<a class="headerlink" href="#step-5-check-that-meho-answers" title="Permanent link">&para;</a></h2>
 <p>The install made a self-signed certificate for <code>meho.localhost</code>. Save
-the certificate of the authority that signed it, and ask MEHO for its
-health:</p>
-<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
+the certificate of the authority that signed it (it is in the ConfigMap
+<code>meho-core-ca</code>, because it is not secret), and ask MEHO for its health:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>configmap<span class="w"> </span>meho-core-ca<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
 curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.localhost/healthz<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
 </code></pre></div>
 <p>It prints <code>{"status":"ok"}</code>.</p>

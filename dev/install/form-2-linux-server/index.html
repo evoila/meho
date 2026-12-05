@@ -4431,6 +4431,11 @@ says what is wrong, and nothing changes.</p>
 <li>From v0.49.0, the command also gives your CA to MEHO, and MEHO
    restarts. The console is away for about a minute. After that, the
    <code>certificate</code> line of the first-start list is green.</li>
+<li>From v0.50.0, the command also empties the CA in the ConfigMap
+   <code>meho-core-ca</code>, so it does not hand out the CA of the install's own
+   certificate. The next update fills it with your CA when your CA signed
+   the server certificate directly. With an intermediate CA it stays
+   empty: hand out your CA file yourself.</li>
 <li>MEHO keeps the key. Delete your copy of <code>key.pem</code> from the server.</li>
 </ol>
 <p>An update keeps your certificate, and MEHO keeps trusting your CA. To

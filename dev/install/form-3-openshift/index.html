@@ -4597,6 +4597,10 @@ pod (for example <code>1000750000</code>). It is never <code>999</code> or <code
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span><span class="nv">$REL</span>-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span><span class="nv">$W</span>/meho-ca.crt
 <span class="nv">CA</span><span class="o">=(</span>--cacert<span class="w"> </span><span class="nv">$W</span>/meho-ca.crt<span class="o">)</span>
 </code></pre></div>
+<p>This page installs chart 0.45.0, which keeps the CA only in that Secret.
+From chart 0.50.0 on, the CA is also in the ConfigMap <code>$REL-core-ca</code>, and a
+person who may not read Secrets gets it with
+<code>kubectl -n $NS get configmap $REL-core-ca -o jsonpath='{.data.ca\.crt}' &gt; $W/meho-ca.crt</code>.</p>
 <p>Then add <code>$W/meho-ca.crt</code> to the trust store of your laptop. <code>meho login</code>
 in Step 6 needs that: <code>curl</code> gets <code>--cacert</code>, but <code>meho</code> uses the
 system's trust store only. The file is a public certificate, not a

@@ -4171,9 +4171,10 @@ CLI verifies TLS against it, and on macOS it ignores the
 <code>SSL_CERT_FILE</code> environment variable entirely. Details:
 <a href="tls-ingress/#your-workstation-os-trust-store">TLS and ingress</a>.
 If the install made the self-signed certificate (an empty
-<code>ingress.tls.secretName</code>), its CA is the <code>ca.crt</code> key of the
-Secret <code>meho-core-tls</code>:</p>
-<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
+<code>ingress.tls.secretName</code>), its CA is in the ConfigMap <code>meho-core-ca</code>,
+key <code>ca.crt</code>. A CA certificate is not secret, so you need no right to
+read Secrets:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>configmap<span class="w"> </span>meho-core-ca<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
 </code></pre></div>
 <p><strong>Finish the first sign-in in a browser first.</strong> Do this before you
 run <code>meho login</code>. At the first sign-in, the login system (Keycloak) asks

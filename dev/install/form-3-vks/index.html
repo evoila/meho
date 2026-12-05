@@ -4266,6 +4266,10 @@ certificate error. Right after Step 4, save the authority of that
 certificate:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
 </code></pre></div>
+<p>This page installs chart 0.45.0, which keeps the CA only in that Secret.
+From chart 0.50.0 on, the CA is also in the ConfigMap <code>meho-core-ca</code>, and a
+person who may not read Secrets gets it with
+<code>kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' &gt; meho-ca.crt</code>.</p>
 <p>Then add <code>meho-ca.crt</code> to the trust store of your laptop, as in
 <a href="../laptop-tools/#step-1-trust-the-sites-own-certificate-authority">Tools for your laptop</a>.
 This file is a public certificate, not a secret.</p>

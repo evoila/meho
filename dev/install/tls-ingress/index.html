@@ -3480,10 +3480,23 @@ with <a href="https://cert-manager.io/">cert-manager</a> it is one annotation:</
 </code></pre></div>
 <p>With the built-in parts and an empty <code>ingress.tls.secretName</code>, the
 install makes a certificate for <code>ingress.host</code> and a small CA that
-signs it, in the Secret <code>&lt;release&gt;-core-tls</code>. The CA is the <code>ca.crt</code>
-key of that Secret. Install
-that CA on each operator workstation
+signs it, in the Secret <code>&lt;release&gt;-core-tls</code>. The install also puts the
+CA certificate into the ConfigMap <code>&lt;release&gt;-core-ca</code> (key <code>ca.crt</code>),
+because a CA certificate is not secret. Get it from there:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>configmap<span class="w"> </span>meho-core-ca<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
+</code></pre></div>
+<p>Install that CA on each operator workstation
 (<a href="#your-workstation-os-trust-store">Your workstation: OS trust store</a>).</p>
+<ul>
+<li>The ConfigMap <code>&lt;release&gt;-core-ca</code> holds the CA only while the
+  certificate in <code>&lt;release&gt;-core-tls</code> is one that this CA signed directly
+  for the host of the install. Else <code>ca.crt</code> is empty and <code>status</code> says
+  why: <code>kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.status}'</code>.</li>
+<li>The install fills the ConfigMap after an install, an upgrade and a
+  rollback. After a change of the Secret by hand, run <code>helm upgrade</code>.</li>
+<li>With your own TLS Secret you hand out your own CA. The install makes no
+  ConfigMap.</li>
+</ul>
 <p>A <strong>publicly-trusted</strong> certificate here keeps workstation trust simple
 — operator machines, and the local MCP shims they run, trust it out of
 the box with no OS-store import. An <strong>internal CA</strong> works just as well

@@ -4017,9 +4017,9 @@ curl<span class="w"> </span>-sS<span class="w"> </span>http://localhost:8000/rea
 <span class="nb">kill</span><span class="w"> </span><span class="s2">"</span><span class="nv">$PF</span><span class="s2">"</span>
 
 <span class="c1"># From outside the cluster, through the ingress. With the self-signed</span>
-<span class="c1"># certificate, curl needs its authority, the ca.crt key of the Secret</span>
-<span class="c1"># meho-core-tls. With your own TLS Secret, leave out --cacert.</span>
-kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span>meho-core-tls<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
+<span class="c1"># certificate, curl needs its authority, the ca.crt key of the ConfigMap</span>
+<span class="c1"># meho-core-ca. With your own TLS Secret, leave out --cacert.</span>
+kubectl<span class="w"> </span>-n<span class="w"> </span>meho<span class="w"> </span>get<span class="w"> </span>configmap<span class="w"> </span>meho-core-ca<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.ca\.crt}'</span><span class="w"> </span>&gt;<span class="w"> </span>meho-ca.crt
 curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.example.com/healthz
 curl<span class="w"> </span>-fsS<span class="w"> </span>--cacert<span class="w"> </span>meho-ca.crt<span class="w"> </span>https://meho.example.com/api/v1/auth-config
 </code></pre></div>

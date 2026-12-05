@@ -216,6 +216,8 @@ class FakeInstall:
         self.redirect: tuple[int, str] | None = None
         #: Logins whose previews answer HTTP 500.
         self.preview_fails: set[str] = set()
+        #: Logins whose previews get no HTTP answer: the connection closes first.
+        self.preview_drops: set[str] = set()
         #: op_id -> the status its preview answers with HTTP 200.
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
@@ -574,6 +576,9 @@ class FakeInstall:
             h.send_header("Content-Length", "100")
             h.end_headers()
             h.wfile.write(b'{"de')
+            h.close_connection = True
+            return
+        if path == "/api/v1/operations/preview" and login in self.preview_drops:
             h.close_connection = True
             return
         if path == "/api/v1/operations/preview" and login in self.preview_fails:

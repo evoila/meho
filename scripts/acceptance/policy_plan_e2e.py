@@ -205,6 +205,31 @@ _GOOD_CALL = ("ok", "awaiting_approval", "denied")
 _KNOWN_LIMITS = ((403, "insufficient_role"),)
 
 
+def _http(reply: Reply) -> str:
+    """``HTTP <code>``; for a call with no HTTP answer, the runner's own words of why."""
+    if reply.code:
+        return f"HTTP {reply.code}"
+    return f"no HTTP answer: {reply.error}" if reply.error else "no HTTP answer"
+
+
+def _answered(reply: Reply) -> str:
+    """``answered HTTP <code>``, or ``gave no HTTP answer: <why>``."""
+    return f"answered {_http(reply)}" if reply.code else f"gave {_http(reply)}"
+
+
+def _detail(reply: Reply, detail: Any) -> str:
+    """The shaped ``detail`` of an HTTP answer, after a space; nothing without an answer."""
+    return f" {shape(detail, _DETAILS)}" if reply.code else ""
+
+
+def _call_problem(answer: Reply) -> str:
+    """Why a call is not good: its HTTP code and status, or why it got no HTTP answer."""
+    if not answer.code:
+        return f"the call {_answered(answer)}"
+    status = answer.body.get("status") if isinstance(answer.body, dict) else None
+    return f"the call answered {_http(answer)} with status {shape(status, _STATUSES)}"
+
+
 def _limit(reply: Reply) -> bool:
     detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
     return (reply.code, detail) in _KNOWN_LIMITS
@@ -235,9 +260,11 @@ def _preview_problem(reply: Reply, unavailable_ok: Mapping[str, bool]) -> str | 
     if _good_preview(reply, unavailable_ok):
         return None
     if _limit(reply):
-        return f"a known role limit: the login may not make this call (HTTP {reply.code})"
+        return f"a known role limit: the login may not make this call ({_http(reply)})"
+    if not reply.code:
+        return _Failed(f"the preview {_answered(reply)}")
     status = reply.body.get("status") if isinstance(reply.body, dict) else None
-    return _Failed(f"the preview answered HTTP {reply.code} with status {shape(status, _STATUSES)}")
+    return _Failed(f"the preview answered {_http(reply)} with status {shape(status, _STATUSES)}")
 
 
 @dataclass
@@ -272,9 +299,7 @@ def _tenant_of(reply: Reply) -> str | None:
 def check_test_install(reply: Reply) -> None:
     """Raise :class:`RefusedError` unless the health answer says this is a test install."""
     if not reply.ok:
-        raise RefusedError(
-            f"refused: /api/v1/health answered HTTP {reply.code}; it must answer 200"
-        )
+        raise RefusedError(f"refused: /api/v1/health {_answered(reply)}; it must answer 200")
     body = reply.body
     if body.get("yolo_mode") == "on":
         return
@@ -346,7 +371,7 @@ class Runner:
             if not _limit(reply) and _tenant_of(reply) != tenant:
                 raise RefusedError(
                     f"refused: the login {login.name} cannot work in the tenant {tenant} "
-                    f"(HTTP {reply.code})"
+                    f"({_http(reply)})"
                 )
         for level, op in self.s.levels.items():
             reply = self.install.rest(
@@ -419,7 +444,7 @@ class Runner:
             "GET", f"/api/v1/approvals?status=all&work_ref={quote(ref)}", self.s.admin.key
         )
         if found.code != 200 or not isinstance(found.body, list):
-            self.left.append(f"{where}; the lookup answered HTTP {found.code}")
+            self.left.append(f"{where}; the lookup {_answered(found)}")
             return
         ids, without_id = [], 0
         for request in found.body:
@@ -451,9 +476,7 @@ class Runner:
         if not reply.ok:
             # A 409 can mean that someone approved it: that is not clean.
             detail = reply.body.get("detail") if isinstance(reply.body, dict) else None
-            self.left.append(
-                f"{where}: the reject answered HTTP {reply.code} {shape(detail, _DETAILS)}"
-            )
+            self.left.append(f"{where}: the reject {_answered(reply)}{_detail(reply, detail)}")
             return
         answer = reply.body
         if answer.get("decision") != "rejected" or answer.get("approval_request_id") != request:
@@ -464,7 +487,7 @@ class Runner:
         if status != "rejected":
             self.left.append(
                 f"{where}: a read after the reject does not show it rejected "
-                f"(HTTP {read.code}, status {shape(status, _REQUEST_STATUSES)})"
+                f"({_http(read)}, status {shape(status, _REQUEST_STATUSES)})"
             )
             return
         self.rejected += 1
@@ -514,7 +537,14 @@ class Runner:
         request = self._collect(reply, ref, login)
         if _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused"):
             self.open_refs.pop(ref, None)
-        return {"sent": True, "ref": ref, "reply": reply, "code": answer.code, "request": request}
+        return {
+            "sent": True,
+            "ref": ref,
+            "reply": reply,
+            "code": answer.code,
+            "error": answer.error,
+            "request": request,
+        }
 
     def _collect(self, reply: dict[str, Any], ref: str, login: Login) -> str | None:
         """The one place that collects the request IDs of the run's own calls.
@@ -533,7 +563,7 @@ class Runner:
             self.left.append(
                 f"request {request} of the login {login.name}: the call gave its ID back, "
                 f"but a read does not show the call's work reference {ref} "
-                f"(HTTP {read.code}); not rejected"
+                f"({_http(read)}); not rejected"
             )
             return None
         self.requests[request] = login.name
@@ -550,11 +580,11 @@ class Runner:
         if isinstance(audit_id, str) and _UUID.fullmatch(audit_id):
             found = self.install.rest("GET", f"/api/v1/audit/show/{audit_id}", key)
             if not found.ok:
-                return None, f"the audit row could not be read (HTTP {found.code})"
+                return None, f"the audit row could not be read ({_http(found)})"
             return found.body, None
         found = self.install.rest("GET", f"/api/v1/audit/by-work-ref/{quote(ref)}", key)
         if not found.ok:
-            return None, f"the audit rows could not be looked up (HTTP {found.code})"
+            return None, f"the audit rows could not be looked up ({_http(found)})"
         rows = found.body.get("rows")
         rows = rows if isinstance(rows, list) else []
         row = next(
@@ -647,8 +677,7 @@ class Runner:
         if lookup_failed:
             line.fail(lookup_failed)
         if not _good(Reply(sent["code"], reply), _GOOD_CALL):
-            status = shape(reply.get("status"), _STATUSES)
-            line.fail(f"the call answered HTTP {sent['code']} with status {status}")
+            line.fail(_call_problem(Reply(sent["code"], reply, sent["error"])))
             return line
         request = sent["request"]
         self._made[(login.name, "token", level)] = (request, answer_word(reply.get("status")))
@@ -705,7 +734,7 @@ class Runner:
             line.fail("the request shows no may_approve (true or false)")
             return [line]
         else:
-            line.fail(f"reading the request answered HTTP {reply.code} {shape(detail, _DETAILS)}")
+            line.fail(f"reading the request {_answered(reply)}{_detail(reply, detail)}")
             return [line]
         line.note = f"request {request}"
         if case["relation"] in _PEOPLE_KNOWN:
@@ -763,7 +792,8 @@ class Runner:
             elif not sent["sent"]:
                 self._made[key] = (None, f"not sent: {sent['why']}")
             elif not _good(Reply(sent["code"], sent["reply"]), _GOOD_CALL):
-                self._made[key] = (None, _Failed(f"the call answered HTTP {sent['code']}"))
+                answer = Reply(sent["code"], error=sent["error"])
+                self._made[key] = (None, _Failed(f"the call {_answered(answer)}"))
             else:
                 self._made[key] = (sent["request"], answer_word(sent["reply"].get("status")))
         request, answer = self._made[key]
@@ -793,7 +823,7 @@ class Runner:
         line.got = {"level": level}
         least = line.expected["min_level"]
         if level not in self.levels:
-            line.fail(f"the preview gave no risk level (HTTP {reply.code})")
+            line.fail(f"the preview gave no risk level ({_http(reply)})")
         elif self.levels.index(level) < self.levels.index(least):
             line.fail(f"level {level} is below {least}")
         return [line]

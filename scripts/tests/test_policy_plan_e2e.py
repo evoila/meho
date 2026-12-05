@@ -421,6 +421,20 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(line["result"], "fail")
         self.assertIn("preview answered HTTP 500", line["note"])
 
+    def test_a_preview_with_no_answer_after_the_first_checks_says_why(self) -> None:
+        self.install.preview_drops = {"agent"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        line = next(
+            x
+            for x in lines
+            if x["cell"] == "default_policy:safe:service_agent" and x["way"] == "rest"
+        )
+        self.assertEqual(line["result"], "fail")
+        self.assertIn("the preview gave no HTTP answer: RemoteDisconnected", line["note"])
+        self.assertNotIn("HTTP 0", line["note"])
+        self.assertNotIn("NoneType", line["note"])
+
     def test_a_call_with_no_answer_is_looked_up_never_rejected_and_left(self) -> None:
         self.install.no_reply = ("dangerous", "service_agent")
         code, text, _, lines = self.run_runner()
@@ -503,7 +517,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 1)
         left = [x for x in text.splitlines() if x.startswith("[left]")]
         self.assertEqual(len(left), 1, text)
-        self.assertIn("HTTP 0", left[0])
+        self.assertIn("the reject gave no HTTP answer: IncompleteRead", left[0])
+        self.assertNotIn("HTTP 0", left[0])
         rejected = [r for r in self.install.requests.values() if r["status"] == "rejected"]
         self.assertEqual(len(rejected), len(self.install.requests) - 1)
         self.assertIn(f"rejected at the end: {len(rejected)}", text)

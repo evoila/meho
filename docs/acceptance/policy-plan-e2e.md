@@ -253,8 +253,9 @@ policy_plan_e2e: the run stopped: the token address (renew.token_url) cannot be 
 policy_plan_e2e: the run stopped: the install cannot be reached: the connection timed out after 60 seconds
 ```
 
-A call or a token renewal that gets no answer later in the run says why
-in the same words.
+A call, a preview, a look-up or a token renewal that gets no HTTP answer
+later in the run says why in the same words, for example "the preview
+gave no HTTP answer: the connection was refused".
 
 ## Write the stand-in file
 

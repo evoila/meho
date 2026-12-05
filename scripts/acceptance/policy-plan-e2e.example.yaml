@@ -12,6 +12,11 @@
 # It must be https://; plain http:// only for localhost or the loopback address.
 install: https://meho.example.test
 
+# Optional: the install uses a CA of its own. Put the path of that CA's
+# PEM file here. The runner then trusts only that CA, so the token address
+# under renew must have a certificate from the same CA.
+# ca_file: /etc/ssl/meho-test-ca.pem
+
 # The tenant to test in, by name or ID. Leave it out, and the runner takes
 # the tenant of the admin login. It fixes the tenant's ID at the start, and
 # every REST and MCP call and the command line use that ID.

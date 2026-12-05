@@ -40,6 +40,11 @@ A login with a refresh token renews its token during the run. When a
 renewal fails, the run starts no new case, still tries the clean-up, and
 ends with exit code 1.
 
+Before the first case it sends one HEAD request, with no token, to the
+install and one to the token address. When one gets no HTTP answer, the run
+stops there with one line that says why (for example "the server's
+certificate is not trusted: ..."), and ends with exit code 1.
+
 Usage::
 
     python3 scripts/acceptance/policy_plan_cases.py --out cases.json
@@ -76,6 +81,7 @@ from policy_plan_install import (
     SecretLeftError,
     answer_word,
     quote,
+    reach,
 )
 from policy_plan_standin import (
     Login,
@@ -180,6 +186,10 @@ _PEOPLE_KNOWN = {"any_agent": True, "unknown_requester": False}
 
 class RefusedError(RuntimeError):
     """The runner may not start."""
+
+
+class UnreachableError(RuntimeError):
+    """The install or the token address gave no HTTP answer. Its text is the runner's own."""
 
 
 class _Failed(str):
@@ -309,6 +319,16 @@ class Runner:
 
     # --- start and end --------------------------------------------------------
 
+    def check_reach(self) -> None:
+        """Raise :class:`UnreachableError` when the install or the token address gives no answer."""
+        places = [("the install", self.install.url.rstrip("/") + "/api/v1/health")]
+        if self.s.renew is not None:
+            places.append(("the token address (renew.token_url)", self.s.renew.token_url))
+        for what, url in places:
+            why = reach(url, self.s.ca_file)
+            if why:
+                raise UnreachableError(f"{what} cannot be reached: {why}")
+
     def start(self) -> None:
         """Fix the tenant ID and check every login with it; then the level of each operation."""
         admin = self.install.rest("GET", "/api/v1/health", self.s.admin.key)
@@ -343,6 +363,7 @@ class Runner:
                 )
 
     def run(self) -> int:
+        self.check_reach()
         self.start()
         try:
             for case in self.cases:
@@ -906,15 +927,17 @@ def main(
         _say(hider, str(exc))
         return 2
     run_ref = f"policy-plan-e2e-{uuid.uuid4().hex[:8]}"
-    install = Install(stand_in.install, hider, run_ref, stand_in.cli, stand_in.tenant)
+    install = Install(
+        stand_in.install, hider, run_ref, stand_in.cli, stand_in.tenant, stand_in.ca_file
+    )
     runner = Runner(cases, stand_in, install)
     try:
         code = runner.run()
     except RefusedError as exc:
         _say(hider, str(exc))
         return 2
-    except RenewalError as exc:
-        # Its text is the runner's own sentence: a login name and an HTTP code.
+    except (RenewalError, UnreachableError) as exc:
+        # Its text is the runner's own sentence: a login name, an HTTP code, why it got no answer.
         _say(hider, f"the run stopped: {exc}")
         code = 1
     except Exception as exc:

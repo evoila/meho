@@ -116,7 +116,7 @@ meho sensor create \
   --name hosts-connected \
   --connector-id vmware-rest-9.0 \
   --op-id GET:/vcenter/host \
-  --target '{"name": "my-vcenter"}' \
+  --target '{"name": "<vcenter-target>"}' \
   --assertion '{"select": {"path": "$[*]", "aggregate": "count",
                            "where": {"field": "connection_state", "op": "ne", "value": "CONNECTED"}},
                 "compare": {"type": "threshold", "op": "gt", "critical": 0}}' \

@@ -102,6 +102,7 @@ from meho_backplane.checks.service import (
     SensorOperationNotFoundError,
     SensorRequiresSafeOperationError,
     SensorResultsCursorError,
+    SensorTargetNeverAnsweredError,
 )
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
 
@@ -120,6 +121,12 @@ register_error(
     status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
     type_tag=SensorConnectorMismatchError.error_code,
     loc=("body", "connector_id"),
+)
+register_error(
+    SensorTargetNeverAnsweredError,
+    status=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+    type_tag=SensorTargetNeverAnsweredError.error_code,
+    loc=("body", "target"),
 )
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per route.
@@ -199,7 +206,9 @@ async def create_sensor(
     under ``operator.tenant_id``. The safe-only guard refuses a non-safe or
     unknown op with 422; a duplicate name returns 409. A connector that does
     not fit the target's product and version is refused with 422
-    ``sensor_connector_mismatch`` unless the body sets ``force``.
+    ``sensor_connector_mismatch`` unless the body sets ``force``. A target
+    whose last probe failed and that has never answered a call is refused
+    with 422 ``sensor_target_never_answered`` unless the body sets ``force``.
     """
     target_tenant = authorize_tenant_scope(operator, body.tenant_id)
     structlog.contextvars.bind_contextvars(
@@ -244,6 +253,10 @@ async def create_sensor(
         # version, and the body did not set force. The validation-error
         # list shape, so the typed CLI client can read it; ``msg`` is the
         # plain warning, naming the connector that fits when there is one.
+        raise http_for(exc) from exc
+    except SensorTargetNeverAnsweredError as exc:
+        # 422 -- the target's last probe failed and no call to it has
+        # worked yet, and the body did not set force. Same list shape.
         raise http_for(exc) from exc
     except SensorRunnerBindingError as exc:
         # 422 -- the runner is unknown in this tenant, or runner checks are off.

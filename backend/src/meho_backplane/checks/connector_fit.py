@@ -41,6 +41,7 @@ from meho_backplane.connectors import (
 from meho_backplane.connectors.resolver import connector_serves_target
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.targets.never_answered import never_answered_ids
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -51,6 +52,7 @@ __all__ = [
     "connector_fit",
     "connector_fit_for_target",
     "target_name",
+    "target_never_answered",
     "with_connector_fit",
 ]
 
@@ -163,6 +165,21 @@ async def connector_fit_for_target(
     async with get_sessionmaker()() as session:
         row = await _find_target(session, tenant_id, name)
     return None if row is None else connector_fit(connector_id, row)
+
+
+async def target_never_answered(tenant_id: uuid.UUID, target: Any) -> bool:
+    """Whether a Sensor's stored *target* has never answered.
+
+    ``False`` when the Sensor has no target, or the target is not found.
+    """
+    name = target_name(target)
+    if name is None:
+        return False
+    async with get_sessionmaker()() as session:
+        row = await _find_target(session, tenant_id, name)
+        if row is None:
+            return False
+        return bool(await never_answered_ids(session, tenant_id, [row]))
 
 
 async def with_connector_fit(

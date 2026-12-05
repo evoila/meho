@@ -151,6 +151,12 @@ See `docs/codebase/audit_query.md` § *Loose rows: the standing check*.
    validation-error list shape, `msg` is the plain warning), unless the
    body sets `force: true`. A target that is not found does not block the
    create; the runner reports it, as before.
+   A target that has never answered (#7833) ⇒ 422
+   `sensor_target_never_answered`, unless the body sets `force: true`. A
+   target has never answered when its stored probe result says
+   `reachable: false` and no `operation_execution` audit row on it has the
+   status `200` (`meho_backplane.targets.never_answered`). The Targets
+   page and the target's own page show the same warning.
 6. `create_sensor` inserts the row, materialising `next_fire_at`
    (`now + interval_seconds` for interval; `next_fire_after(cron_expr, …)`
    for cron) so #2505's claim query (`status='active' AND next_fire_at <= now`)

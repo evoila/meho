@@ -651,6 +651,94 @@ def test_list_shows_the_high_risk_mark() -> None:
     assert "Set by MEHO" in dict(rows)["store"]
 
 
+_FAILED_PROBE: dict[str, Any] = {
+    "vendor": "unknown",
+    "product": "ssh",
+    "reachable": False,
+    "probed_at": "2026-01-01T00:00:00+00:00",
+    "probe_method": "test",
+    "reason": "connect_failed",
+}
+
+
+def _never_answered_rows() -> dict[str, str]:
+    """The target list's rows, by target name."""
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        response = client.get("/ui/connectors")
+    assert response.status_code == 200, response.text
+    rows = re.findall(r"<tr data-target-name=\"([^\"]+)\">(.*?)</tr>", response.text, re.S)
+    return dict(rows)
+
+
+def test_list_marks_a_target_that_has_never_answered() -> None:
+    """A failed probe and no good call: the row has the "never answered" badge.
+
+    A target that was never probed, a target whose probe worked, and a target
+    with one good call have no badge. A failed call does not count as an
+    answer, and a good call of another tenant on the same id does not count.
+    """
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    silent = _seed_target(tenant_id=_TENANT_A, name="silent", fingerprint=_FAILED_PROBE)
+    _seed_audit_row(tenant_id=_TENANT_A, target_id=silent, status_code=500)
+    _seed_audit_row(tenant_id=_TENANT_B, target_id=silent, status_code=200)
+    _seed_audit_row(
+        tenant_id=_TENANT_A,
+        target_id=silent,
+        status_code=200,
+        event_class=AuditEventClass.LEGACY_REQUEST,
+    )
+    answered = _seed_target(tenant_id=_TENANT_A, name="answered", fingerprint=_FAILED_PROBE)
+    _seed_audit_row(tenant_id=_TENANT_A, target_id=answered, status_code=200)
+    _seed_target(tenant_id=_TENANT_A, name="never-probed")
+    _seed_target(
+        tenant_id=_TENANT_A,
+        name="probed-ok",
+        fingerprint={**_FAILED_PROBE, "reachable": True, "reason": None},
+    )
+
+    rows = _never_answered_rows()
+    marked = {name for name, row in rows.items() if "data-never-answered" in row}
+    assert marked == {"silent"}
+    assert "never answered" in rows["silent"]
+    assert "This target has never answered." in rows["silent"]
+
+
+def test_list_drops_the_mark_after_the_first_good_call() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target_id = _seed_target(tenant_id=_TENANT_A, name="silent", fingerprint=_FAILED_PROBE)
+    assert "data-never-answered" in _never_answered_rows()["silent"]
+
+    _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, status_code=200)
+
+    assert "data-never-answered" not in _never_answered_rows()["silent"]
+
+
+def test_detail_warns_for_a_target_that_has_never_answered() -> None:
+    """The target page shows the warning until the first good call."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    target_id = _seed_target(tenant_id=_TENANT_A, name="silent", fingerprint=_FAILED_PROBE)
+    _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, status_code=500)
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        before = client.get("/ui/connectors/silent")
+    assert before.status_code == 200, before.text
+    assert "data-never-answered" in before.text
+    assert "This target has never answered." in before.text
+
+    _seed_audit_row(tenant_id=_TENANT_A, target_id=target_id, status_code=200)
+
+    with respx.mock(assert_all_called=False):
+        after = client.get("/ui/connectors/silent")
+    assert after.status_code == 200, after.text
+    assert "data-never-answered" not in after.text
+    assert "This target has never answered." not in after.text
+
+
 def test_list_handles_empty_inventory() -> None:
     """An empty tenant renders the "no targets" empty-state row."""
     _seed_tenant(_TENANT_A, "tenant-a")

@@ -165,6 +165,23 @@ last probe, so it is always up to date:
 MEHO cannot check a sensor whose target has no known version yet. Probe
 the target, or set its version, and the list shows the result.
 
+### When the target has never answered
+
+A target can have a failed probe and no call to it that ever worked. A
+sensor on such a target may never get a good result. MEHO shows this in
+two places:
+
+- The **Targets** page (`/ui/connectors`) marks the target with
+  "never answered", and the target's own page shows the warning "This
+  target has never answered".
+- **`meho sensor create`** refuses a sensor on such a target, with 422
+  `sensor_target_never_answered`. Fix the target first, then probe it
+  again. If you want the sensor anyway, add `--force` (`force: true` in
+  REST and MCP).
+
+The warning goes away with the first good answer of the target: a probe
+that works, or a call to it that works.
+
 To change a sensor later, use `meho sensor edit` (see
 [Change a sensor or a dashboard](#change-a-sensor-or-a-dashboard)).
 To stop a sensor for a while, pause it. A paused sensor is not run, so it
@@ -636,6 +653,7 @@ in the scheduler guide.
 | 422 `sensor_operation_not_found` | `(connector_id, op_id)` resolves to nothing — usually a bare product name as `connector_id`. | Use the `<impl_id>-<version>` form (`k8s-1.x`), and an [`op_id`](../reference/words.md#op_id) from `meho operation search`. |
 | 409 `sensor_name_conflict` | Sensor names are unique per tenant. | Rename or delete the old one. |
 | 422 `sensor_connector_mismatch`, or a warning in `meho sensor list` | The connector does not work with the target's product or version. The sensor would read `unknown`. | Use the connector the warning names. See [When the connector does not fit the target](#when-the-connector-does-not-fit-the-target). |
+| 422 `sensor_target_never_answered` | The target's last probe failed, and no call to it has worked yet. | Fix the address or the login of the target and probe it again. See [When the target has never answered](#when-the-target-has-never-answered). |
 | A plain 422 validation error *before* any of the codes above | Schema validation runs first: the comparator `type` must be one of `threshold` / `equals` / `in` / `bool` / `freshness` (not `gt`/`lt` — those are the threshold's `op`), the cadence must be exactly one of interval (5–86400 s) XOR cron, the assertion is capped at 8 KiB, and a `status` field in the body is rejected. | Fix the spec shape; the error names the field. |
 | Sensor stuck `unknown`, evidence says *"selection is not a scalar, found array"* | Your `select.path` points at a list (e.g. `$.rows`), not a scalar. | Select a scalar — `$.total` for list-shaped Kubernetes results — or add an `aggregate` (`count`, `max`, …) to the select. |
 | Target-bound sensor `unknown` forever, dispatch error names a credential read | No background credential identity on this deploy — the table above. | Work [Sensors and your credential backend](#sensors-and-your-credential-backend). |

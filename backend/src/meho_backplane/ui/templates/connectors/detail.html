@@ -82,6 +82,12 @@
   {# HTMX modal mount point for the edit modal fragment. #}
   <div id="connectors-modal-container"></div>
 
+  {% if never_answered_text %}
+    <div role="alert" class="alert alert-warning text-sm" data-never-answered>
+      {{ never_answered_text }}
+    </div>
+  {% endif %}
+
   <div class="grid gap-4 lg:grid-cols-2">
     {# ---------- Column 1 -- Properties + Fingerprint + Recent ops ---------- #}
     <div class="space-y-4">

@@ -366,6 +366,25 @@ off, these answers are as before.
 and a `keycloak` row at the host of the Keycloak addresses in its
 environment.
 
+## A target that has never answered
+
+`meho_backplane.targets.never_answered` finds a target that has never
+answered (#7833). Both must be true:
+
+- its last probe failed: the stored `fingerprint` says `reachable: false`
+  (a target that was never probed does not count);
+- no call to it has worked: it has no `operation_execution` audit row with
+  the status `200` in its tenant.
+
+`never_answered_ids(session, tenant_id, targets)` reads the audit log once,
+only for the targets whose last probe failed. The console target list shows
+a "never answered" badge next to the name. The target's own page shows the
+warning "This target has never answered". Creating a sensor on such a
+target is refused with 422 `sensor_target_never_answered` unless the body
+sets `force` (`docs/codebase/sensor.md`). Nothing blocks a call to the
+target. The warning goes away with the first good answer: a probe that
+works, or a call that works.
+
 ## Control flow — listing targets
 
 ### REST and CLI: `GET /api/v1/targets`

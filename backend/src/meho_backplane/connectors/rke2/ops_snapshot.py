@@ -41,7 +41,7 @@ Design notes
   JSON-schema boundary AND re-checked in the handler before any command
   is composed, mirroring the proxmox name-bounding mold. The value is
   ``shlex.quote``'d into the argv regardless. No other flag is exposed;
-  the ``rke2`` binary is invoked by absolute path.
+  the ``rke2`` binary is found by the one shared lookup (``_rke2_bin``).
 
 * **Privilege.** The ``rke2`` binary and the config / etcd paths are
   root-owned, and ``/var/lib/rancher/rke2/server/`` is ``0700 root:root``.
@@ -89,6 +89,11 @@ from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
 from meho_backplane.connectors.base import ConnectorOwnMessage
+from meho_backplane.connectors.rke2._rke2_bin import (
+    RKE2_BIN_NOT_FOUND_EXIT,
+    RKE2_BIN_NOT_FOUND_MESSAGE,
+    rke2_command,
+)
 from meho_backplane.connectors.rke2._sudo import run_remote_bash_with_sudo
 from meho_backplane.connectors.rke2.ops import SSH_TRANSPORT_NOTE, Rke2Op
 
@@ -108,12 +113,6 @@ __all__ = [
     "rke2_etcd_snapshot_save",
 ]
 
-
-#: Absolute path to the RKE2 binary the installer drops on server nodes.
-#: Always invoked by absolute path so the op never depends on the login
-#: shell PATH (the fingerprint probe already tolerates a PATH-less binary,
-#: but a maintenance op must be deterministic).
-_RKE2_BIN: str = "/var/lib/rancher/rke2/bin/rke2"
 
 #: RKE2's default managed-etcd snapshot directory
 #: (``${data-dir}/db/snapshots`` with ``data-dir=/var/lib/rancher/rke2``).
@@ -370,17 +369,33 @@ def _guard_verdict(guard: Any) -> str:
 async def _run_snapshot_command(
     connector: Rke2SshConnector,
     target: Target,
-    cmd: str,
+    script: str,
     operator: Operator | None,
     sudo_password: str | None,
     timeout: float,
 ) -> Any:
-    """Run the ``rke2`` command plain, or under sudo when *sudo_password* is set."""
+    """Run the ``rke2`` script plain, or under sudo when *sudo_password* is set.
+
+    *script* is the :func:`rke2_command` text. Plain, it runs under ``sh -c``,
+    so the login shell of the target does not matter. A missing ``rke2`` raises
+    :class:`Rke2SnapshotError` with the places the lookup checked.
+    """
     if sudo_password is None:
-        return await connector._run_command(target, cmd, operator=operator, timeout=timeout)
-    return await run_remote_bash_with_sudo(
-        connector, target, cmd, operator=operator, sudo_password=sudo_password, timeout=timeout
-    )
+        proc = await connector._run_command(
+            target, "sh -c " + shlex.quote(script), operator=operator, timeout=timeout
+        )
+    else:
+        proc = await run_remote_bash_with_sudo(
+            connector,
+            target,
+            script,
+            operator=operator,
+            sudo_password=sudo_password,
+            timeout=timeout,
+        )
+    if getattr(proc, "exit_status", None) == RKE2_BIN_NOT_FOUND_EXIT:
+        raise Rke2SnapshotError(RKE2_BIN_NOT_FOUND_MESSAGE)
+    return proc
 
 
 async def rke2_etcd_snapshot_save(
@@ -392,7 +407,8 @@ async def rke2_etcd_snapshot_save(
     """Handler for ``rke2.etcd-snapshot.save``.
 
     Runs the precondition guard, then triggers an on-demand managed-etcd
-    snapshot via ``/var/lib/rancher/rke2/bin/rke2 etcd-snapshot save``
+    snapshot via ``rke2 etcd-snapshot save`` (``rke2`` found by
+    :func:`rke2_command`)
     (plus ``--name <NAME>`` when supplied), as root: plain for a root login,
     through the safe-sudo primitive for a normal user. Returns
     ``{snapshot_name, path, exit_status}``; the snapshot name/path are the
@@ -408,13 +424,13 @@ async def rke2_etcd_snapshot_save(
 
     sudo_password = await _run_precondition_guard(connector, target, operator)
 
-    argv = [_RKE2_BIN, "etcd-snapshot", "save"]
+    args = ["etcd-snapshot", "save"]
     if name is not None:
-        argv += ["--name", name]
+        args += ["--name", name]
     # Plain for a root login, the safe-sudo primitive otherwise (no hand-rolled
-    # ``sudo`` argv here). ``shlex.quote`` bounds the argv defensively
+    # ``sudo`` argv here). ``rke2_command`` quotes each argument defensively
     # even though ``name`` is already charset-validated.
-    save_cmd = " ".join(shlex.quote(arg) for arg in argv)
+    save_cmd = rke2_command(*args)
     proc = await _run_snapshot_command(connector, target, save_cmd, operator, sudo_password, 120.0)
     exit_status = getattr(proc, "exit_status", None)
 
@@ -447,7 +463,7 @@ async def rke2_etcd_snapshot_list(
 
     Runs the shared embedded-etcd-server precondition guard, then
     enumerates existing managed-etcd snapshots via
-    ``/var/lib/rancher/rke2/bin/rke2 etcd-snapshot list``, as root: plain for a
+    ``rke2 etcd-snapshot list`` (``rke2`` found by :func:`rke2_command`), as root: plain for a
     root login, through the safe-sudo primitive for a normal user (as ``.save``).
     Takes no operator parameters (the local snapshot store only; S3 listing
     is out of scope). Returns
@@ -467,9 +483,7 @@ async def rke2_etcd_snapshot_list(
     sudo_password = await _run_precondition_guard(connector, target, operator)
 
     # Plain for a root login, the safe-sudo primitive otherwise, as ``.save``.
-    # ``shlex.quote`` bounds the fixed argv defensively (a
-    # no-op here, since no operator input is interpolated).
-    list_cmd = " ".join(shlex.quote(arg) for arg in [_RKE2_BIN, "etcd-snapshot", "list"])
+    list_cmd = rke2_command("etcd-snapshot", "list")
     proc = await _run_snapshot_command(connector, target, list_cmd, operator, sudo_password, 60.0)
     exit_status = getattr(proc, "exit_status", None)
 

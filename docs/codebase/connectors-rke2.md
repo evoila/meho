@@ -438,6 +438,27 @@ full detail) and its park-time preview carries no token value.
 - `connectors/registry.py` — the v2 registry + eager-import walk.
 - stdlib `re`, `shlex` (path quoting, defensive even though paths are fixed).
 
+## Finding the rke2 program
+
+Every operation that runs `rke2` finds it with one lookup in `_rke2_bin.py`:
+`rke2.about` and the probe (`rke2 --version`), the version check before a
+token rotation, `rke2.etcd-snapshot.list`, `rke2.etcd-snapshot.save` and
+`rke2.token.rotate`.
+
+- It tries `PATH` first. `PATH` alone is not enough: sudo's `PATH` on RHEL has
+  no `/usr/local/bin`.
+- Then it tries, in this order: `/usr/local/bin/rke2` (the install script),
+  `/opt/rke2/bin/rke2` (the install script when `/usr/local` is read-only),
+  `/usr/bin/rke2` (the RPM install) and `/var/lib/rancher/rke2/bin/rke2` (the
+  place older MEHO code used).
+- The lookup is shell text that runs on the node, in the same command as
+  `rke2`, so it runs as the same user (root for the snapshot and token
+  operations).
+- When `rke2` is in none of these places, the command exits 127. The snapshot
+  operations then fail with a plain error, and the token rotation returns it
+  in `error`. The error names `PATH` and each place.
+- The version reads never fail: without `rke2` they print nothing.
+
 ## Root access (etcd-snapshot.save)
 
 The snapshot op runs both remote commands (the precondition guard and the
@@ -528,8 +549,8 @@ log line.
   restart choreography is an operator-composed runbook of T2+T3 ops, not part
   of this op (per the Initiative DoD).
 - The RKE2 version probe is best-effort: `version` is `null` when the `rke2`
-  binary is not on the login shell PATH (agent nodes); reachability is not
-  affected.
+  binary is in none of the places of [Finding the rke2 program](#finding-the-rke2-program);
+  reachability is not affected.
 
 ## What a target needs
 

@@ -87,6 +87,12 @@ from meho_backplane.auth.principal_block_run import finish_without_block_check
 from meho_backplane.auth.send_check import to_thread_checked
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
 from meho_backplane.connectors.base import ConnectorOwnMessage
+from meho_backplane.connectors.rke2._rke2_bin import (
+    RKE2_BIN_NOT_FOUND_EXIT,
+    RKE2_BIN_NOT_FOUND_MESSAGE,
+    RKE2_VERSION_CMD,
+    rke2_command,
+)
 from meho_backplane.connectors.rke2._sudo import run_remote_bash_with_sudo
 from meho_backplane.connectors.rke2.ops import SSH_TRANSPORT_NOTE, Rke2Op
 
@@ -162,10 +168,6 @@ class ConfigPathRejectedError(Rke2WriteSafetyError):
 #: constant the read-posture tier reports presence for.
 RKE2_TOKEN_PATH: str = "/var/lib/rancher/rke2/server/token"
 
-#: Absolute path to the ``rke2`` binary the installer drops. Absolute so the
-#: sudo script never depends on root's ``PATH``.
-_RKE2_BIN: str = "/var/lib/rancher/rke2/bin/rke2"
-
 #: The stdout marker the rotate script prints the read-back token behind. The
 #: handler parses this one line and writes the value straight to Vault -- the
 #: token never enters a log or the returned dict.
@@ -198,9 +200,7 @@ _VERSION_PREFLIGHT_CMD: str = (
     "printf 'UNIT=%s\\n' "
     '"$(systemctl list-unit-files rke2-server.service --no-legend 2>/dev/null '
     "| awk '{print $1}' | head -n1)\"; "
-    "printf 'VERSION=%s\\n' \"$("
-    "rke2 --version 2>/dev/null | head -n1 || "
-    '/usr/local/bin/rke2 --version 2>/dev/null | head -n1 || true)"'
+    f"printf 'VERSION=%s\\n' \"$({RKE2_VERSION_CMD} | head -n1)\""
 )
 
 #: Non-word characters collapse to ``-`` when deriving the Vault path segment
@@ -452,7 +452,7 @@ def _build_rotate_script() -> str:
         'if [ ! -r "$TOKENFILE" ]; then echo "old-token-unreadable" >&2; exit 3; fi\n'
         'OLD=$(cat "$TOKENFILE")\n'
         'export RKE2_TOKEN="$OLD"\n'
-        f"{shlex.quote(_RKE2_BIN)} token rotate 1>&2\n"
+        f"{rke2_command('token', 'rotate')} 1>&2\n"
         'NEW=$(cat "$TOKENFILE")\n'
         'if [ -z "$NEW" ] || [ "$NEW" = "$OLD" ]; then '
         'echo "new-token-not-observed" >&2; exit 4; fi\n'
@@ -528,6 +528,14 @@ async def rke2_token_rotate(
         sudo_password=sudo_password,
     )
     exit_status = getattr(result, "exit_status", None)
+    if exit_status == RKE2_BIN_NOT_FOUND_EXIT:
+        return {
+            "rotated": False,
+            "error": RKE2_BIN_NOT_FOUND_MESSAGE,
+            "exit_status": exit_status,
+            "node": node,
+            "gate": "rotate",
+        }
     if exit_status != 0:
         # Never surface stdout/stderr: ``rke2 token rotate`` diagnostics could
         # echo a token value, and the raw result is persisted on the audit row.

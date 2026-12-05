@@ -46,6 +46,7 @@ import meho_backplane.connectors.rke2  # noqa: F401 -- import for registry side-
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.connectors.rke2 import Rke2SshConnector
+from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_CMD
 from meho_backplane.connectors.rke2.ops_write import _ROTATED_TOKEN_MARKER
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
@@ -150,7 +151,7 @@ async def _fake_shell_process_factory(process: Any) -> None:
     cmd: str = process.command or ""
     if cmd == "cat /etc/os-release":
         response: str | None = _OS_RELEASE_FIXTURE
-    elif cmd.startswith("rke2 --version"):
+    elif cmd == RKE2_VERSION_CMD:
         response = _RKE2_VERSION_FIXTURE
     elif cmd.startswith("command -v stat"):
         # rke2.posture.show -- the per-path stat probe (#2698).
@@ -168,13 +169,13 @@ async def _fake_shell_process_factory(process: Any) -> None:
             "ACTIVE=active\nUNIT=rke2-server.service\n"
             "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
         )
-    elif cmd.startswith("/var/lib/rancher/rke2/bin/rke2 etcd-snapshot save"):
+    elif cmd.startswith("sh -c ") and "etcd-snapshot save" in cmd:
         # rke2.etcd-snapshot.save -- run as root over plain SSH (no sudo argv).
         # rke2 logs the saved-snapshot line to stderr; stdout stays empty.
         process.stderr.write(_SNAPSHOT_SAVE_FIXTURE)
         process.exit(0)
         return
-    elif cmd.startswith("/var/lib/rancher/rke2/bin/rke2 etcd-snapshot list"):
+    elif cmd.startswith("sh -c ") and "etcd-snapshot list" in cmd:
         # rke2.etcd-snapshot.list -- run as root over plain SSH (no sudo argv).
         # rke2 prints the snapshot table to stdout.
         response = _SNAPSHOT_LIST_FIXTURE

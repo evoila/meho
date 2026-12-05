@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from meho_backplane.checks import AssertionOutcome, AssertionSpec, evaluate_assertion
 from meho_backplane.checks.dashboard_file import _file_sensor
 from meho_backplane.checks.evaluate import _EVIDENCE_SAMPLE_LIMIT
-from meho_backplane.checks.sensor_edit import SensorUpdate, _merge
+from meho_backplane.checks.sensor_edit import SensorUpdate, _apply, _changed_fields, _merge
 from meho_backplane.db.models import Sensor
 
 NOW = datetime(2026, 12, 5, 12, 0, 0, tzinfo=UTC)
@@ -234,3 +234,43 @@ def test_an_edit_keeps_a_where_value_of_null() -> None:
     assert merged.assertion.select.where is not None
     assert merged.assertion.select.where.value is None
     assert merged.assertion.model_dump(mode="json")["select"]["where"] == where
+
+
+def _up_filter(value: object) -> dict[str, Any]:
+    select = {
+        "path": "$[*]",
+        "aggregate": "count",
+        "where": {"field": "up", "op": "eq", "value": value},
+    }
+    return {"select": select, "compare": _ANY_IS_CRITICAL}
+
+
+def _edit(row: Sensor, assertion: dict[str, Any]) -> dict[str, Any]:
+    """Run the edit steps on *row*; return the fields it changes."""
+    merged = _merge(row, SensorUpdate.model_validate({"assertion": assertion}))
+    _, after = _changed_fields(row, merged)
+    if after:
+        _apply(row, merged, NOW)
+    return after
+
+
+@pytest.mark.parametrize(("old", "new", "state"), [(1, True, "critical"), (True, 1, "ok")])
+def test_an_edit_that_changes_only_the_type_of_the_value_writes(
+    old: object, new: object, state: str
+) -> None:
+    row = _sensor_row(_up_filter(old))
+    after = _edit(row, _up_filter(new))
+    assert "assertion" in after
+    saved = row.assertion["select"]["where"]["value"]
+    assert saved == new
+    assert type(saved) is type(new)
+    spec = AssertionSpec.model_validate(row.assertion)
+    assert evaluate_assertion(spec, [{"up": True}], now=NOW).state == state
+
+
+@pytest.mark.parametrize("value", [1, True, 1.5, "1", None])
+def test_an_edit_with_the_same_value_and_type_writes_nothing(value: object) -> None:
+    row = _sensor_row(_up_filter(value))
+    stored = row.assertion
+    assert _edit(row, _up_filter(value)) == {}
+    assert row.assertion is stored

@@ -26,6 +26,7 @@ not choose its operation. The Dashboard file import follows the same rule
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -211,6 +212,15 @@ def _merge(row: Sensor, patch: SensorUpdate) -> SensorCreate:
         raise SensorEditInvalidError(refusal_lines(exc)) from exc
 
 
+def _same_value(old: object, new: object) -> bool:
+    """True when *old* and *new* are the same JSON value, with the same types.
+
+    Python's ``==`` finds ``1 == True`` and ``1 == 1.0``, but a filter value
+    of ``1`` matches other rows than ``true``, so a change of type is a change.
+    """
+    return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
+
+
 def _changed_fields(row: Sensor, merged: SensorCreate) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the before and after values of every field the edit changes."""
     current = _current_values(row)
@@ -218,7 +228,7 @@ def _changed_fields(row: Sensor, merged: SensorCreate) -> tuple[dict[str, Any], 
     before: dict[str, Any] = {}
     after: dict[str, Any] = {}
     for field in _EDITABLE_FIELDS:
-        if current[field] != new[field]:
+        if not _same_value(current[field], new[field]):
             before[field] = current[field]
             after[field] = new[field]
     return before, after

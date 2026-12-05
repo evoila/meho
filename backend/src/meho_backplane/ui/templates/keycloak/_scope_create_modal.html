@@ -6,7 +6,7 @@
 
   Swapped into ``#keycloak-drawer-container`` by the realm browser's
   "New client scope" button (tenant_admin only). Confirming dispatches the
-  ``keycloak.client_scope.create`` op -- a ``caution`` /
+  ``keycloak.client_scope.create`` op -- a ``dangerous`` /
   ``requires_approval=True`` WRITE -- so the safety gate is UNMISSABLE and the
   POST is reachable only by a tenant_admin (the modal-render GET 403s a plain
   operator too).

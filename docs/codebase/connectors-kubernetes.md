@@ -726,10 +726,10 @@ is the operator cookbook for migrating off `kubectl-vcf.sh`.
 
 ### Write op surface (G3.14-T1, #1403)
 
-The single-call write ops live in `ops_write.py` (caution-class
-handlers + the annotate/label kind dispatch table),
-`ops_write_dangerous.py` (dangerous-class handlers + the delete dispatch
-table), and `ops_write_meta.py` (the JSON-Schema parameter shapes +
+The single-call write ops live in `ops_write.py` (the scale, restart,
+namespace, annotate, label and cordon handlers + the annotate/label kind
+dispatch table), `ops_write_dangerous.py` (dangerous-class handlers + the
+delete dispatch table), and `ops_write_meta.py` (the JSON-Schema parameter shapes +
 `KubernetesOp` registration rows for the write ops above, split out so each
 handler file stays under the 600-line code-quality cap and the
 operator-facing surface reads in one place). The two Secret change ops
@@ -743,18 +743,18 @@ the same pattern `ops_workload.py` / `ops_logs.py` use. Every op is
 
 | op_id                  | safety    | k8s call                                                          |
 | ---------------------- | --------- | ---------------------------------------------------------------- |
-| `k8s.scale`            | caution   | `AppsV1Api.patch_namespaced_deployment_scale` -- before/after replicas in result. |
-| `k8s.rollout.restart`  | caution   | Stamp `kubectl.kubernetes.io/restartedAt` on the pod template (kubectl parity). |
+| `k8s.scale`            | dangerous | `AppsV1Api.patch_namespaced_deployment_scale` -- before/after replicas in result. |
+| `k8s.rollout.restart`  | dangerous | Stamp `kubectl.kubernetes.io/restartedAt` on the pod template (kubectl parity). |
 | `k8s.namespace.create` | caution   | `CoreV1Api.create_namespace` -- create-or-ignore-409 (idempotent). |
-| `k8s.annotate`         | caution   | Strategic-merge patch of `metadata.annotations` over a kind table (deployment/pod/service/namespace/node); null value removes a key. |
-| `k8s.label`            | caution   | Same as annotate over `metadata.labels`; relabeling a Service-selected workload can re-route traffic. |
-| `k8s.cordon`           | caution   | `CoreV1Api.patch_node(spec.unschedulable)`; `uncordon=true` reverses. Eviction-free. |
+| `k8s.annotate`         | dangerous | Strategic-merge patch of `metadata.annotations` over a kind table (deployment/pod/service/namespace/node); null value removes a key. |
+| `k8s.label`            | dangerous | Same as annotate over `metadata.labels`; relabeling a Service-selected workload can re-route traffic. |
+| `k8s.cordon`           | dangerous | `CoreV1Api.patch_node(spec.unschedulable)`; `uncordon=true` reverses. Eviction-free. |
 | `k8s.apply`            | dangerous | Server-side apply over `DynamicClient.server_side_apply` (`field_manager="meho"`), GVK resolved per manifest doc from discovery. `dry_run="server"` -> API `?dryRun=All` (mutates nothing, returns the would-be object). `force_conflicts=true` takes over fields another tool owns. |
 | `k8s.delete`           | dangerous | Kind dispatch **scoped to pod/job/replicaset in v1** (namespace/PVC/PV rejected); explicit `propagation_policy` / `grace_period_seconds`. |
 | `k8s.secret.create`    | dangerous | `CoreV1Api.create_namespaced_secret`; values written but never echoed (response is key-names only). Values may be inline (`string_data` / `data`) or ref-sourced (`string_data_secret_ref` / `data_secret_ref`, resolved server-side through the credential-backend seam). Optional `labels` / `annotations` maps go on the Secret's metadata. |
 | `k8s.job.create`       | dangerous | `BatchV1Api.create_namespaced_job` from a spec body; response is identity only. |
 | `k8s.cronjob.list`     | safe      | `BatchV1Api.list_namespaced_cron_job` (or `list_cron_job_for_all_namespaces`): name, namespace, schedule, suspended, last schedule time (`ops_cronjob_list.py`). |
-| `k8s.cronjob.run`      | caution   | `BatchV1Api.read_namespaced_cron_job`, then `BatchV1Api.create_namespaced_job`: one Job from the CronJob's job template, now (`ops_cronjob.py`). |
+| `k8s.cronjob.run`      | dangerous | `BatchV1Api.read_namespaced_cron_job`, then `BatchV1Api.create_namespaced_job`: one Job from the CronJob's job template, now (`ops_cronjob.py`). |
 | `k8s.secret.update`    | dangerous | `CoreV1Api.patch_namespaced_secret` (mode `patch`, keeps other keys) or `read_namespaced_secret` + `replace_namespaced_secret` (mode `replace`, keeps only the given keys). Same value inputs as `k8s.secret.create`; response is key names only. `ops_secret_write.py`. |
 | `k8s.secret.delete`    | **destructive** | `CoreV1Api.delete_namespaced_secret`. Preview first, then call with the `preview_hash`; a second person must approve; an agent cannot run it. `ops_secret_write.py`. |
 | `k8s.finalizer.remove` | **destructive** | `ApiClient.call_api` JSON Patch: tests the finalizer list, then writes it without the named finalizer, on one object that already has a deletion time. Preview first, then call with the `preview_hash`; a second person must approve; an agent cannot run it. `ops_finalizer.py`. |
@@ -1299,7 +1299,7 @@ flow is: `call_operation k8s.secret.read_to_ref … register_as=<guest>`
 `k8s.node.list` against the guest works.
 
 **Governance.** Three layers: (1)
-`safety_level="caution"` + `requires_approval=True` (the policy gate
+`safety_level="dangerous"` + `requires_approval=True` (the policy gate
 parks an unapproved dispatch); (2) the op-id is declared `credential_read`
 in `kubernetes/op_classes.py`, so `classify_op` returns
 `credential_read` and audit + broadcast rows collapse to aggregate-only;
@@ -1729,7 +1729,7 @@ map (`_PLURAL_TO_SINGULAR_KIND`, pre-wired) forwards
 The op shows what a MEHO install on a Kubernetes target runs today. It
 changes nothing. It is the first step of a governed MEHO update: the update
 must know what runs before it changes anything, and what to go back to.
-Group `cluster`. Risk level `caution`, and it waits for approval: `host`
+Group `cluster`. Risk level `dangerous`, and it waits for approval: `host`
 is an address the caller gives, so it carries `x-meho-caller-address: true`
 and MEHO applies the floor for such an address
 (`operations/caller_address.py`). The op still only reads.

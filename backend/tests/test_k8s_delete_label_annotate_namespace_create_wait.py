@@ -674,7 +674,7 @@ async def test_the_four_operations_keep_their_rows() -> None:
         row = _row(rows, op_id)
         assert row.op_class not in CREDENTIAL_CLASSES, op_id
         assert row.requires_approval is True, op_id
-        expected = "dangerous" if op_id == _DELETE else "caution"
+        expected = "caution" if op_id == "k8s.namespace.create" else "dangerous"
         assert row.safety_level == expected, op_id
     async with get_sessionmaker()() as session:
         stored = (

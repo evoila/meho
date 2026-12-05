@@ -450,7 +450,7 @@ else. This example assumes the switch is `on`.
     |---|---|
     | `k8s.pod.list` (`safe`) on `cluster-a` | Runs at once. |
     | `k8s.pod.list` (`safe`) on `cluster-c` | Refused with `agent_no_grant`. No grant covers `cluster-c`. |
-    | `k8s.scale` (`caution`) on `cluster-b` | Waits until a person approves. A grant never lets a change run alone. |
+    | `k8s.scale` (`dangerous`) on `cluster-b` | Waits until a person approves. A grant never lets a change run alone. |
 
 To give the agent a third target later, add one more grant:
 

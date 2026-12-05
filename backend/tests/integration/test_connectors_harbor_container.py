@@ -18,7 +18,7 @@ What this harness proves (issue #622 DoD)
   Image tags are overridable via ``MEHO_TEST_HARBOR_DB_IMAGE``,
   ``MEHO_TEST_HARBOR_REDIS_IMAGE``, and ``MEHO_TEST_HARBOR_CORE_IMAGE``
   so the CI runner can pull through the in-cluster Harbor proxy.
-* ``harbor.robot.create`` (typed op, ``safety_level="caution"``)
+* ``harbor.robot.create`` (typed op, ``safety_level="dangerous"``)
   dispatches against the live Harbor, writes the new secret to an
   in-process Vault fake and answers with the place. A synchronous
   ``audit_log`` row commits

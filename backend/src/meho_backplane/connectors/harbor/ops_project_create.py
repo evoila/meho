@@ -180,7 +180,7 @@ async def register_harbor_project_create_operation(
         group_key="harbor-projects",
         when_to_use=_HARBOR_PROJECTS_WHEN_TO_USE,
         tags=["write", "harbor", "project"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,

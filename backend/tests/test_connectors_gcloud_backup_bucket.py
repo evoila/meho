@@ -713,10 +713,10 @@ async def test_sa_create_refuses_bad_values_before_any_call(
 
 _LEVELS = {
     "gcloud.storage.buckets.create": ("caution", True),
-    "gcloud.storage.buckets.update_settings": ("caution", True),
+    "gcloud.storage.buckets.update_settings": ("dangerous", True),
     "gcloud.storage.buckets.read": ("safe", False),
     "gcloud.storage.buckets.access.add": ("dangerous", True),
-    "gcloud.iam.service_accounts.create": ("caution", True),
+    "gcloud.iam.service_accounts.create": ("dangerous", True),
 }
 
 

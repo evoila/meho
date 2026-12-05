@@ -9,13 +9,13 @@ wait for a person to approve them:
 * ``gcloud.storage.buckets.create`` -- make a bucket with uniform access and
   public access blocked (caution).
 * ``gcloud.storage.buckets.update_settings`` -- versioning, retention period
-  (not the lock) and lifecycle rules (caution).
+  (not the lock) and lifecycle rules (dangerous).
 * ``gcloud.storage.buckets.read`` -- the settings, who has access and whether
   the retention policy is locked (safe).
 * ``gcloud.storage.buckets.access.add`` -- one member on one role of one
   bucket (dangerous).
 * ``gcloud.iam.service_accounts.create`` -- a service account with no key
-  (caution).
+  (dangerous).
 
 The handlers live in :mod:`meho_backplane.connectors.gcloud.backup_bucket`.
 
@@ -288,7 +288,7 @@ _BUCKET_UPDATE_OP = GcloudOp(
     },
     group_key=GROUP_STORAGE,
     tags=(*_TAGS, "update"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     hard_to_undo="deletes",
     effect="change",
@@ -523,7 +523,7 @@ _SA_CREATE_OP = GcloudOp(
     },
     group_key="iam",
     tags=("gcloud", "iam", "write", "create", "service-accounts"),
-    safety_level="caution",
+    safety_level="dangerous",
     requires_approval=True,
     changes_rights=True,
     effect="change",

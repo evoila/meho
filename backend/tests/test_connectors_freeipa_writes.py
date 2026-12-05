@@ -251,10 +251,10 @@ def test_every_write_is_covered_here() -> None:
 
 def test_writes_wait_for_approval_and_deletes_are_dangerous() -> None:
     assert {op.op_id: op.safety_level for op in HOST_WRITE_OPS} == {
-        "freeipa.hostgroup.create": "caution",
-        "freeipa.hostgroup.member.add": "caution",
-        "freeipa.automember.rule.create": "caution",
-        "freeipa.automember.condition.add": "caution",
+        "freeipa.hostgroup.create": "dangerous",
+        "freeipa.hostgroup.member.add": "dangerous",
+        "freeipa.automember.rule.create": "dangerous",
+        "freeipa.automember.condition.add": "dangerous",
         "freeipa.host.delete": "dangerous",
         "freeipa.hostgroup.delete": "dangerous",
     }
@@ -478,7 +478,7 @@ async def test_a_change_waits_for_approval_before_any_call(
     assert calls == []
     assert login.call_count == 0
     effect = (await _approval_request(result)).proposed_effect
-    assert effect["safety_level"] == "caution"
+    assert effect["safety_level"] == "dangerous"
     assert effect["params_echo"] == {"name": "webservers"}
 
 

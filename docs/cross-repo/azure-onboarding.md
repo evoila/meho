@@ -37,8 +37,9 @@ operations, run `meho operation groups azure-arm-2026.10` and
 page lists every operation.
 
 Most operations are reads (`safe`) and need no approval. The operations
-below change something in Azure. They are `caution`, and each one waits until
-a second person approves it:
+below change something in Azure. `azure.patching.assessment.start` and
+`azure.migrate.assessment.create` are `caution`, the others are `dangerous`,
+and each one waits until a second person approves it:
 
 | Operation | What it does | What a repeated call does |
 | --- | --- | --- |

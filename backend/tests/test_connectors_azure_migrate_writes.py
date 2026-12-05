@@ -1243,10 +1243,10 @@ def test_the_writes_wait_for_approval_and_the_job_list_is_a_safe_read() -> None:
     levels = {op.op_id: (op.safety_level, op.requires_approval) for op in WRITE_OPS}
 
     assert levels == {
-        "azure.migrate.import.start": ("caution", True),
+        "azure.migrate.import.start": ("dangerous", True),
         "azure.migrate.job.list": ("safe", False),
-        "azure.migrate.group.create": ("caution", True),
-        "azure.migrate.group.update": ("caution", True),
+        "azure.migrate.group.create": ("dangerous", True),
+        "azure.migrate.group.update": ("dangerous", True),
         "azure.migrate.assessment.create": ("caution", True),
     }
 

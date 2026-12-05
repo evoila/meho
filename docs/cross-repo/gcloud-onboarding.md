@@ -56,8 +56,7 @@ identity setup:
 
 Eighteen ops total. The twelve read ops are `safety_level="safe"` and
 `requires_approval=False`. The six change ops have
-`requires_approval=True`: `gcloud.iam.workload_identity_pools.create`
-is `caution`, the other five are `dangerous`. The `meho gcloud …` CLI
+`requires_approval=True` and are `dangerous`. The `meho gcloud …` CLI
 verbs below cover the first eight read ops; reach the others with
 `call_operation`. Every op dispatches through
 `POST /api/v1/operations/call` — auth, policy, audit, broadcast, and

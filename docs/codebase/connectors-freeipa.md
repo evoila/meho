@@ -160,15 +160,15 @@ renamed, so they cannot be mistaken for a failed call.
 Bodies are in `writes.py`, metadata in `ops_host_writes.py`. All six are in
 the `hosts` group and carry the tag `write`. Every write has
 `requires_approval: true`: the dispatcher runs the body only after a second
-person approved. A change is `caution`, a delete is `dangerous`.
+person approved. A change and a delete are `dangerous`.
 `_op_common.write_op` builds the metadata of every write.
 
 | Operation | Command | Risk level | Parameters | Returns |
 | --- | --- | --- | --- | --- |
-| `freeipa.hostgroup.create` | `hostgroup_add` | `caution` | `name`, `description` | `{entry}` |
-| `freeipa.hostgroup.member.add` | `hostgroup_add_member` | `caution` | `name`, `hosts` (sent as `host`), `hostgroups` (sent as `hostgroup`); at least one of the two | `{entry, completed}` |
-| `freeipa.automember.rule.create` | `automember_add` with `type=hostgroup` | `caution` | `hostgroup`, `description` | `{entry}` |
-| `freeipa.automember.condition.add` | `automember_add_condition` with `type=hostgroup` | `caution` | `hostgroup`, `key`, `inclusive_regex`, `exclusive_regex` (sent as `automemberinclusiveregex`, `automemberexclusiveregex`); at least one of the two | `{entry, completed}` |
+| `freeipa.hostgroup.create` | `hostgroup_add` | `dangerous` | `name`, `description` | `{entry}` |
+| `freeipa.hostgroup.member.add` | `hostgroup_add_member` | `dangerous` | `name`, `hosts` (sent as `host`), `hostgroups` (sent as `hostgroup`); at least one of the two | `{entry, completed}` |
+| `freeipa.automember.rule.create` | `automember_add` with `type=hostgroup` | `dangerous` | `hostgroup`, `description` | `{entry}` |
+| `freeipa.automember.condition.add` | `automember_add_condition` with `type=hostgroup` | `dangerous` | `hostgroup`, `key`, `inclusive_regex`, `exclusive_regex` (sent as `automemberinclusiveregex`, `automemberexclusiveregex`); at least one of the two | `{entry, completed}` |
 | `freeipa.host.delete` | `host_del` | `dangerous` | `fqdn`, `updatedns` (default false) | `{deleted, warnings}` |
 | `freeipa.hostgroup.delete` | `hostgroup_del` | `dangerous` | `name` | `{deleted, warnings}` |
 
@@ -298,17 +298,17 @@ root. The steps for a person are in
 The bodies are methods of `FreeipaIdentityWriteOps` in `identity_writes.py`;
 `FreeipaConnector` inherits them. The metadata is in
 `ops_identity_writes.py`. All eight are in the `identity` group and wait
-until a second person approves. Adding role members is `dangerous`, not
-`caution`: a member of a role gets all of its rights. This follows the
+until a second person approves. Adding role members is `dangerous`: a
+member of a role gets all of its rights. This follows the
 proposal of Task #5360; a person may change it.
 
 | Operation | Command | Risk level | Parameters | Returns |
 | --- | --- | --- | --- | --- |
-| `freeipa.user.create` | `user_add` | `caution` | `login`, `first_name` (sent as `givenname`), `last_name` (sent as `sn`), `mail` | `{entry}` |
-| `freeipa.user.password_expiry.set` | `user_mod` | `caution` | `login`, `expires` (sent as `krbpasswordexpiration`) | `{entry}` |
-| `freeipa.user.disable` | `user_disable` | `caution` | `login` | `{disabled}` |
-| `freeipa.group.create` | `group_add` | `caution` | `name`, `description` | `{entry}` |
-| `freeipa.group.member.add` | `group_add_member` | `caution` | `name`, `users` (sent as `user`), `groups` (sent as `group`); at least one of the two | `{entry, completed}` |
+| `freeipa.user.create` | `user_add` | `dangerous` | `login`, `first_name` (sent as `givenname`), `last_name` (sent as `sn`), `mail` | `{entry}` |
+| `freeipa.user.password_expiry.set` | `user_mod` | `dangerous` | `login`, `expires` (sent as `krbpasswordexpiration`) | `{entry}` |
+| `freeipa.user.disable` | `user_disable` | `dangerous` | `login` | `{disabled}` |
+| `freeipa.group.create` | `group_add` | `dangerous` | `name`, `description` | `{entry}` |
+| `freeipa.group.member.add` | `group_add_member` | `dangerous` | `name`, `users` (sent as `user`), `groups` (sent as `group`); at least one of the two | `{entry, completed}` |
 | `freeipa.role.member.add` | `role_add_member` | `dangerous` | `name`, `users`, `groups`, `hosts`, `hostgroups` (sent as `user`, `group`, `host`, `hostgroup`); at least one | `{entry, completed}` |
 | `freeipa.user.delete` | `user_del` | `dangerous` | `login` | `{deleted, warnings}` |
 | `freeipa.role.delete` | `role_del` | `dangerous` | `name` | `{deleted, warnings}` |
@@ -336,7 +336,7 @@ proposal of Task #5360; a person may change it.
 The bodies are methods of `FreeipaAccessWriteOps` in `access_writes.py`;
 `FreeipaConnector` inherits them, so the dispatcher binds each one to the
 live connector. The metadata is in `ops_access_writes.py`. All eleven are
-`caution` and wait until a second person approves. The password policy
+`dangerous` and wait until a second person approves. The password policy
 write is in the `identity` group, next to its read; the others are in the
 `access` group.
 

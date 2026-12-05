@@ -312,7 +312,7 @@ def _api_error(status: int) -> ApiException:
 
 def test_registered_with_the_caller_address_floor() -> None:
     op = next(o for o in KUBERNETES_OPS if o.op_id == "k8s.meho.release.info")
-    assert op.safety_level == "caution"
+    assert op.safety_level == "dangerous"
     assert op.requires_approval is True
     assert op.parameter_schema["properties"]["host"]["x-meho-caller-address"] is True
     assert "read-only" in op.tags

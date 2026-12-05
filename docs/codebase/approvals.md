@@ -4576,7 +4576,7 @@ asks for the touch level; nothing in the backplane reads it yet.
   (`core/keycloak_flows.py`) does not make a flow whose steps need
   settings, and binds no client to it. A running realm gets the flow
   through `keycloak.authflow.ensure_approval_touch`
-  (`connectors/keycloak/ops_authflow_touch.py`, risk level `caution`,
+  (`connectors/keycloak/ops_authflow_touch.py`, risk level `dangerous`,
   waits for approval). A customer's own Keycloak gets it from
   `meho admin keycloak bootstrap-clients`
   (`cli/internal/cmd/admin/keycloak/touchflow.go`). The three keep the

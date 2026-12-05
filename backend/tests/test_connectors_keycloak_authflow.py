@@ -340,7 +340,7 @@ async def test_ops_register_with_their_risk_levels(kc: KeycloakConnector) -> Non
                 )
             ).scalars()
         }
-    assert rows[_FLOW_OP].safety_level == "caution"
+    assert rows[_FLOW_OP].safety_level == "dangerous"
     assert rows[_FLOW_OP].requires_approval is True
     assert rows[_IDP_OP].safety_level == "safe"
     assert rows[_IDP_OP].requires_approval is False

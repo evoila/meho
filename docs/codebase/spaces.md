@@ -58,7 +58,7 @@ are typed operations, like the ones of `audit-integrity-1.x`.
 | `spaces.assign` | Assigns a target, a machine, a service or a fact to a space. Needs a reason. The same thing twice in one space changes nothing. | `caution` |
 | `spaces.unassign` | Ends an assignment. The row stays, with an end time. | `dangerous` |
 | `spaces.reassign` | Ends an assignment and starts a new one in another space, in one step. | `dangerous` |
-| `spaces.member.disable` | "Leave a lab": ends one person's membership in one space (a new row with state `disabled` starts). The ended membership stays only in the history. It never calls the Keycloak connector; the company account is a separate step. | `dangerous` |
+| `spaces.member.disable` | "Leave a lab": ends one person's membership in one space (a new row with state `disabled` starts). The ended row stays as history, and `spaces.overview` lists the person with state `disabled`. It never calls the Keycloak connector; the company account is a separate step. | `dangerous` |
 | `spaces.import` | Loads a site's ownership records from a manifest (see below). | `dangerous` |
 | `spaces.overview` | Per space: owner, members, assigned systems. Per target: product, version, when it was detected, and health. Reads stored data only. | `safe` |
 | `spaces.drift` | Lists where the ownership record and the live targets disagree (see "Nightly drift check"). Reads stored data only. | `safe` |

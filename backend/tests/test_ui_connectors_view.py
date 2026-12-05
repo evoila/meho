@@ -2421,7 +2421,7 @@ def _set_up_read_way(monkeypatch: pytest.MonkeyPatch, way: str) -> str | None:
     install_fake_client(
         monkeypatch,
         secret={"user": "made-up-user"},
-        read_exc=refused if secret_ref == _FAULT_REFS["store_refused"] else None,
+        read_exc=refused if way.startswith("store_refused-") else None,
     )
     register_connector_v2(product="fakeprod", version="1.0", impl_id="fakeprod", cls=cls)
     return secret_ref

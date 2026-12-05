@@ -51,11 +51,22 @@ _IP_PROP_KEYS: Final[tuple[str, ...]] = (
     "guest_ip",
     "guest_ips",
     "host_ip",
+    "internal_ip",
+    "external_ip",
+    "server_ip",
+    "vip_ip",
+    "vip_ips",
     "address",
     "addresses",
 )
 _MAC_PROP_KEYS: Final[tuple[str, ...]] = ("mac", "mac_address", "mac_addresses")
-_FQDN_PROP_KEYS: Final[tuple[str, ...]] = ("fqdn", "dns_name", "guest_hostname", "hostname")
+_FQDN_PROP_KEYS: Final[tuple[str, ...]] = (
+    "fqdn",
+    "dns_name",
+    "guest_hostname",
+    "hostname",
+    "server_name",
+)
 _UUID_PROP_KEYS: Final[tuple[str, ...]] = (
     "bios_uuid",
     "hardware_uuid",
@@ -199,6 +210,10 @@ def extract_node_identities(
             norm = normalize_identity(key_type, raw)
             if norm is not None:
                 pairs.add(norm)
+            if prop_key == "provider_id" and raw.lower().startswith("vsphere://"):
+                vs_uuid = normalize_identity("bios-uuid", raw.split("://", 1)[1])
+                if vs_uuid is not None:
+                    pairs.add(vs_uuid)
 
     if target_host:
         norm = normalize_identity("fqdn", target_host)

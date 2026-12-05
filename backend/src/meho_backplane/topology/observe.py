@@ -55,11 +55,47 @@ from meho_backplane.topology.stitch import stitch_tenant_identities
 __all__ = [
     "ObserveResult",
     "ReadProjector",
+    "build_target_root_hint",
     "clear_read_projectors_for_testing",
+    "ensure_target_root_hint",
     "harvest_read_operation",
     "register_read_projector",
     "upsert_observed_topology",
 ]
+
+
+def build_target_root_hint(target: Any) -> NodeHint:
+    """Build the canonical ``kind='target'`` root :class:`NodeHint` for *target*."""
+    props: dict[str, Any] = {}
+    product = getattr(target, "product", None)
+    if isinstance(product, str) and product.strip():
+        props["product"] = product.strip()
+    host = getattr(target, "host", None)
+    if isinstance(host, str) and host.strip():
+        props["host"] = host.strip()
+    port = getattr(target, "port", None)
+    if isinstance(port, int):
+        props["port"] = port
+    version = getattr(target, "version", None)
+    if isinstance(version, str) and version.strip():
+        props["version"] = version.strip()
+    return NodeHint(kind="target", name=str(target.name), properties=props)
+
+
+def ensure_target_root_hint(target: Any, hints: TopologyHints) -> TopologyHints:
+    """Ensure *hints* includes the root ``kind='target'`` node for *target*."""
+    target_name = getattr(target, "name", None)
+    if not isinstance(target_name, str) or not target_name.strip():
+        return hints
+    if any(n.kind == "target" and n.name == target_name for n in hints.nodes):
+        return hints
+    return TopologyHints(
+        nodes=(build_target_root_hint(target), *hints.nodes),
+        edges=hints.edges,
+        links=hints.links,
+        discovered_at=hints.discovered_at,
+    )
+
 
 _log = structlog.get_logger(__name__)
 

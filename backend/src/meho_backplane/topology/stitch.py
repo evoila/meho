@@ -69,8 +69,30 @@ _STITCH_KEY_TYPES: Final[tuple[str, ...]] = tuple(_KEY_PRIORITY.keys())
 
 #: Kinds representing virtual guests / logical nodes that can run on a VM.
 _GUEST_ON_VM_KINDS: Final[frozenset[str]] = frozenset(
-    {"host", "node", "edge-node", "target", "gateway"}
+    {"host", "node", "edge-node", "target", "gateway", "appliance"}
 )
+
+#: Kinds representing physical bare-metal servers (e.g. Hetzner Robot, iDRAC, iLO).
+_BAREMETAL_KINDS: Final[frozenset[str]] = frozenset({"baremetal", "server"})
+
+#: Kinds that can run directly on a physical bare-metal server.
+_HOST_ON_BAREMETAL_KINDS: Final[frozenset[str]] = frozenset(
+    {"host", "node", "target", "vm", "gateway", "appliance"}
+)
+
+#: Load-balancer / firewall VIP & pool-member kinds that route traffic to compute nodes.
+_LB_FRONTEND_KINDS: Final[frozenset[str]] = frozenset(
+    {"virtual-service", "pool-member", "load-balancer", "vip"}
+)
+
+#: Compute / workload kinds that back a VIP, security agent, or backup client.
+_COMPUTE_ASSET_KINDS: Final[frozenset[str]] = frozenset({"vm", "host", "node", "edge-node"})
+
+#: Endpoint security / EDR agent kinds (e.g. CrowdStrike Falcon host).
+_SECURITY_AGENT_KINDS: Final[frozenset[str]] = frozenset({"security-agent", "endpoint"})
+
+#: Backup / data-protection client kinds (e.g. Dell NetWorker client).
+_BACKUP_CLIENT_KINDS: Final[frozenset[str]] = frozenset({"backup-client"})
 
 
 def _decide_stitched_edge(
@@ -86,23 +108,48 @@ def _decide_stitched_edge(
     if bk == "dns-record" and ak != "dns-record":
         return (b.id, a.id, "resolves-to")
 
-    # 2. Nested hypervisor / appliance / K8s node / NSX edge running as a VM
+    # 2. Bare-metal physical underlay (e.g. outer ESXi host running on Hetzner server)
+    if bk in _BAREMETAL_KINDS and ak in _HOST_ON_BAREMETAL_KINDS:
+        return (a.id, b.id, "runs-on")
+    if ak in _BAREMETAL_KINDS and bk in _HOST_ON_BAREMETAL_KINDS:
+        return (b.id, a.id, "runs-on")
+
+    # 3. Nested hypervisor / appliance / K8s node / NSX edge running as a VM
     if bk == "vm" and ak in _GUEST_ON_VM_KINDS:
         return (a.id, b.id, "runs-on")
     if ak == "vm" and bk in _GUEST_ON_VM_KINDS:
         return (b.id, a.id, "runs-on")
 
-    # 3. Same asset seen by two different controllers (e.g. vCenter host <-> NSX HostNode)
-    if ak == bk and ak in ("host", "vm", "node", "edge-node"):
+    # 4. Load-balancer / firewall VIP or pool member routing to compute backends
+    if ak in _LB_FRONTEND_KINDS and bk in _COMPUTE_ASSET_KINDS:
+        return (a.id, b.id, "routes-through")
+    if bk in _LB_FRONTEND_KINDS and ak in _COMPUTE_ASSET_KINDS:
+        return (b.id, a.id, "routes-through")
+
+    # 5. Endpoint security / EDR agent correlated to the same VM/host
+    if ak in _SECURITY_AGENT_KINDS and bk in _COMPUTE_ASSET_KINDS:
+        return (a.id, b.id, "same-as")
+    if bk in _SECURITY_AGENT_KINDS and ak in _COMPUTE_ASSET_KINDS:
+        return (b.id, a.id, "same-as")
+
+    # 6. Backup client protecting a VM, host, or database
+    if ak in _BACKUP_CLIENT_KINDS and bk in (*_COMPUTE_ASSET_KINDS, "database"):
+        return (a.id, b.id, "protects")
+    if bk in _BACKUP_CLIENT_KINDS and ak in (*_COMPUTE_ASSET_KINDS, "database"):
+        return (b.id, a.id, "protects")
+
+    # 7. Same asset seen by two different controllers (e.g. vCenter host <-> NSX HostNode)
+    if ak == bk and ak in ("host", "vm", "node", "edge-node", "baremetal", "server"):
         # Canonical direction by node UUID to avoid duplicate opposite edges
         if str(a.id) < str(b.id):
             return (a.id, b.id, "same-as")
         return (b.id, a.id, "same-as")
 
-    # 4. Target node matching a discovered host (e.g. standalone ESXi / Linux target)
-    if ak == "target" and bk in ("host", "node"):
+    # 8. Target node matching a discovered host or controller appliance
+    # (e.g. SDDC Manager discovering vCenter / NSX Manager appliance that is also a Target)
+    if ak == "target" and bk in ("host", "node", "appliance", "gateway"):
         return (a.id, b.id, "same-as")
-    if bk == "target" and ak in ("host", "node"):
+    if bk == "target" and ak in ("host", "node", "appliance", "gateway"):
         return (b.id, a.id, "same-as")
 
     return None

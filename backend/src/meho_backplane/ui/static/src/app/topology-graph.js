@@ -109,6 +109,12 @@
       { selector: "node.kind-datastore", style: { "background-color": graphColour("datastore", "#facc15"), "shape": "barrel" } },
       { selector: "node.kind-network", style: { "background-color": graphColour("network", "#14b8a6"), "shape": "diamond" } },
       { selector: "node.kind-gateway", style: { "background-color": "#0284c7", "shape": "pentagon", "width": 32, "height": 32 } },
+      { selector: "node.kind-baremetal, node.kind-server", style: { "background-color": "#78716c", "shape": "cut-rectangle", "width": 32, "height": 30 } },
+      { selector: "node.kind-workload-domain", style: { "background-color": "#7c3aed", "shape": "round-hexagon", "width": 34, "height": 34 } },
+      { selector: "node.kind-virtual-service, node.kind-load-balancer, node.kind-vip", style: { "background-color": "#06b6d4", "shape": "vee", "width": 30, "height": 30 } },
+      { selector: "node.kind-pool, node.kind-pool-member", style: { "background-color": "#0d9488", "shape": "tag", "width": 26, "height": 26 } },
+      { selector: "node.kind-appliance", style: { "background-color": "#3b82f6", "shape": "round-rectangle" } },
+      { selector: "node.kind-security-agent, node.kind-backup-client", style: { "background-color": "#ec4899", "shape": "octagon", "width": 26, "height": 26 } },
       // Live sensor health rings (enabled unless sensors-hidden class is set)
       {
         selector: "node.health-ok.has-sensors",
@@ -548,12 +554,19 @@
           if (eff === "critical" || eff === "warning") keepNodes.add(n.id());
         });
       } else if (lens === "compute") {
-        const okKinds = new Set(["target", "node", "cluster", "datacenter", "host", "vm", "datastore"]);
+        const okKinds = new Set([
+          "target", "node", "cluster", "datacenter", "workload-domain",
+          "baremetal", "server", "host", "vm", "datastore", "appliance",
+        ]);
         cy.nodes().forEach(function (n) {
           if (okKinds.has(n.data("kind"))) keepNodes.add(n.id());
         });
       } else if (lens === "network") {
-        const okKinds = new Set(["target", "network", "gateway", "segment", "host", "vm", "dns-record", "ingress", "service"]);
+        const okKinds = new Set([
+          "target", "network", "gateway", "segment", "virtual-service",
+          "pool", "pool-member", "load-balancer", "vip", "host", "vm",
+          "dns-record", "ingress", "service",
+        ]);
         cy.nodes().forEach(function (n) {
           if (okKinds.has(n.data("kind"))) keepNodes.add(n.id());
         });

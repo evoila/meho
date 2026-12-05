@@ -222,6 +222,13 @@ clean-up, prints each request that may still wait as a `[left]` line,
 says which login's token could not be renewed, and ends with exit code
 1.
 
+- A token answer that breaks off counts as a failed renewal.
+- When only the clean-up's renewal fails, the clean-up still makes every
+  call. The run ends with exit code 1, also when every request was
+  rejected.
+- When a renewal fails just before a call, the call is not sent. Then
+  no `[left]` line names its work reference.
+
 ## Write the stand-in file
 
 The stand-in file is YAML. It says which real operation of the install
@@ -236,7 +243,7 @@ holds its token. An example with made-up names:
 | `tenant` | The tenant to test in, by name or ID. Without it, the tenant of the admin login. |
 | `cli` | The `meho` command line, signed in (`meho login`) to this install as an Admin. Without it, the `explain` lines are not covered. |
 | `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
-| `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). `client_id`: the client name that the tokens were made for. |
+| `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). The runner uses it exactly as written, also with a `/` at its end. `client_id`: the client name that the tokens were made for. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
 | `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. |
 | `roles` | The login of each role, for the "who approves" cases. |

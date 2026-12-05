@@ -207,6 +207,8 @@ class FakeInstall:
         self.all_expired = False
         #: (code, body) of every answer of the token address, when set.
         self.token_answer: tuple[int, Any] | None = None
+        #: After this many renewals, the token address gives an HTTP 503 whose body breaks off.
+        self.broken_renewals_after: int | None = None
         #: Renewed token -> login; refresh token that still works -> login.
         self.issued: dict[str, str] = {}
         self.refresh_of: dict[str, str] = {token: name for name, token in REFRESH.items()}
@@ -467,8 +469,18 @@ class FakeInstall:
         if path == "/api/v1/policy/explain" and h.headers.get("X-Fake-Cli") == "1":
             h._send(200, self.explain(body))
             return
-        if path == TOKEN_PATH and method == "POST":
+        # The token address answers with or without a slash at its end.
+        if path.rstrip("/") == TOKEN_PATH and method == "POST":
             self.token_paths.append(h.path)
+            after = self.broken_renewals_after
+            if after is not None and len(self.renewals) >= after:
+                h.send_response(503)
+                h.send_header("Content-Type", "application/json")
+                h.send_header("Content-Length", "100")
+                h.end_headers()
+                h.wfile.write(b'{"err')
+                h.close_connection = True
+                return
             h._send(*self.renew(body))
             return
         if login is None:

@@ -124,7 +124,11 @@ def _open(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes, 
             return answer.status, dict(answer.headers.items()), answer.read(), ""
     except urllib.error.HTTPError as exc:
         with exc:
-            return exc.code, dict(exc.headers.items()), exc.read(), ""
+            try:
+                return exc.code, dict(exc.headers.items()), exc.read(), ""
+            except (OSError, ValueError, http.client.HTTPException) as fault:
+                # An error answer whose body breaks off is no answer either.
+                return 0, {}, b"", type(fault).__name__
     except (OSError, ValueError, http.client.HTTPException) as exc:
         # A broken answer is no answer. Only the kind of fault is kept.
         return 0, {}, b"", type(exc).__name__

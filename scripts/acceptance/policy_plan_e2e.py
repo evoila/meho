@@ -55,7 +55,6 @@ How to read the result: docs/acceptance/policy-plan-e2e.md.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -302,6 +301,8 @@ class Runner:
         self.people_known: dict[str, Any] = {}
         self.left: list[str] = []
         self.rejected = 0
+        #: Why the clean-up could not renew the admin's token (None: it could, or had no need).
+        self.cleanup_renewal: RenewalError | None = None
         self._made: dict[tuple[str, str, str], tuple[str | None, str]] = {}
         self._level_problem: dict[str, str] = {}
         self._count = 0
@@ -352,7 +353,8 @@ class Runner:
             self.reject_all()
         failed = any(line.result == FAIL for line in self.lines)
         covered = any(line.result != NOT_COVERED for line in self.lines)
-        return 1 if failed or self.left or not covered else 0
+        bad = failed or self.left or not covered or self.cleanup_renewal is not None
+        return 1 if bad else 0
 
     def reject_all(self) -> None:
         """Reject every request of this run; each call with no clear answer is a ``[left]`` line.
@@ -363,12 +365,15 @@ class Runner:
         gives a ``[left]`` line.
 
         It renews the admin's token first, so it can reject also after a long
-        run. When that fails, each call below tries once more, and a failed
-        try is a ``[left]`` line.
+        run. When that fails, it keeps the error in :attr:`cleanup_renewal`
+        and still makes every call below; a call that fails is a ``[left]``
+        line.
         """
         if self.s.admin.key.can_renew:
-            with contextlib.suppress(RenewalError):
+            try:
                 self.s.admin.key.renew()
+            except RenewalError as exc:
+                self.cleanup_renewal = exc
         for ref, name in self.open_refs.items():
             try:
                 self._look_up(ref, name)
@@ -467,10 +472,16 @@ class Runner:
         if preview.body.get("preview_hash"):
             body["preview_hash"] = preview.body["preview_hash"]
         self.open_refs[ref] = login.name
-        if way == "mcp":
-            answer = self.install.mcp(login.key, "call_operation", body, ref)
-        else:
-            answer = self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
+        try:
+            if way == "mcp":
+                answer = self.install.mcp(login.key, "call_operation", body, ref)
+            else:
+                answer = self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
+        except RenewalError:
+            # The renewal failed before the call was sent, or after MEHO answered
+            # HTTP 401: the call was not taken, so no request can come from it.
+            self.open_refs.pop(ref, None)
+            raise
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
         request = self._collect(reply, ref, login)
@@ -903,6 +914,9 @@ def main(
     except Exception as exc:
         # Only the kind of fault: its text may hold a value. What ran is still written.
         _say(hider, f"the run stopped: {type(exc).__name__}")
+        code = 1
+    if runner.cleanup_renewal is not None:
+        _say(hider, f"the clean-up could not renew a token: {runner.cleanup_renewal}")
         code = 1
     text = "".join(json.dumps(hider.hide(asdict(x))) + "\n" for x in runner.lines)
     if not _out(hider, text, args.out):

@@ -1192,6 +1192,55 @@ class RenewalTest(unittest.TestCase):
         self.assertIn("renew.token_url: must be https://", err)
         self.assertEqual(self.install.log, [])
 
+    def test_the_token_address_is_used_as_written(self) -> None:
+        def with_slash(data: dict[str, Any]) -> None:
+            with_renewal(self.install.url)(data)
+            data["renew"]["token_url"] += "/"
+
+        code, text, _, _ = self.run_runner(edit=with_slash)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(set(self.install.token_paths), {TOKEN_PATH + "/"})
+
+    def test_a_broken_answer_at_the_cleanup_renewal_still_rejects_and_fails_the_run(self) -> None:
+        # Each login renews once, at its first use. The clean-up's renewal of the
+        # admin's token then gets an HTTP 503 whose body breaks off.
+        self.install.broken_renewals_after = len(LOGINS)
+        code, text, err, _ = self.renewing_run()
+        self.assertEqual(len(self.install.renewals), len(LOGINS))
+        self.assertEqual(self.install.token_paths.count(TOKEN_PATH), len(LOGINS) + 1)
+        self.assertTrue(self.install.requests)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+        self.assertIn(f"rejected at the end: {len(self.install.requests)}; may still wait: 0", text)
+        self.assertNotIn("[left]", text)
+        # Every request is rejected, but the failed renewal still fails the run.
+        self.assertEqual(code, 1, text)
+        self.assertIn(
+            "the clean-up could not renew a token: "
+            "the token of the login admin could not be renewed (HTTP 0)",
+            err,
+        )
+
+    def test_a_renewal_that_fails_before_a_call_leaves_no_work_reference_open(self) -> None:
+        real_rest = runner_module.Install.rest
+        fake = self.install
+
+        def rest(install: Install, method: str, path: str, token: Any, *args: Any) -> Any:
+            if path == "/api/v1/operations/call":
+                # The token is due for renewal now, and the token address refuses it.
+                fake.fail_renewals_after = 0
+                token._renew_at = 0.0
+            return real_rest(install, method, path, token, *args)
+
+        with unittest.mock.patch.object(runner_module.Install, "rest", rest):
+            code, text, err, _ = self.renewing_run()
+        self.assertEqual(code, 1, text)
+        self.assertIn("could not be renewed (HTTP 400)", err)
+        paths = [x["path"] for x in self.install.log]
+        self.assertNotIn("/api/v1/operations/call", paths)
+        # The call was never sent: the clean-up looks for no request of it.
+        self.assertNotIn("work reference", text)
+
 
 class KeyTest(unittest.TestCase):
     def test_a_renewed_token_and_refresh_token_are_hidden_at_once(self) -> None:
@@ -1226,6 +1275,13 @@ class KeyTest(unittest.TestCase):
                 with self.assertRaisesRegex(RenewalError, rf"could not be renewed \(HTTP {code}\)"):
                     key.token()
                 self.assertEqual(key.renewals, 0)
+        with FakeInstall() as install:
+            install.broken_renewals_after = 0
+            broken = Renewal(install.url + TOKEN_PATH, CLIENT_ID)
+            key = Key("admin", TOKENS["admin"], Hider(), REFRESH["admin"], broken)
+            # An HTTP 503 whose body breaks off.
+            with self.assertRaisesRegex(RenewalError, r"could not be renewed \(HTTP 0\)"):
+                key.token()
         # No answer at all: nothing listens on that address any more.
         key = Key("admin", TOKENS["admin"], Hider(), REFRESH["admin"], renewal)
         with self.assertRaisesRegex(RenewalError, r"could not be renewed \(HTTP 0\)"):

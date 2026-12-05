@@ -193,7 +193,8 @@ def _requesters(logins: dict[str, Login], data: Any) -> dict[str, Login]:
 
 
 def _address(value: Any, where: str) -> str:
-    url = _text(value, where).rstrip("/")
+    """*value* as it is written, when it is a safe address."""
+    url = _text(value, where)
     parts = urlsplit(url)
     if parts.username or parts.password:
         raise StandInError(f"{where}: no user name or password in the address")
@@ -290,7 +291,7 @@ def _load(
     _check_callers(callers)
     cli, tenant = data.get("cli"), data.get("tenant")
     return StandIn(
-        install=_address(data.get("install"), "install"),
+        install=_address(data.get("install"), "install").rstrip("/"),
         cli=_text(cli, "cli") if cli is not None else None,
         tenant=_text(tenant, "tenant") if tenant is not None else None,
         admin=_admin(logins, data.get("admin")),

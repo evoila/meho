@@ -8,15 +8,13 @@ A target has never answered when both are true:
 * its last probe failed: the stored probe result says ``reachable`` is false;
 * no call that MEHO sent to it came back with success.
 
-A call that came back with success is one of these:
-
-* an audit row of a run operation (``method`` ``DISPATCH``) on the target
-  whose ``payload["result_status"]`` is ``ok``. Rows written before
-  migration ``0106`` have the class ``legacy_request``, so both that class
-  and ``operation_execution`` count. A change that stays inside MEHO, such
-  as an annotation on the map, writes another ``method`` and does not count;
-* a result with the status ``ok`` that a satellite runner sent for one of
-  its checks on the target (``runner_check_results``).
+A call that came back with success is an audit row of a run operation
+(``method`` ``DISPATCH``) on the target whose ``payload["result_status"]``
+is ``ok``. Rows written before migration ``0106`` have the class
+``legacy_request``, so both that class and ``operation_execution`` count. A
+change that stays inside MEHO, such as an annotation on the map, writes
+another ``method`` and does not count. A result that a remote runner sent
+does not count.
 
 The target list, the target page and every way that makes a check use this
 to warn the operator. The warning goes away with the first good answer: a
@@ -32,7 +30,7 @@ from typing import Any, Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.db.models import AuditEventClass, AuditLog, RunnerCheckResult, Sensor
+from meho_backplane.db.models import AuditEventClass, AuditLog
 
 __all__ = ["NEVER_ANSWERED_TEXT", "last_probe_failed", "never_answered_ids"]
 
@@ -77,44 +75,6 @@ async def _answered_by_call(
     return {tid for tid in (await session.execute(stmt)).scalars().all() if tid is not None}
 
 
-async def _answered_by_runner(
-    session: AsyncSession, tenant_id: uuid.UUID, targets: list[Any]
-) -> set[uuid.UUID]:
-    """The ids of *targets* with a check whose runner sent an ``ok`` result.
-
-    A check names its target by name or alias. A name wins over an alias.
-    """
-    by_name: dict[str, uuid.UUID] = {}
-    for t in targets:
-        for alias in t.aliases or []:
-            by_name.setdefault(alias, t.id)
-    by_name.update({t.name: t.id for t in targets})
-    sensor_target = Sensor.target["name"].as_string()
-    sensors = await session.execute(
-        select(Sensor.id, Sensor.runner_name, sensor_target).where(
-            Sensor.tenant_id == tenant_id,
-            Sensor.runner_name.is_not(None),
-            sensor_target.in_(by_name),
-        )
-    )
-    # The runner names a check by the text of its id (``check_ref``).
-    target_of = {(runner, str(sid)): by_name[name] for sid, runner, name in sensors.all()}
-    if not target_of:
-        return set()
-    stmt = (
-        select(RunnerCheckResult.runner_name, RunnerCheckResult.check_ref)
-        .where(
-            RunnerCheckResult.tenant_id == tenant_id,
-            RunnerCheckResult.check_ref.in_({ref for _runner, ref in target_of}),
-            RunnerCheckResult.status == "ok",
-        )
-        .distinct()
-    )
-    return {
-        target_of[key] for key in (await session.execute(stmt)).tuples().all() if key in target_of
-    }
-
-
 async def never_answered_ids(
     session: AsyncSession,
     tenant_id: uuid.UUID,
@@ -122,16 +82,10 @@ async def never_answered_ids(
 ) -> set[uuid.UUID]:
     """Return the ids of the *targets* that have never answered.
 
-    Each target needs ``id``, ``name``, ``aliases`` and ``fingerprint``.
-    Only targets whose last probe failed are looked up: one query of the
-    audit log, then one of their checks and one of the stored runner results.
+    Each target needs ``id`` and ``fingerprint``. Only targets whose last
+    probe failed are looked up, with one query of the audit log.
     """
-    failed = [t for t in targets if last_probe_failed(t.fingerprint)]
-    if not failed:
-        return set()
-    ids = {t.id for t in failed}
-    ids -= await _answered_by_call(session, tenant_id, ids)
+    ids = {t.id for t in targets if last_probe_failed(t.fingerprint)}
     if not ids:
         return set()
-    ids -= await _answered_by_runner(session, tenant_id, [t for t in failed if t.id in ids])
-    return ids
+    return ids - await _answered_by_call(session, tenant_id, ids)

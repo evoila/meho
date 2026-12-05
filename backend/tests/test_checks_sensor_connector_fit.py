@@ -563,8 +563,8 @@ async def test_a_mismatch_refusal_names_a_target_that_never_answered() -> None:
     assert created.name == "s1"
 
 
-async def _seed_runner_result(sensor_id: uuid.UUID, status: str) -> None:
-    """Bind the Sensor to a runner and store one result that runner sent for it."""
+async def _seed_good_runner_result(sensor_id: uuid.UUID) -> None:
+    """Bind the Sensor to a runner and store one ``ok`` result that runner sent for it."""
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(
             update(Sensor).where(Sensor.id == sensor_id).values(runner_name="site-runner")
@@ -576,31 +576,25 @@ async def _seed_runner_result(sensor_id: uuid.UUID, status: str) -> None:
                 result_uid=uuid.uuid4().hex,
                 check_ref=str(sensor_id),
                 op_id=_OP,
-                status=status,
-                result_payload={"count": 1} if status == "ok" else None,
-                error=None if status == "ok" else "connect failed",
+                status="ok",
+                result_payload={"count": 1},
             )
         )
 
 
 @pytest.mark.asyncio
-async def test_the_first_good_runner_result_counts_as_an_answer() -> None:
+async def test_a_good_runner_result_does_not_count_as_an_answer() -> None:
+    """A result that a remote runner sent does not count; the target keeps the warning."""
     await _seed()
     await _seed_silent_target("silent")
     first = await SensorAdminService().create(
         _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent", force=True)
     )
-    await _seed_runner_result(first.id, "error")
+    await _seed_good_runner_result(first.id)
     with pytest.raises(SensorTargetNeverAnsweredError):
         await SensorAdminService().create(
             _TENANT_A, "op-admin", _payload("s2", _CONNECTOR_9, "silent")
         )
-
-    await _seed_runner_result(first.id, "ok")
-    created = await SensorAdminService().create(
-        _TENANT_A, "op-admin", _payload("s2", _CONNECTOR_9, "silent")
-    )
-    assert created.name == "s2"
 
 
 @pytest.mark.asyncio

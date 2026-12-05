@@ -214,9 +214,10 @@ two places:
   target, also with `--dry-run`. `--force` imports it anyway.
 
 The warning goes away with the first good answer of the target: a probe
-that works, a call to it that works, or a good result that a satellite
-runner sent for a check on it. After a re-probe that works, the warning on
-the target's page goes away without a reload.
+that works, or a call to it that works. After a re-probe that works, the
+warning on the target's page goes away without a reload. A result that a
+remote runner sent does not count. A target that only a remote runner can
+reach keeps the warning. Create its sensors with `--force`.
 
 To change a sensor later, use `meho sensor edit` (see
 [Change a sensor or a dashboard](#change-a-sensor-or-a-dashboard)).

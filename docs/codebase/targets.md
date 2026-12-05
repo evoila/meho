@@ -375,21 +375,19 @@ answered. Both must be true:
   (a target that was never probed does not count);
 - no call that MEHO sent to it came back with success.
 
-A call that came back with success is one of these:
-
-- an audit row of a run operation on the target in its tenant: `method`
-  `DISPATCH` and `payload["result_status"]` `ok`. The class is
-  `operation_execution`, or `legacy_request` for rows written before
-  migration `0106`. A change that stays inside MEHO, such as an annotation
-  on the map, writes another `method` and does not count. A request row
-  (`GET`, `POST`, ...) does not count either;
-- a result with the status `ok` in `runner_check_results` that a satellite
-  runner sent for one of its checks on the target. The check names the
-  target by name or alias.
+A call that came back with success is an audit row of a run operation on
+the target in its tenant: `method` `DISPATCH` and
+`payload["result_status"]` `ok`. The class is `operation_execution`, or
+`legacy_request` for rows written before migration `0106`. A change that
+stays inside MEHO, such as an annotation on the map, writes another
+`method` and does not count. A request row (`GET`, `POST`, ...) does not
+count either. A result that a remote runner sent does not count. A target
+that only a remote runner can reach keeps the warning. Create its checks
+with `force` (`--force` in the CLI).
 
 `never_answered_ids(session, tenant_id, targets)` looks up only the
-targets whose last probe failed: one query of the audit log, then one of
-their runner checks and one of the stored runner results. The console target
+targets whose last probe failed, with one query of the audit log for
+them. The console target
 list shows a "never answered" badge next to the name. The target's own page
 shows the warning "This target has never answered". After a re-probe swaps
 the fingerprint card, the warning reads itself again from the page, so a

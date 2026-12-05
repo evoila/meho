@@ -39,36 +39,48 @@
     doesn't, so default to ``""`` here so the ``StrictUndefined``
     env does not raise when a route omits it. -#}
 {% set active_surface = active_surface | default("") %}
-{#- Sidebar surface registry: (key, href, icon name, label). -#}
-{% set nav_surfaces = [
-  ("broadcast", "/ui/broadcast", "radio-tower", "Broadcast"),
-  ("knowledge", "/ui/kb", "book-open", "Knowledge"),
-  ("corpus", "/ui/corpus", "library", "Docs Corpus"),
-  ("retrieval", "/ui/retrieval", "search", "Retrieval"),
-  ("topology", "/ui/topology", "waypoints", "Topology"),
-  ("connectors", "/ui/connectors", "plug", "Targets"),
-  ("connectors-registry", "/ui/connectors/registry", "package", "Connectors"),
-  ("memory", "/ui/memory", "brain", "Memory"),
-  ("conventions", "/ui/conventions", "gauge", "Conventions"),
-  ("agents", "/ui/agents", "bot", "Agents"),
-  ("runbooks", "/ui/runbooks", "scroll", "Runbooks"),
-  ("scheduler", "/ui/scheduler", "clock", "Scheduler"),
-  ("checks", "/ui/checks", "activity", "Checks"),
-  ("sensors", "/ui/sensors", "zap", "Sensors"),
-  ("runners", "/ui/runners", "radio-tower", "Runners"),
-  ("event-source", "/ui/event-sources", "radio-tower", "Event Sources"),
-  ("operations", "/ui/operations", "terminal", "Operations"),
-  ("keycloak", "/ui/keycloak", "key-round", "Keycloak"),
-  ("pairing", "/ui/pairing", "plug", "Pairing"),
-  ("automation", "/ui/automation", "share-2", "Automation"),
-  ("vault", "/ui/vault", "lock", "Vault"),
-  ("approvals", "/ui/approvals", "bell", "Approvals"),
-  ("grants", "/ui/grants", "shield-check", "Grants"),
-  ("blocked-people", "/ui/blocked-people", "ban", "Blocked people"),
-  ("audit", "/ui/audit", "scroll-text", "Audit"),
-  ("settings", "/ui/settings", "table", "Settings file"),
+{#- Grouped sidebar navigation: (group_title, [(key, href, icon_name, label), ...]).
+    Places Approvals, Audit, Grants, and Policy right near the top so core
+    governance surfaces sit above the fold on 900px laptop viewports. -#}
+{% set nav_groups = [
+  ("Overview", [
+    ("dashboard", "/ui/", "activity", "Dashboard"),
+    ("broadcast", "/ui/broadcast", "radio-tower", "Broadcast"),
+  ]),
+  ("Governance & Audit", [
+    ("approvals", "/ui/approvals", "bell", "Approvals"),
+    ("audit", "/ui/audit", "scroll-text", "Audit"),
+    ("grants", "/ui/grants", "shield-check", "Grants"),
+    ("blocked-people", "/ui/blocked-people", "ban", "Blocked people"),
+  ] + ([("policy", "/ui/policy", "shield-check", "Policy")] if policy_menu | default(false) else [])),
+  ("Infrastructure", [
+    ("connectors", "/ui/connectors", "plug", "Targets"),
+    ("connectors-registry", "/ui/connectors/registry", "package", "Connectors"),
+    ("operations", "/ui/operations", "terminal", "Operations"),
+    ("topology", "/ui/topology", "waypoints", "Topology"),
+  ]),
+  ("Automation & Agents", [
+    ("agents", "/ui/agents", "bot", "Agents"),
+    ("runbooks", "/ui/runbooks", "scroll", "Runbooks"),
+    ("scheduler", "/ui/scheduler", "clock", "Scheduler"),
+    ("checks", "/ui/checks", "activity", "Checks"),
+    ("sensors", "/ui/sensors", "zap", "Sensors"),
+    ("event-source", "/ui/event-sources", "radio-tower", "Event Sources"),
+    ("automation", "/ui/automation", "share-2", "Automation"),
+  ]),
+  ("Knowledge & Platform", [
+    ("knowledge", "/ui/kb", "book-open", "Knowledge"),
+    ("corpus", "/ui/corpus", "library", "Docs Corpus"),
+    ("retrieval", "/ui/retrieval", "search", "Retrieval"),
+    ("memory", "/ui/memory", "brain", "Memory"),
+    ("conventions", "/ui/conventions", "gauge", "Conventions"),
+    ("runners", "/ui/runners", "monitor", "Runners"),
+    ("keycloak", "/ui/keycloak", "key-round", "Keycloak"),
+    ("vault", "/ui/vault", "lock", "Vault"),
+    ("pairing", "/ui/pairing", "plug", "Pairing"),
+    ("settings", "/ui/settings", "table", "Settings file"),
+  ]),
 ] %}
-{% if policy_menu | default(false) %}{% set nav_surfaces = nav_surfaces + [("policy", "/ui/policy", "shield-check", "Policy")] %}{% endif %}
 {#- Notifications bell macro (G10.7-T3 #1778). Rendered once, in the top
     bar's notification slot, at every screen size; ``id_prefix``
     names the badge swap target (``topbar-approvals-badge``), and
@@ -334,29 +346,30 @@
         <nav
           class="meho-nav flex min-h-full w-64 flex-col border-r border-base-content/8 bg-base-200/95 backdrop-blur-xl lg:bg-transparent"
         >
-          {# Surface nav #}
-          <div class="px-3 pt-5">
-            <div class="meho-overline mb-2 px-3">
-              Surfaces
-            </div>
-            {#- DaisyUI's ``menu-active`` class marks the current
-                surface; ``aria-current="page"`` carries the same
-                signal to assistive tech. ``active_surface`` is set by
-                the rendering route. -#}
-            <ul class="menu menu-vertical w-full gap-1 p-0">
-              {% for key, href, icon_name, label in nav_surfaces if key != "blocked-people" or session_is_tenant_admin %}
-              <li>
-                <a
-                  href="{{ href }}"
-                  class="flex items-center gap-2.5 px-3 py-2.5 text-[0.92rem]{% if active_surface == key %} menu-active{% endif %}"
-                  {% if active_surface == key %}aria-current="page"{% endif %}
-                >
-                  {{ icon(icon_name, class="size-[1.05rem] shrink-0") }}
-                  <span>{{ label }}</span>
-                </a>
-              </li>
-              {% endfor %}
-            </ul>
+          {# Grouped surface nav #}
+          <div class="space-y-4 px-3 pt-4 pb-4">
+            <span class="sr-only">Surfaces</span>
+            {% for group_title, group_items in nav_groups %}
+              <div>
+                <div class="meho-overline mb-1 px-2.5 text-[0.65rem]">
+                  {{ group_title }}
+                </div>
+                <ul class="menu menu-vertical w-full gap-0.5 p-0">
+                  {% for key, href, icon_name, label in group_items if key != "blocked-people" or session_is_tenant_admin %}
+                  <li>
+                    <a
+                      href="{{ href }}"
+                      class="flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.86rem]{% if active_surface == key %} menu-active font-medium{% endif %}"
+                      {% if active_surface == key %}aria-current="page"{% endif %}
+                    >
+                      {{ icon(icon_name, class="size-4 shrink-0") }}
+                      <span class="truncate">{{ label }}</span>
+                    </a>
+                  </li>
+                  {% endfor %}
+                </ul>
+              </div>
+            {% endfor %}
           </div>
 
           {# Bottom block: tenant + status #}

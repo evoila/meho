@@ -82,9 +82,9 @@ def _choices(mode: str) -> tuple[dict[str, str], ...]:
             "everything else waits for a person's approval."
         )
         targets_help = (
-            "Grants safe operations on the targets you pick below. Because strict grant enforcement "
-            f"is {mode_phrase} in this environment, safe operations also run on other targets until "
-            "enforcement is turned on."
+            "Grants safe operations on the targets you pick below. Because strict grant "
+            f"enforcement is {mode_phrase} in this environment, safe operations also run on "
+            "other targets until enforcement is turned on."
         )
     return (
         {"value": StartingGrantSet.NONE.value, "label": "None", "help": none_help},

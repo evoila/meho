@@ -28,7 +28,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
-import policy_plan_install
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
     LOGINS,
@@ -45,7 +44,7 @@ from policy_plan_e2e_fixture import (
     with_renewal,
     write_cli,
 )
-from policy_plan_install import Hider, Install, Key, Renewal, RenewalError, SecretLeftError
+from policy_plan_install import Hider, Install, Key, Renewal, RenewalError, SecretLeftError, _open
 from policy_plan_standin import StandInError, load_stand_in
 
 EXAMPLE = cases_module.ROOT / "scripts/acceptance/policy-plan-e2e.example.yaml"
@@ -203,33 +202,55 @@ class RedirectTest(unittest.TestCase):
 
 
 class McpSessionTest(unittest.TestCase):
-    def test_a_failed_start_is_told_and_the_next_call_starts_a_session(self) -> None:
-        timed_out = "the connection timed out after 30 seconds"
+    """A session is kept only when MEHO answered each step of its start."""
+
+    timed_out = "the connection timed out after 30 seconds"
+
+    def _run(self, fail: str, answer: tuple[Any, ...]) -> tuple[Install, list[str], Any]:
+        """Two calls; the first *fail* step of the first call gets *answer*."""
         methods: list[str] = []
-        real_open = policy_plan_install._open
+        real_open = _open
 
         def spy(request: Any, ca_file: str | None = None) -> Any:
             method = json.loads(request.data)["method"]
             methods.append(method)
-            if method == "initialize" and methods.count("initialize") == 1:
-                return 0, {}, b"", timed_out
+            if method == fail and methods.count(fail) == 1:
+                return answer
             return real_open(request, ca_file)
 
         with FakeInstall() as install:
             client = Install(install.url, Hider(), "run-1")
             with unittest.mock.patch("policy_plan_install._open", spy):
-                reply = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-1")
-                self.assertEqual((reply.code, reply.error), (0, timed_out))
-                self.assertEqual(methods, ["initialize"])
-                self.assertEqual(client._sessions, {})
-
+                first = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-1")
+                sent = list(methods)
+                self.assertEqual(len(client._sessions), 0)
                 reply = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-2")
                 self.assertEqual((reply.code, reply.error), (200, ""))
-                self.assertEqual(
-                    methods,
-                    ["initialize", "initialize", "notifications/initialized", "tools/call"],
-                )
-                self.assertEqual(client._sessions, {TOKENS["admin"]: "s-1"})
+                start = ["initialize", "notifications/initialized", "tools/call"]
+                self.assertEqual(methods[len(sent) :], start)
+                self.assertEqual(list(client._sessions.values()), ["s-1"])
+        return client, sent, first
+
+    def test_a_failed_start_is_told_and_the_next_call_starts_a_session(self) -> None:
+        _, sent, reply = self._run("initialize", (0, {}, b"", self.timed_out))
+        self.assertEqual((reply.code, reply.error), (0, self.timed_out))
+        self.assertEqual(sent, ["initialize"])
+
+    def test_an_mcp_error_at_the_start_is_told_and_no_session_is_kept(self) -> None:
+        note = "busy-" + uuid.uuid4().hex
+        error = {"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": note}}
+        answer = (200, {"Content-Type": "application/json"}, json.dumps(error).encode(), "")
+        _, sent, reply = self._run("initialize", answer)
+        problem = str(runner_module._preview_problem(reply, {}))
+        self.assertIn("the MCP session did not start: JSON-RPC error -32000", problem)
+        self.assertNotIn(note, problem)
+        self.assertEqual(sent, ["initialize"])
+
+    def test_a_failed_initialized_notice_is_told_and_no_tool_call_goes_out(self) -> None:
+        _, sent, reply = self._run("notifications/initialized", (0, {}, b"", self.timed_out))
+        problem = str(runner_module._preview_problem(reply, {}))
+        self.assertIn(f"no HTTP answer: {self.timed_out}", problem)
+        self.assertEqual(sent, ["initialize", "notifications/initialized"])
 
 
 class RunnerTest(unittest.TestCase):

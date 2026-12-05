@@ -367,14 +367,14 @@ class Install:
     def mcp(self, token: str | Key, tool: str, arguments: dict[str, Any], work_ref: str) -> Reply:
         """One MCP ``tools/call``; the body of the reply is the tool's result.
 
-        A renewed token starts its own MCP session. When the start gets no
-        HTTP answer, the reply holds why, and the next call starts a session.
+        A renewed token starts its own MCP session. When a step of the start
+        fails, the reply holds why, and the next call starts a session.
         """
 
         def send(value: str) -> Reply:
-            session, why = self._mcp_session(value)
-            if why:
-                return Reply(0, None, why)
+            session, failed = self._mcp_session(value)
+            if failed:
+                return failed
             headers = self._mcp_headers(value, work_ref)
             if session:
                 headers["Mcp-Session-Id"] = session
@@ -401,13 +401,14 @@ class Install:
             headers["Meho-Tenant"] = self.tenant
         return headers
 
-    def _mcp_session(self, token: str) -> tuple[str, str]:
-        """The MCP session of *token* and, when its start got no HTTP answer, why.
+    def _mcp_session(self, token: str) -> tuple[str, Reply | None]:
+        """The MCP session of *token*, or the reply of the step of its start that failed.
 
-        Only a start that answered HTTP 200 is kept for the next calls.
+        A session is kept only when MEHO answered ``initialize`` with an MCP
+        result and took ``notifications/initialized``.
         """
         if token in self._sessions:
-            return self._sessions[token], ""
+            return self._sessions[token], None
         headers = self._mcp_headers(token, f"{self.run_ref}-mcp-start")
         start = {
             "jsonrpc": "2.0",
@@ -419,17 +420,19 @@ class Install:
                 "clientInfo": {"name": "policy-plan-e2e", "version": "1"},
             },
         }
-        code, answer_headers, _, why = self._send("POST", "/mcp", headers, start)
-        if not code:
-            return "", why or "no HTTP answer"
+        code, answer_headers, raw, why = self._send("POST", "/mcp", headers, start)
+        envelope = _mcp_message(raw, answer_headers)
+        if code != 200 or not isinstance(envelope, dict) or "result" not in envelope:
+            return "", Reply(code, None, why or _start_failed(envelope))
         session = next((v for k, v in answer_headers.items() if k.lower() == "mcp-session-id"), "")
         if session:
             headers["Mcp-Session-Id"] = session
             done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
-            self._send("POST", "/mcp", headers, done)
-        if code == 200:
-            self._sessions[token] = session
-        return session, ""
+            code, _, _, why = self._send("POST", "/mcp", headers, done)
+            if code not in (200, 202):
+                return "", Reply(code, None, why or _start_failed(None))
+        self._sessions[token] = session
+        return session, None
 
     # --- The meho command line ------------------------------------------------
 
@@ -486,6 +489,15 @@ def _mcp_message(raw: bytes, headers: dict[str, str]) -> Any:
         if line.startswith("data:"):
             message = _json(line[5:].strip().encode()) or message
     return message
+
+
+def _start_failed(envelope: Any) -> str:
+    """Why the MCP session did not start; only the JSON-RPC error code, never its text."""
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    number = error.get("code") if isinstance(error, dict) else None
+    if isinstance(number, int) and not isinstance(number, bool):
+        return f"the MCP session did not start: JSON-RPC error {number}"
+    return "the MCP session did not start"
 
 
 def _tool_result(envelope: Any) -> Any:

@@ -206,9 +206,9 @@ _KNOWN_LIMITS = ((403, "insufficient_role"),)
 
 
 def _http(reply: Reply) -> str:
-    """``HTTP <code>``; for a call with no HTTP answer, the runner's own words of why."""
+    """``HTTP <code>``, and the runner's own words of why a call failed, when it has them."""
     if reply.code:
-        return f"HTTP {reply.code}"
+        return f"HTTP {reply.code}: {reply.error}" if reply.error else f"HTTP {reply.code}"
     return f"no HTTP answer: {reply.error}" if reply.error else "no HTTP answer"
 
 

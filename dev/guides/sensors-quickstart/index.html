@@ -3760,12 +3760,11 @@ example <code>vmware-rest-8.0</code> for vCenter 8.0.x and <code>vmware-rest-9.0
 vCenter 9.0.x. MEHO checks the target's version each time the sensor
 runs. When the version is outside the connector's range, MEHO does not
 run the operation, and the sensor can read <code>unknown</code>. Its evidence has the
-reason <code>dispatch_not_ok</code>, and the field <code>dispatch_error</code> holds an error
-like this one:</p>
-<div class="highlight"><pre><span></span><code>unqualified_target_version: this operation works only on target versions &gt;=9.0,&lt;10.0; the target runs version 8.0.3
-</code></pre></div>
-<p>The text after <code>unqualified_target_version:</code> can differ between
-connectors. For an operation from an API file, MEHO first looks for the
+reason <code>dispatch_not_ok</code>, and the field <code>dispatch_error</code> holds
+<code>unqualified_target_version</code>. To see the full error, run the operation
+by hand:
+<code>meho operation call &lt;connector_id&gt; &lt;op_id&gt; --target &lt;name&gt;</code>.</p>
+<p>For an operation from an API file, MEHO first looks for the
 same operation on the <a href="../../reference/words/#connector-version">connector version</a> that matches the target, and
 runs it there when it exists and is turned on.</p>
 <p>So pin the connector whose version matches the target. To see the
@@ -4408,9 +4407,14 @@ in the scheduler guide.</p>
 <td>Pin a safe operation instead. For a ping, use <code>net.ping</code>.</td>
 </tr>
 <tr>
-<td>A sensor reads <code>unknown</code>, reason <code>dispatch_not_ok</code>, and <code>dispatch_error</code> starts with <code>unqualified_target_version</code></td>
-<td>The target's version is outside the version range of the sensor's connector, for example <code>vmware-rest-9.0</code> on a vCenter 8.0.3 target. The error names the range and the target's version. If it says the target has no known version, MEHO does not know the target's version yet.</td>
-<td>Delete the sensor and create it again on the connector that matches the target's version (<code>vmware-rest-8.0</code> for vCenter 8.0.x). For a target with no known version, run <code>meho targets probe &lt;name&gt;</code> or set its version. See <a href="#pick-the-connector-version-that-matches-the-target">Pick the connector version that matches the target</a>.</td>
+<td>A sensor reads <code>unknown</code>, reason <code>dispatch_not_ok</code>, and you need the full error</td>
+<td>The check result keeps the error code and the error class, not the error text.</td>
+<td>Run the operation by hand: <code>meho operation call &lt;connector_id&gt; &lt;op_id&gt; --target &lt;name&gt;</code>.</td>
+</tr>
+<tr>
+<td>A sensor reads <code>unknown</code>, reason <code>dispatch_not_ok</code>, and <code>dispatch_error</code> is <code>unqualified_target_version</code></td>
+<td>The target's version is outside the version range of the sensor's connector, for example <code>vmware-rest-9.0</code> on a vCenter 8.0.3 target, or MEHO does not know the target's version yet.</td>
+<td>Run the operation by hand to see the full error. Then delete the sensor and create it again on the connector that matches the target's version (<code>vmware-rest-8.0</code> for vCenter 8.0.x). For a target with no known version, run <code>meho targets probe &lt;name&gt;</code> or set its version. See <a href="#pick-the-connector-version-that-matches-the-target">Pick the connector version that matches the target</a>.</td>
 </tr>
 </tbody>
 </table>

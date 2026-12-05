@@ -396,8 +396,11 @@ CHECK_ERROR_TEXT_NOTE = (
 )
 
 
-def _own_word(value: object) -> str | None:
-    """*value* when it is a short word MEHO writes itself, else ``None``."""
+def own_error_word(value: object) -> str | None:
+    """*value* when it is a short word MEHO writes itself, else ``None``.
+
+    The checks of a runner use it too (:mod:`meho_backplane.gateway.runner_checks`).
+    """
     return value if isinstance(value, str) and _OWN_WORD.fullmatch(value) else None
 
 
@@ -415,10 +418,10 @@ def _failed_call_evidence(result: OperationResult) -> dict[str, object]:
     reads.
     """
     extras = result.extras or {}
-    code = _own_word(extras.get("error_code")) or result.status
+    code = own_error_word(extras.get("error_code")) or result.status
     status = extras.get("http_status")
     http_status = status if isinstance(status, int) and not isinstance(status, bool) else None
-    phase = _own_word(extras.get("phase"))
+    phase = own_error_word(extras.get("phase"))
     if http_status is not None:
         sentence = f"The call to the target failed with HTTP {http_status}."
     elif phase is not None:
@@ -427,7 +430,7 @@ def _failed_call_evidence(result: OperationResult) -> dict[str, object]:
         sentence = "The call to the target failed."
     else:
         sentence = f"The call ended with status {result.status}."
-    exception_class = _own_word(extras.get("exception_class"))
+    exception_class = own_error_word(extras.get("exception_class"))
     head = f"{code}: {exception_class}." if exception_class else f"{code}:"
     evidence: dict[str, object] = {
         "dispatch_status": result.status,

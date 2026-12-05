@@ -656,7 +656,9 @@ A Dashboard and its Sensors can move to another site as one JSON file
   403. A check result keeps no text from the target. Run the operation to
   see the full error.` The text the vendor sent (which can repeat the
   request path) is never stored there, so the console pages, the mail and
-  the investigator's briefing do not show it. The caller of the operation
+  the investigator's briefing do not show it. A check that runs on a
+  runner keeps the same rule: its `runner_error` holds the `error_code`
+  and MEHO's own sentence, not the runner's error text. The caller of the operation
   still gets the full error. There is no setting for this: the error code
   and the status say what failed, and the operation itself shows the rest.
 - **A connector that refuses to execute must fail the dispatch, not

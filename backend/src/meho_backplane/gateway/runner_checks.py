@@ -89,6 +89,7 @@ from meho_backplane.checks.investigate import (
 )
 from meho_backplane.checks.park_notify import ParkNotice, schedule_sensor_parked_notification
 from meho_backplane.checks.repository import accelerate_sensor_next_fire, record_sensor_result
+from meho_backplane.checks.runner import CHECK_ERROR_TEXT_NOTE, own_error_word
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     RunnerAssignmentRow,
@@ -280,6 +281,29 @@ def _unknown(reason: str, **extra: object) -> AssertionOutcome:
     return AssertionOutcome(state="unknown", value=None, evidence={"reason": reason, **extra})
 
 
+def _failed_item_evidence(item: RunnerResult) -> dict[str, object]:
+    """The evidence of a runner result that is not ``ok``, with only text MEHO writes.
+
+    The runner's error text holds the error of the call, and that can hold
+    the target's own words or the request path. A check result is shown on
+    the console pages, in the mail and in the investigator's briefing, so
+    it keeps only the error code and MEHO's own short sentence, the same as
+    a central check (:func:`~meho_backplane.checks.runner._failed_call_evidence`).
+    """
+    code = own_error_word(item.error_code)
+    if item.status == "ok":
+        sentence = "The check on the runner gave no answer."
+    else:
+        status = own_error_word(item.status) or "unknown"
+        sentence = f"The check on the runner ended with status {status}."
+    evidence: dict[str, object] = {
+        "runner_error": f"{code or 'runner_result'}: {sentence} {CHECK_ERROR_TEXT_NOTE}"
+    }
+    if code is not None:
+        evidence["error_code"] = code
+    return evidence
+
+
 def _outcome_for(
     sensor: Sensor,
     item: RunnerResult,
@@ -296,10 +320,7 @@ def _outcome_for(
     if too_large:
         return _unknown(_ANSWER_TOO_LARGE, max_bytes=RESULT_MAX_BYTES)
     if item.status != "ok" or item.result is None:
-        extra: dict[str, object] = {"runner_error": item.error or ""}
-        if item.error_code == AUTH_FAILED_ERROR_CODE:
-            extra["error_code"] = AUTH_FAILED_ERROR_CODE
-        return _unknown(f"runner_{item.status}", **extra)
+        return _unknown(f"runner_{item.status}", **_failed_item_evidence(item))
     try:
         spec = AssertionSpec.model_validate(sensor.assertion)
         return evaluate_assertion(spec, item.result, now=received_at)

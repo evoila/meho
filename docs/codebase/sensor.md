@@ -347,7 +347,8 @@ is as before.
 - An HTTP answer: `http_status` (for example `404`).
 - No HTTP answer: `phase`. It is `connect`, `connect timeout`,
   `read timeout`, `write timeout`, `pool timeout` or `transport`. A failed
-  certificate check stores `phase: connect`.
+  certificate check stores `phase: connect`. So does a Kubernetes call that
+  cannot connect (the client's `aiohttp.ClientConnectorError`).
 
 The evidence never holds the path of the call. A path can hold a value
 that must not be shown. The check already names its operation, and the
@@ -357,7 +358,8 @@ How it works: the runner sets `failed_call_capture_var`
 (`operations/failed_call.py`) around its dispatch. The error builders in
 `operations/_errors.py` (`result_connector_error`, `result_connector_timeout`)
 and the HTTP status mapper of the dispatcher call `note_failed_call` with the
-error. The last noted call wins. The caller's result and the audit row stay
+error. So does the dispatcher when the repeat after a fresh sign-in gets the
+"session ended" answer once more. The last noted call wins. The caller's result and the audit row stay
 as they are.
 
 The dashboard page (`/ui/checks/<id>`) and the check list (`/ui/sensors`)

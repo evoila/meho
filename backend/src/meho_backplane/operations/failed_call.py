@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+import aiohttp
 import httpx
 
 __all__ = [
@@ -46,18 +47,20 @@ failed_call_capture_var: ContextVar[FailedCallCapture | None] = ContextVar(
 )
 
 #: The phase of a transport failure that got no HTTP answer, in plain words.
-_PHASE_BY_TYPE: tuple[tuple[type[httpx.TransportError], str], ...] = (
+#: ``aiohttp`` is the HTTP client of the Kubernetes connector.
+_PHASE_BY_TYPE: tuple[tuple[type[Exception], str], ...] = (
     (httpx.ConnectTimeout, "connect timeout"),
     (httpx.ReadTimeout, "read timeout"),
     (httpx.WriteTimeout, "write timeout"),
     (httpx.PoolTimeout, "pool timeout"),
     (httpx.ConnectError, "connect"),
+    (aiohttp.ClientConnectorError, "connect"),
     (httpx.TransportError, "transport"),
 )
 
 
 def transport_phase(exc: BaseException) -> str | None:
-    """The phase of an ``httpx`` transport failure, or ``None`` for any other error."""
+    """The phase of an ``httpx`` or ``aiohttp`` transport failure, or ``None`` for any other."""
     for exc_type, phase in _PHASE_BY_TYPE:
         if isinstance(exc, exc_type):
             return phase

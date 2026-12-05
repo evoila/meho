@@ -2954,6 +2954,7 @@ async def _retry_after_expired_session_answer(
     except httpx.HTTPStatusError as retry_exc:
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
+            note_failed_call(retry_exc)
             result = result_connector_auth_failed(
                 op_id,
                 same_answer_after_signin_error(retry_exc, target),

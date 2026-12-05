@@ -44,10 +44,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import aiohttp
 import httpx
 import pytest
 import respx
 import structlog
+from aiohttp.client_reqrep import ConnectionKey
 from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -1921,6 +1923,14 @@ async def _raise_connect_error(
     )
 
 
+async def _raise_kubernetes_client_connect_error(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """The error the Kubernetes client (``aiohttp``) raises when it cannot connect."""
+    key = ConnectionKey("k8s.test", 443, True, True, None, None, None)
+    raise aiohttp.ClientConnectorError(key, ConnectionRefusedError("connection refused"))
+
+
 async def _raise_read_timeout(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2006,6 +2016,22 @@ async def test_call_that_cannot_connect_stores_the_phase(
     assert evidence["phase"] == "connect"
     assert "http_status" not in evidence
     assert "path" not in evidence
+
+
+@pytest.mark.asyncio
+async def test_kubernetes_call_that_cannot_connect_stores_the_phase(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Kubernetes call that cannot connect stores the phase, and the page shows the line."""
+    evidence = await _tick_failing_op(
+        _raise_kubernetes_client_connect_error, _embedding_stub, monkeypatch
+    )
+
+    assert evidence["phase"] == "connect"
+    assert "http_status" not in evidence
+    assert failed_call_line(evidence) == "Call failed with no answer, at: connect"
 
 
 @pytest.mark.asyncio

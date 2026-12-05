@@ -19760,7 +19760,7 @@
 <ul>
 <li><code>--backplane</code> — backplane URL to query (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--dry-run</code> — show what would change and write nothing</li>
-<li><code>--force</code> — import a sensor even when its connector does not fit the mapped target</li>
+<li><code>--force</code> — import a sensor even when its connector does not fit the mapped target, or the target has never answered</li>
 <li><code>--json</code> — emit the raw import result JSON instead of the summary</li>
 <li><code>--map-target</code> — map a placeholder to a target of this site: <placeholder>=<target> (repeatable)</li>
 <li><code>--tenant</code> — target tenant UUID (platform_admin cross-tenant import)</li>
@@ -22080,7 +22080,7 @@
 <li><code>--connector-id</code> — connector id of the operation to evaluate</li>
 <li><code>--cron-expr</code> — 5-field cron expression (required when --cadence-kind=cron)</li>
 <li><code>--for-seconds</code> — hold-time hysteresis in seconds a failing state must persist (default 0)</li>
-<li><code>--force</code> — create the sensor even when its connector does not fit the target's product and version</li>
+<li><code>--force</code> — create the sensor even when its connector does not fit the target, or the target has never answered</li>
 <li><code>--identity-sub</code> — identity sub the runner dispatches under (default '<strong>sensor</strong>')</li>
 <li><code>--interval-seconds</code> — interval in seconds, 5..86400 (required when --cadence-kind=interval)</li>
 <li><code>--json</code> — emit raw Sensor JSON instead of the human summary</li>

@@ -2316,6 +2316,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#when-the-target-has-never-answered" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the target has never answered
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3510,6 +3521,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#when-the-target-has-never-answered" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the target has never answered
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3853,6 +3875,27 @@ this is fixed.
 </ul>
 <p>MEHO cannot check a sensor whose target has no known version yet. Probe
 the target, or set its version, and the list shows the result.</p>
+<h3 id="when-the-target-has-never-answered">When the target has never answered<a class="headerlink" href="#when-the-target-has-never-answered" title="Permanent link">&para;</a></h3>
+<p>A target can have a failed probe and no call to it that ever worked. A
+sensor on such a target may never get a good result. MEHO shows this in
+two places:</p>
+<ul>
+<li>The <strong>Targets</strong> page (<code>/ui/connectors</code>) marks the target with
+  "never answered", and the target's own page shows the warning "This
+  target has never answered".</li>
+<li><strong><code>meho sensor create</code></strong> refuses a sensor on such a target, with 422
+  <code>sensor_target_never_answered</code>. Fix the target first, then probe it
+  again. If you want the sensor anyway, add <code>--force</code> (<code>force: true</code> in
+  REST and MCP). When the connector does not fit the target either, the
+  one <code>sensor_connector_mismatch</code> refusal names both warnings.</li>
+<li><strong><code>meho dashboard import</code></strong> refuses a file that puts a sensor on such a
+  target, also with <code>--dry-run</code>. <code>--force</code> imports it anyway.</li>
+</ul>
+<p>The warning goes away with the first good answer of the target: a probe
+that works, or a call to it that works. After a re-probe that works, the
+warning on the target's page goes away without a reload. A result that a
+remote runner sent does not count. A target that only a remote runner can
+reach keeps the warning. Create its sensors with <code>--force</code>.</p>
 <p>To change a sensor later, use <code>meho sensor edit</code> (see
 <a href="#change-a-sensor-or-a-dashboard">Change a sensor or a dashboard</a>).
 To stop a sensor for a while, pause it. A paused sensor is not run, so it
@@ -4323,6 +4366,11 @@ in the scheduler guide.</p>
 <td>422 <code>sensor_connector_mismatch</code>, or a warning in <code>meho sensor list</code></td>
 <td>The connector does not work with the target's product or version. The sensor would read <code>unknown</code>.</td>
 <td>Use the connector the warning names. See <a href="#when-the-connector-does-not-fit-the-target">When the connector does not fit the target</a>.</td>
+</tr>
+<tr>
+<td>422 <code>sensor_target_never_answered</code></td>
+<td>The target's last probe failed, and no call to it has worked yet.</td>
+<td>Fix the address or the login of the target and probe it again. See <a href="#when-the-target-has-never-answered">When the target has never answered</a>.</td>
 </tr>
 <tr>
 <td>A plain 422 validation error <em>before</em> any of the codes above</td>

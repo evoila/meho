@@ -174,7 +174,8 @@ class SelectSpec(BaseModel):
 
     path: str
     aggregate: Literal["max", "min", "sum", "count", "any", "all"] | None = None
-    where: WhereSpec | None = None
+    # Left out of a dump when not set, so a rule without a filter keeps its old form.
+    where: WhereSpec | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("path")
     @classmethod

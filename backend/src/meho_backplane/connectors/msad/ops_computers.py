@@ -40,6 +40,7 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
@@ -49,6 +50,7 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -388,12 +390,15 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.unjoin",
         handler_attr="msad_computer_unjoin",
-        summary="Disable an AD computer account via ``Disable-ADAccount``.",
+        summary=(
+            "Disable an AD computer account via ``Disable-ADAccount``; the machine "
+            "is not taken out of the domain."
+        ),
         description=(
             "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
             "no longer authenticate to the domain, but the account object is "
-            "retained (re-enable to restore trust). The object removal is "
-            "``msad.computer.delete``."
+            "retained (re-enable to restore trust). It does not take the machine "
+            "out of the domain. The object removal is ``msad.computer.delete``."
         ),
         parameter_schema={
             "type": "object",
@@ -415,8 +420,9 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         changes_rights=True,
         llm_instructions={
             "when_to_use": (
-                "Disable a computer account so the machine leaves the domain's "
-                "trust while the object is retained. MEHO cannot always undo this change. For "
+                "Disable a computer account so the machine can no longer sign in "
+                "to the domain while the object is retained; the machine is not "
+                "taken out of the domain. MEHO cannot always undo this change. For "
                 "irreversible removal use ``msad.computer.delete``. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {"identity": "Required. The computer identity."},
@@ -462,3 +468,15 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
         },
     ),
 )
+
+
+def _unjoin_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"Disables the computer account {params.get('identity', '(no name given)')} in "
+        "Active Directory, so the machine can no longer sign in to the domain. It does not "
+        "take the machine out of the domain, and the account stays. MEHO has no operation "
+        "that enables the account again, so MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence("msad.computer.unjoin", _unjoin_sentence)

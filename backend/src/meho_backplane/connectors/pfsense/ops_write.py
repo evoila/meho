@@ -92,7 +92,7 @@ import contextlib
 import functools
 import ipaddress
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Concatenate
 
 import structlog
@@ -102,6 +102,7 @@ from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.connectors.pfsense.ops import PfSenseOp
 from meho_backplane.connectors.pfsense.ops_read import parse_gateways_xml
 from meho_backplane.connectors.pfsense.refusal import PfSenseRefusedError
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -1115,4 +1116,27 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
         turns_off_safeguard=False,
         interrupts_service=False,
     ),
+)
+
+
+def _route_static_add_defaults(params: Mapping[str, Any]) -> dict[str, Any]:
+    try:
+        network = _validate_network_cidr(params.get("network"))
+    except ValueError:
+        network = str(params.get("network"))
+    return {"descr": f"meho: static route {network}"}
+
+
+def _route_static_add_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"Adds a static route to {params.get('network')} through the gateway "
+        f"{params.get('gateway')} on the firewall, with the description "
+        f"'{params.get('descr')}', and applies the routing right away. If a route to "
+        "that network exists already, nothing changes, or the call fails when that route "
+        "uses another gateway. MEHO cannot always undo this change."
+    )
+
+
+register_effect_sentence(
+    "pfsense.route.static.add", _route_static_add_sentence, defaults=_route_static_add_defaults
 )

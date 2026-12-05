@@ -66,6 +66,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -97,6 +98,7 @@ from meho_backplane.connectors.linux.script_preview import (
     script_preview_fields,
     script_too_large_message,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.redaction.command_line import is_secret_shaped_name
 
 if TYPE_CHECKING:
@@ -1874,3 +1876,31 @@ WRITE_OPS: tuple[LinuxOp, ...] = (
 
 
 register_linux_write_previews()
+
+
+_SERVICE_ACTION_TEXT: Final[dict[str, str]] = {
+    "start": "The unit starts.",
+    "stop": "The unit stops, and what needs it stops working.",
+    "restart": "The unit stops and starts again, so it is down for a moment.",
+    "reload": "The unit reads its config again; a broken config can stop it.",
+    "enable": "The unit starts at every boot from now on.",
+    "disable": "The unit no longer starts at boot.",
+}
+
+
+def _service_control_sentence(params: Mapping[str, Any]) -> str:
+    action = str(params.get("action"))
+    first = "systemctl daemon-reload, then " if params.get("daemon_reload") is True else ""
+    parts = [
+        f"Runs {first}systemctl {action} {params.get('unit', '(no unit given)')} on the host.",
+        _SERVICE_ACTION_TEXT.get(action, ""),
+        "MEHO cannot always undo this change.",
+    ]
+    return " ".join(part for part in parts if part)
+
+
+register_effect_sentence(
+    "linux.service.control",
+    _service_control_sentence,
+    defaults=lambda _params: {"daemon_reload": False},
+)

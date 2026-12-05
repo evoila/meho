@@ -43,11 +43,13 @@ References
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
 from meho_backplane.operations import register_plain_fields
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -441,3 +443,31 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
 
 # ISO dates about each user's password, never the password.
 register_plain_fields("winsrv.localuser.list", ("PasswordLastSet", "PasswordExpires"))
+
+
+def _localuser_set_changes(params: Mapping[str, Any]) -> list[str]:
+    changes: list[str] = []
+    if params.get("full_name") is not None:
+        changes.append(f"sets the full name to '{params['full_name']}'")
+    if params.get("description") is not None:
+        changes.append(f"sets the description to '{params['description']}'")
+    if params.get("password_never_expires") is True:
+        changes.append("makes the password never expire")
+    elif params.get("password_never_expires") is False:
+        changes.append("makes the password expire again")
+    if params.get("enabled") is True:
+        changes.append("enables the account")
+    elif params.get("enabled") is False:
+        changes.append("disables the account, so the user can no longer sign in")
+    return changes
+
+
+def _localuser_set_sentence(params: Mapping[str, Any]) -> str:
+    changes = "; ".join(_localuser_set_changes(params)) or "changes nothing that was asked"
+    return (
+        f"Changes the local user {params.get('name')} on the Windows server: {changes}. "
+        "It never changes the password. MEHO cannot always undo this change."
+    )
+
+
+register_effect_sentence("winsrv.localuser.set", _localuser_set_sentence)

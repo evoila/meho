@@ -37,10 +37,12 @@ References
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.hyperv.ops import SSH_TRANSPORT_NOTE, HypervOp
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -229,4 +231,25 @@ POWER_OPS: tuple[HypervOp, ...] = (
             ),
         },
     ),
+)
+
+
+_STOP_MODE_TEXT: Final[dict[str, str]] = {
+    "shutdown": "asks the guest system to shut down cleanly",
+    "turnoff": "turns the power off at once, so data the guest did not save is lost",
+    "save": "saves the memory of the machine to disk and stops it",
+}
+
+
+def _stop_sentence(params: Mapping[str, Any]) -> str:
+    mode = str(params.get("mode"))
+    how = _STOP_MODE_TEXT.get(mode, "stops it")
+    return (
+        f"Stops the virtual machine {params.get('vm_name', '(no name given)')} with mode "
+        f"{mode}: it {how}. hyperv.power.start starts it again."
+    )
+
+
+register_effect_sentence(
+    "hyperv.power.stop", _stop_sentence, defaults=lambda _params: {"mode": "shutdown"}
 )

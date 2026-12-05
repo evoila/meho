@@ -29,6 +29,7 @@ https://learn.microsoft.com/en-us/powershell/module/activedirectory/
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
@@ -38,6 +39,7 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -667,3 +669,14 @@ USER_OPS: tuple[MsadOp, ...] = (
         interrupts_service=False,
     ),
 )
+
+
+def _user_disable_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"Disables the user account {params.get('identity', '(no name given)')} in Active "
+        "Directory, so the user can no longer sign in. The account and its groups stay. "
+        "MEHO cannot always undo this change."
+    )
+
+
+register_effect_sentence("msad.user.disable", _user_disable_sentence)

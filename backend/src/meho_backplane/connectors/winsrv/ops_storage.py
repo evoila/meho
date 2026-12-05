@@ -56,11 +56,13 @@ References
 from __future__ import annotations
 
 import string
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, normalise_json_rows
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -526,4 +528,23 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
             ),
         },
     ),
+)
+
+
+def _disk_format_sentence(params: Mapping[str, Any]) -> str:
+    letter = params.get("drive_letter") or "a letter Windows picks"
+    label = f" with the label '{params['label']}'" if params.get("label") else ""
+    return (
+        f"Prepares disk {params.get('disk_number')} on the server in three steps: it "
+        "initialises the disk as GPT (only when the disk is RAW), makes one partition from "
+        f"all free space with the drive letter {letter}, and formats that partition as "
+        f"{params.get('filesystem')}{label}. It never removes a partition that is there; "
+        "unless force is true, it stops when the disk is not RAW. MEHO cannot undo this change."
+    )
+
+
+register_effect_sentence(
+    "winsrv.storage.disk.format",
+    _disk_format_sentence,
+    defaults=lambda _params: {"filesystem": "NTFS", "force": False},
 )

@@ -55,6 +55,7 @@ before it runs the handler, and each handler makes one write, so no
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
 import httpx
@@ -77,6 +78,7 @@ from meho_backplane.connectors.github.composites.schemas_sub_issues import (
 )
 from meho_backplane.op_classes import declare_op_classes, declare_safe_writes
 from meho_backplane.operations._validate import params_problem
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.operations.governed_subops import declare_no_governed_subops
 
 if TYPE_CHECKING:
@@ -349,3 +351,14 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
 declare_no_governed_subops(spec.op_id for spec in COMPOSITES)
 declare_op_classes(write=(MOVE_OP_ID,))
 declare_safe_writes((MOVE_OP_ID,))
+
+
+def _move_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"Moves the issue #{params.get('sub_issue_number')} in {params.get('owner')}/"
+        f"{params.get('repo')} under the parent issue #{params.get('issue_number')} on "
+        "GitHub. The issue leaves its old parent, and MEHO cannot always link it back."
+    )
+
+
+register_effect_sentence(MOVE_OP_ID, _move_sentence)

@@ -11,6 +11,9 @@ the shared schema fragments.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from meho_backplane.connectors.mssql.ops import (
     _BACKUP_PATH_PROP,
     _DATABASE_NAME_PROP,
@@ -19,6 +22,7 @@ from meho_backplane.connectors.mssql.ops import (
     MssqlOp,
     _write_response_schema,
 )
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 BACKUP_OPS: tuple[MssqlOp, ...] = (
     MssqlOp(
@@ -173,3 +177,14 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
         },
     ),
 )
+
+
+def _backup_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"Backs up the database {params.get('database', '(no name given)')} to the file "
+        f"{params.get('path', '(no path given)')} on the SQL Server host. The backups that are "
+        "already in that file are overwritten (WITH INIT), and MEHO cannot bring them back."
+    )
+
+
+register_effect_sentence("mssql.backup.database", _backup_sentence)

@@ -741,6 +741,7 @@
   "tests/test_docs_upstream_answer.py": 1.59,
   "tests/test_docs_upstream_answer_faces.py": 41.33,
   "tests/test_effect_ingest.py": 0.75,
+  "tests/test_effect_sentences.py": 90.0,
   "tests/test_embedding_model_health_check.py": 45.09,
   "tests/test_event_matcher.py": 7.8,
   "tests/test_event_normalizers.py": 1.07,

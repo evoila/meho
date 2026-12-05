@@ -114,6 +114,7 @@ import secrets
 import shlex
 import tarfile
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import structlog.contextvars
@@ -127,6 +128,7 @@ from meho_backplane.connectors.bind9._atomic import (
 from meho_backplane.connectors.bind9._dns_name import dns_name_property, ensure_dns_name
 from meho_backplane.connectors.bind9._served_check import build_served_serial_check, is_zone_file
 from meho_backplane.connectors.bind9.ops import Bind9Op
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -1673,3 +1675,15 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         interrupts_service=True,
     ),
 )
+
+
+def _reload_sentence(_params: Mapping[str, Any]) -> str:
+    return (
+        "Tells the running BIND server (named) to read its config files and zone files "
+        "again (rndc reload), so a change made on disk takes effect now. A zone that is no "
+        "longer in the config stops being served, and a broken file can stop name lookups. "
+        "To go back, put the old files back and reload again."
+    )
+
+
+register_effect_sentence("bind9.config.reload", _reload_sentence)

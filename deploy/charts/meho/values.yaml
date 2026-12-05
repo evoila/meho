@@ -387,6 +387,11 @@ ingress:
   # controller too, so an oversized body is dropped at the edge. The
   # annotation name depends on the controller; for ingress-nginx it is
   # `nginx.ingress.kubernetes.io/proxy-body-size: "32m"`.
+  #
+  # With `className: traefik` and `tls.enabled: true`, the chart adds
+  # `traefik.ingress.kubernetes.io/router.entrypoints: websecure`, so Traefik
+  # serves MEHO on its HTTPS entry point only. Set the same key here to use
+  # another entry point name; your value wins.
   annotations: {}
   tls:
     enabled: true

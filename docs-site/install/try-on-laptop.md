@@ -96,9 +96,11 @@ laptop. Check it first:
 ping -c 1 meho.localhost
 ```
 
-If the first line shows `127.0.0.1` or `::1`, skip the rest of this
-step. If `ping` says that it does not know the name, point the name at
-your laptop with one line in your hosts file:
+If the first line shows `127.0.0.1`, skip the rest of this step. Step 1
+opens the ports only on `127.0.0.1`, so the name must point to exactly
+this address. If the first line shows another address (for example
+`::1`), or `ping` says that it does not know the name, point the name at
+`127.0.0.1` with one line in your hosts file:
 
 ```bash
 echo "127.0.0.1 meho.localhost" | sudo tee -a /etc/hosts

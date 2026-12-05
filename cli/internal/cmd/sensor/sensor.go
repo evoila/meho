@@ -552,3 +552,25 @@ func formatTime(t *time.Time) string {
 	}
 	return t.Format(time.RFC3339Nano)
 }
+
+// checkWhereValue refuses an assertion whose `select.where` has no `value`
+// key. The generated type reads a missing value and an explicit JSON `null`
+// both as a nil pointer and sends `"value": null`, so without this check a
+// filter that forgot its value would compare the rows with null.
+func checkWhereValue(raw []byte) error {
+	var probe struct {
+		Select *struct {
+			Where map[string]json.RawMessage `json:"where"`
+		} `json:"select"`
+	}
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return nil
+	}
+	if probe.Select == nil || probe.Select.Where == nil {
+		return nil
+	}
+	if _, ok := probe.Select.Where["value"]; !ok {
+		return fmt.Errorf("select.where needs a value (use null to match rows without the field)")
+	}
+	return nil
+}

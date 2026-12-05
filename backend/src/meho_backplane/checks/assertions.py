@@ -57,6 +57,7 @@ __all__ = [
     "Scalar",
     "SelectSpec",
     "ThresholdCompare",
+    "WhereSpec",
     "parse_path",
 ]
 
@@ -142,25 +143,51 @@ def parse_path(path: str) -> tuple[PathSegment, ...]:
     return tuple(segments)
 
 
+class WhereSpec(BaseModel):
+    """A row filter for a ``count``: keep the rows whose *field* matches.
+
+    ``op="eq"`` keeps a row whose ``field`` strict-equals ``value``;
+    ``op="ne"`` keeps a row whose ``field`` does not. Each selected row must
+    be an object. A row without the field counts as having ``null`` there,
+    so ``ne`` keeps it (unless ``value`` is ``null``). Example: count the
+    hosts whose ``connection_state`` is not ``CONNECTED``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    field: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    op: Literal["eq", "ne"]
+    value: Scalar
+
+
 class SelectSpec(BaseModel):
     """The select stage: a dotted path and at most one bounded aggregate.
 
     With no aggregate the path must resolve to a scalar; with an aggregate it
     must resolve to a list (either a ``[*]`` projection or a directly selected
     array). The path is compiled at model-parse time so an invalid grammar is
-    a 422, not an evaluation-time surprise.
+    a 422, not an evaluation-time surprise. An optional :class:`WhereSpec`
+    keeps only the matching rows before a ``count``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     path: str
     aggregate: Literal["max", "min", "sum", "count", "any", "all"] | None = None
+    # Left out of a dump when not set, so a rule without a filter keeps its old form.
+    where: WhereSpec | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("path")
     @classmethod
     def _compile_path(cls, value: str) -> str:
         parse_path(value)  # raises ValueError -> 422 on any grammar violation
         return value
+
+    @model_validator(mode="after")
+    def _where_needs_count(self) -> SelectSpec:
+        if self.where is not None and self.aggregate != "count":
+            raise ValueError("'where' works only with aggregate 'count'")
+        return self
 
 
 class ThresholdCompare(BaseModel):

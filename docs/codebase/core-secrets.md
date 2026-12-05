@@ -86,14 +86,21 @@ empty and `status` says why. The rule is `publishable_ca` in `core/tls.py`.
 It publishes only when all three hold:
 
 1. `ca.crt` is exactly one PEM certificate.
-2. It is self-signed.
+2. It is self-signed, and it is not the server certificate itself (the
+   first certificate of `tls.crt`). The library's check below lets one
+   self-signed server certificate with `CA:FALSE` pass as its own root, so
+   the rule refuses it by itself.
 3. The `cryptography` library's server check of the first certificate of
    `tls.crt`, for `ingress.host`, with this CA as the only root, passes.
    This check also refuses a CA that may not sign certificates, an issuer
    with `CA:FALSE`, another CA, another host and an out-of-date
    certificate.
 
-There is no other check and no chain building. The CA is parsed and written
+There is no other check and no chain building. The rule reads only the
+first certificate of `tls.crt`, the one the server sends. So a customer's
+certificate that one self-signed root signed directly passes, with that
+root in `ca.crt`, and the root is published; with an intermediate CA in
+between, `ca.crt` stays empty. The CA is parsed and written
 again as PEM, so nothing else in `ca.crt`, such as a private key, gets in.
 That is the shape `self_signed_tls` makes, also on older installs: their
 first upgrade with this chart fills the ConfigMap.
@@ -104,26 +111,48 @@ The `ca-publish` Job (`core/ca_publish.py`):
   bytes, never to text. Other keys, such as a binary `keystore.p12`, are
   never read. A missing Secret, a missing key or unreadable data is a
   reason in `status`, not an error;
-- sends one patch with two strings (`ca.crt`, `status`), never `null`;
-- always exits 0. An API error (for example "not found" or "forbidden") is
-  one log line. A CA it cannot publish never stops the release. One limit
-  stays: a hook pod that cannot start at all still stops Helm. Its pod is
-  the one the `secrets` Job ran just before.
+- sends one patch with two strings (`ca.crt`, `status`), never `null`.
+  When the Secret cannot be read, or anything else fails before the write,
+  it still sends that one patch: `ca.crt` empty and a `status` that says
+  the CA could not be checked. When the write itself fails, the ConfigMap
+  keeps its last value; the third command of the shim page shows a wrong
+  file at once;
+- always exits 0. An API error on the write (for example "not found" or
+  "forbidden") is one log line. A CA it cannot publish never stops the
+  release. An image older than the chart has no publish step: the Job then
+  prints one line, ends with exit code 0 and leaves the ConfigMap as it is
+  (empty after an upgrade from a chart before 0.50.0). Update the image
+  tag, and a pinned digest, together with the chart. One limit stays: a
+  hook pod that cannot start at all still stops Helm. Its pod is the one
+  the `secrets` Job ran just before.
+
+Its one right is `patch` on that ConfigMap, in a Role and a RoleBinding of
+their own, `<release>-core-ca-publish` (`templates/core-ca-rbac.yaml`),
+bound to the hook account. They are release objects, rendered with the
+ConfigMap, so Helm makes and removes them together with it: on an upgrade
+to your own TLS Secret, and on a rollback to a chart without the
+ConfigMap. An install that runs no Helm hooks has no `status` and an
+empty file.
 
 The install fills the ConfigMap after an install, an upgrade and a
 rollback. After a change of the Secret by hand, run `helm upgrade`. With
 your own TLS Secret you hand out your own CA. The install makes no
 ConfigMap, no `ca-publish` Job and no right for it. The ConfigMap is a
 release object, not a hook, so Helm removes it on an upgrade to your own
-TLS Secret, and makes it again on a rollback. Its name is kept for the
+TLS Secret, and makes it again on a rollback to a revision that makes
+`-core-tls`. Its name is kept for the
 install: `coreKeycloak.database.caBundle.configMapName` may not name it
 while the chart makes `-core-tls`.
 
 `meho-host certificate` of the single-server install puts the customer's
 certificate into `-core-tls`. It then empties `ca.crt` of `meho-core-ca`
-at once, with a `status` that names `/var/lib/meho/console-ca.crt`. It
-never fills the ConfigMap. With a customer chain the next `ca-publish` run
-keeps it empty.
+at once, with a `status` that names `/var/lib/meho/console-ca.crt`, but
+only when Helm made that ConfigMap for the release `meho` in the namespace
+`meho`; a ConfigMap of that name without these Helm marks keeps its data,
+and the command prints one warning. The command never fills the ConfigMap.
+The next update runs the `ca-publish` Job: it publishes the customer's
+root when that root signed the server certificate directly, and keeps
+`ca.crt` empty with an intermediate CA.
 
 **Not made by this Job:**
 
@@ -259,17 +288,19 @@ Helm order on `helm install`, `helm upgrade` and `helm rollback`:
 
 | Weight | Object | Phases |
 |---|---|---|
-| -40 | ServiceAccount, Role, RoleBinding `<release>-core-bootstrap` | pre-install, pre-upgrade, post-install, post-upgrade, post-rollback |
+| -40 | ServiceAccount, Role, RoleBinding `<release>-core-bootstrap` | pre-install, pre-upgrade, post-install, post-upgrade |
 | -30 | Job `<release>-core-secrets` | pre-install, pre-upgrade |
 | -20 | the backplane ConfigMap (unchanged) | pre-install, pre-upgrade |
 | -10 | migration Job, bring-your-own PostgreSQL only (unchanged) | pre-install, pre-upgrade |
-| 0 | release resources (Deployment with the `migrate` init container when `corePostgres` is on, Services, the CA ConfigMap, …) | install, upgrade, rollback |
+| 0 | release resources (Deployment with the `migrate` init container when `corePostgres` is on, Services, the CA ConfigMap and the Role and RoleBinding `<release>-core-ca-publish`, …) | install, upgrade, rollback |
 | -30, after the release | Job `<release>-core-ca-publish`, only while the chart makes `-core-tls` | post-install, post-upgrade, post-rollback |
 
 The `ca-publish` Job runs only after Helm applied the release. So the CA
 ConfigMap exists, and Helm has already refused a ConfigMap of that name
-that it does not own. A rollback makes the hook account and Role of the
-target revision first, so the Job has its right there too.
+that it does not own. On a rollback the hook account and its Role are the
+ones the earlier hooks made (Helm does not remove hook objects), and the
+release Role `<release>-core-ca-publish` of the target revision is in
+place, so the Job has its rights there too.
 
 Rules of `reconcile`:
 
@@ -303,10 +334,12 @@ One namespaced Role, nothing cluster-wide:
   of the realm stage).
 - `get` only on the Secrets the operator named in values, to check their
   keys.
-- `patch` only on the ConfigMap `<release>-core-ca`, and only while the
-  chart makes `-core-tls`. No `create` and no `delete`: Helm makes and
-  removes that ConfigMap.
 - No `list`, no `watch`, no access to the chart's own ServiceAccount.
+
+The `ca-publish` Job's one more right, `patch` on the ConfigMap
+`<release>-core-ca`, is not in this Role: it is in the release Role
+`<release>-core-ca-publish`, only while the chart makes `-core-tls`. No
+`create` and no `delete`: Helm makes and removes that ConfigMap.
 
 The ServiceAccount mounts no token by default. Only the Job pods set
 `automountServiceAccountToken: true`. The `bootstrap` Job (#4043) uses the

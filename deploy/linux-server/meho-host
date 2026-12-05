@@ -189,6 +189,10 @@ readonly CONSOLE_TRUST_CONFIGMAP=meho-console-trust
 # (deploy/charts/meho/templates/core-ca-configmap.yaml). The chart's
 # ca-publish Job fills it. certificate only empties it.
 readonly CORE_CA_CONFIGMAP=meho-core-ca
+# The Helm release of the install, and the template that reads the release
+# and namespace that Helm wrote on an object it owns.
+readonly MEHO_HELM_RELEASE=meho
+readonly HELM_OWNER_TEMPLATE='{{with .metadata.annotations}}{{index . "meta.helm.sh/release-name"}} {{index . "meta.helm.sh/release-namespace"}}{{end}}'
 readonly MEHO_DEPLOYMENT=meho
 # The ConfigMap of the chart that the meho pod reads as environment
 # variables (envFrom), and its key with the target networks
@@ -1885,20 +1889,31 @@ restart_meho() {
 
 # empty_core_ca: the chart's ConfigMap CORE_CA_CONFIGMAP names the CA of the
 # certificate the install made. After a new certificate that CA is wrong, so
-# its ca.crt is emptied at once, and its status names the CA file. It is
-# never filled here: the chart's ca-publish Job does that. "Not found" is
-# fine: an older install has no such ConfigMap. kubectl's messages are not
-# shown. The Secret holds the new certificate already, so a failure here
-# only warns.
+# its ca.crt is emptied at once, and its status names the CA file. Only the
+# ConfigMap that Helm made for this release is changed: one of the same name
+# without these Helm marks keeps its data, with one warning. This command
+# never fills it; the next update does, when the customer's CA signed the
+# server certificate directly. "Not found" is fine: an older install has no
+# such ConfigMap. kubectl's messages are not shown. The Secret holds the new
+# certificate already, so a failure here only warns.
 empty_core_ca() {
-    local status error
-    status="not published: the certificate is your own. Its CA is in the file $MEHO_CONSOLE_CA_FILE on the server."
-    if error=$(printf '{"data":{"ca.crt":"","status":"%s"}}\n' "$status" |
-        rke2_kubectl -n "$MEHO_NAMESPACE" patch configmap "$CORE_CA_CONFIGMAP" \
-            --type=merge --patch-file=/dev/stdin 2>&1 >/dev/null); then
+    local owner status
+    if ! owner=$(rke2_kubectl -n "$MEHO_NAMESPACE" get configmap "$CORE_CA_CONFIGMAP" \
+        -o "go-template=$HELM_OWNER_TEMPLATE" 2>&1); then
+        [[ $owner == *"configmaps \"$CORE_CA_CONFIGMAP\" not found"* ]] && return 0
+        warn "the ConfigMap $CORE_CA_CONFIGMAP could not be read, so it may still hold the CA of the install. Run the command again."
         return 0
     fi
-    [[ $error == *"configmaps \"$CORE_CA_CONFIGMAP\" not found"* ]] && return 0
+    if [[ $owner != "$MEHO_HELM_RELEASE $MEHO_NAMESPACE" ]]; then
+        warn "the ConfigMap $CORE_CA_CONFIGMAP does not belong to the install, so it was not changed."
+        return 0
+    fi
+    status="not published: the certificate is your own. Its CA is in the file $MEHO_CONSOLE_CA_FILE on the server. The next update publishes your CA here when it signed the server certificate directly."
+    if printf '{"data":{"ca.crt":"","status":"%s"}}\n' "$status" |
+        rke2_kubectl -n "$MEHO_NAMESPACE" patch configmap "$CORE_CA_CONFIGMAP" \
+            --type=merge --patch-file=/dev/stdin >/dev/null 2>&1; then
+        return 0
+    fi
     warn "the ConfigMap $CORE_CA_CONFIGMAP could not be emptied, so it may still hold the CA of the install. Run the command again."
 }
 

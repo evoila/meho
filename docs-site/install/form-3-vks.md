@@ -367,12 +367,16 @@ Secret `meho-core-tls`. That is fine for a first test, but your laptop
 must trust it before Step 5. Otherwise the `curl` lines of Step 5.2
 print nothing, and the install check and `meho login` fail with a
 certificate error. Right after Step 4, save the authority of that
-certificate. It is in the ConfigMap `meho-core-ca`, because it is not
-secret:
+certificate:
 
 ```bash
-kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
+kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
 ```
+
+This page installs chart 0.45.0, which keeps the CA only in that Secret.
+From chart 0.50.0 on, the CA is also in the ConfigMap `meho-core-ca`, and a
+person who may not read Secrets gets it with
+`kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt`.
 
 Then add `meho-ca.crt` to the trust store of your laptop, as in
 [Tools for your laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority).

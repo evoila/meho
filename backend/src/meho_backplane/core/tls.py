@@ -120,7 +120,7 @@ def publishable_ca(
     certificate or key text. The CA is published only when all three hold:
 
     * ``ca.crt`` is exactly one PEM certificate;
-    * it is self-signed;
+    * it is self-signed, and it is not the server certificate itself;
     * the library's server check of the first certificate of ``tls.crt``
       for ``host``, with this CA as the only root, passes.
 
@@ -147,6 +147,8 @@ def publishable_ca(
         leaf = x509.load_pem_x509_certificates(tls_crt)[0]
     except ValueError:
         return None, 'has no PEM certificate in "tls.crt"'
+    if leaf == ca:
+        return None, 'has the server certificate itself in "ca.crt"'
     try:
         verifier = PolicyBuilder().store(Store([ca])).build_server_verifier(x509.DNSName(host))
         verifier.verify(leaf, [])

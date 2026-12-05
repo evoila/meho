@@ -81,7 +81,7 @@ _CORE_ON = [
     "coreKeycloak.firstTenantId=3f1c2a7e-9b4d-4e2a-8c1f-5d6e7f8a9b0c",  # gitleaks:allow
 ]
 
-_HOOK_PHASES = "pre-install,pre-upgrade,post-install,post-upgrade,post-rollback"
+_HOOK_PHASES = "pre-install,pre-upgrade,post-install,post-upgrade"
 _CA_PUBLISH = f"{_RELEASE}-core-ca-publish"
 _CA_MAP = f"{_RELEASE}-core-ca"
 # The chart makes the TLS Secret `<release>-core-tls` itself.
@@ -332,11 +332,8 @@ def _publisher(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return job
 
 
-def test_p6_q4_publisher_runs_after_install_upgrade_and_rollback_only() -> None:
-    """P6, Q4: a rollback runs the publisher, and the rights exist in that phase too.
-
-    The secrets Job keeps its two phases before the release.
-    """
+def test_publisher_runs_after_install_upgrade_and_rollback_only() -> None:
+    """A rollback runs the publisher. The secrets Job and the hook rights keep main's phases."""
     docs = _render(*_CORE_ON, *_MADE_TLS)
     objects = _core_objects(docs)
     job = _publisher(docs)
@@ -367,7 +364,10 @@ def test_publisher_has_the_pod_account_and_clean_up_of_the_secrets_job() -> None
     assert {k: v for k, v in container.items() if k not in differs} == {
         k: v for k, v in secrets_container.items() if k not in differs
     }
-    assert container["command"] == ["python", "-m", "meho_backplane.core.ca_publish"]
+    (script,) = container["command"][2:]
+    assert container["command"][:2] == ["python", "-c"]
+    assert "from meho_backplane.core.ca_publish import main" in script
+    assert "except ImportError:" in script
     env = {e["name"]: e.get("value") for e in container["env"]}
     assert env == {
         "POD_NAMESPACE": None,
@@ -379,20 +379,34 @@ def test_publisher_has_the_pod_account_and_clean_up_of_the_secrets_job() -> None
     assert labels.get("app.kubernetes.io/name") != "meho"
 
 
-def test_done_when_3_role_has_exactly_one_new_rule_when_it_makes_the_tls() -> None:
-    """Making the certificate adds exactly one rule: patch on the one CA ConfigMap."""
+def test_making_the_tls_adds_exactly_one_right_in_a_release_role_of_its_own() -> None:
+    """One rule, patch on the one CA ConfigMap, in a Role that Helm removes with the ConfigMap."""
     own_tls = _core_objects(_render(*_CORE_ON))["Role"]["rules"]
-    made_tls = _core_objects(_render(*_CORE_ON, *_MADE_TLS))["Role"]["rules"]
+    docs = _render(*_CORE_ON, *_MADE_TLS)
 
-    assert made_tls == [
-        *own_tls,
+    assert _core_objects(docs)["Role"]["rules"] == own_tls
+    ca_rights = {d["kind"]: d for d in docs if d["metadata"]["name"] == _CA_PUBLISH}
+    role, binding = ca_rights["Role"], ca_rights["RoleBinding"]
+    assert role["rules"] == [
         {
             "apiGroups": [""],
             "resources": ["configmaps"],
             "verbs": ["patch"],
             "resourceNames": [_CA_MAP],
-        },
+        }
     ]
+    assert binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": _CA_PUBLISH,
+    }
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": f"{_RELEASE}-core-bootstrap", "namespace": "default"}
+    ]
+    for obj in (role, binding):
+        assert not any(
+            k.startswith("helm.sh/hook") for k in obj["metadata"].get("annotations") or {}
+        )
 
 
 def test_chart_makes_the_ca_config_map_with_no_data_as_a_release_object() -> None:
@@ -427,25 +441,27 @@ def test_chart_makes_the_ca_config_map_with_no_data_as_a_release_object() -> Non
         pytest.param(_MADE_TLS, id="every-built-in-part-off"),
     ],
 )
-def test_done_when_2_q5_no_ca_config_map_publisher_or_right_without_a_made_tls(
+def test_no_ca_config_map_publisher_or_right_without_a_made_tls(
     values: list[str],
 ) -> None:
-    """Done when 2 and Q5: with your own TLS Secret, or a part turned off, nothing is made."""
+    """With your own TLS Secret, or a part turned off, nothing is made."""
     docs = _render(*values)
 
     assert _ca_objects(docs) == []
     assert _configmap_rules(docs) == []
 
 
-def test_done_when_2_made_tls_renders_the_ca_config_map_and_its_publisher() -> None:
+def test_made_tls_renders_the_ca_config_map_its_publisher_and_its_right() -> None:
     assert sorted(_ca_objects(_render(*_CORE_ON, *_MADE_TLS))) == [
         ("ConfigMap", _CA_MAP),
         ("Job", _CA_PUBLISH),
+        ("Role", _CA_PUBLISH),
+        ("RoleBinding", _CA_PUBLISH),
     ]
 
 
-def test_q1_the_ca_config_map_name_is_reserved_for_the_install() -> None:
-    """Q1: the operator's PostgreSQL CA ConfigMap cannot take the install's name."""
+def test_the_ca_config_map_name_is_reserved_for_the_install() -> None:
+    """The operator's PostgreSQL CA ConfigMap cannot take the install's name."""
     reserved = ["--set", f"coreKeycloak.database.caBundle.configMapName={_CA_MAP}"]
     values = [*_BASE_OVERRIDES, *_CORE_ON, *_MADE_TLS, *reserved]
     result = subprocess.run(

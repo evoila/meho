@@ -297,7 +297,7 @@ def test_hook_role_may_read_and_patch_the_first_login_console_and_ci_secrets() -
     assert f"{_RELEASE}-core-console-admin" in rule["resourceNames"]
     assert f"{_RELEASE}-core-ci-login" in rule["resourceNames"]
     assert role["metadata"]["annotations"]["helm.sh/hook"] == (
-        "pre-install,pre-upgrade,post-install,post-upgrade,post-rollback"
+        "pre-install,pre-upgrade,post-install,post-upgrade"
     )
 
 

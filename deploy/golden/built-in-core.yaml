@@ -2214,6 +2214,25 @@ data:
       capabilities = ["deny"]
     }
 ---
+# Source: meho-chart/templates/core-ca-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: golden-core-ca-publish
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca-publish
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["patch"]
+    resourceNames:
+      - "golden-core-ca"
+---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -2246,6 +2265,27 @@ rules:
     verbs: ["delete"]
     resourceNames:
       - "golden-core-vault-init"
+---
+# Source: meho-chart/templates/core-ca-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: golden-core-ca-publish
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca-publish
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: golden-core-ca-publish
+subjects:
+  - kind: ServiceAccount
+    name: golden-core-bootstrap
+    namespace: meho
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -3625,7 +3665,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-bootstrap
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade,post-rollback
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
     helm.sh/hook-weight: "-40"
 # The token is mounted only on the Job pods that set
 # `automountServiceAccountToken: true` themselves.
@@ -3963,7 +4003,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-bootstrap
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade,post-rollback
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
     helm.sh/hook-weight: "-40"
 rules:
   # Kubernetes cannot limit `create` to names. Creating a Secret whose name
@@ -3994,14 +4034,6 @@ rules:
       - "golden-core-first-login"
       - "golden-core-console-admin"
       - "golden-core-ci-login"
-  # Write the public CA certificate of the made TLS Secret into the one
-  # ConfigMap the chart makes for it. No create, no delete: Helm makes and
-  # removes that ConfigMap.
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["patch"]
-    resourceNames:
-      - "golden-core-ca"
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4016,7 +4048,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-bootstrap
   annotations:
-    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade,post-rollback
+    helm.sh/hook: pre-install,pre-upgrade,post-install,post-upgrade
     helm.sh/hook-weight: "-40"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -4299,8 +4331,20 @@ spec:
           # The backplane image, with the same digest pin as the Deployment.
           image: "ghcr.io/evoila/meho:test"
           imagePullPolicy: IfNotPresent
-          command: ["python", "-m", "meho_backplane.core.ca_publish"]
-          # The result line also shows in `kubectl describe pod`.
+          # An image older than the chart has no publish step. Then the Job
+          # prints one line and ends with exit code 0, so the upgrade goes on
+          # and the ConfigMap keeps what it holds.
+          command:
+            - python
+            - -c
+            - |
+              import sys
+              try:
+                  from meho_backplane.core.ca_publish import main
+              except ImportError:
+                  print("configmap: not written: this image has no CA publish step; use the image of the same release as the chart")
+                  sys.exit(0)
+              sys.exit(main())
           terminationMessagePolicy: FallbackToLogsOnError
           env:
             - name: POD_NAMESPACE

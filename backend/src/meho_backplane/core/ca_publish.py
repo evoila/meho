@@ -11,11 +11,14 @@ install, upgrade and rollback, while the chart makes the TLS Secret
 * The Job reads the TLS Secret once and takes only ``tls.crt`` and
   ``ca.crt``. It decodes them to bytes, never to text.
 * :func:`meho_backplane.core.tls.publishable_ca` decides. A missing Secret,
-  a missing key or unreadable data is a reason, not an error.
+  a missing key or unreadable data is a reason, not an error. When the
+  Secret cannot be read, or anything else fails before the write, the CA
+  could not be checked: ``ca.crt`` is emptied all the same.
 * One patch of the ConfigMap with two strings: ``ca.crt`` (the CA as PEM,
   or empty) and ``status`` (one fixed sentence that names the Secret, the
   host or a date, never certificate or key text).
 * It never fails: every error is one log line, and :func:`main` returns 0.
+  When the write itself fails, the ConfigMap keeps its last value.
 """
 
 from __future__ import annotations
@@ -60,11 +63,9 @@ class CaStore(Protocol):
 
     async def read_secret(self, name: str) -> Mapping[str, str] | None:
         """Return the Secret's ``data`` (base64 values), or ``None`` if it does not exist."""
-        ...
 
     async def patch_config_map(self, name: str, data: Mapping[str, str]) -> None:
         """Set these keys of the ConfigMap's ``data``."""
-        ...
 
 
 def _decode(data: Mapping[str, str], key: str) -> bytes | None:
@@ -97,13 +98,21 @@ def _http(exc: ApiException) -> str:
     return f"HTTP {exc.status} {exc.reason}"
 
 
+def _unchecked(secret: str, exc: Exception) -> str:
+    """The ``status`` when the CA could not be checked; no exception text."""
+    cause = _http(exc) if isinstance(exc, ApiException) else type(exc).__name__
+    return (
+        f'not published: the CA of Secret "{secret}" could not be checked ({cause}). '
+        "Run helm upgrade to try again."
+    )
+
+
 async def publish(store: CaStore, *, secret: str, config_map: str, host: str) -> str:
     """Read the Secret, write the ConfigMap once, and return the one log line."""
     try:
-        data = await store.read_secret(secret)
-    except ApiException as exc:
-        return f'configmap {config_map}: not written: cannot read Secret "{secret}": {_http(exc)}'
-    ca_crt, status = ca_status(secret, data, host)
+        ca_crt, status = ca_status(secret, await store.read_secret(secret), host)
+    except Exception as exc:
+        ca_crt, status = "", _unchecked(secret, exc)
     try:
         await store.patch_config_map(config_map, {"ca.crt": ca_crt, "status": status})
     except ApiException as exc:

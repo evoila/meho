@@ -62,7 +62,9 @@ give it that CA. A certificate from a public CA needs nothing here.
 
         The install fills the ConfigMap after an install, an upgrade and
         a rollback. After a change of the Secret by hand, run
-        `helm upgrade`.
+        `helm upgrade`. An install that runs no Helm hooks has no
+        `status` and an empty file. The ConfigMap comes with chart
+        0.50.0; an older chart has none.
 
     - Your own TLS Secret: with your own TLS Secret you hand out your own
       CA. The install makes no ConfigMap. Ask the team that made the

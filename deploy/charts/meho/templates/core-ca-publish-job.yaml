@@ -5,8 +5,8 @@ TLS Secret into the ConfigMap `<release>-core-ca`, or writes why it did not.
 It runs after Helm applied the release (install, upgrade, rollback), so the
 ConfigMap exists and Helm already checked who owns that name. It always
 exits 0: a CA it cannot publish never stops the release. Same pod, account,
-delete policy and clean-up as the `secrets` Job. Details:
-docs/codebase/core-secrets.md.
+delete policy and clean-up as the `secrets` Job; its one right is in
+core-ca-rbac.yaml. Details: docs/codebase/core-secrets.md.
 */}}
 apiVersion: batch/v1
 kind: Job
@@ -50,8 +50,20 @@ spec:
           # The backplane image, with the same digest pin as the Deployment.
           image: {{ include "meho.core.image" (dict "image" .Values.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["python", "-m", "meho_backplane.core.ca_publish"]
-          # The result line also shows in `kubectl describe pod`.
+          # An image older than the chart has no publish step. Then the Job
+          # prints one line and ends with exit code 0, so the upgrade goes on
+          # and the ConfigMap keeps what it holds.
+          command:
+            - python
+            - -c
+            - |
+              import sys
+              try:
+                  from meho_backplane.core.ca_publish import main
+              except ImportError:
+                  print("configmap: not written: this image has no CA publish step; use the image of the same release as the chart")
+                  sys.exit(0)
+              sys.exit(main())
           terminationMessagePolicy: FallbackToLogsOnError
           env:
             - name: POD_NAMESPACE

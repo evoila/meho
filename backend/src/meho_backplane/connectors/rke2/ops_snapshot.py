@@ -166,12 +166,6 @@ _GUARD_SCRIPT: str = (
     f"else echo ok; fi"
 )
 
-#: The guard command as run over SSH with a root login (config.yaml is
-#: ``0600 root:root``; the etcd dir is root-owned), via plain
-#: ``_run_command``. A non-root login gets ``needs-root`` and the ops re-run
-#: it through the safe-sudo primitive (the script, not this ``sh -c`` form).
-_GUARD_CMD: str = "sh -c " + shlex.quote(_GUARD_SCRIPT)
-
 
 class Rke2SnapshotNameError(ValueError):
     """A supplied snapshot ``name`` violates ``^[A-Za-z0-9._-]+$``."""
@@ -300,7 +294,7 @@ async def _run_guard(
 ) -> Any:
     """Run the guard script plain, or under sudo when *sudo_password* is set."""
     if sudo_password is None:
-        return await connector._run_command(target, _GUARD_CMD, operator=operator)
+        return await connector._run_command(target, _GUARD_SCRIPT, operator=operator)
     return await run_remote_bash_with_sudo(
         connector, target, _GUARD_SCRIPT, operator=operator, sudo_password=sudo_password
     )
@@ -378,15 +372,13 @@ async def _run_snapshot_command(
 ) -> Any:
     """Run the ``rke2`` script plain, or under sudo when *sudo_password* is set.
 
-    *script* is the :func:`rke2_command` text. Plain, it runs under ``sh -c``,
-    so the login shell of the target does not matter. A missing ``rke2`` raises
-    :class:`Rke2SnapshotError` with the places the lookup checked. Another
+    *script* is the :func:`rke2_command` text. Both ways run it in ``sh`` that
+    MEHO starts, so the login shell of the target does not matter. A missing
+    ``rke2`` raises :class:`Rke2SnapshotError` with the places the lookup checked. Another
     exit 127 (for example no ``sudo``) raises it with its own plain line.
     """
     if sudo_password is None:
-        proc = await connector._run_command(
-            target, "sh -c " + shlex.quote(script), operator=operator, timeout=timeout
-        )
+        proc = await connector._run_command(target, script, operator=operator, timeout=timeout)
     else:
         proc = await run_remote_bash_with_sudo(
             connector,

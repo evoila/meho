@@ -32,6 +32,7 @@ Coverage matrix (per Task #2430 acceptance criteria):
 from __future__ import annotations
 
 import asyncio
+import shlex
 import types
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -503,7 +504,9 @@ class _FakeShellSSHServer(asyncssh.SSHServer):
 
 
 async def _fake_shell_process_factory(process: Any) -> None:
-    cmd: str = process.command or ""
+    raw: str = process.command or ""
+    # The connector sends every command as ``sh -c`` with the script as one word.
+    cmd = shlex.split(raw)[2] if raw.startswith("sh -c ") else raw
     if cmd.startswith("systemctl restart "):
         process.exit(0)
         return

@@ -274,7 +274,7 @@ Source: `backend/src/meho_backplane/connectors/rke2/`.
     `parse_snapshot_list`, run as root the same way, no operator params.
     Returns `{snapshots: [{name, location, size_bytes, created_at}, …]}`.
   - `_run_precondition_guard` — the **shared** embedded-etcd-server guard both
-    handlers run first (a genuine reuse of `_GUARD_CMD`, not a per-op
+    handlers run first (a genuine reuse of `_GUARD_SCRIPT`, not a per-op
     reimplementation). Its own exit status is checked before its stdout verdict
     is read, so an SSH/transport failure surfaces as a distinct transport error
     (`Rke2SnapshotError`) rather than a mislabeled "not an embedded-etcd server"
@@ -453,8 +453,9 @@ once, and then runs exactly the path it found.
   `/opt/rke2/bin/rke2` (the install script when `/usr/local` is read-only),
   `/usr/bin/rke2` (the RPM install) and `/var/lib/rancher/rke2/bin/rke2` (the
   place older MEHO code used).
-- The lookup is POSIX shell text. MEHO runs it under `sh -c` (or `bash` under
-  sudo), so the login shell of the target user does not matter.
+- The lookup is POSIX shell text. MEHO sends every command of this connector,
+  plain or with sudo, as `sh -c` with the script as one quoted word. The login
+  shell of the target user (fish, for example) reads only that word.
 - Snapshots: the lookup runs in the same command as `rke2`, as root.
 - Token rotation: the check before the rotation runs as root. It finds `rke2`,
   prints the full path (`RKE2_BIN=`) and the version of exactly that program.
@@ -468,6 +469,8 @@ once, and then runs exactly the path it found.
   127. Without the fixed message, MEHO says that a command was not found and,
   under sudo, that sudo may be missing (the rotation check: gate `preflight`).
 - The version reads never fail: without `rke2` they print nothing.
+- `rke2.about` and `fingerprint()` show the version of the first `rke2` that
+  answers `--version`. When the one on `PATH` fails, MEHO tries the next place.
 
 ## Root access (etcd-snapshot.save)
 

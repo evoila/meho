@@ -60,7 +60,6 @@ Coverage matrix (per Task #2221 acceptance criteria):
 
 from __future__ import annotations
 
-import shlex
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -71,7 +70,7 @@ import pytest
 
 import meho_backplane.connectors.rke2  # noqa: F401 -- import for registry side-effects
 from meho_backplane.connectors.rke2 import RKE2_OPS, Rke2SshConnector
-from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_CMD, rke2_command
+from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_SCRIPT, rke2_command
 from meho_backplane.connectors.rke2.connector import (
     parse_os_pretty_name,
     parse_rke2_version,
@@ -426,8 +425,7 @@ async def test_about_returns_identity_snapshot() -> None:
     assert result["node_os"] == "Ubuntu 22.04.3 LTS"
     issued = [call.args[1] for call in mock_cmd.await_args_list]
     assert issued[0] == "cat /etc/os-release"
-    assert issued[1] == RKE2_VERSION_CMD
-    assert issued[1].startswith("sh -c ")  # the login shell only starts sh
+    assert issued[1] == RKE2_VERSION_SCRIPT
 
 
 @pytest.mark.asyncio
@@ -1287,9 +1285,8 @@ async def test_etcd_snapshot_save_success_default_name() -> None:
     # Guard runs first (plain, as root -- no sudo argv); then the save by
     # shared rke2 lookup, with no --name flag when none was supplied.
     # No command constructs a sudo argv (repo-wide sudo-guard invariant).
-    assert issued[0].startswith("sh -c ")
     assert "datastore-endpoint" in issued[0]
-    assert issued[1] == "sh -c " + shlex.quote(rke2_command("etcd-snapshot", "save"))
+    assert issued[1] == rke2_command("etcd-snapshot", "save")
     assert not any("sudo" in cmd for cmd in issued)
 
 
@@ -1304,9 +1301,7 @@ async def test_etcd_snapshot_save_bounded_name_quoted_in_argv() -> None:
         mock_cmd.side_effect = sequence
         result = await connector.etcd_snapshot_save(_TARGET, {"name": "pre_up-grade.1"})
     save_cmd = mock_cmd.await_args_list[1].args[1]
-    assert save_cmd == "sh -c " + shlex.quote(
-        rke2_command("etcd-snapshot", "save", "--name", "pre_up-grade.1")
-    )
+    assert save_cmd == rke2_command("etcd-snapshot", "save", "--name", "pre_up-grade.1")
     assert "sudo" not in save_cmd
     assert result["snapshot_name"] == "pre_up-grade.1-node-9"
 
@@ -1499,9 +1494,8 @@ async def test_etcd_snapshot_list_success_parses_and_no_sudo() -> None:
     issued = [call.args[1] for call in mock_cmd.await_args_list]
     # Guard runs first (plain, as root -- no sudo argv); then the list by
     # shared rke2 lookup. No command constructs a sudo argv.
-    assert issued[0].startswith("sh -c ")
     assert "datastore-endpoint" in issued[0]
-    assert issued[1] == "sh -c " + shlex.quote(rke2_command("etcd-snapshot", "list"))
+    assert issued[1] == rke2_command("etcd-snapshot", "list")
     assert not any("sudo" in cmd for cmd in issued)
 
 

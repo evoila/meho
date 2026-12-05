@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shlex
 import types
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -46,7 +47,7 @@ import meho_backplane.connectors.rke2  # noqa: F401 -- import for registry side-
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.connectors.rke2 import Rke2SshConnector
-from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_CMD
+from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_SCRIPT
 from meho_backplane.connectors.rke2.ops_write import _ROTATED_TOKEN_MARKER
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
@@ -148,10 +149,12 @@ class _FakeShellSSHServer(asyncssh.SSHServer):
 
 async def _fake_shell_process_factory(process: Any) -> None:
     """Dispatch by command string (prefix-matched) to pre-recorded bytes."""
-    cmd: str = process.command or ""
+    raw: str = process.command or ""
+    # The connector sends every command as ``sh -c`` with the script as one word.
+    cmd = shlex.split(raw)[2] if raw.startswith("sh -c ") else raw
     if cmd == "cat /etc/os-release":
         response: str | None = _OS_RELEASE_FIXTURE
-    elif cmd == RKE2_VERSION_CMD:
+    elif cmd == RKE2_VERSION_SCRIPT:
         response = _RKE2_VERSION_FIXTURE
     elif cmd.startswith("command -v stat"):
         # rke2.posture.show -- the per-path stat probe (#2698).
@@ -162,17 +165,17 @@ async def _fake_shell_process_factory(process: Any) -> None:
     elif cmd.startswith("if [ -e "):
         # rke2.node.config.get -- the bounded `cat` of config.yaml (#2854).
         response = _CONFIG_YAML_FIXTURE
-    elif cmd.startswith("sh -c ") and "etcd-snapshot save" in cmd:
+    elif "etcd-snapshot save" in cmd:
         # rke2.etcd-snapshot.save -- run as root over plain SSH (no sudo argv).
         # rke2 logs the saved-snapshot line to stderr; stdout stays empty.
         process.stderr.write(_SNAPSHOT_SAVE_FIXTURE)
         process.exit(0)
         return
-    elif cmd.startswith("sh -c ") and "etcd-snapshot list" in cmd:
+    elif "etcd-snapshot list" in cmd:
         # rke2.etcd-snapshot.list -- run as root over plain SSH (no sudo argv).
         # rke2 prints the snapshot table to stdout.
         response = _SNAPSHOT_LIST_FIXTURE
-    elif cmd.startswith("sh -c "):
+    elif cmd.startswith('if [ "$(id -u)" != 0 ]'):
         # etcd-snapshot precondition guard (plain, as root) -- report an
         # embedded-etcd server node.
         response = _SNAPSHOT_GUARD_FIXTURE

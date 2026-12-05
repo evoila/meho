@@ -25,11 +25,11 @@ from meho_backplane.connectors.rke2._rke2_bin import (
     RKE2_BIN_NOT_FOUND_EXIT,
     RKE2_BIN_NOT_FOUND_MESSAGE,
     RKE2_BIN_PLACES,
-    RKE2_VERSION_CMD,
     RKE2_VERSION_SCRIPT,
     command_not_found_message,
     rke2_command,
 )
+from meho_backplane.connectors.rke2._sudo import run_remote_bash_with_sudo
 from meho_backplane.connectors.rke2.ops_snapshot import Rke2SnapshotError
 from meho_backplane.connectors.rke2.ops_write import (
     _VERSION_PREFLIGHT_SCRIPT,
@@ -204,18 +204,13 @@ def test_gone_rke2_stops_token_rotate_before_the_token_changes(node: _FakeNode) 
     assert "MEHO_ROTATED_TOKEN" not in result.stdout
 
 
-def test_version_read_runs_in_sh_that_meho_starts() -> None:
-    """The login shell only sees ``sh -c <one quoted word>``, so fish or zsh parse it too."""
-    assert shlex.split(RKE2_VERSION_CMD) == ["sh", "-c", RKE2_VERSION_SCRIPT]
-
-
 def test_version_read_never_fails(node: _FakeNode) -> None:
-    result = node.run(RKE2_VERSION_CMD)
+    result = node.run(RKE2_VERSION_SCRIPT)
     assert result.returncode == 0
     assert result.stdout == ""
 
     node.install(_INSTALL_SCRIPT_PLACE)
-    result = node.run(RKE2_VERSION_CMD)
+    result = node.run(RKE2_VERSION_SCRIPT)
     assert result.stdout.strip() == f"RAN {node.root}{_INSTALL_SCRIPT_PLACE} --version"
 
 
@@ -344,3 +339,86 @@ async def test_token_rotate_exit_127_names_the_checked_path() -> None:
     assert result["gate"] == "rotate"
     assert _INSTALL_SCRIPT_PLACE in result["error"]
     assert RKE2_BIN_NOT_FOUND_MESSAGE not in result["error"]
+
+
+def _login_shell_words(line: str) -> list[str]:
+    """Split *line* the way a login shell such as fish reads it.
+
+    Only plain words, single quotes and ``"'"`` (how shlex writes a quote) pass.
+    Outside quotes, fish reads ``$``, ``(``, ``;``, ``|``, ``&`` and more as its
+    own syntax, so any of them fails the check. Inside single quotes, fish reads
+    a backslash before a backslash or a quote as an escape, so that fails too.
+    """
+    words: list[str] = []
+    word: str | None = None
+    rest = line
+    while rest:
+        if rest.startswith("'"):
+            body, end, rest = rest[1:].partition("'")
+            assert end, f"open quote in {line!r}"
+            assert "\\\\" not in body and not body.endswith("\\"), f"fish escape in {line!r}"
+            word = (word or "") + body
+        elif rest.startswith('"\'"'):
+            word, rest = (word or "") + "'", rest[3:]
+        elif rest[0] == " ":
+            if word is not None:
+                words.append(word)
+            word, rest = None, rest[1:]
+        else:
+            assert rest[0].isalnum() or rest[0] in "-_./=", f"the login shell reads {rest[0]!r}"
+            word, rest = (word or "") + rest[0], rest[1:]
+    if word is not None:
+        words.append(word)
+    return words
+
+
+_SHELL_SCRIPT = 'f=$(printf \'%s\' "a;b"); echo "it\'s $f"'
+
+
+@pytest.mark.asyncio
+async def test_every_command_reaches_sh_as_one_word() -> None:
+    """The plain command and the sudo command: the login shell only starts ``sh -c``."""
+    from meho_backplane.connectors.rke2._sudo import build_sudo_bash_remote_cmd
+
+    connector = Rke2SshConnector()
+    with (
+        patch.object(connector, "_connect", new_callable=AsyncMock),
+        patch(
+            "meho_backplane.connectors.adapters.ssh.run_capped", new_callable=AsyncMock
+        ) as plain_run,
+        patch(
+            "meho_backplane.connectors.rke2._sudo.run_capped", new_callable=AsyncMock
+        ) as sudo_run,
+    ):
+        plain_run.return_value = sudo_run.return_value = _proc()
+        await connector._run_command(_TARGET, _SHELL_SCRIPT)
+        await run_remote_bash_with_sudo(
+            connector, _TARGET, _SHELL_SCRIPT, sudo_password="made-up-pw"
+        )
+    plain_line = plain_run.await_args_list[0].args[1]
+    sudo_line = sudo_run.await_args_list[0].args[1]
+    sudo_script = build_sudo_bash_remote_cmd(len(_SHELL_SCRIPT.encode("utf-8")))
+    assert _login_shell_words(plain_line) == ["sh", "-c", _SHELL_SCRIPT]
+    assert _login_shell_words(sudo_line) == ["sh", "-c", sudo_script]
+    assert shlex.split(sudo_line) == ["sh", "-c", sudo_script]
+    ran = subprocess.run(
+        ["sh", "-c", plain_line], capture_output=True, text=True, check=False, timeout=30
+    )
+    assert ran.stdout == "it's a;b\n"
+
+
+@pytest.mark.asyncio
+async def test_about_version_comes_from_the_next_rke2_when_one_fails(node: _FakeNode) -> None:
+    """``rke2 --version`` on PATH fails, the one in /usr/local/bin works: its version shows."""
+    node.install(_INSTALL_SCRIPT_PLACE)
+    broken = node.path_dir / "rke2"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    connector = Rke2SshConnector()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc()
+        await connector.about(_TARGET, {})
+    version_command = mock_cmd.await_args_list[1].args[1]
+    result = node.run(version_command)
+    assert result.returncode == 0
+    assert result.stdout.strip() == f"RAN {node.root}{_INSTALL_SCRIPT_PLACE} --version"

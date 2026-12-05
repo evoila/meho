@@ -121,6 +121,10 @@ async def _dispatch_rows(op_id: str) -> list[AuditLog]:
 # ---------------------------------------------------------------------------
 
 
+#: How the sudo command line starts: ``sh -c`` and the sudo script as one word.
+_SUDO_LINE_START = "sh -c 'set -e; umask 077; f=$(mktemp)"
+
+
 class _Node:
     """A scripted RKE2 server node that records each command."""
 
@@ -130,15 +134,13 @@ class _Node:
         self.closed = False
 
     def _answer(self, cmd: str, stdin: bytes | None) -> str:
-        if cmd.startswith("set -e; umask 077; f=$(mktemp)") and (stdin or b"").startswith(
-            b"printf 'ACTIVE="
-        ):
+        if cmd.startswith(_SUDO_LINE_START) and (stdin or b"").startswith(b"printf 'ACTIVE="):
             # The check before the rotation, run as root.
             return (
                 "ACTIVE=active\nUNIT=rke2-server.service\nRKE2_BIN=/usr/local/bin/rke2\n"
                 "VERSION=rke2 version v1.29.3+rke2r2 (a1b2c3d)\n"
             )
-        if cmd.startswith("set -e; umask 077; f=$(mktemp)"):
+        if cmd.startswith(_SUDO_LINE_START):
             self.rotated = True
             return f"{rke2_write._ROTATED_TOKEN_MARKER}={_NEW_TOKEN}\n"
         return ""
@@ -252,7 +254,7 @@ async def test_nothing_is_rotated_or_stored_when_the_caller_is_blocked_before_th
     assert _is_block_refusal(result), (result.status, result.error)
     assert not node.rotated
     # Only the read-only check before the rotation ran as root.
-    assert sum(c.startswith("set -e; umask 077") for c in node.commands) == 1
+    assert sum(c.startswith(_SUDO_LINE_START) for c in node.commands) == 1
     assert vault.requests == []
 
 

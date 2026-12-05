@@ -57,6 +57,7 @@ their bound-method shims live here. The dispatcher shim does not change.
 from __future__ import annotations
 
 import re
+import shlex
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -72,7 +73,7 @@ from meho_backplane.connectors.adapters.ssh_target_form import (
     SSH_DEFAULT_PORT,
     ssh_credential_ways,
 )
-from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_CMD
+from meho_backplane.connectors.rke2._rke2_bin import RKE2_VERSION_SCRIPT
 from meho_backplane.connectors.rke2.ops import RKE2_OPS
 from meho_backplane.connectors.rke2.ops_write import RKE2_WHEN_TO_USE_WRITE_BY_GROUP
 from meho_backplane.connectors.schemas import (
@@ -175,6 +176,24 @@ class Rke2SshConnector(SshConnector):
     )
     test_operation = "rke2.node.service.status"
 
+    async def _run_command(
+        self,
+        target: Target,
+        cmd: str,
+        *,
+        operator: Operator | None = None,
+        timeout: float = 30.0,
+        stdin: str | None = None,
+    ) -> asyncssh.SSHCompletedProcess:
+        """Run *cmd* in ``sh`` that MEHO starts: the login shell sees one quoted word.
+
+        A login shell such as fish reads ``$(...)`` or ``if ...; then`` its own
+        way. ``sh -c`` with *cmd* as one argument keeps every script POSIX.
+        """
+        return await super()._run_command(
+            target, "sh -c " + shlex.quote(cmd), operator=operator, timeout=timeout, stdin=stdin
+        )
+
     async def fingerprint(
         self,
         target: Target,
@@ -203,7 +222,7 @@ class Rke2SshConnector(SshConnector):
         probed_at = datetime.now(UTC)
         try:
             os_proc = await self._run_command(target, "cat /etc/os-release", operator=operator)
-            ver_proc = await self._run_command(target, RKE2_VERSION_CMD, operator=operator)
+            ver_proc = await self._run_command(target, RKE2_VERSION_SCRIPT, operator=operator)
         except (
             OSError,
             asyncssh.Error,

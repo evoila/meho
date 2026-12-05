@@ -11,8 +11,8 @@ https://get.rke2.io):
 
 The lookup tries ``PATH`` first, then each known place. ``PATH`` alone is not
 enough: sudo's ``PATH`` on RHEL has no ``/usr/local/bin``. The shell text is
-POSIX ``sh``. MEHO runs it under ``sh -c`` or ``bash`` that it starts itself,
-so the login shell of the target does not matter.
+POSIX ``sh``. MEHO sends every command as ``sh -c`` with the script as one
+quoted word, so the login shell of the target does not matter.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ __all__ = [
     "RKE2_BIN_NOT_FOUND_MESSAGE",
     "RKE2_BIN_PLACES",
     "RKE2_FIND_SCRIPT",
-    "RKE2_VERSION_CMD",
     "RKE2_VERSION_SCRIPT",
     "command_not_found_message",
     "rke2_bin_missing",
@@ -58,14 +57,14 @@ RKE2_FIND_SCRIPT: str = (
     + '; do if [ -x "$p" ]; then RKE2_BIN=$p; break; fi; done; fi'
 )
 
-#: Prints ``rke2 --version``, or nothing when there is no ``rke2``. Never fails:
-#: an agent node without the program is still a reachable node.
+#: Prints ``--version`` of the first ``rke2`` that answers: the one on ``PATH``,
+#: then each known place. Prints nothing when none answers. Never fails: an
+#: agent node without the program is still a reachable node.
 RKE2_VERSION_SCRIPT: str = (
-    f'{RKE2_FIND_SCRIPT}; if [ -n "$RKE2_BIN" ]; then "$RKE2_BIN" --version 2>/dev/null || true; fi'
+    'for p in "$(command -v rke2 2>/dev/null)" '
+    + " ".join(shlex.quote(place) for place in RKE2_BIN_PLACES)
+    + '; do if [ -x "$p" ] && "$p" --version 2>/dev/null; then break; fi; done'
 )
-
-#: :data:`RKE2_VERSION_SCRIPT` as one SSH command, run by ``sh -c``.
-RKE2_VERSION_CMD: str = "sh -c " + shlex.quote(RKE2_VERSION_SCRIPT)
 
 
 def rke2_command(*args: str) -> str:

@@ -3550,6 +3550,9 @@
 
 
 <h1 id="try-meho-on-your-laptop">Try MEHO on your laptop<a class="headerlink" href="#try-meho-on-your-laptop" title="Permanent link">&para;</a></h1>
+<p>This page is for MEHO 0.50.0 and newer. With release v0.49.0, all steps
+work too, except the <code>--ca-file</code> way in Step 6. Releases before v0.49.0
+were not tested with this page.</p>
 <p>This page starts MEHO on your laptop in a small Kubernetes cluster made
 with <a href="https://kind.sigs.k8s.io/">kind</a>. At the end you are logged in
 with the <code>meho</code> command line tool, and <code>meho status</code> is green. Run the
@@ -3579,8 +3582,8 @@ and a name that only your laptop knows. For a real install, see
 <li><code>curl</code> and <code>uuidgen</code> (both come with macOS and most Linux systems)</li>
 </ul>
 </li>
-<li><strong>A user that may run <code>sudo</code></strong>, for one line in your hosts file and to
-  install the CLI.</li>
+<li><strong>A user that may run <code>sudo</code></strong>, to install the CLI, and maybe for one
+  line in your hosts file (Step 3).</li>
 <li><strong>About 30 minutes.</strong> The first start of MEHO takes up to 15 minutes.</li>
 </ul>
 <h2 id="step-1-make-the-cluster">Step 1: Make the cluster<a class="headerlink" href="#step-1-make-the-cluster" title="Permanent link">&para;</a></h2>
@@ -3621,8 +3624,16 @@ and 443 of the node:</p>
 <span class="w">  </span>--wait<span class="w"> </span>--timeout<span class="w"> </span>5m
 </code></pre></div>
 <h2 id="step-3-give-meho-a-name">Step 3: Give MEHO a name<a class="headerlink" href="#step-3-give-meho-a-name" title="Permanent link">&para;</a></h2>
-<p>MEHO answers at <code>https://meho.localhost</code>. Point this name at your
-laptop with one line in your hosts file:</p>
+<p>MEHO answers at <code>https://meho.localhost</code>. On macOS and on most new
+Linux systems, a name that ends in <code>.localhost</code> already points to your
+laptop. Check it first:</p>
+<div class="highlight"><pre><span></span><code>ping<span class="w"> </span>-c<span class="w"> </span><span class="m">1</span><span class="w"> </span>meho.localhost
+</code></pre></div>
+<p>If the first line shows <code>127.0.0.1</code>, skip the rest of this step. Step 1
+opens the ports only on <code>127.0.0.1</code>, so the name must point to exactly
+this address. If the first line shows another address (for example
+<code>::1</code>), or <code>ping</code> says that it does not know the name, point the name at
+<code>127.0.0.1</code> with one line in your hosts file:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">echo</span><span class="w"> </span><span class="s2">"127.0.0.1 meho.localhost"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sudo<span class="w"> </span>tee<span class="w"> </span>-a<span class="w"> </span>/etc/hosts
 </code></pre></div>
 <h2 id="step-4-install-meho">Step 4: Install MEHO<a class="headerlink" href="#step-4-install-meho" title="Permanent link">&para;</a></h2>
@@ -3728,6 +3739,14 @@ sudo<span class="w"> </span>update-ca-trust
 <p>Chrome, Edge and Safari use this trust store too. Firefox on Linux has
 its own: import <code>meho-ca.crt</code> under Settings, Privacy &amp; Security,
 Certificates, or accept the warning when Firefox shows it.</p>
+<p>If you may not change the trust store of your laptop, skip the commands
+above. In Step 8, log in with
+<code>meho login https://meho.localhost --ca-file meho-ca.crt</code> instead (a
+CLI of MEHO 0.50.0 or newer has this option). The CLI saves the full
+path of the file and trusts it again for each later command against
+this MEHO, so keep the file where it is. Your browser does not know the
+file: it shows a certificate warning for <code>meho.localhost</code>, which you
+accept for this test install only.</p>
 <h2 id="step-7-install-the-cli">Step 7: Install the CLI<a class="headerlink" href="#step-7-install-the-cli" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="nv">OS</span><span class="o">=</span><span class="k">$(</span>uname<span class="w"> </span>-s<span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span><span class="s1">'A-Z'</span><span class="w"> </span><span class="s1">'a-z'</span><span class="k">)</span>
 <span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="k">$(</span>uname<span class="w"> </span>-m<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
@@ -3748,6 +3767,7 @@ Certificates, or accept the warning when Firefox shows it.</p>
 <span class="w">    </span><span class="k">elif</span><span class="w"> </span>sha256sum<span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="w"> </span><span class="m">2</span>&gt;/dev/null<span class="w"> </span><span class="o">||</span><span class="w"> </span>shasum<span class="w"> </span>-a<span class="w"> </span><span class="m">256</span><span class="w"> </span>-c<span class="w"> </span>meho.sha256<span class="p">;</span><span class="w"> </span><span class="k">then</span>
 <span class="w">      </span>tar<span class="w"> </span>xzf<span class="w"> </span><span class="s2">"</span><span class="nv">$TARBALL</span><span class="s2">"</span><span class="w"> </span>meho
 <span class="w">      </span>sudo<span class="w"> </span>install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span>meho<span class="w"> </span>/usr/local/bin/meho
+<span class="w">      </span>which<span class="w"> </span>meho
 <span class="w">      </span>meho<span class="w"> </span>--version
 <span class="w">    </span><span class="k">else</span>
 <span class="w">      </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"The checksum does not match. Do not install this file."</span><span class="w"> </span>&gt;<span class="p">&amp;</span><span class="m">2</span>
@@ -3759,6 +3779,10 @@ Certificates, or accept the warning when Firefox shows it.</p>
 </code></pre></div>
 <p>The CLI has builds for x86-64 and ARM64 only. On another processor
 type, the block prints that there is no build, and installs nothing.</p>
+<p><code>which meho</code> prints <code>/usr/local/bin/meho</code>. If it prints another path,
+another <code>meho</code> comes first on your <code>PATH</code>. Then type
+<code>/usr/local/bin/meho</code> instead of <code>meho</code> in the rest of this page. This
+runs the copy you just installed, and you delete nothing.</p>
 <p>The CLI is installed only when the download works and the checksum
 matches. If the download fails, the block says so: check that your
 laptop can reach <code>github.com</code>, then run the block again. If the
@@ -3778,13 +3802,14 @@ Show the password:</p>
 <ol>
 <li>Open the address in your browser and enter the code.</li>
 <li>Log in as <code>admin</code> with the password from above.</li>
-<li>Keycloak asks for a new password, a name and an email. Use an email
-   on a normal domain, such as <code>you@example.com</code>. MEHO refuses an email
-   that ends in <code>.local</code> or <code>.test</code>.</li>
-<li>Keycloak asks you to set up your authenticator app: scan the QR code
-   with the app and enter the code it shows.</li>
-<li>Keycloak shows twelve recovery codes once. Save them: each works one
-   time, instead of the code from the app.</li>
+<li><strong>Set up your authenticator app.</strong> Scan the QR code with the app and
+   enter the code it shows.</li>
+<li><strong>Set a new password.</strong></li>
+<li><strong>Fill in your name and email.</strong> Use an email on a normal domain,
+   such as <code>you@example.com</code>. MEHO refuses an email that ends in
+   <code>.local</code> or <code>.test</code>.</li>
+<li><strong>Save the recovery codes.</strong> Keycloak shows twelve codes once. Each
+   works one time, instead of the code from the app.</li>
 <li>If the page asks you to grant access, click <strong>Yes</strong>.</li>
 </ol>
 <p>The CLI then says that you are logged in.</p>
@@ -3824,20 +3849,42 @@ certificate is self-signed. This does not stop your test.</p>
 </code></pre></div>
 <p>Then undo the changes on your laptop:</p>
 <ul>
-<li>Remove the line <code>127.0.0.1 meho.localhost</code> from <code>/etc/hosts</code>. On macOS:
+<li>If you added it in Step 3, remove the line <code>127.0.0.1 meho.localhost</code>
+  from <code>/etc/hosts</code>. On macOS:
   <code>sudo sed -i '' '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts</code>.
   On Linux:
   <code>sudo sed -i '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts</code>.</li>
-<li>Remove the certificate from the trust store. On macOS:
+<li>If you added it in Step 6, remove the certificate from the trust
+  store. Skip this if you used <code>--ca-file</code> instead. On macOS:
   <code>security delete-certificate -c "MEHO install CA" ~/Library/Keychains/login.keychain-db</code>.
   On Ubuntu or Debian:
   <code>sudo rm /usr/local/share/ca-certificates/meho-ca.crt &amp;&amp; sudo update-ca-certificates --fresh</code>.
   On Fedora or RHEL:
   <code>sudo rm /etc/pki/ca-trust/source/anchors/meho-ca.crt &amp;&amp; sudo update-ca-trust</code>.</li>
+<li>
+<p>Remove the login that the CLI saved. The CLI has no logout command.
+  It keeps a settings file with the address of MEHO and the full path
+  of <code>meho-ca.crt</code>, and it keeps your login tokens. <code>meho login</code>
+  printed where the tokens are:</p>
+<ul>
+<li>If it named a credentials file, remove both files:
+  <code>rm ~/.config/meho/config.json ~/.config/meho/credentials.json</code>.</li>
+<li>If it said "OS keyring" (this can happen on Linux), remove the
+  settings file and the tokens in the keyring:
+  <code>rm ~/.config/meho/config.json</code> and
+  <code>secret-tool clear service meho username https://meho.localhost</code>.</li>
+</ul>
+<p>If you use the CLI with another MEHO too, log in to it again after
+this.</p>
+</li>
+<li>
+<p>Remove the file <code>meho-ca.crt</code>. Run this in the folder where you ran
+  Step 5: <code>rm meho-ca.crt</code>.</p>
+</li>
 <li>Remove <code>/usr/local/bin/meho</code> if you do not want the CLI any more.</li>
 </ul>
-<p>A new install makes a new certificate. Trust the new <code>meho-ca.crt</code> then,
-and remove the old one.</p>
+<p>A new install makes a new certificate. If you use the trust store,
+trust the new <code>meho-ca.crt</code> then, and remove the old one.</p>
 <h2 id="if-something-goes-wrong">If something goes wrong<a class="headerlink" href="#if-something-goes-wrong" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong><code>kind create cluster</code> fails with "address already in use".</strong> Another
@@ -3852,8 +3899,8 @@ and remove the old one.</p>
   message names the host. For <code>meho.localhost</code>, the hosts line of Step 3
   may be missing: an older <code>curl</code> says "Could not resolve host", a newer
   one says "Failed to connect". "Failed to connect" also comes when the
-  cluster is not running. Do both checks, in this order. First, run
-  <code>grep meho.localhost /etc/hosts</code>. No output: do Step 3. Then, in every
+  cluster is not running. Do both checks, in this order. First, do the
+  <code>ping</code> check of Step 3. Then, in every
   case, run <code>docker ps -a --filter name=meho-control-plane</code>. Its
   <code>STATUS</code> says <code>Up ...</code> when the cluster runs, and <code>Exited ...</code> when
   it is stopped. No container in the list means that the cluster is
@@ -3863,8 +3910,8 @@ and remove the old one.</p>
   <code>api.github.com</code> (Step 4) or <code>github.com</code> (Step 7), your laptop cannot
   reach GitHub. Check the network and run the step again.</li>
 <li><strong><code>meho login</code> stops with a certificate error.</strong> The file <code>meho-ca.crt</code>
-  is not in the trust store of your system (Step 6), or it is the file of
-  an older install.</li>
+  is not in the trust store of your system and you did not pass
+  <code>--ca-file</code> (Step 6), or it is the file of an older install.</li>
 <li><strong>More help:</strong> <a href="../common-problems/">Common problems</a>.</li>
 </ul>
 

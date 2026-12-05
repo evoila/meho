@@ -369,21 +369,37 @@ environment.
 ## A target that has never answered
 
 `meho_backplane.targets.never_answered` finds a target that has never
-answered (#7833). Both must be true:
+answered. Both must be true:
 
 - its last probe failed: the stored `fingerprint` says `reachable: false`
   (a target that was never probed does not count);
-- no call to it has worked: it has no `operation_execution` audit row with
-  the status `200` in its tenant.
+- no call that MEHO sent to it came back with success.
 
-`never_answered_ids(session, tenant_id, targets)` reads the audit log once,
-only for the targets whose last probe failed. The console target list shows
-a "never answered" badge next to the name. The target's own page shows the
-warning "This target has never answered". Creating a sensor on such a
-target is refused with 422 `sensor_target_never_answered` unless the body
-sets `force` (`docs/codebase/sensor.md`). Nothing blocks a call to the
-target. The warning goes away with the first good answer: a probe that
-works, or a call that works.
+A call that came back with success is one of these:
+
+- an audit row of a run operation on the target in its tenant: `method`
+  `DISPATCH` and `payload["result_status"]` `ok`. The class is
+  `operation_execution`, or `legacy_request` for rows written before
+  migration `0106`. A change that stays inside MEHO, such as an annotation
+  on the map, writes another `method` and does not count. A request row
+  (`GET`, `POST`, ...) does not count either;
+- a result with the status `ok` in `runner_check_results` that a satellite
+  runner sent for one of its checks on the target. The check names the
+  target by name or alias.
+
+`never_answered_ids(session, tenant_id, targets)` looks up only the
+targets whose last probe failed: one query of the audit log, then one of
+their runner checks and one of the stored runner results. The console target
+list shows a "never answered" badge next to the name. The target's own page
+shows the warning "This target has never answered". After a re-probe swaps
+the fingerprint card, the warning reads itself again from the page, so a
+probe that works removes it without a reload. Every way that makes a check
+on such a target refuses it unless it sets `force`: a sensor create (422
+`sensor_target_never_answered`, also named in a `sensor_connector_mismatch`
+refusal) and a dashboard file import (`dashboard_import_target_never_answered`)
+(`docs/codebase/sensor.md`). A sensor edit cannot change the target. Nothing
+blocks a call to the target. The warning goes away with the first good
+answer: a probe that works, or a call that works.
 
 ## Control flow — listing targets
 

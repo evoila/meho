@@ -43,7 +43,14 @@ from meho_backplane.connectors import registry as connector_registry
 from meho_backplane.connectors.registry import _eager_import_connectors
 from meho_backplane.connectors.resolver import connector_serves_target, resolve_connector_or_label
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, Tenant
+from meho_backplane.db.models import (
+    AuditEventClass,
+    AuditLog,
+    EndpointDescriptor,
+    RunnerCheckResult,
+    Sensor,
+    Tenant,
+)
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
 from meho_backplane.mcp.registry import get_tool
@@ -455,14 +462,16 @@ async def test_create_vault_sensor_on_openbao_without_force() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _seed_silent_target(name: str, *, tenant_id: uuid.UUID = _TENANT_A) -> uuid.UUID:
-    """A target whose last probe failed. The connector fits its version."""
-    target_id = await _seed_target(name, probed="9.0.2", tenant_id=tenant_id)
+async def _seed_silent_target(
+    name: str, *, tenant_id: uuid.UUID = _TENANT_A, version: str = "9.0.2"
+) -> uuid.UUID:
+    """A target whose last probe failed. By default the connector fits its version."""
+    target_id = await _seed_target(name, probed=version, tenant_id=tenant_id)
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(
             update(TargetORM)
             .where(TargetORM.id == target_id)
-            .values(fingerprint={"version": "9.0.2", "reachable": False})
+            .values(fingerprint={"version": version, "reachable": False})
         )
     return target_id
 
@@ -470,7 +479,7 @@ async def _seed_silent_target(name: str, *, tenant_id: uuid.UUID = _TENANT_A) ->
 async def _seed_call(
     target_id: uuid.UUID, status_code: int, *, tenant_id: uuid.UUID = _TENANT_A
 ) -> None:
-    """One audit row of a run operation on *target_id*."""
+    """One audit row of a run operation on *target_id*; 200 is a good call."""
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             AuditLog(
@@ -480,7 +489,7 @@ async def _seed_call(
                 method="DISPATCH",
                 path=_OP,
                 status_code=status_code,
-                payload={},
+                payload={"result_status": "ok" if status_code == 200 else "error"},
                 tenant_id=tenant_id,
                 target_id=target_id,
                 event_class=AuditEventClass.OPERATION_EXECUTION.value,
@@ -533,6 +542,65 @@ async def test_a_good_call_in_another_tenant_does_not_count() -> None:
         await SensorAdminService().create(
             _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
         )
+
+
+@pytest.mark.asyncio
+async def test_a_mismatch_refusal_names_a_target_that_never_answered() -> None:
+    """Both warnings come in the first refusal, so force does not skip one."""
+    await _seed()
+    await _seed_silent_target("silent", version="8.0.3")
+    with pytest.raises(SensorConnectorMismatchError) as caught:
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent")
+        )
+    message = str(caught.value)
+    assert f"Connector {_CONNECTOR_8} fits this target." in message
+    assert "This target has never answered." in message
+    assert message.endswith("Set force to create the Sensor anyway.")
+    created = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent", force=True)
+    )
+    assert created.name == "s1"
+
+
+async def _seed_runner_result(sensor_id: uuid.UUID, status: str) -> None:
+    """Bind the Sensor to a runner and store one result that runner sent for it."""
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(Sensor).where(Sensor.id == sensor_id).values(runner_name="site-runner")
+        )
+        session.add(
+            RunnerCheckResult(
+                tenant_id=_TENANT_A,
+                runner_name="site-runner",
+                result_uid=uuid.uuid4().hex,
+                check_ref=str(sensor_id),
+                op_id=_OP,
+                status=status,
+                result_payload={"count": 1} if status == "ok" else None,
+                error=None if status == "ok" else "connect failed",
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_first_good_runner_result_counts_as_an_answer() -> None:
+    await _seed()
+    await _seed_silent_target("silent")
+    first = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s1", _CONNECTOR_9, "silent", force=True)
+    )
+    await _seed_runner_result(first.id, "error")
+    with pytest.raises(SensorTargetNeverAnsweredError):
+        await SensorAdminService().create(
+            _TENANT_A, "op-admin", _payload("s2", _CONNECTOR_9, "silent")
+        )
+
+    await _seed_runner_result(first.id, "ok")
+    created = await SensorAdminService().create(
+        _TENANT_A, "op-admin", _payload("s2", _CONNECTOR_9, "silent")
+    )
+    assert created.name == "s2"
 
 
 @pytest.mark.asyncio

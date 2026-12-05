@@ -253,10 +253,16 @@ class SensorConnectorMismatchError(Exception):
     #: Machine-readable error code surfaced on every transport.
     error_code = "sensor_connector_mismatch"
 
-    def __init__(self, warning: str, matching_connector_id: str | None) -> None:
+    def __init__(
+        self, warning: str, matching_connector_id: str | None, *, never_answered: bool = False
+    ) -> None:
         self.warning = warning
         self.matching_connector_id = matching_connector_id
-        super().__init__(f"{warning} Set force to create the Sensor anyway.")
+        self.never_answered = never_answered
+        # A target that has never answered is named in the same refusal, so a
+        # retry with force does not hide it.
+        extra = f" {NEVER_ANSWERED_TEXT}" if never_answered else ""
+        super().__init__(f"{warning}{extra} Set force to create the Sensor anyway.")
 
 
 class SensorTargetNeverAnsweredError(Exception):
@@ -487,7 +493,8 @@ async def _precheck_create(
     Refuses a foreign ``identity_sub`` (#2699, a pure in-memory ownership
     check, so it runs first), an unknown or non-safe op, and a connector that
     does not fit the target unless ``force`` is set, and a target that has
-    never answered unless ``force`` is set. Returns the connector fit.
+    never answered unless ``force`` is set. When both are true, the mismatch
+    refusal names the never-answered warning too. Returns the connector fit.
     """
     _require_owned_identity_sub(payload.identity_sub, created_by_sub)
     product, version, impl_id = parse_connector_id(payload.connector_id)
@@ -504,9 +511,14 @@ async def _precheck_create(
     if payload.runner_name is not None:
         require_runner_can_run(descriptor, payload.op_id, payload.params)
     fit = await connector_fit_for_target(tenant_id, payload.connector_id, payload.target)
-    if fit is not None and fit.warning is not None and not payload.force:
-        raise SensorConnectorMismatchError(fit.warning, fit.matching_connector_id)
-    if not payload.force and await target_never_answered(tenant_id, payload.target):
+    if payload.force:
+        return fit
+    never_answered = await target_never_answered(tenant_id, payload.target)
+    if fit is not None and fit.warning is not None:
+        raise SensorConnectorMismatchError(
+            fit.warning, fit.matching_connector_id, never_answered=never_answered
+        )
+    if never_answered:
         raise SensorTargetNeverAnsweredError()
     return fit
 

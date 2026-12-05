@@ -497,7 +497,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
     "wsfc-ssh-2022.x": frozenset(
         {
             "wsfc.nodes.evict",
-            "wsfc.witness.set",
         }
     ),
 }

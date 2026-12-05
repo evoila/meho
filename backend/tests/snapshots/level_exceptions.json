@@ -295,6 +295,5 @@
   {"connector_id": "wsfc-ssh-2022.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "wsfc.nodes.evict"},
   {"connector_id": "wsfc-ssh-2022.x", "list": "AS_ON_MAIN", "op_id": "wsfc.nodes.pause"},
   {"connector_id": "wsfc-ssh-2022.x", "list": "AS_ON_MAIN", "op_id": "wsfc.nodes.resume"},
-  {"connector_id": "wsfc-ssh-2022.x", "list": "AS_ON_MAIN", "op_id": "wsfc.witness.set"},
-  {"connector_id": "wsfc-ssh-2022.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "wsfc.witness.set"}
+  {"connector_id": "wsfc-ssh-2022.x", "list": "AS_ON_MAIN", "op_id": "wsfc.witness.set"}
 ]

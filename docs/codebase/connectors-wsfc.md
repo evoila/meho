@@ -76,7 +76,7 @@ covers it (`operations/caller_address.py`).
 | `wsfc.resources.list` | safe | no | `Get-ClusterResource` |
 | `wsfc.resources.dependency-report` | safe | no | `Get-ClusterResourceDependency` |
 | `wsfc.witness.get` | safe | no | `Get-ClusterQuorum` + `Get-ClusterResource` |
-| `wsfc.witness.set` | caution | **yes** | `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
+| `wsfc.witness.set` | caution | **yes** | `Get-ClusterQuorum` + `Get-ClusterResource` first, then `Set-ClusterQuorum` (the cluster connects to the file share in `path`, a caller address: the field carries the caller-address marker) |
 
 The three `dangerous` ops (`nodes.evict`, `groups.offline`, `groups.online`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human
@@ -218,6 +218,53 @@ out of scope for this cut (`witness_type` is `disk` / `file_share` /
 same pattern by which winsrv's `iscsi.connect` defers CHAP. A unit test
 (`test_no_write_op_exposes_a_secret_value_field`) pins this at the schema level:
 no op declares a `password` / `secret` / `access_key` parameter.
+
+### `witness.set` replaces only a state MEHO can set again
+
+`wsfc.witness.set` declares that it can be undone (`cannot_be_undone=False`):
+calling it again with the old values brings the old state back. To keep that
+true, the handler first reads the current state (the `witness.get` script). It
+sends `Set-ClusterQuorum` only when that state is one of the states the
+operation's own options produce. The list is data (`_STATES_MEHO_CAN_SET` in
+`ops_witness.py`), one entry per option, as the quorum mode together with the
+kind of the witness resource:
+
+| Option | Quorum mode | Witness kind |
+|---|---|---|
+| `node_majority` (`-NoWitness`) | `NodeMajority` | no witness |
+| `disk` (`-DiskWitness`) | `NodeAndDiskMajority` | `Physical Disk` |
+| `file_share` (`-FileShareWitness`) | `NodeAndFileShareMajority` | `File Share Witness` |
+
+Every other first read stops the operation before any write: a cloud witness,
+a quorum mode the operation cannot set (also with a known witness kind, for
+example `DiskOnly` with a `Physical Disk`), an empty answer, a missing quorum
+mode, a missing or unknown witness kind, and a failed read. "No witness" counts
+only together with the quorum mode `NodeMajority`.
+
+The change script checks the state again right before `Set-ClusterQuorum`. Its
+condition is made from the same list, and an empty quorum answer matches no
+entry. When the state is not in the list, the script sends no change. When
+one of the two lookups of this check fails, the script catches the error and
+sends no change either. The change and its readback are outside that catch.
+
+Every stop before the write raises `WitnessChangeRefusedError` with one fixed
+sentence: "MEHO changed nothing: wsfc.witness.set stopped before it sent a
+change to the quorum witness (reason: `<code>`)." The codes:
+
+- `witness-type-unknown`, `resource-missing`, `path-missing`: an argument is
+  missing or wrong. No request is sent.
+- `read-failed`, `read-empty`, `quorum-mode-missing`, `witness-missing`,
+  `witness-kind-missing`, `state-not-allowed`: the first read.
+- `last-check-refused`, `last-check-failed`: the last check in the change
+  script.
+
+Three errors of the first read are not turned into `read-failed`, because the
+dispatcher answers them by their type, as for any other operation: the secret
+store refuses the read (`hvac.exceptions.Forbidden`), the sign-in to the target
+fails (`ConnectorAuthError`), and the target has no secret
+(`TargetSecretNotFoundError`). They pass unchanged, and no change is sent.
+
+A failure after the change was sent keeps its own message.
 
 ## `fingerprint(target)` / `probe(target)`
 
@@ -423,7 +470,8 @@ safety-tier + group-coverage invariants, every op group's script construction,
 the injection-safety escape on every parameterized script (node / group name,
 target node, disk resource, file-share path, `Test-Cluster` include —
 single-quote doubling), the raised `Test-Cluster` timeout, the witness
-`witness_type` validation (incl. cloud-witness rejection), the secret-hygiene
+`witness_type` validation (incl. cloud-witness rejection), the stop before a
+state MEHO cannot set again (each case counts the requests sent), the secret-hygiene
 invariant (no secret-value parameter on any op), the `about` fingerprint mapping,
 and the probe reason matrix (incl. `failover_module_absent` / `not_cluster_member`).
 The connector is also covered by the registry-driven flight-recorder conformance

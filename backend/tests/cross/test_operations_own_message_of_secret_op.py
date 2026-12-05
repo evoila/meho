@@ -249,6 +249,8 @@ _MARKED_TYPES = {
     "ZoneEditRefusedError",
     # Vault: a fixed sentence about a redirect it did not follow; no address.
     "VaultRedirectError",
+    # wsfc.witness.set: a fixed sentence with a reason code; no cluster text.
+    "WitnessChangeRefusedError",
 }
 
 

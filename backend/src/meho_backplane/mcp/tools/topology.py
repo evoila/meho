@@ -151,6 +151,11 @@ from meho_backplane.topology.evidence import (
     classify_freshness,
     stale_rows_evidence,
 )
+from meho_backplane.topology.explore import (
+    analyze_impact,
+    inspect_node,
+    search_nodes,
+)
 from meho_backplane.topology.query import (
     AmbiguousNodeError,
     bounded_closure,
@@ -234,12 +239,18 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
                 "timeline",
                 "diff",
                 "history",
+                "search",
+                "inspect",
+                "impact",
             ],
             "description": "Which read to run. See the tool description.",
         },
         "target": {
             "type": ["string", "null"],
-            "description": "Node name. Required for `dependents`, `dependencies` and `history`.",
+            "description": (
+                "Node name (or canonical IP/FQDN/UUID for `inspect`). Required for "
+                "`dependents`, `dependencies`, `history`, `inspect`, and `impact`."
+            ),
             "maxLength": 256,
         },
         "from_name": {
@@ -390,6 +401,33 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
             "default": False,
             "description": "`history` only: also return the history of the node's edges.",
         },
+        "q": {
+            "type": ["string", "null"],
+            "description": (
+                "`search` only: match node name, IP, MAC, FQDN, BIOS UUID, or properties."
+            ),
+            "maxLength": 256,
+        },
+        "target_name": {
+            "type": ["string", "null"],
+            "description": "`search` only: narrow results to nodes discovered on this target.",
+            "maxLength": 256,
+        },
+        "health": {
+            "type": ["string", "null"],
+            "enum": [None, "unhealthy", "critical", "warning", "degraded", "ok", "unknown", "none"],
+            "description": "`search` only: filter by live/propagated sensor health state.",
+        },
+        "property_key": {
+            "type": ["string", "null"],
+            "description": "`search` only: match nodes whose `properties` contain this key.",
+            "maxLength": 128,
+        },
+        "property_value": {
+            "type": ["string", "null"],
+            "description": "`search` only: match value for `property_key` (case-insensitive).",
+            "maxLength": 256,
+        },
     },
     "required": ["kind"],
     "additionalProperties": False,
@@ -417,6 +455,14 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
         },
         {
             "if": {"properties": {"kind": {"const": "history"}}},
+            "then": {"required": ["target"]},
+        },
+        {
+            "if": {"properties": {"kind": {"const": "inspect"}}},
+            "then": {"required": ["target"]},
+        },
+        {
+            "if": {"properties": {"kind": {"const": "impact"}}},
             "then": {"required": ["target"]},
         },
         # Per-facet ``limit`` ceilings. The base ``limit.maximum`` above
@@ -453,7 +499,13 @@ _QUERY_TOPOLOGY_DESCRIPTION: Final[str] = (
     "- `timeline`: graph changes in time order; pass `next_cursor` as "
     "`cursor` for the next page.\n"
     "- `diff`: net change between `ts1` and `ts2`. Needs both.\n"
-    "- `history`: every change of one node (`target`).\n\n"
+    "- `history`: every change of one node (`target`).\n"
+    "- `search`: find nodes by name, IP, MAC, FQDN, BIOS UUID (`q`), `node_kind`, "
+    "`target_name`, `health` (`unhealthy`/`critical`/`warning`/`ok`), or property.\n"
+    "- `inspect`: full properties, canonical identities, live attached sensors, and "
+    "1-hop neighbors for `target` (accepts name or IP/FQDN/UUID).\n"
+    "- `impact`: health-enriched blast radius for `target` (dependents grouped by kind, "
+    "high-risk targets, and unhealthy upstream root causes).\n\n"
     "RULES:\n"
     "- A name that matches nodes of more than one kind fails; pass "
     "`node_kind` (and `to_node_kind` for `path`).\n"
@@ -516,6 +568,37 @@ async def _query_topology_answer(
             return await _diff_facet(operator, arguments)
         if kind == "history":
             return await _history_facet(operator, arguments)
+        if kind == "search":
+            async with get_sessionmaker()() as session:
+                res = await search_nodes(
+                    session,
+                    operator.tenant_id,
+                    q=arguments.get("q"),
+                    kind=arguments.get("node_kind"),
+                    target_name=arguments.get("target_name"),
+                    health=arguments.get("health"),
+                    property_key=arguments.get("property_key"),
+                    property_value=arguments.get("property_value"),
+                    include_stale=bool(arguments.get("include_stale", False)),
+                    limit=int(arguments.get("limit") or 50),
+                )
+            return {"kind": kind, **res}
+        if kind == "inspect":
+            res = await inspect_node(
+                operator,
+                arguments["target"],
+                kind=arguments.get("node_kind"),
+            )
+            return {"kind": kind, **res}
+        if kind == "impact":
+            res = await analyze_impact(
+                operator,
+                arguments["target"],
+                kind=arguments.get("node_kind"),
+                depth=int(arguments.get("depth") or _DEPTH_DEFAULT),
+                include_stale=bool(arguments.get("include_stale", False)),
+            )
+            return {"kind": kind, **res}
         # kind == "path" — the enum + schema guarantee no other value.
         return await _path_facet(operator, arguments)
     except AmbiguousNodeError as exc:

@@ -81,13 +81,12 @@ registrar stores every operation of `FREEIPA_TYPED_OPS` with
    This login runs on the pooled HTTP client directly, so the flight
    recorder never records it.
 3. The answer sets the session cookies. The connector keeps them and sends
-   them as one `Cookie` header, with the `Referer` (and the `Host`), on every
-   call.
-4. The session is cached per credential and server name
-   (`credential_cache_key`: tenant, secret and host, plus `tls_server_name`).
-   So each server name logs in on its own and sends its own `Host` and
-   `Referer`. The cache is read without a lock. A login takes the
-   lock of its own key only, so a login that hangs for one IPA server
+   them as one `Cookie` header on every call. Every call builds the
+   `Referer` (and the `Host`) from its own target, so two targets that share
+   one session each send their own.
+4. The session is cached per credential (`credential_cache_key`: tenant,
+   secret and host). The cache is read without a lock. A login takes the
+   lock of its own credential only, so a login that hangs for one IPA server
    never holds up a call for another credential or another tenant. A cached
    session goes to a caller only after that caller's own Vault read of the
    target's secret passed once in this process (`SecretReaders`, see

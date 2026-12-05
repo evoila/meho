@@ -11,7 +11,9 @@ What is covered, with a respx-mocked IPA server and no ingested catalog:
 * the ``Referer`` names ``tls_server_name`` when the target sets it;
 * the HTTP ``Host`` is ``tls_server_name`` when the target sets it, while the
   connection goes to ``host``; without it the ``Host`` is ``host``;
-* one login per credential; a ``401`` logs in again for that credential only;
+* one login per credential, also for two targets with different
+  ``tls_server_name``; each call sends the ``Host`` and ``Referer`` of its
+  own target; a ``401`` logs in again for that credential only;
 * a refused login names FreeIPA's reason; a ``400`` names the ``Referer`` rule;
   a command error names the command, FreeIPA's error and its text;
 * a call as MEHO's system identity never uses a cached session;
@@ -51,6 +53,7 @@ from meho_backplane.connectors.freeipa import (
     FreeipaConnector,
     register_freeipa_typed_operations,
 )
+from meho_backplane.connectors.freeipa.connector import request_headers
 from meho_backplane.connectors.freeipa.rpc import (
     API_VERSION,
 )
@@ -231,30 +234,25 @@ def _two_names_on_one_address() -> tuple[Target, Target]:
 
 
 @pytest.mark.asyncio
-async def test_each_server_name_logs_in_and_sends_its_own_host_and_referer(
+async def test_two_server_names_share_one_login_and_send_their_own_host_and_referer(
     _stub_embedding: AsyncMock, session: AsyncSession
 ) -> None:
     await register()
     first, second = _two_names_on_one_address()
     calls: list[dict[str, Any]] = []
     async with respx.mock(base_url="https://10.0.0.10", assert_all_called=False) as mock:
-        login = mock.post(LOGIN).mock(
-            side_effect=[login_response("MagBearerToken=one"), login_response("MagBearerToken=two")]
-        )
+        login = mock.post(LOGIN).mock(return_value=login_response("MagBearerToken=one"))
         mock.post(JSON).mock(side_effect=fake_ipa(ALL_ANSWERS, calls))
         assert (await dispatch_op("freeipa.about", {}, first)).status == "ok"
         assert (await dispatch_op("freeipa.about", {}, second)).status == "ok"
 
-    assert login.call_count == 2
-    assert [c.request.headers["host"] for c in login.calls] == [
-        "ipa01.example.test",
-        "ipa02.example.test",
-    ]
+    assert login.call_count == 1
+    assert login.calls[0].request.headers["host"] == "ipa01.example.test"
     assert [(c["headers"]["host"], c["headers"]["referer"]) for c in calls] == [
         ("ipa01.example.test", "https://ipa01.example.test/ipa"),
         ("ipa02.example.test", "https://ipa02.example.test/ipa"),
     ]
-    assert "MagBearerToken=two" in calls[1]["headers"]["cookie"]
+    assert all("MagBearerToken=one" in c["headers"]["cookie"] for c in calls)
 
 
 @pytest.mark.asyncio
@@ -274,44 +272,38 @@ async def test_a_target_with_a_server_name_keeps_its_session(
 
 
 @pytest.mark.asyncio
-async def test_a_rejected_session_is_dropped_for_its_server_name_only(
+async def test_a_rejected_session_is_dropped_and_the_next_call_logs_in(
     _stub_embedding: AsyncMock, session: AsyncSession
 ) -> None:
     await register()
     first, second = _two_names_on_one_address()
     calls: list[dict[str, Any]] = []
-    rejected = {"done": False}
     ok = fake_ipa(ALL_ANSWERS, calls)
 
     def _json(request: httpx.Request) -> httpx.Response:
-        if "MagBearerToken=old" in request.headers.get("cookie", "") and not rejected["done"]:
-            rejected["done"] = True
+        if "MagBearerToken=old" in request.headers.get("cookie", "") and len(calls) == 1:
             return httpx.Response(401)
         return ok(request)
 
     async with respx.mock(base_url="https://10.0.0.10", assert_all_called=False) as mock:
         login = mock.post(LOGIN).mock(
-            side_effect=[
-                login_response("MagBearerToken=other"),
-                login_response("MagBearerToken=old"),
-                login_response("MagBearerToken=new"),
-            ]
+            side_effect=[login_response("MagBearerToken=old"), login_response("MagBearerToken=new")]
         )
         mock.post(JSON).mock(side_effect=_json)
-        assert (await dispatch_op("freeipa.about", {}, second)).status == "ok"
         assert (await dispatch_op("freeipa.about", {}, first)).status == "ok"
         assert (await dispatch_op("freeipa.about", {}, second)).status == "ok"
+        assert (await dispatch_op("freeipa.about", {}, first)).status == "ok"
 
-    assert login.call_count == 3
+    assert login.call_count == 2
     assert [c.request.headers["host"] for c in login.calls] == [
+        "ipa01.example.test",
         "ipa02.example.test",
-        "ipa01.example.test",
-        "ipa01.example.test",
     ]
-    assert "MagBearerToken=new" in calls[-2]["headers"]["cookie"]
-    assert calls[-2]["headers"]["host"] == "ipa01.example.test"
-    assert "MagBearerToken=other" in calls[-1]["headers"]["cookie"]
-    assert calls[-1]["headers"]["host"] == "ipa02.example.test"
+    assert [(c["headers"]["host"], c["headers"]["cookie"]) for c in calls] == [
+        ("ipa01.example.test", "ipa_session=MagBearerToken=old"),
+        ("ipa02.example.test", "ipa_session=MagBearerToken=new"),
+        ("ipa01.example.test", "ipa_session=MagBearerToken=new"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -325,6 +317,7 @@ async def test_host_header_is_the_host_without_tls_server_name(
     assert login.calls[0].request.headers["host"] == HOST
     assert calls[0]["url_host"] == HOST
     assert calls[0]["headers"]["host"] == HOST
+    assert request_headers(Target()) == {"Referer": f"https://{HOST}/ipa"}
 
 
 @pytest.mark.asyncio

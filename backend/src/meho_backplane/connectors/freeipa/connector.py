@@ -23,12 +23,14 @@ Login
    every request also sends it as the HTTP ``Host``, because FreeIPA answers
    a foreign ``Host`` with a redirect to its own name. The connection still
    goes to ``host``.
-4. The session is cached per credential and server name
-   (``credential_cache_key``: tenant, secret and login host, plus
-   ``tls_server_name``), with one lock per key, so a login that
+4. The session is cached per credential (``credential_cache_key``: tenant,
+   secret and login host), with one lock per credential, so a login that
    hangs never holds up another credential. A cached session is handed to
    a caller only after that caller's own Vault read of the target's secret
    passed once (:class:`~meho_backplane.connectors._shared.secret_readers.SecretReaders`).
+   The session keeps only the cookie. Every call builds the ``Referer`` and
+   the ``Host`` from its own target, so two targets that share one session
+   each send their own.
    A call that runs as MEHO's system identity never reads a cached session.
 5. An expired session answers ``401``. The dispatcher then calls
    :meth:`FreeipaConnector.invalidate_session` with the rejected request and
@@ -129,28 +131,26 @@ class FreeipaRequestRefusedError(RuntimeError):
 
 @dataclass(frozen=True)
 class _FreeipaSession:
-    """One logged-in IPA session: what every call sends."""
+    """One logged-in IPA session. Every call sends its cookie.
+
+    ``referer`` is the ``Referer`` of the login only. A call sends the
+    ``Referer`` and ``Host`` of its own target (:func:`request_headers`).
+    """
 
     cookie: str
     referer: str
-    host: str | None = None
-
-    def headers(self) -> dict[str, str]:
-        headers = {"Cookie": self.cookie, "Referer": self.referer}
-        if self.host:
-            headers["Host"] = self.host
-        return headers
-
-
-def session_key(target: FreeipaTargetLike) -> tuple[str, ...]:
-    """The key of a kept session and its lock: the credential and the server name."""
-    return (*credential_cache_key(target), getattr(target, "tls_server_name", None) or "")
 
 
 def referer_for(target: FreeipaTargetLike) -> str:
     """The ``Referer`` FreeIPA accepts: ``https://<server name>/ipa``."""
     server_name = getattr(target, "tls_server_name", None) or target.host
     return f"https://{server_name}/ipa"
+
+
+def request_headers(target: FreeipaTargetLike) -> dict[str, str]:
+    """The ``Referer`` of a request to *target*, and ``tls_server_name`` as ``Host`` when set."""
+    server_name = getattr(target, "tls_server_name", None)
+    return {"Referer": referer_for(target), **({"Host": server_name} if server_name else {})}
 
 
 class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConnector):
@@ -222,7 +222,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
     # ------------------------------------------------------------------
 
     async def auth_headers(self, target: FreeipaTargetLike, operator: Operator) -> dict[str, str]:
-        """Return the session headers (cookies and ``Referer``), logging in on first use.
+        """Return the session cookie and *target*'s own headers, logging in on first use.
 
         Raises :exc:`NotImplementedError` when ``target.auth_model`` is
         anything other than ``shared_service_account`` or ``None``.
@@ -235,7 +235,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
                 f"{target.name!r} requested auth_model={auth_model!r}"
             )
         session = await self._session(target, operator)
-        return session.headers()
+        return {"Cookie": session.cookie, **request_headers(target)}
 
     async def _session(self, target: FreeipaTargetLike, operator: Operator) -> _FreeipaSession:
         """Return the cached session for *target*, logging in on first use.
@@ -247,7 +247,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         their own login, and a refused read raises. Many calls at the same
         moment start one login.
         """
-        cache_key = session_key(target)
+        cache_key = credential_cache_key(target)
         use_cache = not is_system_operator(operator)
         cached = self._sessions.get(cache_key)
         if use_cache and cached is not None and self._readers.has_read(target, operator):
@@ -278,19 +278,12 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
     ) -> _FreeipaSession:
         """Log in with a password and return the session. The login is never traced."""
         referer = referer_for(target)
-        # FreeIPA redirects a request whose Host is not its own name; the
-        # connection still goes to target.host.
-        host = getattr(target, "tls_server_name", None)
         client = await self._http_client(target)
         with login_request():
             resp = await client.post(
                 LOGIN_PATH,
                 data={"user": username, "password": password},
-                headers={
-                    "Referer": referer,
-                    **({"Host": host} if host else {}),
-                    "Accept": "text/plain",
-                },
+                headers={**request_headers(target), "Accept": "text/plain"},
                 extensions=self._request_extensions(target),
             )
         try:
@@ -321,7 +314,6 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         return _FreeipaSession(
             cookie="; ".join(f"{name}={value}" for name, value in cookies.items()),
             referer=referer,
-            host=host,
         )
 
     async def invalidate_session(
@@ -334,10 +326,10 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         cookie jar for this target is cleared too, and the next call logs in
         again with credentials read again through the loader.
         """
-        cache_key = session_key(target)
+        cache_key = credential_cache_key(target)
         async with self._session_locks.setdefault(cache_key, asyncio.Lock()):
             dropped = drop_rejected_token(
-                self._sessions, cache_key, rejected, lambda session: session.headers()
+                self._sessions, cache_key, rejected, lambda session: {"Cookie": session.cookie}
             )
             client = self._clients.get(self._client_cache_key(target)) if dropped else None
             if client is not None:
@@ -351,7 +343,7 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
         login.
         """
         await self.invalidate_session(target)
-        async with self._session_locks.setdefault(session_key(target), asyncio.Lock()):
+        async with self._session_locks.setdefault(credential_cache_key(target), asyncio.Lock()):
             self._readers.forget(target)
 
     # ------------------------------------------------------------------

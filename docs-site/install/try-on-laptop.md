@@ -379,7 +379,8 @@ Then undo the changes on your laptop:
   `sudo sed -i '' '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts`.
   On Linux:
   `sudo sed -i '/^127\.0\.0\.1 meho\.localhost$/d' /etc/hosts`.
-- Remove the certificate from the trust store. On macOS:
+- If you added it in Step 6, remove the certificate from the trust
+  store. Skip this if you used `--ca-file` instead. On macOS:
   `security delete-certificate -c "MEHO install CA" ~/Library/Keychains/login.keychain-db`.
   On Ubuntu or Debian:
   `sudo rm /usr/local/share/ca-certificates/meho-ca.crt && sudo update-ca-certificates --fresh`.
@@ -387,8 +388,8 @@ Then undo the changes on your laptop:
   `sudo rm /etc/pki/ca-trust/source/anchors/meho-ca.crt && sudo update-ca-trust`.
 - Remove `/usr/local/bin/meho` if you do not want the CLI any more.
 
-A new install makes a new certificate. Trust the new `meho-ca.crt` then,
-and remove the old one.
+A new install makes a new certificate. If you use the trust store,
+trust the new `meho-ca.crt` then, and remove the old one.
 
 ## If something goes wrong
 

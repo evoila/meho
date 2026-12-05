@@ -1,10 +1,10 @@
 # Upgrades
 
 MEHO upgrades are a standard `helm upgrade` with two things worth
-understanding before your first one: migrations run *before* the new
-version rolls, and Helm 4's server-side apply can surface
-field-ownership conflicts on clusters where someone once hand-patched
-the Deployment.
+understanding before your first one: when the database migrations run
+(this depends on where your database is), and Helm 4's server-side apply
+can surface field-ownership conflicts on clusters where someone once
+hand-patched the Deployment.
 
 ## What `helm upgrade` does
 
@@ -13,19 +13,42 @@ helm upgrade meho oci://ghcr.io/evoila/meho-chart \
   --version <chart-version> -n meho -f values.yaml
 ```
 
-1. The **pre-upgrade migration Job** runs every pending database
-   migration first. If a migration fails, the release fails and the
-   old Pods keep serving — an unmigrated schema never meets a new
-   application version. Failed Jobs are retained for ten minutes for
-   `kubectl logs`.
-2. Only after migrations succeed does the new Deployment roll.
-3. The old Pod stops before the new Pod starts (update strategy
+1. **The database migrations run.** Where they run depends on the
+   database. See [When the migrations run](#when-the-migrations-run).
+2. The old Pod stops before the new Pod starts (update strategy
    `Recreate`). Old and new code never share the database. The old Pod
    keeps serving for 5 seconds, so no request runs into a closed Pod.
    Then it takes no new calls and lets running operations finish, for up
    to 60 seconds. An operation that still runs then is written to the
    audit log as `unfinished`: check its target before you run it again.
    Then the new Pod starts.
+
+### When the migrations run
+
+**With the built-in PostgreSQL** (the default, `corePostgres.enabled:
+true`), the new Pod runs the migrations. Its first container, `migrate`,
+runs every migration that is still open, and only then does MEHO start.
+This happens after the old Pod has stopped. So when a migration fails,
+the new Pod does not get ready, `helm upgrade --wait` fails, and **MEHO
+is down until you roll back** ([Rollback](#rollback)). Read the log of
+the migration:
+
+```bash
+kubectl -n meho logs deploy/meho -c migrate
+```
+
+**With your own PostgreSQL** (`corePostgres.enabled: false`), a Job runs
+the migrations before Helm changes anything else. When a migration
+fails, the release fails and the old Pod keeps serving: a database that
+is not migrated never meets a new MEHO version. A failed Job stays for
+ten minutes. Read its log:
+
+```bash
+kubectl -n meho logs job/meho-migrate
+```
+
+The names in both commands are for a release called `meho` in the
+namespace `meho`. Change them when yours differ.
 
 **What an update costs:** about one to two minutes without MEHO: the
 drain of the old Pod plus the start of the new one. This is the price of
@@ -35,9 +58,13 @@ and `shutdown.preStopSleepSeconds` set the two limits.
 
 An upgrade ends the approval requests that still wait. A person approves
 one exact release of MEHO, so when the new version starts, every request
-that waits from the older version expires with the reason "MEHO was
-updated; ask again". An approved request that has not run yet is refused
-and does not run. The requester asks again under the new version. Tell
+that waits from the older version expires. Its field `expired_reason` is
+`release_changed`, and MEHO tells the requester: "MEHO was updated while
+the request waited, and an approval covers one exact release. Ask
+again." An approved request that has not run yet is refused and does not
+run. MEHO then says: "MEHO was updated after this request was made, so
+the approval does not cover the running release. The operation did not
+run. Ask again." The requester asks again under the new version. Tell
 the people who wait for an approval before you upgrade.
 
 Keep the image tag pinned and immutable (`v<x.y.z>` or

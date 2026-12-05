@@ -1,8 +1,9 @@
 # Try MEHO on your laptop
 
 This page is for MEHO 0.50.0 and newer. With release v0.49.0, all steps
-work too, except the `--ca-file` way in Step 6. Releases before v0.49.0
-were not tested with this page.
+work too, with two differences: Step 5 reads the certificate from
+another place (the step says how), and the `--ca-file` way in Step 6 is
+missing. Releases before v0.49.0 were not tested with this page.
 
 This page starts MEHO on your laptop in a small Kubernetes cluster made
 with [kind](https://kind.sigs.k8s.io/). At the end you are logged in
@@ -210,6 +211,16 @@ curl -fsS --cacert meho-ca.crt https://meho.localhost/healthz; echo
 
 It prints `{"status":"ok"}`.
 
+The ConfigMap `meho-core-ca` comes with MEHO 0.50.0. With v0.49.0, the
+first command says that the ConfigMap is not found. The certificate is
+then only in the Secret `meho-core-tls`. Save it from there, and run the
+`curl` command again:
+
+```bash
+kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
+curl -fsS --cacert meho-ca.crt https://meho.localhost/healthz; echo
+```
+
 ## Step 6: Trust the certificate
 
 The `meho` CLI and your browser trust only the authorities in the trust
@@ -366,6 +377,25 @@ the same `admin` login.
   `meho-ca.crt` too.
 - Run your first operations: see
   [First operations](../guides/first-operations.md).
+
+## Upgrade to a newer release
+
+Read [Upgrades](upgrades.md) first. It says what an upgrade does, and
+lists what changes in each release.
+
+1. Run the lookup block of Step 4 again. It sets `TAG` to the newest
+   release. It also makes a new tenant id, which you must not use.
+2. Set `TENANT` back to the id you kept in Step 4. If you lost it,
+   `helm get values meho -n meho` prints it under `coreKeycloak`, as
+   `firstTenantId`.
+
+    ```bash
+    TENANT=<the tenant id you kept>
+    ```
+
+3. Run the install command of Step 4 again. Because it is
+   `helm upgrade --install`, it upgrades the install you have.
+4. Run Step 7 again, so the CLI has the same release as MEHO.
 
 ## Remove everything
 

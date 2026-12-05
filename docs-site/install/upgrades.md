@@ -22,10 +22,11 @@ ready at the end of the time limit.
 Helm does these steps in this order:
 
 1. Helm replaces the ConfigMap `meho-config` (the settings of MEHO) and
-   runs the setup Jobs of the chart. The old Pod keeps serving, with the
-   settings it read when it started.
+   runs the pre-upgrade setup Jobs of the chart. The old Pod keeps
+   serving, with the settings it read when it started.
 2. **Only with your own PostgreSQL:** the Job `meho-migrate` runs the
-   database migrations. When it fails, Helm stops here.
+   database migrations. The old Pod keeps serving while it runs. When
+   it fails, Helm stops here.
 3. The old Pod stops before the new Pod starts (update strategy
    `Recreate`). Old and new code never share the database. The old Pod
    keeps serving for 5 seconds, so no request runs into a closed Pod.
@@ -36,6 +37,9 @@ Helm does these steps in this order:
 4. **Only with the built-in PostgreSQL:** the first container of the
    new Pod, `migrate`, runs the database migrations. Only then does
    MEHO start.
+5. When the new Pod is ready, Helm runs the setup Jobs that come after
+   an upgrade, for example the one of the built-in sign-in service
+   (Keycloak). `helm upgrade --wait` ends when they are done.
 
 ### When a migration fails
 
@@ -54,13 +58,42 @@ The line that starts with `migration_failed:` names the error.
 
 **With your own PostgreSQL** (`corePostgres.enabled: false`), Helm
 stops before it changes the Deployment, and the old Pod keeps serving: a
-database that is not migrated never meets a new MEHO version. The chart
-lets Kubernetes try the Job 3 times (`migrationJob.backoffLimit`). When
-the Job gives up, Kubernetes can remove the Pod of the Job, and its log
-with it. So read the log of that Pod while the upgrade runs. The failed
-Job stays for ten minutes (`migrationJob.ttlSecondsAfterFinished`). This
-way was not tested on an install: these sentences come from the chart
-and from how Kubernetes runs a Job.
+database that is not migrated never meets a new MEHO version. When the
+Job gives up, `helm upgrade` fails at once, not at the end of the time
+limit:
+
+```text
+Error: UPGRADE FAILED: pre-upgrade hooks failed: resource Job/meho/meho-migrate not ready. status: Failed, message: Job Failed. failed: 1/1
+```
+
+The Job starts the migration again a few times
+(`migrationJob.backoffLimit`, 3 by default). When it gives up,
+Kubernetes deletes the Pod of the Job, and the log with it. After that,
+`kubectl logs` finds no Pod. So keep the log while the upgrade runs.
+In a second terminal, run this before you start `helm upgrade`:
+
+```bash
+kubectl -n meho delete job meho-migrate --ignore-not-found
+kubectl -n meho wait --for=create job/meho-migrate --timeout=20m \
+  && kubectl -n meho logs -f job/meho-migrate > meho-migrate.log
+```
+
+The first command deletes the failed Job of an earlier try. Without it,
+`kubectl wait` finds the old Job, and the log of the new Job is lost.
+The second command waits for the new Job and writes the log of its
+first try to `meho-migrate.log`. The line that starts with
+`migration_failed:` names the error.
+
+To see why the Job stopped:
+
+```bash
+kubectl -n meho describe job meho-migrate
+```
+
+`BackoffLimitExceeded` under `Events` means that every try failed.
+Kubernetes deletes the failed Job ten minutes after it stopped
+(`migrationJob.ttlSecondsAfterFinished`). Fix the cause, then run the
+same `helm upgrade` again.
 
 The names above are for a release called `meho` in the namespace
 `meho`. Change them when yours differ.

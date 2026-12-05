@@ -1353,7 +1353,7 @@ async def bind9_config_reload(
     refused" (control channel down, named mid-shutdown), not a
     rollback-able partial state.
 
-    ``safety_level=caution`` (the live in-memory config is reloaded; if
+    ``safety_level=dangerous`` (the live in-memory config is reloaded; if
     a sibling write op already staged a bad fragment, the reload
     surfaces it as a named-startup failure -- but the prior staged
     state was already on disk by then, so this op is the messenger,
@@ -1515,9 +1515,9 @@ BIND9_CONFIG_RELOAD_LLM_INSTRUCTIONS: dict[str, Any] = {
         "of the atomic-apply pipeline). Returns a structured envelope "
         "distinguishing success from failure; a non-zero ``rndc reload`` "
         "exit is reported as ``ok: false`` with the stderr verbatim, "
-        "not raised as an exception. ``safety_level=caution`` (the "
-        "live config is reloaded; a prior staged-bad fragment surfaces "
-        "as a named-startup failure here)."
+        "not raised as an exception. The live config is reloaded; a "
+        "prior staged-bad fragment surfaces as a named-startup failure "
+        "here."
     ),
     "parameter_hints": {},
     "output_shape": (
@@ -1662,8 +1662,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
         response_schema=_BIND9_CONFIG_RELOAD_RESPONSE_SCHEMA,
         group_key="config",
         tags=("write", "config", "reload"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         llm_instructions=BIND9_CONFIG_RELOAD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=True,

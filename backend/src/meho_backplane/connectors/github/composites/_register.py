@@ -23,7 +23,7 @@ Scope
 Fifteen composites ship. ``gh.composite.pr_status_summary`` (T4 #1224) and
 ``gh.composite.repo_view`` (one repository, read) are read-only.
 ``gh.composite.repo_create`` (one repository in an organization) is a
-``caution`` write that waits for approval (``requires_approval=True``). #2081
+``dangerous`` write that waits for approval (``requires_approval=True``). #2081
 adds four more: ``gh.composite.project_view`` (read),
 ``gh.composite.project_item_add`` /
 ``gh.composite.project_item_set_field`` (Projects-v2 GraphQL writes),
@@ -184,7 +184,8 @@ _WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "its parent, sub-issues and comments (issue_view), file an issue "
         "(issue_create), add a comment (issue_comment), and link a task "
         "under its parent as a sub-issue (sub_issue_add, by the child's "
-        "number). The writes run at once, but only in the target's own "
+        "number). gh.composite.issue_create, gh.composite.issue_comment and "
+        "gh.composite.sub_issue_add run at once, but only in the target's own "
         "repository. Search before you file, so you do not file twice."
     ),
     "repos": (
@@ -495,7 +496,7 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         response_schema=REPO_CREATE_RESPONSE_SCHEMA,
         group_key="repos",
         tags=["composite", "write", "repos"],
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=True,
         effect="change",
         deletes=False,

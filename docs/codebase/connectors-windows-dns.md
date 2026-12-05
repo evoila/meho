@@ -41,9 +41,9 @@ Source: `backend/src/meho_backplane/connectors/windows_dns/`.
 | `windns.record.add` | caution | no | `Add-DnsServerResourceRecordA -IPv4Address` (A) / `Add-DnsServerResourceRecordCName -HostNameAlias` (CNAME), optional `-TimeToLive (New-TimeSpan -Seconds <ttl>)` |
 | `windns.record.remove` | **destructive** | **yes** | `Remove-DnsServerResourceRecord -ZoneName -Name -RRType -Force` |
 | `windns.zone.get` | safe | no | `Get-DnsServerZone -Name` + the zone's SOA record |
-| `windns.zone.set` | caution | **yes** | `Set-DnsServerPrimaryZone -DynamicUpdate` and/or SOA minimum TTL via `Set-DnsServerResourceRecord` |
+| `windns.zone.set` | dangerous | **yes** | `Set-DnsServerPrimaryZone -DynamicUpdate` and/or SOA minimum TTL via `Set-DnsServerResourceRecord` |
 | `windns.forwarder.list` | safe | no | `Get-DnsServerForwarder` |
-| `windns.forwarder.set` | caution | **yes** | `Set-DnsServerForwarder -IPAddress @(...) [-UseRootHint]` |
+| `windns.forwarder.set` | dangerous | **yes** | `Set-DnsServerForwarder -IPAddress @(...) [-UseRootHint]` |
 
 `record.add` is `safety_level="caution"` (a DNS change is global — no
 per-caller scoping), mirroring bind9's `record.add`; `requires_approval=false`.

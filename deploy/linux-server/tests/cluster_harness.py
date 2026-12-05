@@ -126,7 +126,8 @@ class ClusterHost(FakeHost):
         self.save(state)
 
     def fail(self, *calls: str) -> None:
-        """Let these calls of the fake kubectl fail: patch, delete, create, apply, restart."""
+        """Let these calls of the fake kubectl fail: patch, patch configmap, get configmap,
+        delete, create, apply, restart."""
         state = self.state()
         state["fail"] = list(calls)
         self.save(state)

@@ -314,11 +314,12 @@ CLI verifies TLS against it, and on macOS it ignores the
 `SSL_CERT_FILE` environment variable entirely. Details:
 [TLS and ingress](tls-ingress.md#your-workstation-os-trust-store).
 If the install made the self-signed certificate (an empty
-`ingress.tls.secretName`), its CA is the `ca.crt` key of the
-Secret `meho-core-tls`:
+`ingress.tls.secretName`), its CA is in the ConfigMap `meho-core-ca`,
+key `ca.crt`. A CA certificate is not secret, so you need no right to
+read Secrets:
 
 ```bash
-kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
+kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
 ```
 
 **Finish the first sign-in in a browser first.** Do this before you

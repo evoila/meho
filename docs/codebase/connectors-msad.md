@@ -67,7 +67,8 @@ parameter is the reference `password_ref` (`test_password_op_ids`).
 
 Safety tier is a reach decision per the Initiative #3259 satellite table: reads =
 `safe` (ride satellite runners); writes = `caution` (satellite-
-executable only through the Stage-3 composed write gate, #2901); destructive =
+executable only through the Stage-3 composed write gate, #2901) or
+`dangerous` where their declared facts give it (satellite-EXCLUDED); destructive =
 `dangerous` + `requires_approval` (satellite-EXCLUDED by the tier ladder,
 central-dial / on-site only).
 
@@ -82,32 +83,32 @@ central-dial / on-site only).
 | `msad.user.get` | safe | no | `Get-ADUser -Identity` |
 | `msad.user.search` | safe | no | `Get-ADUser -Filter {name/sam -like}` (capped) |
 | `msad.user.password-expiry` | safe | no | `Get-ADUser -Identity -Properties pwdLastSet, PasswordNeverExpires, PasswordExpired, msDS-UserPasswordExpiryTimeComputed` |
-| `msad.user.set-password` | caution | **yes** | `Set-ADAccountPassword -Reset` + `Enable-ADAccount` (password from the secret store, over standard input) |
-| `msad.user.create` | caution | no | `New-ADUser` (disabled, no password) |
+| `msad.user.set-password` | dangerous | **yes** | `Set-ADAccountPassword -Reset` + `Enable-ADAccount` (password from the secret store, over standard input) |
+| `msad.user.create` | dangerous | no | `New-ADUser` (disabled, no password) |
 | `msad.user.set` | caution | no | `Set-ADUser` (never a password) |
-| `msad.user.enable` | caution | no | `Enable-ADAccount` |
-| `msad.user.disable` | caution | no | `Disable-ADAccount` |
+| `msad.user.enable` | dangerous | no | `Enable-ADAccount` |
+| `msad.user.disable` | dangerous | **yes** | `Disable-ADAccount` |
 | `msad.user.delete` | **dangerous** | **yes** | `Remove-ADUser -Confirm:$false` |
 | `msad.group.list` | safe | no | `Get-ADGroup -Filter *` (capped) |
 | `msad.group.get` | safe | no | `Get-ADGroup -Identity` |
 | `msad.group.members` | safe | no | `Get-ADGroupMember -Identity` |
-| `msad.group.add-member` | caution | **yes** | `Add-ADGroupMember -Confirm:$false` |
-| `msad.group.remove-member` | caution | **yes** | `Remove-ADGroupMember -Confirm:$false` |
+| `msad.group.add-member` | dangerous | **yes** | `Add-ADGroupMember -Confirm:$false` |
+| `msad.group.remove-member` | dangerous | **yes** | `Remove-ADGroupMember -Confirm:$false` |
 | `msad.group.delete` | **dangerous** | **yes** | `Remove-ADGroup -Confirm:$false` |
 | `msad.computer.list` | safe | no | `Get-ADComputer -Filter *` (capped) |
 | `msad.computer.get` | safe | no | `Get-ADComputer -Identity` |
-| `msad.computer.join-prestage` | caution | no | `New-ADComputer` |
-| `msad.computer.unjoin` | caution | no | `Disable-ADAccount` |
+| `msad.computer.join-prestage` | dangerous | no | `New-ADComputer` |
+| `msad.computer.unjoin` | dangerous | **yes** | `Disable-ADAccount` |
 | `msad.computer.delete` | **dangerous** | **yes** | `Remove-ADComputer -Confirm:$false` |
 | `msad.ou.list` | safe | no | `Get-ADOrganizationalUnit -Filter *` (capped) |
 | `msad.ou.create` | caution | no | `New-ADOrganizationalUnit` |
 | `msad.ou.move` | caution | no | `Move-ADObject` |
-| `msad.group.create` | caution | **yes** | `New-ADGroup` (returns an existing group with `created: false`) |
-| `msad.ou.grant-create-child` | caution | **yes** | `Get-Acl` / `Set-Acl` on `AD:\<dn>` with an `ActiveDirectoryAccessRule` (like `dsacls /I:T /G group:CC;<class>`) |
-| `msad.ou.revoke-create-child` | caution | **yes** | removes that rule again |
+| `msad.group.create` | dangerous | **yes** | `New-ADGroup` (returns an existing group with `created: false`) |
+| `msad.ou.grant-create-child` | dangerous | **yes** | `Get-Acl` / `Set-Acl` on `AD:\<dn>` with an `ActiveDirectoryAccessRule` (like `dsacls /I:T /G group:CC;<class>`) |
+| `msad.ou.revoke-create-child` | dangerous | **yes** | removes that rule again |
 | `msad.domain.settings` | safe | no | `Get-ADDefaultDomainPasswordPolicy` + `ms-DS-MachineAccountQuota` |
-| `msad.domain.password-policy.set` | caution | **yes** | `Set-ADDefaultDomainPasswordPolicy` |
-| `msad.domain.machine-account-quota.set` | caution | **yes** | `Set-ADDomain -Replace @{'ms-DS-MachineAccountQuota' = <n>}` |
+| `msad.domain.password-policy.set` | dangerous | **yes** | `Set-ADDefaultDomainPasswordPolicy` |
+| `msad.domain.machine-account-quota.set` | dangerous | **yes** | `Set-ADDomain -Replace @{'ms-DS-MachineAccountQuota' = <n>}` |
 
 A call made with a token (MCP, the command line, REST) runs only `safe` ops at
 once. A `caution` op without its own approval flag then waits for an approval
@@ -131,9 +132,9 @@ one does not clear the wait.
 A platform admin can turn approval off for such an operation, for the whole
 install or for one tenant's own copy. Both the console and the REST API or CLI
 need a written reason; the REST API and the CLI also need a fresh sign-in. The
-edit is written to the audit log. After it, a person in the web console runs
-these two at once, because they are `caution`. A standing grant or a run
-approval still does not cover them.
+edit is written to the audit log. After it, a person's call in the web
+console still waits, because these two are `dangerous`. A standing grant or a
+run approval does not cover them.
 
 The three `dangerous` ops (`user.delete`, `group.delete`, `computer.delete`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human

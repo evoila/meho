@@ -2035,6 +2035,19 @@ data:
       }
     }
 ---
+# Source: meho-chart/templates/core-ca-configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: golden-core-ca
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca
+---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
 kind: ConfigMap
@@ -2201,6 +2214,25 @@ data:
       capabilities = ["deny"]
     }
 ---
+# Source: meho-chart/templates/core-ca-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: golden-core-ca-publish
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca-publish
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["patch"]
+    resourceNames:
+      - "golden-core-ca"
+---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -2233,6 +2265,27 @@ rules:
     verbs: ["delete"]
     resourceNames:
       - "golden-core-vault-init"
+---
+# Source: meho-chart/templates/core-ca-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: golden-core-ca-publish
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca-publish
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: golden-core-ca-publish
+subjects:
+  - kind: ServiceAccount
+    name: golden-core-bootstrap
+    namespace: meho
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4231,6 +4284,101 @@ spec:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+---
+# Source: meho-chart/templates/core-ca-publish-job.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: golden-core-ca-publish
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: core-ca-publish
+  annotations:
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-weight: "-30"
+    # Same policy as the migration Job: a re-run replaces the old Job, a
+    # successful one is removed, a failed one stays for `kubectl logs`.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  # Same retry and clean-up settings as the migration Job.
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        # Deliberately not `meho.selectorLabels`: the backplane's
+        # NetworkPolicy selects pods by those labels and allows no egress
+        # to the Kubernetes API, which this Job needs.
+        app.kubernetes.io/instance: golden
+        app.kubernetes.io/component: core-ca-publish
+    spec:
+      # Same as the `secrets` Job; the Job itself exits 0 on every reason.
+      restartPolicy: Never
+      serviceAccountName: golden-core-bootstrap
+      # The only token this Job carries is the hook account's own.
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ca-publish
+          # The backplane image, with the same digest pin as the Deployment.
+          image: "ghcr.io/evoila/meho:test"
+          imagePullPolicy: IfNotPresent
+          # An image older than the chart has no publish step. Then the Job
+          # prints one line and ends with exit code 0, so the upgrade goes on
+          # and the ConfigMap keeps what it holds.
+          command:
+            - python
+            - -c
+            - |
+              import sys
+              try:
+                  from meho_backplane.core.ca_publish import main
+              except ImportError:
+                  print("configmap: not written: this image has no CA publish step; use the image of the same release as the chart")
+                  sys.exit(0)
+              sys.exit(main())
+          terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Names and the host only; the Job reads the certificates itself.
+            - name: MEHO_CORE_TLS_SECRET
+              value: "golden-core-tls"
+            - name: MEHO_CORE_CA_CONFIG_MAP
+              value: "golden-core-ca"
+            - name: MEHO_CORE_CA_HOST
+              value: "meho.test"
+          resources:
+            limits:
+              cpu: 500m
+              ephemeral-storage: 256Mi
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              ephemeral-storage: 64Mi
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 # Source: meho-chart/templates/core-keycloak-role-check.yaml
 apiVersion: batch/v1

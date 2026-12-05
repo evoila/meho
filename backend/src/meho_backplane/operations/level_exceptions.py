@@ -71,7 +71,6 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
     "bind9-ssh-9.x": {
         "bind9.config.apply_file": ("dangerous", True),
         "bind9.config.apply_views": ("dangerous", True),
-        "bind9.config.reload": ("caution", False),
     },
     "freeipa-jsonrpc-4.x": {
         "freeipa.automember.condition.add": ("caution", True),
@@ -112,9 +111,7 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
         "gh.composite.issue_create": ("safe", False),
         "gh.composite.project_item_add": ("safe", False),
         "gh.composite.project_item_set_field": ("safe", False),
-        "gh.composite.repo_create": ("caution", True),
         "gh.composite.sub_issue_add": ("safe", False),
-        "gh.composite.sub_issue_move": ("safe", False),
     },
     "harbor-rest-2.x": {
         "harbor.artifact.copy": ("caution", True),
@@ -124,7 +121,6 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
     "hyperv-ssh-2022.x": {
         "hyperv.checkpoints.delete": ("dangerous", True),
         "hyperv.checkpoints.revert": ("dangerous", True),
-        "hyperv.power.stop": ("caution", False),
     },
     "k8s-1.x": {
         "k8s.annotate": ("caution", True),
@@ -158,41 +154,21 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
     },
     "linux-ssh-1.x": {
         "linux.file.write": ("dangerous", True),
-        "linux.firewall.confirm": ("caution", True),
         "linux.firewall.load": ("dangerous", True),
-        "linux.http.head": ("caution", True),
         "linux.script.run": ("dangerous", True),
-        "linux.service.control": ("caution", False),
         "linux.sysctl.write": ("dangerous", True),
     },
     "msad-ssh-2022.x": {
         "msad.computer.delete": ("dangerous", True),
-        "msad.computer.join-prestage": ("caution", False),
-        "msad.computer.unjoin": ("caution", False),
-        "msad.domain.machine-account-quota.set": ("caution", True),
-        "msad.domain.password-policy.set": ("caution", True),
-        "msad.group.add-member": ("caution", True),
-        "msad.group.create": ("caution", True),
         "msad.group.delete": ("dangerous", True),
-        "msad.group.remove-member": ("caution", True),
-        "msad.ou.grant-create-child": ("caution", True),
-        "msad.ou.revoke-create-child": ("caution", True),
-        "msad.user.create": ("caution", False),
         "msad.user.delete": ("dangerous", True),
-        "msad.user.disable": ("caution", False),
-        "msad.user.enable": ("caution", False),
-        "msad.user.set-password": ("caution", True),
     },
     "mssql-tds-2022.x": {
-        "mssql.backup.database": ("caution", False),
         "mssql.backup.restore": ("dangerous", True),
         "mssql.databases.drop": ("dangerous", True),
     },
     "pfsense-ssh-2.7": {
-        "pfsense.diag.ping": ("caution", True),
-        "pfsense.openvpn.csc.sync": ("caution", True),
         "pfsense.openvpn.user.delete": ("dangerous", True),
-        "pfsense.route.static.add": ("caution", False),
         "pfsense.user.disable": ("dangerous", True),
     },
     "phpipam-rest-1.x": {
@@ -216,27 +192,9 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
         "secret.handoff.import": ("dangerous", True),
         "secret.move": ("dangerous", True),
     },
-    "spaces-records-1.x": {
-        "spaces.import": ("caution", True),
-        "spaces.member.disable": ("caution", True),
-        "spaces.reassign": ("caution", True),
-        "spaces.unassign": ("caution", True),
-    },
     "targets-registry-1.x": {
         "targets.probe": ("safe", False),
-        "targets.register": ("caution", True),
         "targets.remove": ("dangerous", True),
-        "targets.update": ("caution", True),
-    },
-    "tools-admin-1.x": {
-        "tools.sign_out": ("caution", True),
-    },
-    "topology-graph-1.x": {
-        "topology.annotate": ("caution", False),
-        "topology.bulk_import": ("caution", False),
-        "topology.create_node": ("caution", False),
-        "topology.delete_node": ("caution", False),
-        "topology.unannotate": ("caution", False),
     },
     "vault-1.x": {
         "vault.auth.approle.delete": ("dangerous", True),
@@ -253,9 +211,6 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
         "vault.identity.oidc.role.delete": ("dangerous", True),
         "vault.kv.delete": ("dangerous", True),
         "vault.kv.folder.delete": ("dangerous", True),
-        "vault.kv.generate": ("caution", True),
-        "vault.kv.patch": ("caution", True),
-        "vault.kv.put": ("caution", True),
         "vault.kv.read": ("safe", False),
         "vault.sys.policy.delete": ("dangerous", True),
         "vault.sys.policy.write": ("dangerous", True),
@@ -263,29 +218,13 @@ _PINS: Final[dict[str, dict[str, tuple[str, bool]]]] = {
         "vault.token.revoke_accessor": ("dangerous", True),
         "vault.token.role.write": ("dangerous", True),
     },
-    "windns-ssh-2016.x": {
-        "windns.forwarder.set": ("caution", True),
-        "windns.zone.set": ("caution", True),
-    },
     "winsrv-ssh-2022.x": {
         "winsrv.feature.remove": ("dangerous", True),
-        "winsrv.localuser.create": ("caution", False),
         "winsrv.localuser.delete": ("dangerous", True),
-        "winsrv.localuser.set": ("caution", False),
         "winsrv.power.shutdown": ("dangerous", True),
-        "winsrv.service.restart": ("caution", False),
-        "winsrv.service.stop": ("caution", False),
-        "winsrv.storage.disk.format": ("caution", False),
-        "winsrv.storage.iscsi.connect": ("caution", True),
-        "winsrv.time.set": ("caution", True),
     },
     "wsfc-ssh-2022.x": {
-        "wsfc.cluster.test": ("caution", False),
-        "wsfc.groups.move": ("caution", False),
         "wsfc.nodes.evict": ("dangerous", True),
-        "wsfc.nodes.pause": ("caution", False),
-        "wsfc.nodes.resume": ("caution", False),
-        "wsfc.witness.set": ("caution", True),
     },
 }
 
@@ -528,10 +467,10 @@ _MOVES_WITH_SWITCH: Final[dict[str, frozenset[str]]] = {
     ),
 }
 
-#: Each pinned operation with the one level and approval mark it may have
-#: below the table: ``(connector id, operation id) -> (level,
-#: requires_approval)``. Any other level or mark below the table leaves the
-#: operation out.
+#: Each pinned operation with the one level and approval mark it registers
+#: with: ``(connector id, operation id) -> (level, requires_approval)``. The
+#: pin holds at any level, below, at or above the table. Any other level or
+#: mark leaves the operation out.
 AS_ON_MAIN: Final[Mapping[ExceptionKey, tuple[str, bool]]] = MappingProxyType(
     {(connector, op_id): pin for connector, ops in _PINS.items() for op_id, pin in ops.items()}
 )

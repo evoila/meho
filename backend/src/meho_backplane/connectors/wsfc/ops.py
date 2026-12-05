@@ -20,28 +20,28 @@ sufficient control point for the whole cluster. There is no per-node target
 fan-out to arrange.
 
 Op surface (19 ops across five groups; safety tier per the Initiative #3259
-satellite table — reads ``safe``, recoverable writes ``caution``, destructive
+satellite table — reads ``safe``, writes ``dangerous`` by their declared facts, destructive
 ``dangerous`` + ``requires_approval``):
 
 * ``wsfc.about``                     [safe]      identity canary (node OS + cluster membership).
 * ``wsfc.cluster.get``               [safe]      cluster health rollup (node/group counts).
 * ``wsfc.cluster.quorum``            [safe]      Get-ClusterQuorum (quorum model + witness).
 * ``wsfc.cluster.validation-report`` [safe]      list stored validation reports (→ JSONFlux).
-* ``wsfc.cluster.test``              [caution]   Test-Cluster (LONG-running validation).
+* ``wsfc.cluster.test``              [dangerous]   Test-Cluster (LONG-running validation).
 * ``wsfc.nodes.list``                [safe]      Get-ClusterNode (list-shaped → JSONFlux).
 * ``wsfc.nodes.state``               [safe]      Get-ClusterNode -Name (one node).
-* ``wsfc.nodes.pause``               [caution]   Suspend-ClusterNode (drain).
-* ``wsfc.nodes.resume``              [caution]   Resume-ClusterNode.
+* ``wsfc.nodes.pause``               [dangerous]   Suspend-ClusterNode (drain).
+* ``wsfc.nodes.resume``              [dangerous]   Resume-ClusterNode.
 * ``wsfc.nodes.evict``               [dangerous+approval]  Remove-ClusterNode -Force.
 * ``wsfc.groups.list``               [safe]      Get-ClusterGroup (list-shaped → JSONFlux).
 * ``wsfc.groups.state``              [safe]      Get-ClusterGroup -Name (one role).
-* ``wsfc.groups.move``               [caution]   Move-ClusterGroup (governed failover).
+* ``wsfc.groups.move``               [dangerous]   Move-ClusterGroup (governed failover).
 * ``wsfc.groups.offline``            [dangerous+approval]  Stop-ClusterGroup.
 * ``wsfc.groups.online``             [dangerous+approval]  Start-ClusterGroup.
 * ``wsfc.resources.list``            [safe]      Get-ClusterResource (list-shaped → JSONFlux).
 * ``wsfc.resources.dependency-report`` [safe]    per-resource dependency expressions (→ JSONFlux).
 * ``wsfc.witness.get``               [safe]      quorum witness resource + online state.
-* ``wsfc.witness.set``               [caution]   Set-ClusterQuorum (reconfigure the witness).
+* ``wsfc.witness.set``               [dangerous]   Set-ClusterQuorum (reconfigure the witness).
 
 The dataclass + tuple shape mirrors
 :mod:`~meho_backplane.connectors.winsrv.ops` so the registration walk reads
@@ -94,14 +94,14 @@ WSFC_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "workhorse), the quorum model (``wsfc.cluster.quorum``), and the "
         "stored validation reports (``wsfc.cluster.validation-report``). All "
         "read-only. ``wsfc.cluster.test`` RUNS a validation pass "
-        "(``caution`` — LONG-running, minutes). Call ``wsfc.about`` first to "
+        "(``dangerous`` — LONG-running, minutes). Call ``wsfc.about`` first to "
         "confirm the target node is a live cluster member."
     ),
     "nodes": (
         "Use to inventory and control cluster nodes: list all "
         "(``wsfc.nodes.list``) or read one (``wsfc.nodes.state``) — both "
         "read-only — pause/drain (``wsfc.nodes.pause``) and resume "
-        "(``wsfc.nodes.resume``) a node for maintenance (``caution``), and "
+        "(``wsfc.nodes.resume``) a node for maintenance (``dangerous``), and "
         "evict a node from cluster membership (``wsfc.nodes.evict`` — "
         "``dangerous`` + approval, irreversible). Pause drains roles off a "
         "node before patching; resume brings it back into rotation."
@@ -111,7 +111,7 @@ WSFC_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "instance is a group): list all (``wsfc.groups.list``) or read one "
         "(``wsfc.groups.state`` — the op a Sensor pins to watch a role's "
         "``Online`` state) — both read-only — move / fail a role over to "
-        "another node (``wsfc.groups.move`` — ``caution``, the governed "
+        "another node (``wsfc.groups.move`` — ``dangerous``, the governed "
         "planned-failover path), and take a role offline / bring it online "
         "(``wsfc.groups.offline`` / ``wsfc.groups.online`` — ``dangerous`` + "
         "approval: a production-role state change is an outage / data-risk "
@@ -130,7 +130,7 @@ WSFC_WHEN_TO_USE_BY_GROUP: dict[str, str] = {
         "witness resource and its online state (``wsfc.witness.get`` — the op "
         "a Sensor pins to watch witness reachability, load-bearing on a "
         "2-node cluster) and reconfigure it (``wsfc.witness.set`` — "
-        "``caution``: a disk or file-share witness, via ``Set-ClusterQuorum``; "
+        "``dangerous``: a disk or file-share witness, via ``Set-ClusterQuorum``; "
         "no cloud witness because its access key cannot ride the pwsh "
         "transport)."
     ),

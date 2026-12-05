@@ -63,11 +63,34 @@ def test_worker_cache_dir_starts_as_a_copy_of_the_seed(
     assert cache_dir != seed
 
 
-@pytest.mark.parametrize("make_seed", [False, True], ids=["missing", "empty"])
-def test_seed_that_is_not_a_filled_cache_stops_the_run(tmp_path: Path, make_seed: bool) -> None:
+def _empty(seed: Path) -> None:
+    """The folder is there and holds nothing."""
+
+
+def _no_model_file(seed: Path) -> None:
+    """A folder with HuggingFace's lock files but no model."""
+    (seed / ".locks" / _REPO).mkdir(parents=True)
+    (seed / ".locks" / _REPO / "deadbeef.lock").write_bytes(b"")
+
+
+def _broken_model_link(seed: Path) -> None:
+    """The model file links to a blob that is not there."""
+    _hf_style_cache(seed)
+    (seed / _REPO / "blobs" / "deadbeef").unlink()
+
+
+@pytest.mark.parametrize(
+    "fill",
+    [None, _empty, _no_model_file, _broken_model_link],
+    ids=["missing", "empty", "no-model-file", "broken-model-link"],
+)
+def test_seed_that_is_not_a_filled_cache_stops_the_run(
+    tmp_path: Path, fill: Callable[[Path], None] | None
+) -> None:
     seed = tmp_path / "seed"
-    if make_seed:
+    if fill is not None:
         seed.mkdir()
+        fill(seed)
     copy = tmp_path / "copy"
     copy.mkdir()
 
@@ -75,3 +98,17 @@ def test_seed_that_is_not_a_filled_cache_stops_the_run(tmp_path: Path, make_seed
         _copy_model_cache_seed(str(seed), copy)
 
     assert not any(copy.iterdir())
+
+
+def test_an_offline_load_of_a_missing_model_fails_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a worker sees when its copy lacks the model: an error, no download.
+    from fastembed import TextEmbedding
+
+    from meho_backplane.retrieval.embedding import DEFAULT_EMBEDDING_MODEL
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+
+    with pytest.raises(ValueError, match="Could not load model"):
+        TextEmbedding(model_name=DEFAULT_EMBEDDING_MODEL, cache_dir=str(tmp_path / "empty"))

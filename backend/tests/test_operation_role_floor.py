@@ -63,7 +63,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, GraphNode, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
-from meho_backplane.operations.approval_queue import ApprovalRoleFloorError, approve_request
+from meho_backplane.operations.approval_queue import (
+    ApprovalGroupForbiddenError,
+    ApprovalRoleFloorError,
+    approve_request,
+)
 from meho_backplane.operations.approval_rerun import rerun_failed_request
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.operations.role_floors import (
@@ -334,13 +338,17 @@ async def test_a_service_login_still_waits_for_approval(
 async def test_a_person_below_the_floor_cannot_approve_the_parked_call(
     _registered_ops: None, role: TenantRole
 ) -> None:
-    """The approver is read as recorded at the decision on every resume, so they need the role."""
+    """The approver is read as recorded at the decision on every resume, so they need the role.
+
+    The call is ``dangerous``, so the rule that only an admin approves another
+    person's ``dangerous`` change can refuse first; both refuse the approver.
+    """
     agent = _person(TenantRole.OPERATOR, kind=PrincipalKind.AGENT, sub="agent:a")
     request_id = await _park_for_approval(agent)
     # ``approver=True`` lets a ``read_only`` person decide requests at all.
     approver = _person(role, sub="approver", approver=True)
 
-    with pytest.raises(ApprovalRoleFloorError, match="tenant_admin"):
+    with pytest.raises((ApprovalRoleFloorError, ApprovalGroupForbiddenError)):
         await _approve(request_id, approver)
 
     (row,) = await _approval_rows()
@@ -462,9 +470,9 @@ async def test_a_person_below_the_floor_is_denied_on_every_topology_write(
     assert audit.payload["result_status"] == "denied"
 
 
-async def test_a_tenant_admin_creates_a_node_at_once(_registered_ops: None) -> None:
+async def test_a_tenant_admin_s_node_create_waits_for_approval(_registered_ops: None) -> None:
+    # The facts of topology.create_node say it cannot be undone: also an admin waits.
     result = await dispatch(
-        # In the web interface; with a token the call waits (#3980).
         operator=_person(TenantRole.TENANT_ADMIN).model_copy(update={"web_session": True}),
         connector_id=TOPOLOGY_GRAPH_CONNECTOR_ID,
         op_id=TOPOLOGY_CREATE_NODE_OP_ID,
@@ -472,7 +480,7 @@ async def test_a_tenant_admin_creates_a_node_at_once(_registered_ops: None) -> N
         params=dict(_TOPOLOGY_PARAMS[TOPOLOGY_CREATE_NODE_OP_ID]),
     )
 
-    assert result.status == "ok", result
+    assert result.status == "awaiting_approval", result
     async with get_sessionmaker()() as session:
         rows = await session.execute(select(GraphNode).where(GraphNode.name == "svc-new"))
-        assert len(list(rows.scalars().all())) == 1
+        assert list(rows.scalars().all()) == []

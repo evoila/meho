@@ -373,6 +373,11 @@ certificate:
 kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
 ```
 
+This page installs chart 0.45.0, which keeps the CA only in that Secret.
+From chart 0.50.0 on, the CA is also in the ConfigMap `meho-core-ca`, and a
+person who may not read Secrets gets it with
+`kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt`.
+
 Then add `meho-ca.crt` to the trust store of your laptop, as in
 [Tools for your laptop](laptop-tools.md#step-1-trust-the-sites-own-certificate-authority).
 This file is a public certificate, not a secret.

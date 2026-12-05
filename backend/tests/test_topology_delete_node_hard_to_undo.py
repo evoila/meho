@@ -209,7 +209,7 @@ async def test_the_stored_row_carries_the_delete_mark() -> None:
         if row.tenant_id is None and row.op_id == _OP_ID
     ]
     assert row.hard_to_undo == "deletes"
-    assert (row.safety_level, row.requires_approval) == ("caution", False)
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
 
 
 @pytest.fixture

@@ -1017,7 +1017,7 @@ _ROUTE_ADD_LLM_INSTRUCTIONS: dict[str, Any] = {
         "already present rather than appending a duplicate. A route for the "
         "same network with another gateway fails with ``conflict`` and "
         "nothing changes. WARNING: this changes "
-        "the live routing table for the whole firewall. safety_level=caution. "
+        "the live routing table for the whole firewall. "
         "Surgical -- it touches only the static-route config, never "
         "interfaces."
     ),
@@ -1099,14 +1099,14 @@ WRITE_OPS: tuple[PfSenseOp, ...] = (
             "duplicate; with another gateway the call fails with ``conflict``. "
             "Surgical: touches only ``staticroutes/route``. The "
             "CIDR is parsed and canonicalised, the gateway name allowlisted, "
-            "before any SSH round-trip. safety_level=caution."
+            "before any SSH round-trip."
         ),
         parameter_schema=_ROUTE_ADD_PARAMETER_SCHEMA,
         response_schema=_ROUTE_ADD_RESPONSE_SCHEMA,
         group_key="routing",
         tags=("write", "routing", "static-route", "pfsense"),
-        safety_level="caution",
-        requires_approval=False,
+        safety_level="dangerous",
+        requires_approval=True,
         llm_instructions=_ROUTE_ADD_LLM_INSTRUCTIONS,
         effect="change",
         deletes=False,

@@ -303,7 +303,7 @@ read the derived reference back, then store the secret at it through MEHO.
 #### Store the credential through MEHO
 
 MEHO stores the credential for you. The write uses the operation
-`vault.kv.put`. It has the risk level `caution`, and **it always waits for
+`vault.kv.put`. It has the risk level `dangerous`, and **it always waits for
 a person's approval.** No grant and no run approval covers it. While it
 waits, MEHO keeps the value encrypted. The audit row keeps only a hash of
 it, never the value. This recipe is for installs that use Vault or the

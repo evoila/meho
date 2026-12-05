@@ -293,9 +293,9 @@ curl -sS http://localhost:8000/ready | jq .
 kill "$PF"
 
 # From outside the cluster, through the ingress. With the self-signed
-# certificate, curl needs its authority, the ca.crt key of the Secret
-# meho-core-tls. With your own TLS Secret, leave out --cacert.
-kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > meho-ca.crt
+# certificate, curl needs its authority, the ca.crt key of the ConfigMap
+# meho-core-ca. With your own TLS Secret, leave out --cacert.
+kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
 curl -fsS --cacert meho-ca.crt https://meho.example.com/healthz
 curl -fsS --cacert meho-ca.crt https://meho.example.com/api/v1/auth-config
 ```

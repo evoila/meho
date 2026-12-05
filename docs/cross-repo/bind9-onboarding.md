@@ -288,7 +288,7 @@ $ meho bind9 config reload --target dns-01
 | `config apply-file <name> <local-src>` | `bind9.config.apply_file` | `safety_level=dangerous`, `requires_approval=True`, `op_class=write`. CLI reads `<local-src>` locally and stages it as the replacement for `<name>` on the target. |
 | `config apply-views <local-views.conf> <zones-dir>` | `bind9.config.apply_views` | `safety_level=dangerous`, `requires_approval=True`, `op_class=write`. CLI reads `<local-views.conf>` (lands at `named.conf.local`) and every regular file under `<zones-dir>` (each lands at its relative path under `/etc/bind/`). `--verify-fqdn` adds a dig-verify post-reload; `--verify-source <server address>` sends that dig from and to an address of the server, so it reaches the view whose `match-clients` lists the address; `--primary-path` selects which staged key drives the audit row's pre/post-op capture. |
 | `config backup [--tag T]` | `bind9.config.backup` | `safety_level=caution`, `op_class=write`. Creates a UTC-timestamped tar.gz under `/var/backups/meho-bind9/`. `--tag` (optional) embeds a `[A-Za-z0-9._-]{1,64}` friendly tag in the filename. |
-| `config reload` | `bind9.config.reload` | `safety_level=caution`, `op_class=write`. `rndc reload`. Use only when you needed to bypass the apply ops' automatic reload (rare). |
+| `config reload` | `bind9.config.reload` | `safety_level=dangerous`, `requires_approval`, `op_class=write`. `rndc reload`. Use only when you needed to bypass the apply ops' automatic reload (rare). |
 
 ## The atomic-apply contract
 

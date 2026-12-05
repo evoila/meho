@@ -1,0 +1,102 @@
+{{- if include "meho.core.publishesCa" . }}
+{{- /*
+The built-in core's `ca-publish` Job: writes the CA certificate of the made
+TLS Secret into the ConfigMap `<release>-core-ca`, or writes why it did not.
+It runs after Helm applied the release (install, upgrade, rollback), so the
+ConfigMap exists and Helm already checked who owns that name. It always
+exits 0: a CA it cannot publish never stops the release. Same pod, account,
+delete policy and clean-up as the `secrets` Job; its one right is in
+core-ca-rbac.yaml. Details: docs/codebase/core-secrets.md.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-core-ca-publish" .Release.Name | trunc 63 | trimSuffix "-" }}
+  labels:
+    {{- include "meho.labels" . | nindent 4 }}
+    app.kubernetes.io/component: core-ca-publish
+  annotations:
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-weight: "-30"
+    # Same policy as the migration Job: a re-run replaces the old Job, a
+    # successful one is removed, a failed one stays for `kubectl logs`.
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  # Same retry and clean-up settings as the migration Job.
+  ttlSecondsAfterFinished: {{ .Values.migrationJob.ttlSecondsAfterFinished }}
+  backoffLimit: {{ .Values.migrationJob.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        # Deliberately not `meho.selectorLabels`: the backplane's
+        # NetworkPolicy selects pods by those labels and allows no egress
+        # to the Kubernetes API, which this Job needs.
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: core-ca-publish
+    spec:
+      # Same as the `secrets` Job; the Job itself exits 0 on every reason.
+      restartPolicy: Never
+      serviceAccountName: {{ include "meho.core.hookName" . }}
+      # The only token this Job carries is the hook account's own.
+      automountServiceAccountToken: true
+      {{- with include "meho.core.imagePullSecrets" . }}
+      imagePullSecrets:
+        {{- . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "meho.core.podSecurityContext" (dict "podSecurityContext" .Values.podSecurityContext "global" .Values.global) | nindent 8 }}
+      containers:
+        - name: ca-publish
+          # The backplane image, with the same digest pin as the Deployment.
+          image: {{ include "meho.core.image" (dict "image" .Values.image "global" .Values.global) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # An image older than the chart has no publish step. Then the Job
+          # prints one line and ends with exit code 0, so the upgrade goes on
+          # and the ConfigMap keeps what it holds.
+          command:
+            - python
+            - -c
+            - |
+              import sys
+              try:
+                  from meho_backplane.core.ca_publish import main
+              except ImportError:
+                  print("configmap: not written: this image has no CA publish step; use the image of the same release as the chart")
+                  sys.exit(0)
+              sys.exit(main())
+          terminationMessagePolicy: FallbackToLogsOnError
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Names and the host only; the Job reads the certificates itself.
+            - name: MEHO_CORE_TLS_SECRET
+              value: {{ printf "%s-core-tls" .Release.Name | quote }}
+            - name: MEHO_CORE_CA_CONFIG_MAP
+              value: {{ include "meho.core.caConfigMap" . | quote }}
+            - name: MEHO_CORE_CA_HOST
+              value: {{ .Values.ingress.host | quote }}
+          resources:
+            {{- toYaml .Values.migrationJob.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

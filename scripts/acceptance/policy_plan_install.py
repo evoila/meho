@@ -367,11 +367,14 @@ class Install:
     def mcp(self, token: str | Key, tool: str, arguments: dict[str, Any], work_ref: str) -> Reply:
         """One MCP ``tools/call``; the body of the reply is the tool's result.
 
-        A renewed token starts its own MCP session.
+        A renewed token starts its own MCP session. When the start gets no
+        HTTP answer, the reply holds why, and the next call starts a session.
         """
 
         def send(value: str) -> Reply:
-            session = self._mcp_session(value)
+            session, why = self._mcp_session(value)
+            if why:
+                return Reply(0, None, why)
             headers = self._mcp_headers(value, work_ref)
             if session:
                 headers["Mcp-Session-Id"] = session
@@ -398,9 +401,13 @@ class Install:
             headers["Meho-Tenant"] = self.tenant
         return headers
 
-    def _mcp_session(self, token: str) -> str:
+    def _mcp_session(self, token: str) -> tuple[str, str]:
+        """The MCP session of *token* and, when its start got no HTTP answer, why.
+
+        Only a start that answered HTTP 200 is kept for the next calls.
+        """
         if token in self._sessions:
-            return self._sessions[token]
+            return self._sessions[token], ""
         headers = self._mcp_headers(token, f"{self.run_ref}-mcp-start")
         start = {
             "jsonrpc": "2.0",
@@ -412,14 +419,17 @@ class Install:
                 "clientInfo": {"name": "policy-plan-e2e", "version": "1"},
             },
         }
-        _, answer_headers, _, _ = self._send("POST", "/mcp", headers, start)
+        code, answer_headers, _, why = self._send("POST", "/mcp", headers, start)
+        if not code:
+            return "", why or "no HTTP answer"
         session = next((v for k, v in answer_headers.items() if k.lower() == "mcp-session-id"), "")
         if session:
             headers["Mcp-Session-Id"] = session
             done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             self._send("POST", "/mcp", headers, done)
-        self._sessions[token] = session
-        return session
+        if code == 200:
+            self._sessions[token] = session
+        return session, ""
 
     # --- The meho command line ------------------------------------------------
 

@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
+import policy_plan_install
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
     LOGINS,
@@ -199,6 +200,36 @@ class RedirectTest(unittest.TestCase):
                     reply = client.rest(method, "/api/v1/health", TOKENS["admin"], body)
                     self.assertEqual(reply.code, code)
             self.assertEqual(elsewhere.log, [])
+
+
+class McpSessionTest(unittest.TestCase):
+    def test_a_failed_start_is_told_and_the_next_call_starts_a_session(self) -> None:
+        timed_out = "the connection timed out after 30 seconds"
+        methods: list[str] = []
+        real_open = policy_plan_install._open
+
+        def spy(request: Any, ca_file: str | None = None) -> Any:
+            method = json.loads(request.data)["method"]
+            methods.append(method)
+            if method == "initialize" and methods.count("initialize") == 1:
+                return 0, {}, b"", timed_out
+            return real_open(request, ca_file)
+
+        with FakeInstall() as install:
+            client = Install(install.url, Hider(), "run-1")
+            with unittest.mock.patch("policy_plan_install._open", spy):
+                reply = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-1")
+                self.assertEqual((reply.code, reply.error), (0, timed_out))
+                self.assertEqual(methods, ["initialize"])
+                self.assertEqual(client._sessions, {})
+
+                reply = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-2")
+                self.assertEqual((reply.code, reply.error), (200, ""))
+                self.assertEqual(
+                    methods,
+                    ["initialize", "initialize", "notifications/initialized", "tools/call"],
+                )
+                self.assertEqual(client._sessions, {TOKENS["admin"]: "s-1"})
 
 
 class RunnerTest(unittest.TestCase):

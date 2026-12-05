@@ -1128,12 +1128,15 @@ def _route_static_add_defaults(params: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _route_static_add_sentence(params: Mapping[str, Any]) -> str:
+    network, gateway = params.get("network"), params.get("gateway")
     return (
-        f"Adds a static route to {params.get('network')} through the gateway "
-        f"{params.get('gateway')} on the firewall, with the description "
-        f"'{params.get('descr')}', and applies the routing right away. If a route to "
-        "that network exists already, nothing changes, or the call fails when that route "
-        "uses another gateway. MEHO cannot always undo this change."
+        "Before it sends, MEHO checks the network, the gateway name and the description. "
+        f"It reads config.xml on the firewall. MEHO refuses the call when the gateway {gateway} "
+        f"is not in it, or when a route to {network} uses another gateway. When a route to "
+        f"{network} through {gateway} is there, it sends nothing more. Else it runs a "
+        f"pfSsh.php script that adds the route to {network} through the gateway {gateway} "
+        f"with the description '{params.get('descr')}', saves the config (write_config) and "
+        "applies the routes (system_routing_configure). MEHO cannot undo this change."
     )
 
 

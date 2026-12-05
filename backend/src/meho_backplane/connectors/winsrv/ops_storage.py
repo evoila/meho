@@ -532,14 +532,21 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
 
 
 def _disk_format_sentence(params: Mapping[str, Any]) -> str:
-    letter = params.get("drive_letter") or "a letter Windows picks"
-    label = f" with the label '{params['label']}'" if params.get("label") else ""
+    disk = params.get("disk_number")
+    letter = params.get("drive_letter")
+    letter_text = f"-DriveLetter {letter}" if letter else "-AssignDriveLetter"
+    label = f" -NewFileSystemLabel '{params['label']}'" if params.get("label") else ""
+    raw_check = (
+        "goes on also when the disk is not RAW (force=true)"
+        if params.get("force") is True
+        else "stops when the disk is not RAW"
+    )
     return (
-        f"Prepares disk {params.get('disk_number')} on the server in three steps: it "
-        "initialises the disk as GPT (only when the disk is RAW), makes one partition from "
-        f"all free space with the drive letter {letter}, and formats that partition as "
-        f"{params.get('filesystem')}{label}. It never removes a partition that is there; "
-        "unless force is true, it stops when the disk is not RAW. MEHO cannot undo this change."
+        f"Runs one PowerShell script on the Windows server for disk {disk}. It {raw_check}; "
+        "runs Initialize-Disk -PartitionStyle GPT when the disk is RAW; runs New-Partition "
+        f"-UseMaximumSize {letter_text}; and runs Format-Volume -FileSystem "
+        f"{params.get('filesystem')}{label}. Before it sends, MEHO checks the disk number, "
+        "the file system and the drive letter. MEHO cannot undo this change."
     )
 
 

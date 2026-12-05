@@ -1878,25 +1878,13 @@ WRITE_OPS: tuple[LinuxOp, ...] = (
 register_linux_write_previews()
 
 
-_SERVICE_ACTION_TEXT: Final[dict[str, str]] = {
-    "start": "The unit starts.",
-    "stop": "The unit stops, and what needs it stops working.",
-    "restart": "The unit stops and starts again, so it is down for a moment.",
-    "reload": "The unit reads its config again; a broken config can stop it.",
-    "enable": "The unit starts at every boot from now on.",
-    "disable": "The unit no longer starts at boot.",
-}
-
-
 def _service_control_sentence(params: Mapping[str, Any]) -> str:
-    action = str(params.get("action"))
     first = "systemctl daemon-reload, then " if params.get("daemon_reload") is True else ""
-    parts = [
-        f"Runs {first}systemctl {action} {params.get('unit', '(no unit given)')} on the host.",
-        _SERVICE_ACTION_TEXT.get(action, ""),
-        "MEHO cannot always undo this change.",
-    ]
-    return " ".join(part for part in parts if part)
+    return (
+        f"Runs {first}systemctl {params.get('action')} {params.get('unit')} on the host, "
+        "over SSH with sudo. Before it sends, MEHO checks the action and the unit name. "
+        "MEHO cannot undo this change."
+    )
 
 
 register_effect_sentence(

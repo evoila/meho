@@ -673,9 +673,8 @@ USER_OPS: tuple[MsadOp, ...] = (
 
 def _user_disable_sentence(params: Mapping[str, Any]) -> str:
     return (
-        f"Disables the user account {params.get('identity', '(no name given)')} in Active "
-        "Directory, so the user can no longer sign in. The account and its groups stay. "
-        "MEHO cannot always undo this change."
+        f"Runs Disable-ADAccount -Identity {params.get('identity')} on the domain "
+        "controller. MEHO cannot undo this change."
     )
 
 

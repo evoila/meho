@@ -93,15 +93,20 @@ sees, so it stays off until a before-and-after measurement shows it helps.
   - The `preview_operation` tool text says the new rule (full and short
     text). The registered text is the "off" text, so the reference docs
     show it.
-  - **What the call does.** Each op of `LEVEL_MOVE_OPS` registers one or
-    two plain sentences next to its handler, with
+  - **What the call does.** Each op of `LEVEL_MOVE_OPS` registers a short
+    text next to its handler, with
     `operations/effect_sentence.register_effect_sentence`. Its card has
-    `what_it_does` (what the call does on the target, and whether MEHO can
-    undo it) and `params_echo` (the params, with each default the call
-    will use). Both are built from the params after the secret rule of
-    the generic echo, and nothing is read from the target. The approval
+    `what_it_does` and `params_echo` (the params, with each default the
+    call will use; `{}` for a call with no params). The text says what the
+    call sends, what MEHO checks before it sends, and "MEHO cannot undo
+    this change." when the op declares `cannot_be_undone`. It promises
+    nothing about what the target does later. The params go through the
+    secret rule and the tenant's redaction rule first; the defaults are
+    built from that result. Nothing is read from the target. The approval
     request always holds this card. The agent gets it only while the
-    switch is on; off, the agent's answer stays as it was.
+    switch is on. Off, the agent's preview and its read of the approval
+    request (REST and MCP, list and single read) are the generic params
+    echo (`proposed_effect_for_agent`).
 - **Params that make a call wait** (`declare_wait_when_set`) do not
   change this rule. `preview_dispatch` decides whether the op previews
   before it raises the descriptor for such params. So with the switch off,

@@ -445,29 +445,32 @@ LOCALUSER_OPS: tuple[WinsrvOp, ...] = (
 register_plain_fields("winsrv.localuser.list", ("PasswordLastSet", "PasswordExpires"))
 
 
-def _localuser_set_changes(params: Mapping[str, Any]) -> list[str]:
-    changes: list[str] = []
+def _localuser_set_commands(params: Mapping[str, Any]) -> list[str]:
+    name = params.get("name")
+    values: list[str] = []
     if params.get("full_name") is not None:
-        changes.append(f"sets the full name to '{params['full_name']}'")
+        values.append(f"-FullName '{params['full_name']}'")
     if params.get("description") is not None:
-        changes.append(f"sets the description to '{params['description']}'")
-    if params.get("password_never_expires") is True:
-        changes.append("makes the password never expire")
-    elif params.get("password_never_expires") is False:
-        changes.append("makes the password expire again")
+        values.append(f"-Description '{params['description']}'")
+    if params.get("password_never_expires") is not None:
+        flag = "$true" if params["password_never_expires"] else "$false"
+        values.append(f"-PasswordNeverExpires {flag}")
+    commands = [f"Set-LocalUser -Name {name} {' '.join(values)}"] if values else []
     if params.get("enabled") is True:
-        changes.append("enables the account")
+        commands.append(f"Enable-LocalUser -Name {name}")
     elif params.get("enabled") is False:
-        changes.append("disables the account, so the user can no longer sign in")
-    return changes
+        commands.append(f"Disable-LocalUser -Name {name}")
+    return commands
 
 
 def _localuser_set_sentence(params: Mapping[str, Any]) -> str:
-    changes = "; ".join(_localuser_set_changes(params)) or "changes nothing that was asked"
-    return (
-        f"Changes the local user {params.get('name')} on the Windows server: {changes}. "
-        "It never changes the password. MEHO cannot always undo this change."
-    )
+    commands = _localuser_set_commands(params)
+    if not commands:
+        return (
+            "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
+            "description, password_never_expires or enabled. MEHO cannot undo this change."
+        )
+    return f"Runs {'; '.join(commands)} on the Windows server. MEHO cannot undo this change."
 
 
 register_effect_sentence("winsrv.localuser.set", _localuser_set_sentence)

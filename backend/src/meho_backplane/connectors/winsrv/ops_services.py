@@ -383,9 +383,8 @@ SERVICE_OPS: tuple[WinsrvOp, ...] = (
 
 def _service_stop_sentence(params: Mapping[str, Any]) -> str:
     return (
-        f"Stops the Windows service {params.get('name')} on the server. Work that needs "
-        "this service stops until someone starts it again (winsrv.service.start). MEHO "
-        "cannot always undo this change."
+        f"Runs Stop-Service -Name {params.get('name')} on the Windows server, then reads the "
+        "state of the service (Get-Service). MEHO cannot undo this change."
     )
 
 

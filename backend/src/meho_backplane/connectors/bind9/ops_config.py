@@ -1679,10 +1679,8 @@ CONFIG_OPS: tuple[Bind9Op, ...] = (
 
 def _reload_sentence(_params: Mapping[str, Any]) -> str:
     return (
-        "Tells the running BIND server (named) to read its config files and zone files "
-        "again (rndc reload), so a change made on disk takes effect now. A zone that is no "
-        "longer in the config stops being served, and a broken file can stop name lookups. "
-        "To go back, put the old files back and reload again."
+        "Runs rndc status, rndc reload and rndc status again on the BIND server, "
+        "over SSH with sudo."
     )
 
 

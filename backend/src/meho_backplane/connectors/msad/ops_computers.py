@@ -390,15 +390,12 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.computer.unjoin",
         handler_attr="msad_computer_unjoin",
-        summary=(
-            "Disable an AD computer account via ``Disable-ADAccount``; the machine "
-            "is not taken out of the domain."
-        ),
+        summary="Disable an AD computer account via ``Disable-ADAccount``.",
         description=(
             "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
             "no longer authenticate to the domain, but the account object is "
-            "retained (re-enable to restore trust). It does not take the machine "
-            "out of the domain. The object removal is ``msad.computer.delete``."
+            "retained (re-enable to restore trust). The object removal is "
+            "``msad.computer.delete``."
         ),
         parameter_schema={
             "type": "object",
@@ -472,10 +469,8 @@ COMPUTER_OPS: tuple[MsadOp, ...] = (
 
 def _unjoin_sentence(params: Mapping[str, Any]) -> str:
     return (
-        f"Disables the computer account {params.get('identity', '(no name given)')} in "
-        "Active Directory, so the machine can no longer sign in to the domain. It does not "
-        "take the machine out of the domain, and the account stays. MEHO has no operation "
-        "that enables the account again, so MEHO cannot undo this change."
+        f"Runs Disable-ADAccount -Identity {params.get('identity')} on the domain "
+        "controller. MEHO cannot undo this change."
     )
 
 

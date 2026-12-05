@@ -194,6 +194,7 @@ from meho_backplane.operations.approved_reveal import (
     is_write_reveal,
     waits_for_requester,
 )
+from meho_backplane.operations.effect_sentence import has_effect_sentence
 from meho_backplane.operations.grant_approval import is_rights_change
 from meho_backplane.operations.operation_run_service import get_operation_run_service
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
@@ -802,7 +803,9 @@ _PERSON_ONLY_REST_CARD_OPS: frozenset[str] = frozenset({"k8s.apply", "linux.scri
 def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
     """The ``proposed_effect`` of *row* as *operator* may read it.
 
-    Only for the ops in :data:`_PERSON_ONLY_REST_CARD_OPS`: a person reads
+    Only for the ops in :data:`_PERSON_ONLY_REST_CARD_OPS` and the ops with
+    a text of what the call does
+    (:func:`~meho_backplane.operations.effect_sentence.has_effect_sentence`): a person reads
     the full card, as in the console, and an agent, service or runner login
     reads what the MCP approval tools return (:func:`proposed_effect_for_agent`),
     so the ``env`` values of ``linux.script.run`` and the ``run_commands``
@@ -824,7 +827,7 @@ def _effect_for_kind(operator: Operator, row: ApprovalRequest) -> dict[str, Any]
     """The ``proposed_effect`` of *row* for the kind of login *operator* is."""
     if _reads_whole_card(operator):
         return without_internal_effect_keys(row.proposed_effect)
-    if row.op_id not in _PERSON_ONLY_REST_CARD_OPS:
+    if row.op_id not in _PERSON_ONLY_REST_CARD_OPS and not has_effect_sentence(row.op_id):
         return without_person_only_effect_keys(row.proposed_effect)
     shown = proposed_effect_for_agent(
         row.op_id,

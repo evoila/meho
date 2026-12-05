@@ -354,10 +354,14 @@ declare_safe_writes((MOVE_OP_ID,))
 
 
 def _move_sentence(params: Mapping[str, Any]) -> str:
+    owner, repo = params.get("owner"), params.get("repo")
+    child = params.get("sub_issue_number")
     return (
-        f"Moves the issue #{params.get('sub_issue_number')} in {params.get('owner')}/"
-        f"{params.get('repo')} under the parent issue #{params.get('issue_number')} on "
-        "GitHub. The issue leaves its old parent, and MEHO cannot always link it back."
+        f"Sends POST /repos/{owner}/{repo}/issues/{params.get('issue_number')}/sub_issues "
+        f"to GitHub with the issue #{child} and replace_parent=true. Before it sends, MEHO "
+        f"checks that {owner}/{repo} is the repository of the target and reads #{child}: "
+        "it refuses a pull request and an issue of another repository. "
+        "MEHO cannot undo this change."
     )
 
 

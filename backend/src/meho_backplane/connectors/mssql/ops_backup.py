@@ -181,9 +181,8 @@ BACKUP_OPS: tuple[MssqlOp, ...] = (
 
 def _backup_sentence(params: Mapping[str, Any]) -> str:
     return (
-        f"Backs up the database {params.get('database', '(no name given)')} to the file "
-        f"{params.get('path', '(no path given)')} on the SQL Server host. The backups that are "
-        "already in that file are overwritten (WITH INIT), and MEHO cannot bring them back."
+        f"Runs BACKUP DATABASE [{params.get('database')}] TO DISK = "
+        f"'{params.get('path')}' WITH INIT on the SQL Server. MEHO cannot undo this change."
     )
 
 

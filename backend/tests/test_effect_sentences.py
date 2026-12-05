@@ -13,9 +13,13 @@ each of them:
 * the agent preview (``preview_operation``, ``PREVIEW_TYPED_WRITES`` on)
   holds the same sentence, sends zero calls, makes no connector (so it reads
   no stored credential) and shows no secret value;
-* the sentence says "cannot undo" exactly when the operation declares
-  ``cannot_be_undone``;
-* a default the call uses is in the request, with its value.
+* the sentence ends with "MEHO cannot undo this change." exactly when the
+  operation declares ``cannot_be_undone``, and has no other undo sentence;
+* a default the call uses is in the request, with its value, also when a
+  tenant rule hides the param it is built from;
+* with ``PREVIEW_TYPED_WRITES`` off, an agent that reads the approval request
+  (REST and MCP) gets the answer of an op with no text, and a person reads
+  the text.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -30,16 +35,22 @@ import pytest
 import respx
 from sqlalchemy import select
 
+from meho_backplane.api.v1.approvals import _proposed_effect_for
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.targets.ops import TARGETS_REGISTER_OP_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.mcp.tools.approvals import _effect_for
+from meho_backplane.operations import _preview, dispatch, effect_sentence, reset_dispatcher_caches
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.dispatcher import _build_proposed_effect
 from meho_backplane.operations.effect_sentence import SENTENCE_KEY
+from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.operations.preview_needs_switch import LEVEL_MOVE_OPS
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.store import connector_id_of
+from meho_backplane.redaction import middleware, parse_policy
+from meho_backplane.redaction.resolver import clear_overrides, register_policy
 from meho_backplane.settings import get_settings
 from tests.approval_table import register_all_descriptors
 from tests.cross.test_op_texts_match_declared_attributes import CAN_BE_UNDONE
@@ -53,7 +64,7 @@ _RAW_JWT = "<test-raw-jwt-7834>"
 #: For each operation: the params of the call, and words the sentence must
 #: hold because they name what the call does.
 _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
-    "bind9.config.reload": ({}, ("read its config files", "stops being served")),
+    "bind9.config.reload": ({}, ("rndc reload",)),
     "gh.composite.sub_issue_move": (
         {
             "owner": "example-org",
@@ -61,32 +72,35 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
             "issue_number": 80,
             "sub_issue_number": 88,
         },
-        ("Moves the issue #88", "parent issue #80", "leaves its old parent"),
+        (
+            "POST /repos/example-org/example-repo/issues/80/sub_issues",
+            "issue #88 and replace_parent=true",
+            "it refuses a pull request",
+        ),
     ),
-    "hyperv.power.stop": ({"vm_name": "vm-a"}, ("Stops the virtual machine vm-a", "shut down")),
+    "hyperv.power.stop": ({"vm_name": "vm-a"}, ("Runs Stop-VM -Name vm-a -Force",)),
     "linux.service.control": (
         {"action": "stop", "unit": "nginx.service"},
-        ("systemctl stop nginx.service", "The unit stops"),
+        ("Runs systemctl stop nginx.service", "MEHO checks the action and the unit name"),
     ),
-    "msad.computer.unjoin": (
-        {"identity": "PC-01"},
-        ("Disables the computer account PC-01", "does not take the machine out of the domain"),
-    ),
-    "msad.user.disable": (
-        {"identity": "jdoe"},
-        ("Disables the user account jdoe", "can no longer sign in"),
-    ),
+    "msad.computer.unjoin": ({"identity": "PC-01"}, ("Runs Disable-ADAccount -Identity PC-01",)),
+    "msad.user.disable": ({"identity": "jdoe"}, ("Runs Disable-ADAccount -Identity jdoe",)),
     "mssql.backup.database": (
         {"database": "sales", "path": "D:\\backup\\sales.bak"},
-        ("Backs up the database sales", "are overwritten"),
+        ("BACKUP DATABASE [sales]", "WITH INIT"),
     ),
     "pfsense.route.static.add": (
         {"network": "10.9.0.0/24", "gateway": "WAN_GW"},
-        ("Adds a static route to 10.9.0.0/24", "gateway WAN_GW"),
+        ("adds the route to 10.9.0.0/24 through the gateway WAN_GW", "MEHO refuses the call"),
     ),
     "topology.annotate": (
         {"from_name": "svc-a", "kind": "depends-on", "to_name": "db-a"},
-        ("Adds the link 'svc-a depends-on db-a'", "changes nothing on any target"),
+        (
+            "Adds the link 'svc-a depends-on db-a'",
+            "MEHO replaces its note and its evidence link",
+            "becomes one that a person owns",
+            "It sends nothing to any target",
+        ),
     ),
     "topology.bulk_import": (
         {
@@ -95,30 +109,43 @@ _CASES: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {
                 {"from_name": "c", "kind": "depends-on", "to_name": "d"},
             ]
         },
-        ("Adds 2 links", "or none"),
+        ("Sends 2 rows", "Each row adds a link, or changes the link that is there"),
     ),
     "topology.create_node": (
         {"kind": "dns-record", "name": "www"},
-        ("Adds the node 'www' of kind dns-record", "changes nothing on any target"),
+        ("Adds the node 'www' of kind dns-record", "It sends nothing to any target"),
     ),
     "topology.delete_node": (
         {"node_id": "8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834"},
-        ("Deletes the node", "for good"),
+        (
+            "Deletes the node 8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834",
+            "when a live link still uses it",
+            "The stale links of the node and their notes are deleted with it",
+        ),
     ),
     "topology.unannotate": (
         {"edge_id": "3f2d0f1e-4b8a-4c1e-9a55-0e2b7c9d7834"},
-        ("Deletes the link 3f2d0f1e-4b8a-4c1e-9a55-0e2b7c9d7834", "for good"),
+        ("Deletes the link 3f2d0f1e-4b8a-4c1e-9a55-0e2b7c9d7834",),
     ),
     "winsrv.localuser.set": (
         {"name": "svc-backup", "enabled": False},
-        ("Changes the local user svc-backup", "disables the account"),
+        ("Runs Disable-LocalUser -Name svc-backup",),
     ),
-    "winsrv.service.stop": ({"name": "Spooler"}, ("Stops the Windows service Spooler",)),
+    "winsrv.service.stop": ({"name": "Spooler"}, ("Runs Stop-Service -Name Spooler",)),
     "winsrv.storage.disk.format": (
         {"disk_number": 2},
-        ("initialises the disk", "makes one partition", "formats that partition as NTFS"),
+        (
+            "for disk 2",
+            "stops when the disk is not RAW",
+            "Initialize-Disk -PartitionStyle GPT",
+            "New-Partition -UseMaximumSize -AssignDriveLetter",
+            "Format-Volume -FileSystem NTFS",
+        ),
     ),
 }
+
+#: The one undo sentence a text may hold.
+_NO_UNDO = "MEHO cannot undo this change."
 
 
 @pytest.fixture(autouse=True)
@@ -166,10 +193,12 @@ def _check_sentence(row: EndpointDescriptor, sentence: Any, words: tuple[str, ..
     assert isinstance(sentence, str), row.op_id
     for word in words:
         assert word in sentence, (row.op_id, word, sentence)
-    if row.cannot_be_undone is False:
-        assert "cannot" not in sentence, (row.op_id, sentence)
+    if row.cannot_be_undone:
+        assert sentence.endswith(_NO_UNDO), (row.op_id, sentence)
+        assert sentence.count("undo") == 1, (row.op_id, sentence)
     else:
-        assert "cannot" in sentence and not CAN_BE_UNDONE.search(sentence), (row.op_id, sentence)
+        assert "undo" not in sentence, (row.op_id, sentence)
+    assert not CAN_BE_UNDONE.search(sentence), (row.op_id, sentence)
 
 
 @pytest.mark.asyncio
@@ -236,14 +265,14 @@ async def test_a_secret_shaped_value_is_hidden_in_the_sentence_and_the_echo() ->
     )
     assert effect is not None
     assert "eyJzdWIiOiI3ODM0In0" not in json.dumps(effect)
-    assert "Changes the local user svc-backup" in effect["preview"][SENTENCE_KEY]
+    assert "Set-LocalUser -Name svc-backup -Description" in effect["preview"][SENTENCE_KEY]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("op_id", "params", "default", "words"),
     [
-        ("hyperv.power.stop", {"vm_name": "vm-a"}, {"mode": "shutdown"}, "with mode shutdown"),
+        ("hyperv.power.stop", {"vm_name": "vm-a"}, {"mode": "shutdown"}, "(mode shutdown)"),
         (
             "pfsense.route.static.add",
             {"network": "10.9.0.5/24", "gateway": "WAN_GW"},
@@ -254,7 +283,7 @@ async def test_a_secret_shaped_value_is_hidden_in_the_sentence_and_the_echo() ->
             "winsrv.storage.disk.format",
             {"disk_number": 2},
             {"filesystem": "NTFS", "force": False},
-            "as NTFS",
+            "Format-Volume -FileSystem NTFS",
         ),
         (
             "linux.service.control",
@@ -296,7 +325,7 @@ async def test_a_sent_value_wins_over_the_default() -> None:
     )
     assert effect is not None
     assert effect["preview"]["params_echo"]["mode"] == "turnoff"
-    assert "data the guest did not save is lost" in effect["preview"][SENTENCE_KEY]
+    assert "Stop-VM -Name vm-a -TurnOff -Force" in effect["preview"][SENTENCE_KEY]
 
 
 @pytest.mark.asyncio
@@ -316,4 +345,158 @@ async def test_a_parked_call_stores_the_sentence_on_its_approval_request() -> No
         row = (await session.execute(select(ApprovalRequest))).scalars().one()
     sentence = row.proposed_effect["preview"][SENTENCE_KEY]
     assert "Deletes the node 8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834" in sentence
-    assert "for good" in sentence
+    assert "a live link still uses it" in sentence
+
+
+async def _card(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    row = (await _rows())[op_id]
+    effect = await _build_proposed_effect(
+        op_id=op_id,
+        connector_id=connector_id_of(row),
+        descriptor=row,
+        operator=_operator(PrincipalKind.USER),
+        target=_target(row),
+        params=params,
+    )
+    assert effect is not None
+    card: dict[str, Any] = effect["preview"]
+    return card
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_no_params_gets_the_whole_card() -> None:
+    assert await _card("bind9.config.reload", {}) == {
+        SENTENCE_KEY: (
+            "Runs rndc status, rndc reload and rndc status again on the BIND server, "
+            "over SSH with sudo."
+        ),
+        "params_echo": {},
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_local_user_call_with_only_a_name_says_meho_refuses_it() -> None:
+    card = await _card("winsrv.localuser.set", {"name": "svc-backup"})
+    assert card[SENTENCE_KEY] == (
+        "MEHO refuses this call and sends nothing: it needs at least one of full_name, "
+        "description, password_never_expires or enabled. MEHO cannot undo this change."
+    )
+
+
+_NETWORK_RULE = """
+id: hide-network-7834
+version: 1
+rules:
+  - name: strip-bearer
+    pattern: bearer_token
+    action: redact
+    reason: tier1
+tier2:
+  - name: hide-network
+    fields:
+      - network
+    entities:
+      - IP_ADDRESS
+    action: redact
+    reason: the tenant hides its networks
+"""
+
+
+def _hide_flagged_fields(payload: Any, policy: Any, **_labels: Any) -> SimpleNamespace:
+    """The field rule of the tenant, without a language model: each flagged value is hidden."""
+    fields = {field for rule in policy.tier2 for field in rule.fields}
+    return SimpleNamespace(
+        redacted={k: "<IP_ADDRESS>" if k in fields else v for k, v in payload.items()},
+        manifest=(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_default_is_built_from_the_params_after_the_tenant_rule() -> None:
+    register_policy(parse_policy(_NETWORK_RULE), tenant=str(_TENANT))
+    try:
+        with patch.object(middleware, "apply_tier2", _hide_flagged_fields):
+            card = await _card(
+                "pfsense.route.static.add", {"network": "10.9.0.0/24", "gateway": "WAN_GW"}
+            )
+    finally:
+        clear_overrides()
+    assert "10.9.0" not in json.dumps(card)
+    assert card["params_echo"]["network"] == "<IP_ADDRESS>"
+    assert card["params_echo"]["descr"] == "meho: static route <IP_ADDRESS>"
+    assert "'meho: static route <IP_ADDRESS>'" in card[SENTENCE_KEY]
+
+
+@pytest.mark.asyncio
+async def test_the_unjoin_summary_and_description_are_the_released_ones() -> None:
+    row = (await _rows())["msad.computer.unjoin"]
+    assert row.summary == "Disable an AD computer account via ``Disable-ADAccount``."
+    assert row.description == (
+        "Runs ``Disable-ADAccount -Identity <computer>`` — the machine can "
+        "no longer authenticate to the domain, but the account object is "
+        "retained (re-enable to restore trust). The object removal is "
+        "``msad.computer.delete``."
+    )
+
+
+_DELETE_PARAMS = {"node_id": "8d0b8a5e-8a4e-4c55-9d1f-0b8e0c1d7834"}
+
+
+async def _park_delete_node() -> ApprovalRequest:
+    result = await dispatch(
+        operator=_operator(PrincipalKind.AGENT),
+        connector_id="topology-graph-1.x",
+        op_id="topology.delete_node",
+        target=None,
+        params=dict(_DELETE_PARAMS),
+    )
+    assert result.status == "awaiting_approval", result.error
+    async with get_sessionmaker()() as session:
+        row = (await session.execute(select(ApprovalRequest))).scalars().one()
+        await session.delete(row)
+        await session.commit()
+    return row
+
+
+def _agent_reads(row: ApprovalRequest) -> tuple[Any, Any]:
+    """The card as an agent reads it: over REST (list and single read) and over MCP."""
+    agent = _operator(PrincipalKind.AGENT)
+    return _proposed_effect_for(agent, row), _effect_for(row, agent)
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_an_agent_reads_the_request_as_without_the_text() -> None:
+    await _rows()
+    op_id = "topology.delete_node"
+    without_text = {
+        "builders": patch.dict(_preview._PREVIEW_BUILDERS),
+        "switches": patch.dict(_preview._PREVIEW_BUILDER_SWITCHES),
+        "ops": patch.object(effect_sentence, "_OPS", set()),
+    }
+    with without_text["builders"], without_text["switches"], without_text["ops"]:
+        del _preview._PREVIEW_BUILDERS[op_id]
+        del _preview._PREVIEW_BUILDER_SWITCHES[op_id]
+        released = await _park_delete_node()
+        released_reads = _agent_reads(released)
+    with_text = await _park_delete_node()
+
+    assert SENTENCE_KEY not in json.dumps(released.proposed_effect)
+    assert _agent_reads(with_text) == released_reads
+    assert SENTENCE_KEY not in json.dumps(released_reads)
+    person = _proposed_effect_for(_operator(PrincipalKind.USER), with_text)
+    assert "a live link still uses it" in person["preview"][SENTENCE_KEY]
+
+
+def test_an_op_without_a_text_reads_as_before() -> None:
+    effect = {"op_id": TARGETS_REGISTER_OP_ID, "preview": {"name": "t1"}, "op_class": "write"}
+    row = ApprovalRequest(
+        op_id=TARGETS_REGISTER_OP_ID,
+        connector_id="targets-1.x",
+        tenant_id=_TENANT,
+        params={"name": "t1"},
+        proposed_effect=effect,
+    )
+    agent = _operator(PrincipalKind.AGENT)
+    assert _proposed_effect_for(agent, row) == card_for_reader(
+        TARGETS_REGISTER_OP_ID, effect, reader=agent, whole=False
+    )

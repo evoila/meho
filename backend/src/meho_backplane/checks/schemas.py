@@ -155,6 +155,8 @@ class SensorCreate(BaseModel):
     connector_id: Annotated[str, Field(min_length=1, max_length=_CONNECTOR_ID_MAX_LENGTH)]
     op_id: Annotated[str, Field(min_length=1, max_length=_OP_ID_MAX_LENGTH)]
     target: dict[str, object] | None = None
+    graph_node_id: uuid.UUID | None = None
+    graph_node: Annotated[str | None, Field(min_length=1, max_length=256)] = None
     params: SensorParams = Field(default_factory=dict)
     assertion: AssertionSpec
     cadence_kind: SensorCadenceKind
@@ -217,6 +219,8 @@ class SensorCreate(BaseModel):
             raise ValueError(
                 f"assertion exceeds the {_ASSERTION_MAX_SERIALIZED_BYTES}-byte serialized cap",
             )
+        if self.graph_node_id is not None and self.graph_node is not None:
+            raise ValueError("pass either graph_node_id or graph_node, not both")
         return self
 
 
@@ -261,6 +265,7 @@ class SensorRead(BaseModel):
     connector_id: str
     op_id: str
     target: dict[str, object] | None
+    graph_node_id: uuid.UUID | None = None
     params: dict[str, object]
     assertion: dict[str, object]
     status: SensorStatus

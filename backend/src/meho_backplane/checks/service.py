@@ -87,7 +87,13 @@ from meho_backplane.checks.schemas import (
 )
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_shared
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, Sensor, SensorResult
+from meho_backplane.db.models import (
+    EndpointDescriptor,
+    GraphNode,
+    GraphNodeIdentity,
+    Sensor,
+    SensorResult,
+)
 from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import (
     lookup_descriptor,
@@ -99,6 +105,7 @@ from meho_backplane.targets.never_answered import NEVER_ANSWERED_TEXT
 __all__ = [
     "SensorAdminService",
     "SensorConnectorMismatchError",
+    "SensorGraphNodeNotFoundError",
     "SensorIdentitySubForbiddenError",
     "SensorNameConflictError",
     "SensorOperationNotFoundError",
@@ -107,6 +114,7 @@ __all__ = [
     "SensorRequiresSafeOperationError",
     "SensorResultsCursorError",
     "SensorTargetNeverAnsweredError",
+    "resolve_sensor_graph_node_id",
 ]
 
 
@@ -523,6 +531,89 @@ async def _precheck_create(
     return fit
 
 
+class SensorGraphNodeNotFoundError(Exception):
+    """Raised when ``graph_node_id`` or ``graph_node`` does not match a live node in the tenant."""
+
+    error_code = "sensor_graph_node_not_found"
+
+    def __init__(self, ref: str) -> None:
+        self.ref = ref
+        super().__init__(f"topology node not found in tenant: {ref!r}")
+
+
+async def resolve_sensor_graph_node_id(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    graph_node_id: uuid.UUID | None = None,
+    graph_node: str | None = None,
+) -> uuid.UUID | None:
+    """Resolve and tenant-verify a sensor's pinned topology node UUID."""
+    if graph_node_id is not None:
+        exists = await session.scalar(
+            select(GraphNode.id).where(
+                GraphNode.tenant_id == tenant_id,
+                GraphNode.id == graph_node_id,
+            )
+        )
+        if exists is None:
+            raise SensorGraphNodeNotFoundError(str(graph_node_id))
+        return exists
+
+    if graph_node is None or not graph_node.strip():
+        return None
+
+    ref = graph_node.strip()
+    # 1. Try UUID string directly
+    try:
+        parsed = uuid.UUID(ref)
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        exists_by_uuid = await session.scalar(
+            select(GraphNode.id).where(
+                GraphNode.tenant_id == tenant_id,
+                GraphNode.id == parsed,
+            )
+        )
+        if exists_by_uuid is not None:
+            return exists_by_uuid
+
+    # 2. Exact live node name (case-insensitive)
+    live_nodes = (
+        (
+            await session.execute(
+                select(GraphNode).where(
+                    GraphNode.tenant_id == tenant_id,
+                    GraphNode.last_seen.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    ref_l = ref.lower()
+    for node in live_nodes:
+        if node.name.lower() == ref_l:
+            return node.id
+
+    # 3. Canonical identity lookup (IP / FQDN / MAC / BIOS UUID)
+    ident_match = await session.scalar(
+        select(GraphNodeIdentity.node_id)
+        .join(GraphNode, GraphNode.id == GraphNodeIdentity.node_id)
+        .where(
+            GraphNodeIdentity.tenant_id == tenant_id,
+            GraphNodeIdentity.key_value == ref_l,
+            GraphNode.last_seen.is_not(None),
+        )
+        .limit(1)
+    )
+    if ident_match is not None:
+        return ident_match
+
+    raise SensorGraphNodeNotFoundError(ref)
+
+
 class SensorAdminService:
     """Tenant-scoped CRUD over :class:`Sensor`.
 
@@ -588,6 +679,12 @@ class SensorAdminService:
                 await bind_sensor_to_runner(
                     session, tenant_id=tenant_id, runner_name=payload.runner_name
                 )
+            resolved_graph_node_id = await resolve_sensor_graph_node_id(
+                session,
+                tenant_id,
+                graph_node_id=payload.graph_node_id,
+                graph_node=payload.graph_node,
+            )
             try:
                 row = await create_sensor(
                     session,
@@ -596,6 +693,7 @@ class SensorAdminService:
                     connector_id=payload.connector_id,
                     op_id=payload.op_id,
                     target=payload.target,
+                    graph_node_id=resolved_graph_node_id,
                     params=payload.params,
                     assertion=payload.assertion.model_dump(mode="json"),
                     cadence_kind=payload.cadence_kind,

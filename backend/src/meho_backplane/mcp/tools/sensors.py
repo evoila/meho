@@ -50,6 +50,7 @@ from meho_backplane.checks.schemas import SensorCreate, SensorRead, SensorResult
 from meho_backplane.checks.service import (
     SensorAdminService,
     SensorConnectorMismatchError,
+    SensorGraphNodeNotFoundError,
     SensorIdentitySubForbiddenError,
     SensorNameConflictError,
     SensorOperationNotFoundError,
@@ -235,6 +236,8 @@ async def _create_handler(
         raise McpInvalidParamsError(exc.error_code) from exc
     except SensorNameConflictError as exc:
         raise McpInvalidParamsError(exc.error_code) from exc
+    except SensorGraphNodeNotFoundError as exc:
+        raise McpInvalidParamsError(f"{exc.error_code}: {exc}") from exc
     structlog.contextvars.bind_contextvars(audit_sensor_id=str(entry.id))
     return {"sensor_id": str(entry.id), "sensor": _row_to_dict(entry)}
 
@@ -352,6 +355,24 @@ register_mcp_tool(
                     "type": "string",
                     "enum": ["degraded", "critical"],
                     "description": "Worst state a failing assertion drives (default critical).",
+                },
+                "graph_node_id": {
+                    "type": ["string", "null"],
+                    "format": "uuid",
+                    "description": (
+                        "Optional topology node UUID to pin this sensor directly onto a "
+                        "resource (e.g. a datastore, VM, host, or gateway). Omit to fall "
+                        "back to the target's root topology node."
+                    ),
+                },
+                "graph_node": {
+                    "type": ["string", "null"],
+                    "maxLength": 256,
+                    "description": (
+                        "Optional topology node name or canonical identity (IP/FQDN/UUID) "
+                        "to pin this sensor onto a specific resource instead of passing "
+                        "graph_node_id."
+                    ),
                 },
                 "for_seconds": {
                     "type": "integer",

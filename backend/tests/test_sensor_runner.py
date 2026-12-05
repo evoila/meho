@@ -58,6 +58,7 @@ from meho_backplane.checks.repository import (
 from meho_backplane.checks.runner import (
     _IN_FLIGHT,
     _SENSOR_RUNNER_ADVISORY_LOCK_KEY,
+    CHECK_ERROR_TEXT_NOTE,
     _sensor_operator,
     _SensorSnapshot,
     reset_sensor_runner_state,
@@ -84,6 +85,7 @@ from meho_backplane.db.models import (
     EndpointDescriptor,
     Sensor,
     SensorCadenceKind,
+    SensorResult,
     SensorStatus,
     Tenant,
 )
@@ -1006,11 +1008,10 @@ async def test_netdiag_allowlist_refusal_persists_unknown_not_critical(
     assert row.last_evidence is not None
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert row.last_evidence["dispatch_status"] == "error"
-    # The stored evidence names the allowlist, so the dashboard answers
+    # The stored evidence names the refusal, so the dashboard answers
     # "why" in one glance instead of showing a phantom down host.
-    dispatch_error = row.last_evidence["dispatch_error"]
-    assert "connector_probe_refused" in dispatch_error
-    assert PROBE_ALLOWLIST_ENV in dispatch_error
+    assert row.last_evidence["error_code"] == "connector_probe_refused"
+    assert row.last_evidence["dispatch_error"].startswith("connector_probe_refused: ")
 
 
 @pytest.mark.asyncio
@@ -1725,7 +1726,7 @@ async def test_gsm_credential_failure_never_reports_a_vault_error(
     dispatch_error = str(row.last_evidence["dispatch_error"])
     assert "Vault" not in dispatch_error
     assert "vault" not in dispatch_error.lower()
-    assert dispatch_error == "connector_error: GcpSecretManagerReadError"
+    assert dispatch_error.startswith("connector_error: GcpSecretManagerReadError.")
 
 
 @pytest.mark.asyncio
@@ -1837,3 +1838,84 @@ async def test_about_with_no_login_persists_the_cause_not_unreachable(
     assert row.last_evidence["reason"] == "dispatch_not_ok"
     assert "ConnectorLoginRequiredError" in row.last_evidence["dispatch_error"]
     assert "Unreachable" not in row.last_evidence["dispatch_error"]
+
+
+#: A path segment the target repeats in its error text.
+_PATH_VALUE = "path-value-7f3a"
+
+
+async def _forbidden_handler(
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Raise the 403 a vendor sends, with the request path in its body."""
+    request = httpx.Request("GET", f"https://k8s.test/api/{_PATH_VALUE}/pods")
+    response = httpx.Response(
+        403,
+        json={"message": f"Access denied to /api/{_PATH_VALUE}/pods"},
+        request=request,
+    )
+    raise httpx.HTTPStatusError("403 Forbidden", request=request, response=response)
+
+
+@pytest.mark.asyncio
+async def test_forbidden_answer_stores_no_text_from_the_target(
+    _reset_registry: None,
+    _embedding_stub: AsyncMock,
+) -> None:
+    """A 403 whose body names the path stores no part of that path in the check result.
+
+    ``dispatch`` is not stubbed: the real dispatcher builds the 403 error
+    with the vendor's text, and the runner stores only MEHO's own sentence,
+    the error code and the HTTP status. The latest result and the history
+    row are what the console pages, the mail and the investigator show.
+    """
+    register_connector_v2(
+        product=_K8S_MOULD_PRODUCT, version="", impl_id="", cls=_K8sMouldConnector
+    )
+    await register_typed_operation(
+        product=_K8S_MOULD_PRODUCT,
+        version="1.x",
+        impl_id=_K8S_MOULD_PRODUCT,
+        op_id=_K8S_MOULD_OP,
+        handler=_forbidden_handler,
+        summary="Count pods on the cluster.",
+        description="Return the pod count for the resolved cluster target.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        embedding_service=_embedding_stub,
+    )
+    await _seed_target(name="k8s-prod")
+    sensor_id = await _create_target_bound_sensor(target={"name": "k8s-prod"})
+    await _force_due(sensor_id, datetime.now(UTC) - timedelta(seconds=1))
+
+    await run_one_sensor_tick()
+    await _drain_in_flight()
+
+    row = await _get_sensor(sensor_id)
+    assert row.last_state == "unknown"
+    evidence = row.last_evidence
+    assert evidence is not None
+    assert evidence["reason"] == "dispatch_not_ok"
+    assert evidence["error_code"] == "connector_http_403"
+    assert evidence["http_status"] == 403
+    assert evidence["dispatch_error"] == (
+        f"connector_http_403: The call to the target failed with HTTP 403. {CHECK_ERROR_TEXT_NOTE}"
+    )
+    assert _PATH_VALUE not in repr(evidence)
+    assert "Access denied" not in repr(evidence)
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        history = (
+            (
+                await session.execute(
+                    select(SensorResult.evidence).where(SensorResult.sensor_id == sensor_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert history
+    assert all(_PATH_VALUE not in repr(item) for item in history)

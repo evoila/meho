@@ -30,12 +30,15 @@ import policy_plan_e2e as runner_module
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
     LOGINS,
+    PASSWORDS,
     PLAN,
     REFRESH,
     SECRET,
     TENANT,
     TOKEN_PATH,
     TOKENS,
+    USERNAMES,
+    FakeConsole,
     FakeInstall,
     stand_in_env,
     stand_in_text,
@@ -139,9 +142,14 @@ class ExampleStandInTest(unittest.TestCase):
             "PPE_PLATFORM_ADMIN_TOKEN",
             "PPE_AGENT_TOKEN",
             "PPE_LONE_AGENT_TOKEN",
+            "PPE_OPERATOR_USER",
+            "PPE_OPERATOR_PASSWORD",
         ]
         env = {name: f"value-{i}" for i, name in enumerate(names)}
         found = load_stand_in(EXAMPLE, env, Hider(), cases["levels"], rules)
+        self.assertIsNotNone(found.logins["operator"].console)
+        self.assertIsNone(found.logins["admin"].console)
+        self.assertEqual(found.sign_in, "https://sso.example.test")
         self.assertEqual(set(found.levels), set(PLAN["levels"]))
         self.assertEqual(found.callers["person"].name, "operator")
         self.assertTrue(all(op.may_run for op in found.levels.values()))
@@ -206,6 +214,7 @@ class RunnerTest(unittest.TestCase):
         self.cases = self.folder / "cases.json"
         self.cases.write_text(json.dumps(cases_module.generate(PLAN)), encoding="utf-8")
         self.cli = write_cli(self.folder)
+        self.console = FakeConsole(self.install)
 
     def run_runner(self, *, edit: Any = None) -> tuple[int, str, str, list[dict[str, Any]]]:
         data = json.loads(stand_in_text(self.install.url, str(self.cli)))
@@ -218,7 +227,9 @@ class RunnerTest(unittest.TestCase):
 
         argv = ["--cases", str(self.cases), "--stand-in", str(stand_in), "--out", str(out)]
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            code = runner_module.main(argv, env=stand_in_env())
+            code = runner_module.main(
+                argv, env=stand_in_env(), console_for=lambda _: (self.console, "")
+            )
         lines = []
         if out.exists():
             lines = [json.loads(x) for x in out.read_text().splitlines()]
@@ -303,21 +314,123 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(mcp)
         self.assertTrue(all(x["result"] == "pass" for x in mcp))
 
-    def test_the_console_way_is_not_covered_and_never_called(self) -> None:
+    def test_the_console_lines_pass_and_run_as_a_person(self) -> None:
         code, text, _, lines = self.run_runner()
         self.assertEqual(code, 0, text)
         console = [x for x in lines if x["way"] == "console"]
-        console += [
-            x
-            for x in lines
-            if x["cell"].startswith("approve:") and x["cell"].endswith((":own", ":other_person"))
-        ]
+        own = [x for x in lines if x["cell"].startswith("approve:") and x["cell"].endswith(":own")]
+        other = [x for x in lines if x["cell"].endswith(":other_person")]
+        self.assertTrue(console and own and other)
+        for line in console:
+            self.assertEqual(line["result"], "pass", line)
+            self.assertEqual(line["got"]["caller_kind"], "person")
+            self.assertIn(line["audit_id"], self.install.rows)
+        # A safe call runs, so no request waits; a Reader may make no call.
+        for group in (own, other):
+            self.assertIn("pass", {x["result"] for x in group})
+            self.assertNotIn("fail", {x["result"] for x in group})
+        self.assertIn("person", {r["caller_kind"] for r in self.install.rows.values()})
+        via = {r["via"] for r in self.install.requests.values()}
+        self.assertEqual(via, {"console", "token"})
+        # Every run is in the run's one tenant, with a work reference of this run.
+        self.assertEqual({c[3] for c in self.console.calls}, {TENANT})
+        self.assertTrue(all(c[2].startswith("policy-plan-e2e-") for c in self.console.calls))
+        self.assertTrue(self.console.closed)
+
+    def test_a_person_without_a_console_block_leaves_only_console_cells_not_covered(
+        self,
+    ) -> None:
+        def no_console(data: dict[str, Any]) -> None:
+            del data["logins"]["operator"]["console"]
+
+        code, text, _, lines = self.run_runner(edit=no_console)
+        self.assertEqual(code, 0, text)
+        console = [x for x in lines if x["way"] == "console"]
         self.assertTrue(console)
         for line in console:
-            self.assertEqual(line["result"], "not covered")
-            self.assertEqual(line["note"], runner_module.CONSOLE_WAY)
-        self.assertEqual(runner_module.CONSOLE_WAY, "not covered: the console way is Task #7715")
-        self.assertNotIn("person", {r["caller_kind"] for r in self.install.rows.values()})
+            self.assertEqual(
+                (line["result"], line["note"]),
+                ("not covered", "not covered: the login operator has no console block"),
+            )
+        explain = [x for x in lines if x["cell"].endswith(":person") and x["way"] == "explain"]
+        self.assertIn("pass", {x["result"] for x in explain})
+        self.assertNotIn("fail", {x["result"] for x in explain})
+        self.assertNotIn("operator", {c[0] for c in self.console.calls})
+
+    def test_without_playwright_the_console_lines_are_not_covered(self) -> None:
+        data = json.loads(stand_in_text(self.install.url, str(self.cli)))
+        stand_in = self.folder / "stand-in.yaml"
+        stand_in.write_text(json.dumps(data), encoding="utf-8")
+        out = self.folder / "results.jsonl"
+        argv = ["--cases", str(self.cases), "--stand-in", str(stand_in), "--out", str(out)]
+        missing = unittest.mock.patch.dict(sys.modules, {"playwright": None})
+        with missing, contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = runner_module.main(argv, env=stand_in_env())
+        self.assertEqual(code, 0, stdout.getvalue())
+        lines = [json.loads(x) for x in out.read_text().splitlines()]
+        console = [x for x in lines if x["way"] == "console"]
+        self.assertTrue(console)
+        for line in console:
+            self.assertEqual(
+                (line["result"], line["note"]), ("not covered", runner_module.NO_PLAYWRIGHT)
+            )
+
+    def test_a_console_run_without_may_run_is_never_sent(self) -> None:
+        def no_run(data: dict[str, Any]) -> None:
+            del data["levels"]["caution"]["may_run"]
+
+        code, text, _, lines = self.run_runner(edit=no_run)
+        self.assertEqual(code, 0, text)
+        line = next(
+            x
+            for x in lines
+            if x["cell"] == "default_policy:caution:person" and x["way"] == "console"
+        )
+        self.assertEqual(line["result"], "not covered")
+        self.assertIn("does not let demo.caution run", line["note"])
+        self.assertNotIn("demo.caution", {c[1] for c in self.console.calls})
+        self.assertTrue(self.console.calls)
+
+    def test_a_console_stop_stops_the_run_writes_the_lines_and_cleans_up(self) -> None:
+        self.console.stop = runner_module.ConsoleStopError(
+            f"the console refused the tenant {TENANT} for the login operator"
+        )
+        self.console.stop_after = 1
+        code, text, err, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        self.assertIn(f"the run stopped: the console refused the tenant {TENANT}", err)
+        # The line of the first run is written; no case starts after the stop.
+        self.assertEqual(len(self.console.calls), 1)
+        self.assertEqual(len([x for x in lines if x["way"] == "console"]), 1)
+        self.assertFalse([x for x in lines if x["cell"].startswith("rule_table:")])
+        # The run button was never clicked: no work reference stays open.
+        self.assertNotIn("no clear answer", text)
+        self.assertTrue(self.console.closed)
+        for request in self.install.requests.values():
+            self.assertEqual(request["status"], "rejected")
+
+    def test_a_console_fault_fails_its_line_with_only_its_kind(self) -> None:
+        self.console.error = "TimeoutError"
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        console = [x for x in lines if x["way"] == "console" and x["result"] == "fail"]
+        self.assertTrue(console)
+        self.assertIn("(TimeoutError)", console[0]["note"])
+        # A run with no clear answer is looked up at the end, never rejected.
+        self.assertIn("no clear answer", text)
+
+    def test_no_console_user_name_or_password_reaches_any_output(self) -> None:
+        self.install.wrong_rest_answer = ("caution", "service_agent")
+        self.install.echo = " ".join(["echo of", *PASSWORDS.values(), *USERNAMES.values()])
+        code, text, err, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        written = (self.folder / "results.jsonl").read_text()
+        for secret in [*PASSWORDS.values(), *USERNAMES.values()]:
+            forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1]}
+            forms.add(repr(secret)[1:-1])
+            for output in (text, err, written, json.dumps(lines, ensure_ascii=False)):
+                for form in forms:
+                    self.assertNotIn(form, output)
 
     def test_it_refuses_an_install_that_is_not_a_test_install(self) -> None:
         self.install.health = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "off"}
@@ -400,7 +513,6 @@ class RunnerTest(unittest.TestCase):
             x
             for x in lines
             if x["cell"].startswith("default_policy:caution:")
-            and x["way"] != "console"
             and x["note"] != runner_module.EXPLAIN_PARAMS
         ]
         self.assertTrue(level)
@@ -515,7 +627,6 @@ class RunnerTest(unittest.TestCase):
             x
             for x in lines
             if x["cell"].startswith("default_policy:caution:")
-            and x["way"] != "console"
             and x["note"] != runner_module.EXPLAIN_PARAMS
         ]
         self.assertTrue(caution)
@@ -565,15 +676,17 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("shows no id", left[0])
         self.assertIn("work reference policy-plan-e2e-", left[0])
 
-    def test_the_console_way_is_decided_before_any_setup_result(self) -> None:
+    def test_a_missing_console_block_is_decided_before_any_setup_result(self) -> None:
+        def no_console(data: dict[str, Any]) -> None:
+            del data["logins"]["operator"]["console"]
+
         self.install.preview_fails = {"admin"}
-        _, _, _, lines = self.run_runner()
+        _, _, _, lines = self.run_runner(edit=no_console)
         console = [x for x in lines if x["way"] == "console"]
         self.assertTrue(console)
         for line in console:
-            self.assertEqual(
-                (line["result"], line["note"]), ("not covered", runner_module.CONSOLE_WAY)
-            )
+            self.assertEqual(line["result"], "not covered")
+            self.assertIn("has no console block", line["note"])
 
     def test_the_agent_rule_and_grant_cases_are_not_covered(self) -> None:
         code, text, _, lines = self.run_runner()
@@ -1042,7 +1155,6 @@ class RunnerTest(unittest.TestCase):
         ]
         self.assertTrue(calls)
         approve = [x for x in lines if x["cell"].startswith("approve:Admin:dangerous:")]
-        approve = [x for x in approve if x["note"] != runner_module.CONSOLE_WAY]
         self.assertTrue(approve)
         for line in calls + approve:
             self.assertEqual(line["result"], "not covered", line)

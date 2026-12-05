@@ -14,9 +14,14 @@ install: https://meho.example.test
 
 # The tenant to test in, by name or ID. Leave it out, and the runner takes
 # the tenant of the admin login. It fixes the tenant's ID at the start, and
-# every REST and MCP call and the command line use that ID.
+# every REST and MCP call, the command line and the web console use that ID.
 # A login that cannot work in it stops the run before any call.
 tenant: lab-test
+
+# Optional: the https:// address of the web console's sign-in page, when it
+# is not at the install's address. The browser types a password only at the
+# install's address or this one: same scheme, host and port.
+sign_in: https://sso.example.test
 
 # The meho command line, signed in (meho login) to this install as an Admin.
 # Leave it out, and the "explain" lines are "not covered".
@@ -32,8 +37,11 @@ renew:
 
 # The logins. kind: person, agent or service. role: Reader, Operator, Admin
 # or Platform Admin. refresh_token_env (optional): the variable that holds
-# the login's refresh token; the runner then renews the token during the run. The runner uses REST and MCP. The console way is
-# Task #7715: the console lines of the person column are "not covered".
+# the login's refresh token; the runner then renews the token during the run.
+# console (optional, a person only): the variables that hold the person's
+# user name and password for the web console. Only a person with a console
+# block makes console lines; for any other person they are "not covered".
+# The console way needs Playwright (docs/acceptance/policy-plan-e2e.md).
 # The agent-rule cases and the standing-grant cases are Task #7732: they
 # are "not covered" too.
 logins:
@@ -46,6 +54,9 @@ logins:
     kind: person
     role: Operator
     token_env: PPE_OPERATOR_TOKEN
+    console:
+      username_env: PPE_OPERATOR_USER
+      password_env: PPE_OPERATOR_PASSWORD
   reader:
     kind: person
     role: Reader

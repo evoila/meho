@@ -7,7 +7,9 @@ The stand-in file says, for one install, which real operation stands for
 each risk level and each rule of the rule table, and which logins make the
 calls. It names each login's token by the name of an environment variable:
 the file holds no secret. A login may also name a refresh token the same
-way; then ``renew`` gives the token address and the client name of the install. Its shape is in
+way; then ``renew`` gives the token address and the client name of the install. A person's
+login may have a ``console`` block: the names of the variables that hold its
+user name and password for the web console. Its shape is in
 docs/acceptance/policy-plan-e2e.md and in the example
 ``scripts/acceptance/policy-plan-e2e.example.yaml``.
 """
@@ -52,12 +54,22 @@ CANNOT_USE = "the stand-in file cannot be used"
 
 
 @dataclass(frozen=True)
+class Console:
+    """A person's user name and password for the web console."""
+
+    username: str
+    password: str
+
+
+@dataclass(frozen=True)
 class Login:
     name: str
     kind: str
     role: str
     #: The login's token, renewed during the run when it has a refresh token.
     key: Key
+    #: The user name and password for the web console; None: no console lines for it.
+    console: Console | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,8 @@ class StandIn:
     rules: dict[str, Operation]
     logins: dict[str, Login]
     requesters: dict[str, Login] = field(default_factory=dict)
+    #: The https address of the console's sign-in page, when it is not at the install.
+    sign_in: str | None = None
 
 
 def _text(value: Any, where: str) -> str:
@@ -132,7 +146,25 @@ def _login(
         if renewal is None:
             raise StandInError(f"{where}.refresh_token_env: needs renew (token_url and client_id)")
         refresh = _secret(env, data["refresh_token_env"], f"{where}.refresh_token_env", hider)
-    return Login(name=name, kind=kind, role=role, key=Key(name, token, hider, refresh, renewal))
+    key = Key(name, token, hider, refresh, renewal)
+    console = _console(data.get("console"), kind, where, env, hider)
+    return Login(name=name, kind=kind, role=role, key=key, console=console)
+
+
+def _console(
+    block: Any, kind: str, where: str, env: Mapping[str, str], hider: Hider
+) -> Console | None:
+    """The console block of a login: its user name and password, both hidden from now on."""
+    if block is None:
+        return None
+    if kind != "person":
+        raise StandInError(f"{where}.console: only a person signs in to the web console")
+    if not isinstance(block, dict):
+        raise StandInError(f"{where}.console: must be a mapping")
+    return Console(
+        username=_secret(env, block.get("username_env"), f"{where}.console.username_env", hider),
+        password=_secret(env, block.get("password_env"), f"{where}.console.password_env", hider),
+    )
 
 
 def _operation(where: str, data: Any) -> Operation:
@@ -203,6 +235,16 @@ def _address(value: Any, where: str) -> str:
     raise StandInError(
         f"{where}: must be https://, or http:// for localhost or the loopback address"
     )
+
+
+def _sign_in(value: Any) -> str | None:
+    """The https address of the console's sign-in page (``sign_in``), when given."""
+    if value is None:
+        return None
+    url = _address(value, "sign_in")
+    if urlsplit(url).scheme != "https":
+        raise StandInError("sign_in: must be https://")
+    return url
 
 
 def _renewal(data: Any) -> Renewal | None:
@@ -301,4 +343,5 @@ def _load(
         rules=_operations(data.get("rules"), "rules", rules),
         logins=logins,
         requesters=_requesters(logins, data.get("requesters")),
+        sign_in=_sign_in(data.get("sign_in")),
     )

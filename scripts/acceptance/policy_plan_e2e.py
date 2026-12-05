@@ -20,16 +20,19 @@ and that carries that call's work reference; a read afterwards must show
 it rejected. Anything else (a call with no clear answer, a reject that is
 not confirmed) is a ``[left]`` line and exit code 1.
 
-It uses REST and MCP. The console way is Task #7715, and the agent-rule
-and standing-grant cases are Task #7732: their lines are "not covered".
+It uses REST, MCP and the web console (``policy_plan_console.py``). The
+agent-rule and standing-grant cases are Task #7732: their lines are "not
+covered". A console line is "not covered" when Playwright is not installed
+or the login has no console block.
 
 A result line holds only fixed fields from an answer of MEHO, each checked
 to have its shape (a word from a known set, a rule name, an ID). Anything
 else is written as its kind and length, never as its text.
 
-It never approves a request. It sends a call that may run (REST or MCP
-``call_operation``) only when the stand-in file marks the operation with
-``may_run: true``: :meth:`Runner.call` decides that for every way in.
+It never approves a request. It sends a call that may run (REST, MCP
+``call_operation`` or the console's run button) only when the stand-in file
+marks the operation with ``may_run: true``: :meth:`Runner.call` decides that
+for every way in.
 
 It starts only on a test install: ``yolo_mode`` on, or ``sandbox_mode`` on
 while that field exists, in ``/api/v1/health``. The run has one tenant ID,
@@ -60,7 +63,7 @@ import os
 import re
 import sys
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -68,6 +71,12 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from policy_plan_cases import GROUP_OF_ROLE
+from policy_plan_console import (
+    ConsoleStopError,
+    ConsoleUnavailableError,
+    sign_in_failed,
+    start_playwright,
+)
 from policy_plan_install import (
     Hider,
     Install,
@@ -87,8 +96,8 @@ from policy_plan_standin import (
 
 PASS, FAIL, NOT_COVERED = "pass", "fail", "not covered"
 
-#: Why every console line, and every request made in the console, is not covered.
-CONSOLE_WAY = "not covered: the console way is Task #7715"
+#: Why a console line is not covered when the browser driver cannot start.
+NO_PLAYWRIGHT = "not covered: Playwright is not installed"
 #: Why every agent-rule and standing-grant case is not covered.
 COVER_TASK = "not covered: the agent-rule cases and the standing-grant cases are Task #7732"
 #: Why an explain line of an operation with parameters is not covered: explain
@@ -98,7 +107,19 @@ EXPLAIN_PARAMS = "not covered: meho policy explain cannot send the call's parame
 #: The shapes of the fields a result line takes from an answer of MEHO.
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _RULE = re.compile(r"[a-z]+:[a-z_]{1,60}")
-_STATUSES = ("ok", "awaiting_approval", "denied", "error", "unavailable", "rate_limited")
+_STATUSES = (
+    "ok",
+    "awaiting_approval",
+    "denied",
+    "error",
+    "unavailable",
+    "rate_limited",
+    # The result marks of the console.
+    "form_error",
+    "uncertain",
+    "cancelled",
+    "failed",
+)
 _ANSWERS = ("run", "wait", "refused")
 _KINDS = ("person", "personal_agent", "service_agent", "system", "runner")
 _GROUPS = ("Readers", "Operators", "Admins")
@@ -285,6 +306,8 @@ class Runner:
         cases: dict[str, Any],
         stand_in: StandIn,
         install: Install,
+        console: Any = None,
+        console_problem: str = NO_PLAYWRIGHT,
     ) -> None:
         self.levels: list[str] = cases["levels"]
         self.cases: list[dict[str, Any]] = cases["cases"]
@@ -292,6 +315,9 @@ class Runner:
         self.unavailable_ok: dict[str, bool] = cases.get("preview_may_be_unavailable", {})
         self.s = stand_in
         self.install = install
+        #: The browser driver of the console way (None: console lines are not covered).
+        self.console = console
+        self.console_problem = console_problem
         self.lines: list[Line] = []
         #: request id -> login name: only requests that this run may reject.
         self.requests: dict[str, str] = {}
@@ -478,22 +504,55 @@ class Runner:
         if preview.body.get("preview_hash"):
             body["preview_hash"] = preview.body["preview_hash"]
         self.open_refs[ref] = login.name
-        try:
-            if way == "mcp":
-                answer = self.install.mcp(login.key, "call_operation", body, ref)
-            else:
-                answer = self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
-        except RenewalError:
-            # The renewal failed before the call was sent, or after MEHO answered
-            # HTTP 401: the call was not taken, so no request can come from it.
-            self.open_refs.pop(ref, None)
-            raise
+        answer = self._send(login, op, way, body, ref)
+        if isinstance(answer, _Failed):
+            return {"sent": False, "failed": answer}
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
         request = self._collect(reply, ref, login)
         if _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused"):
             self.open_refs.pop(ref, None)
-        return {"sent": True, "ref": ref, "reply": reply, "code": answer.code, "request": request}
+        return {
+            "sent": True,
+            "ref": ref,
+            "reply": reply,
+            "code": answer.code,
+            "error": answer.error,
+            "request": request,
+        }
+
+    def _send(
+        self, login: Login, op: Operation, way: str, body: dict[str, Any], ref: str
+    ) -> Reply | _Failed:
+        """Send the call on *way*; a :class:`_Failed` when the console sign-in failed."""
+        try:
+            if way == "console":
+                return self._console_call(login, op, ref)
+            if way == "mcp":
+                return self.install.mcp(login.key, "call_operation", body, ref)
+            return self.install.rest("POST", "/api/v1/operations/call", login.key, body, ref)
+        except (RenewalError, ConsoleStopError):
+            # The renewal failed before the call was sent, or after MEHO answered
+            # HTTP 401; or the browser stopped before it clicked the run button:
+            # the call was not taken, so no request can come from it.
+            self.open_refs.pop(ref, None)
+            raise
+        except Exception as exc:
+            if sign_in_failed(exc) is None:
+                raise
+            # The sign-in failed: the run button was never clicked.
+            self.open_refs.pop(ref, None)
+            return _Failed(f"the console sign-in failed ({exc})")
+
+    def _console_call(self, login: Login, op: Operation, ref: str) -> Reply:
+        """One run in the console, as a :class:`Reply`: HTTP 200 when a result mark came."""
+        got = self.console.call(login, op, ref, self.install.tenant or "")
+        if "status" not in got:
+            return Reply(0, None, str(got.get("error", "no answer")))
+        reply: dict[str, Any] = {"status": got["status"], "extras": {}}
+        if got.get("approval_request_id"):
+            reply["extras"]["approval_request_id"] = got["approval_request_id"]
+        return Reply(200, reply)
 
     def _collect(self, reply: dict[str, Any], ref: str, login: Login) -> str | None:
         """The one place that collects the request IDs of the run's own calls.
@@ -555,10 +614,7 @@ class Runner:
         lines = self.lines
         for way in case["ways"]:
             line = Line(case["id"], way, _expected_of(case["expect"], way))
-            if way == "console":
-                # Decided first: no login, operation or setup result counts here.
-                lines.append(line.not_covered(CONSOLE_WAY))
-            elif case["cover"] != "none":
+            if case["cover"] != "none":
                 lines.append(line.not_covered(COVER_TASK))
             elif login is None:
                 lines.append(
@@ -568,7 +624,7 @@ class Runner:
                 lines.append(
                     line.not_covered(f"the stand-in file names no operation for {case['level']}")
                 )
-            elif (never := self._never_tested(way, op)) is not None:
+            elif (never := self._never_tested(way, op, login)) is not None:
                 # Decided from the stand-in file alone, before any setup result.
                 lines.append(line.not_covered(never))
             elif case["level"] in self._level_problem:
@@ -577,17 +633,22 @@ class Runner:
                 lines.append(self._column_way(line, case, way, login, op))
         return []
 
-    def _never_tested(self, way: str, op: Operation) -> str | None:
-        """Why the runner can never test this way in for *op*; None when it can.
+    def _never_tested(self, way: str, op: Operation, login: Login) -> str | None:
+        """Why the runner can never test this way in for *op* as *login*; None when it can.
 
-        Only the stand-in file decides it, so it comes before any call or setup
-        result: such a line is "not covered" whatever happens afterwards.
+        Only the stand-in file (and whether the browser driver started) decides
+        it, so it comes before any call or setup result: such a line is "not
+        covered" whatever happens afterwards.
         """
+        if way == "console" and login.console is None:
+            return f"not covered: the login {login.name} has no console block"
+        if way == "console" and self.console is None:
+            return self.console_problem
         if way == "explain" and not self.install.cli:
             return "the stand-in file names no meho command line (cli)"
         if way == "explain" and op.params:
             return EXPLAIN_PARAMS
-        if way in ("rest", "mcp_call") and not op.may_run:
+        if way in ("rest", "mcp_call", "console") and not op.may_run:
             return f"not sent: the stand-in file does not let {op.op_id} run"
         return None
 
@@ -607,7 +668,7 @@ class Runner:
         return self._real_call(line, case["level"], login, op, way)
 
     def _real_call(self, line: Line, level: str, login: Login, op: Operation, way: str) -> Line:
-        kind = {"rest": "rest", "mcp_call": "mcp"}[way]
+        kind = {"rest": "rest", "mcp_call": "mcp", "console": "console"}[way]
         sent = self.call(login, op, kind)
         if sent.get("failed"):
             line.fail(f"not sent: {sent['failed']}")
@@ -627,23 +688,14 @@ class Runner:
             line.fail(lookup_failed)
         if not _good(Reply(sent["code"], reply), _GOOD_CALL):
             status = shape(reply.get("status"), _STATUSES)
-            line.fail(f"the call answered HTTP {sent['code']} with status {status}")
+            fault = f" ({sent['error']})" if sent["error"] else ""
+            line.fail(f"the call answered HTTP {sent['code']} with status {status}{fault}")
             return line
         request = sent["request"]
-        self._made[(login.name, "token", level)] = (request, answer_word(reply.get("status")))
+        how = "console" if kind == "console" else "token"
+        self._made[(login.name, how, level)] = (request, answer_word(reply.get("status")))
         _check_answer(line, Reply(200, reply), "status")
-        if row is None:
-            if not lookup_failed:
-                line.fail("no audit row found for the call")
-            return line
-        line.got["rule"] = shape(row.get("policy_rule"), pattern=_RULE)
-        line.got["caller_kind"] = shape(row.get("caller_kind"), _KINDS)
-        for key in ("rule", "caller_kind"):
-            if line.expected[key] is None:
-                line.note = "the rule name is not covered: the model names no rule for this answer"
-            elif line.got[key] != line.expected[key]:
-                line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
-        return line
+        return _check_row(line, row, lookup_failed)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         # No command line, or params: decided before, in _never_tested.
@@ -709,10 +761,10 @@ class Runner:
         if case["relation"] not in _REQUESTER:
             return f"the runner knows no requester for the relation {case['relation']}"
         who, how = _REQUESTER[case["relation"]]
-        if how == "console":
-            return CONSOLE_WAY
         if who == "reader":
             requester: Login | None = reader
+        elif who == "person":
+            requester = self.s.callers.get("person")
         else:
             requester = self.s.requesters.get(who.removeprefix("requesters."))
         if requester is None:
@@ -723,7 +775,8 @@ class Runner:
         if op is None:
             return f"the stand-in file names no operation for {case['level']}"
         # Decided from the stand-in file alone, before any setup result.
-        never = self._never_tested("rest", op)
+        way = "console" if how == "console" else "rest"
+        never = self._never_tested(way, op, requester)
         if never is not None:
             return never
         if case["level"] in self._level_problem:
@@ -736,7 +789,7 @@ class Runner:
     ) -> tuple[str | None, str]:
         key = (login.name, how, level)
         if key not in self._made:
-            sent = self.call(login, op, "rest")
+            sent = self.call(login, op, "console" if how == "console" else "rest")
             if sent.get("failed"):
                 self._made[key] = (None, _Failed(f"not sent: {sent['failed']}"))
             elif not sent["sent"]:
@@ -776,6 +829,22 @@ class Runner:
         elif self.levels.index(level) < self.levels.index(least):
             line.fail(f"level {level} is below {least}")
         return [line]
+
+
+def _check_row(line: Line, row: dict[str, Any] | None, lookup_failed: str | None) -> Line:
+    """Compare the rule and the kind of caller of a call's audit row."""
+    if row is None:
+        if not lookup_failed:
+            line.fail("no audit row found for the call")
+        return line
+    line.got["rule"] = shape(row.get("policy_rule"), pattern=_RULE)
+    line.got["caller_kind"] = shape(row.get("caller_kind"), _KINDS)
+    for key in ("rule", "caller_kind"):
+        if line.expected[key] is None:
+            line.note = "the rule name is not covered: the model names no rule for this answer"
+        elif line.got[key] != line.expected[key]:
+            line.fail(f"audit row {key}: expected {line.expected[key]}, got {line.got[key]}")
+    return line
 
 
 def shape_flag(value: Any) -> str:
@@ -884,9 +953,20 @@ def _say(hider: Hider, text: str) -> None:
         sys.stderr.write("policy_plan_e2e: a message was held back: it held a secret value\n")
 
 
+def _console_for(stand_in: StandIn) -> tuple[Any, str]:
+    """The browser driver, or None and why the console lines are not covered."""
+    if not any(login.console for login in stand_in.logins.values()):
+        return None, NO_PLAYWRIGHT
+    try:
+        return start_playwright(stand_in.install, stand_in.sign_in), ""
+    except ConsoleUnavailableError:
+        return None, NO_PLAYWRIGHT
+
+
 def main(
     argv: list[str] | None = None,
     env: Mapping[str, str] | None = None,
+    console_for: Callable[[StandIn], tuple[Any, str]] = _console_for,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -907,20 +987,24 @@ def main(
         return 2
     run_ref = f"policy-plan-e2e-{uuid.uuid4().hex[:8]}"
     install = Install(stand_in.install, hider, run_ref, stand_in.cli, stand_in.tenant)
-    runner = Runner(cases, stand_in, install)
+    console, problem = console_for(stand_in)
+    runner = Runner(cases, stand_in, install, console, problem)
     try:
         code = runner.run()
     except RefusedError as exc:
         _say(hider, str(exc))
         return 2
-    except RenewalError as exc:
-        # Its text is the runner's own sentence: a login name and an HTTP code.
+    except (RenewalError, ConsoleStopError) as exc:
+        # Its text is the runner's own sentence: a login name, a tenant ID, an HTTP code.
         _say(hider, f"the run stopped: {exc}")
         code = 1
     except Exception as exc:
         # Only the kind of fault: its text may hold a value. What ran is still written.
         _say(hider, f"the run stopped: {type(exc).__name__}")
         code = 1
+    finally:
+        if console is not None:
+            console.close()
     if runner.cleanup_renewal is not None:
         _say(hider, f"the clean-up could not renew a token: {runner.cleanup_renewal}")
         code = 1

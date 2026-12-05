@@ -13,6 +13,9 @@ Nothing here contacts a real install.
 The audit rule of each answer comes from :data:`FAKE_RULES`, not from the
 generator, so a wrong rule in the generator shows as a failed line.
 
+:class:`FakeConsole` stands for the browser driver of the console way: it
+sends each run to the made-up install as a person in the web console.
+
 The fake also has a token address (:data:`TOKEN_PATH`): it renews a token
 with a refresh token, as the identity provider of an install does.
 """
@@ -56,6 +59,14 @@ REFRESH = {
     name: "-".join(("made", "up", "refresh", name, uuid.uuid4().hex[:10])) for name in LOGINS
 }
 
+#: The made-up console user names and passwords of the person logins, made at run time.
+PERSONS = [name for name, login in LOGINS.items() if login["kind"] == "person"]
+USERNAMES = {name: "-".join(("made", "up", "user", name, uuid.uuid4().hex[:8])) for name in PERSONS}
+#: Each password holds a quote and a letter that JSON writes escaped.
+PASSWORDS = {
+    name: "".join(("pw", chr(0x22), name, chr(0xE9), uuid.uuid4().hex[:10])) for name in PERSONS
+}
+
 #: The token address of the fake, and the client name it accepts.
 TOKEN_PATH = "/oidc/token"
 CLIENT_ID = "meho-test-cli"
@@ -90,6 +101,11 @@ def stand_in_text(url: str, cli: str | None) -> str:
     logins = {}
     for name, login in LOGINS.items():
         logins[name] = {**login, "token_env": f"PPE_{name.upper()}_TOKEN"}
+        if name in PERSONS:
+            logins[name]["console"] = {
+                "username_env": f"PPE_{name.upper()}_USER",
+                "password_env": f"PPE_{name.upper()}_PASSWORD",
+            }
     data: dict[str, Any] = {
         "install": url,
         "admin": "admin",
@@ -125,7 +141,46 @@ def stand_in_text(url: str, cli: str | None) -> str:
 def stand_in_env() -> dict[str, str]:
     env = {f"PPE_{name.upper()}_TOKEN": token for name, token in TOKENS.items()}
     env.update({f"PPE_{name.upper()}_REFRESH": token for name, token in REFRESH.items()})
+    env.update({f"PPE_{name.upper()}_USER": value for name, value in USERNAMES.items()})
+    env.update({f"PPE_{name.upper()}_PASSWORD": value for name, value in PASSWORDS.items()})
     return env
+
+
+class FakeConsole:
+    """The browser driver of the console way, on the made-up install.
+
+    Each run is a person's run in the console: the install records it with
+    the caller kind ``person`` and, for a waiting call, a request made in
+    the console. Its knobs break one thing.
+    """
+
+    def __init__(self, install: FakeInstall) -> None:
+        self.install = install
+        #: Each run: (login name, op_id, work reference, tenant).
+        self.calls: list[tuple[str, str, str, str]] = []
+        #: An error that a run raises before the run button (a ConsoleStopError),
+        #: once this many runs were made.
+        self.stop: Exception | None = None
+        self.stop_after = 0
+        #: A run gives only this kind of fault.
+        self.error = ""
+        self.closed = False
+
+    def call(self, login: Any, op: Any, work_ref: str, tenant: str) -> dict[str, str]:
+        if self.stop is not None and len(self.calls) >= self.stop_after:
+            raise self.stop
+        self.calls.append((login.name, op.op_id, work_ref, tenant))
+        if self.error:
+            return {"error": self.error}
+        reply = self.install.call(op.body(), login.name, work_ref, "person", "console")
+        answer = {"status": reply["status"]}
+        request = (reply.get("extras") or {}).get("approval_request_id")
+        if request:
+            answer["approval_request_id"] = request
+        return answer
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def with_renewal(url: str) -> Any:

@@ -15,6 +15,7 @@ import contextlib
 import copy
 import io
 import json
+import socket
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
 
 import policy_plan_cases as cases_module
 import policy_plan_e2e as runner_module
+import policy_plan_install
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
     LOGINS,
@@ -37,6 +39,7 @@ from policy_plan_e2e_fixture import (
     TOKEN_PATH,
     TOKENS,
     FakeInstall,
+    make_ca,
     stand_in_env,
     stand_in_text,
     with_renewal,
@@ -197,6 +200,36 @@ class RedirectTest(unittest.TestCase):
                     reply = client.rest(method, "/api/v1/health", TOKENS["admin"], body)
                     self.assertEqual(reply.code, code)
             self.assertEqual(elsewhere.log, [])
+
+
+class McpSessionTest(unittest.TestCase):
+    def test_a_failed_start_is_told_and_the_next_call_starts_a_session(self) -> None:
+        timed_out = "the connection timed out after 30 seconds"
+        methods: list[str] = []
+        real_open = policy_plan_install._open
+
+        def spy(request: Any, ca_file: str | None = None) -> Any:
+            method = json.loads(request.data)["method"]
+            methods.append(method)
+            if method == "initialize" and methods.count("initialize") == 1:
+                return 0, {}, b"", timed_out
+            return real_open(request, ca_file)
+
+        with FakeInstall() as install:
+            client = Install(install.url, Hider(), "run-1")
+            with unittest.mock.patch("policy_plan_install._open", spy):
+                reply = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-1")
+                self.assertEqual((reply.code, reply.error), (0, timed_out))
+                self.assertEqual(methods, ["initialize"])
+                self.assertEqual(client._sessions, {})
+
+                reply = client.mcp(TOKENS["admin"], "preview_operation", {}, "ref-2")
+                self.assertEqual((reply.code, reply.error), (200, ""))
+                self.assertEqual(
+                    methods,
+                    ["initialize", "initialize", "notifications/initialized", "tools/call"],
+                )
+                self.assertEqual(client._sessions, {TOKENS["admin"]: "s-1"})
 
 
 class RunnerTest(unittest.TestCase):
@@ -419,6 +452,20 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(line["result"], "fail")
         self.assertIn("preview answered HTTP 500", line["note"])
 
+    def test_a_preview_with_no_answer_after_the_first_checks_says_why(self) -> None:
+        self.install.preview_drops = {"agent"}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        line = next(
+            x
+            for x in lines
+            if x["cell"] == "default_policy:safe:service_agent" and x["way"] == "rest"
+        )
+        self.assertEqual(line["result"], "fail")
+        self.assertIn("the preview gave no HTTP answer: RemoteDisconnected", line["note"])
+        self.assertNotIn("HTTP 0", line["note"])
+        self.assertNotIn("NoneType", line["note"])
+
     def test_a_call_with_no_answer_is_looked_up_never_rejected_and_left(self) -> None:
         self.install.no_reply = ("dangerous", "service_agent")
         code, text, _, lines = self.run_runner()
@@ -501,7 +548,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 1)
         left = [x for x in text.splitlines() if x.startswith("[left]")]
         self.assertEqual(len(left), 1, text)
-        self.assertIn("HTTP 0", left[0])
+        self.assertIn("the reject gave no HTTP answer: IncompleteRead", left[0])
+        self.assertNotIn("HTTP 0", left[0])
         rejected = [r for r in self.install.requests.values() if r["status"] == "rejected"]
         self.assertEqual(len(rejected), len(self.install.requests) - 1)
         self.assertIn(f"rejected at the end: {len(rejected)}", text)
@@ -1320,6 +1368,110 @@ class RenewalTest(unittest.TestCase):
         self.assertNotIn("work reference", text)
 
 
+def _closed_port() -> int:
+    """A port of 127.0.0.1 where nothing listens: a connection to it is refused."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        return int(free.getsockname()[1])
+
+
+class ReachTest(unittest.TestCase):
+    """Before the first case the runner checks that the install and the token address answer."""
+
+    run_runner = RunnerTest.run_runner
+
+    def setUp(self) -> None:
+        RunnerTest.setUp(self)
+        self.ca, tls = make_ca(self.folder)
+        self.install = self.enterContext(FakeInstall(tls))
+
+    def assert_stopped_before_any_case(self, code: int, text: str, err: str, lines: Any) -> None:
+        self.assertEqual(code, 1, text)
+        self.assertEqual(lines, [])
+        self.assertEqual(self.install.log, [])
+        for secret in [*TOKENS.values(), *REFRESH.values()]:
+            for output in (text, err):
+                self.assertNotIn(secret, output)
+
+    def without_cli(self, data: dict[str, Any]) -> None:
+        # The stand-in meho program does not trust the made-up CA: no explain lines.
+        del data["cli"]
+
+    def test_a_certificate_that_is_not_trusted_is_named_and_no_case_runs(self) -> None:
+        code, text, err, lines = self.run_runner(edit=self.without_cli)
+        self.assert_stopped_before_any_case(code, text, err, lines)
+        self.assertIn(
+            "the run stopped: the install cannot be reached: "
+            "the server's certificate is not trusted: ",
+            err,
+        )
+        self.assertNotIn("HTTP 0", err)
+
+    def test_with_the_ca_file_the_same_server_is_reached(self) -> None:
+        def trust(data: dict[str, Any]) -> None:
+            with_renewal(self.install.url)(data)
+            data["ca_file"] = str(self.ca)
+
+        code, text, err, lines = self.run_runner(edit=trust)
+        self.assertEqual(code, 0, text + err)
+        self.assertTrue([x for x in lines if x["result"] == "pass"])
+        # The meho command line gets the CA too (SSL_CERT_FILE): its explain lines pass.
+        explain = [x for x in lines if x["way"] == "explain" and x["result"] != "not covered"]
+        self.assertTrue(explain, text)
+        self.assertTrue(all(x["result"] == "pass" for x in explain), text)
+        self.assertEqual(self.install.reached, ["/api/v1/health", TOKEN_PATH])
+        # The token address is reached with the same CA.
+        self.assertGreaterEqual(len(self.install.renewals), len(LOGINS))
+
+    def test_a_token_address_that_is_not_trusted_stops_the_run(self) -> None:
+        with FakeInstall() as plain:
+
+            def renew_at_tls(data: dict[str, Any]) -> None:
+                # The install answers plain HTTP; the token address needs the made-up CA.
+                data["install"] = plain.url
+                del data["cli"]
+                with_renewal(self.install.url)(data)
+
+            code, text, err, lines = self.run_runner(edit=renew_at_tls)
+            self.assertEqual(plain.log, [])
+        self.assert_stopped_before_any_case(code, text, err, lines)
+        self.assertIn(
+            "the token address (renew.token_url) cannot be reached: "
+            "the server's certificate is not trusted: ",
+            err,
+        )
+
+    def test_a_refused_connection_and_a_timeout_each_give_their_own_line(self) -> None:
+        refused = f"http://127.0.0.1:{_closed_port()}"
+        code, text, err, lines = self.run_runner(edit=lambda d: d.update(install=refused))
+        self.assert_stopped_before_any_case(code, text, err, lines)
+        self.assertIn("the install cannot be reached: the connection was refused\n", err)
+        self.assertNotIn("timed out", err)
+
+        # A server that takes the connection and never answers.
+        silent = self.enterContext(socket.socket())
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        quiet = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        with unittest.mock.patch("policy_plan_install.TIMEOUT", 1):
+            code, text, err, lines = self.run_runner(edit=lambda d: d.update(install=quiet))
+        self.assert_stopped_before_any_case(code, text, err, lines)
+        self.assertIn(
+            "the install cannot be reached: the connection timed out after 1 seconds", err
+        )
+        self.assertNotIn("refused", err)
+
+    def test_a_ca_file_that_cannot_be_read_is_wrong_use(self) -> None:
+        def missing(data: dict[str, Any]) -> None:
+            data["ca_file"] = str(self.folder / "no-such-ca.pem")
+
+        code, text, err, lines = self.run_runner(edit=missing)
+        self.assertEqual(code, 2, text)
+        self.assertIn("ca_file: must name a readable PEM file with a CA certificate", err)
+        self.assertEqual(lines, [])
+        self.assertEqual(self.install.reached, [])
+
+
 class KeyTest(unittest.TestCase):
     def test_a_renewed_token_and_refresh_token_are_hidden_at_once(self) -> None:
         with FakeInstall() as install:
@@ -1362,5 +1514,7 @@ class KeyTest(unittest.TestCase):
                 key.token()
         # No answer at all: nothing listens on that address any more.
         key = Key("admin", TOKENS["admin"], Hider(), REFRESH["admin"], renewal)
-        with self.assertRaisesRegex(RenewalError, r"could not be renewed \(HTTP 0\)"):
+        with self.assertRaisesRegex(
+            RenewalError, r"could not be renewed \(no answer: the connection was refused\)"
+        ):
             key.token()

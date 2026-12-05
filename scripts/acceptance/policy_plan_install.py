@@ -11,13 +11,20 @@ printed or written. No HTTP call follows a redirect: the answer is the
 redirect itself, so a token never goes to another address.
 
 A login with a refresh token renews its token during the run (:class:`Key`).
+
+HTTPS trusts the system's CA list, or only the CA of ``ca_file`` in the
+stand-in file. A call that gets no HTTP answer says why in plain words
+(:func:`_fault`): the certificate is not trusted, the connection was refused,
+or it timed out.
 """
 
 from __future__ import annotations
 
+import functools
 import http.client
 import json
 import os
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -110,17 +117,50 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-#: The one opener of every HTTP call of the runner.
-_OPENER = urllib.request.build_opener(_NoRedirect)
+@functools.cache
+def opener(ca_file: str | None = None) -> urllib.request.OpenerDirector:
+    """The opener of the runner's HTTP calls. It follows no redirect.
+
+    With *ca_file*, HTTPS trusts only the CA in that PEM file; without it,
+    the system's CA list.
+    """
+    if ca_file is None:
+        return urllib.request.build_opener(_NoRedirect)
+    context = ssl.create_default_context(cafile=ca_file)
+    return urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=context))
+
 
 #: The clock of :class:`Key`, in seconds. A test may replace it.
 _now = time.monotonic
 
 
-def _open(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes, str]:
-    """Send *request*: the HTTP code (0 when there was none), headers, body, kind of fault."""
+def _fault(exc: BaseException) -> str:
+    """Why a call got no full answer, in plain words; else only the kind of fault.
+
+    The words come from this module and from the local TLS check, never from
+    the text of an answer.
+    """
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if not isinstance(reason, BaseException):
+        reason = exc
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        why = reason.verify_message or "certificate verify failed"
+        return f"the server's certificate is not trusted: {why}"
+    if isinstance(reason, ssl.SSLError):
+        return f"the TLS connection failed: {reason.reason or type(reason).__name__}"
+    if isinstance(reason, ConnectionRefusedError):
+        return "the connection was refused"
+    if isinstance(reason, TimeoutError):
+        return f"the connection timed out after {TIMEOUT} seconds"
+    return type(reason).__name__
+
+
+def _open(
+    request: urllib.request.Request, ca_file: str | None = None
+) -> tuple[int, dict[str, str], bytes, str]:
+    """Send *request*: the HTTP code (0 when there was none), headers, body, why it failed."""
     try:
-        with _OPENER.open(request, timeout=TIMEOUT) as answer:
+        with opener(ca_file).open(request, timeout=TIMEOUT) as answer:
             return answer.status, dict(answer.headers.items()), answer.read(), ""
     except urllib.error.HTTPError as exc:
         with exc:
@@ -128,10 +168,19 @@ def _open(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes, 
                 return exc.code, dict(exc.headers.items()), exc.read(), ""
             except (OSError, ValueError, http.client.HTTPException) as fault:
                 # The body broke off, but the HTTP code came: keep it, so a 401 stays a 401.
-                return exc.code, {}, b"", type(fault).__name__
+                return exc.code, {}, b"", _fault(fault)
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        # A broken answer is no answer. Only the kind of fault is kept.
-        return 0, {}, b"", type(exc).__name__
+        # A broken answer is no answer. Only why is kept, never a text of the answer.
+        return 0, {}, b"", _fault(exc)
+
+
+def reach(url: str, ca_file: str | None = None) -> str:
+    """Empty when *url* gives any HTTP answer to a HEAD request; else why not.
+
+    It sends no token and no body, so it changes nothing.
+    """
+    code, _, _, why = _open(urllib.request.Request(url, method="HEAD"), ca_file)
+    return "" if code else why
 
 
 class RenewalError(RuntimeError):
@@ -140,10 +189,14 @@ class RenewalError(RuntimeError):
 
 @dataclass(frozen=True)
 class Renewal:
-    """Where a login renews its token: the token address and the client name of the install."""
+    """Where a login renews its token: the token address and the client name of the install.
+
+    *ca_file*: the CA that HTTPS trusts at the token address (None: the system's CA list).
+    """
 
     token_url: str
     client_id: str
+    ca_file: str | None = None
 
 
 class Key:
@@ -224,12 +277,13 @@ class Key:
             },
             method="POST",
         )
-        code, _, raw, _ = _open(request)
+        code, _, raw, why = _open(request, self._renewal.ca_file)
         body = _json(raw)
         token = body.get("access_token") if isinstance(body, dict) else None
         if code != 200 or not isinstance(token, str) or not token:
+            answer = f"HTTP {code}" if code else f"no answer: {why}"
             raise RenewalError(
-                f"the token of the login {self.name} could not be renewed (HTTP {code})"
+                f"the token of the login {self.name} could not be renewed ({answer})"
             )
         self._hider.add(token)
         refresh = body.get("refresh_token")
@@ -259,13 +313,14 @@ class Reply:
 
 @dataclass
 class Install:
-    """One running install, at *url*."""
+    """One running install, at *url*. HTTPS trusts the CA of *ca_file*, when given."""
 
     url: str
     hider: Hider
     run_ref: str
     cli: str | None = None
     tenant: str | None = None
+    ca_file: str | None = None
     _sessions: dict[str, str] = field(default_factory=dict)
 
     # --- REST ---------------------------------------------------------------
@@ -305,18 +360,21 @@ class Install:
         request = urllib.request.Request(
             self.url.rstrip("/") + path, data=data, headers=headers, method=method
         )
-        return _open(request)
+        return _open(request, self.ca_file)
 
     # --- MCP ----------------------------------------------------------------
 
     def mcp(self, token: str | Key, tool: str, arguments: dict[str, Any], work_ref: str) -> Reply:
         """One MCP ``tools/call``; the body of the reply is the tool's result.
 
-        A renewed token starts its own MCP session.
+        A renewed token starts its own MCP session. When the start gets no
+        HTTP answer, the reply holds why, and the next call starts a session.
         """
 
         def send(value: str) -> Reply:
-            session = self._mcp_session(value)
+            session, why = self._mcp_session(value)
+            if why:
+                return Reply(0, None, why)
             headers = self._mcp_headers(value, work_ref)
             if session:
                 headers["Mcp-Session-Id"] = session
@@ -343,9 +401,13 @@ class Install:
             headers["Meho-Tenant"] = self.tenant
         return headers
 
-    def _mcp_session(self, token: str) -> str:
+    def _mcp_session(self, token: str) -> tuple[str, str]:
+        """The MCP session of *token* and, when its start got no HTTP answer, why.
+
+        Only a start that answered HTTP 200 is kept for the next calls.
+        """
         if token in self._sessions:
-            return self._sessions[token]
+            return self._sessions[token], ""
         headers = self._mcp_headers(token, f"{self.run_ref}-mcp-start")
         start = {
             "jsonrpc": "2.0",
@@ -357,14 +419,17 @@ class Install:
                 "clientInfo": {"name": "policy-plan-e2e", "version": "1"},
             },
         }
-        _, answer_headers, _, _ = self._send("POST", "/mcp", headers, start)
+        code, answer_headers, _, why = self._send("POST", "/mcp", headers, start)
+        if not code:
+            return "", why or "no HTTP answer"
         session = next((v for k, v in answer_headers.items() if k.lower() == "mcp-session-id"), "")
         if session:
             headers["Mcp-Session-Id"] = session
             done = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             self._send("POST", "/mcp", headers, done)
-        self._sessions[token] = session
-        return session
+        if code == 200:
+            self._sessions[token] = session
+        return session, ""
 
     # --- The meho command line ------------------------------------------------
 
@@ -372,12 +437,14 @@ class Install:
         """``meho policy explain ARGS --json`` at this install, in the tenant of the stand-in file.
 
         Reply(0) without a command line. The command line takes the tenant from
-        ``MEHO_TENANT``.
+        ``MEHO_TENANT``. With *ca_file*, ``SSL_CERT_FILE`` names that CA: the
+        meho command line trusts the CA file that variable names on Linux.
         """
         if not self.cli:
             return Reply(0, None, "no command line")
         command = [self.cli, "policy", "explain", *args, "--json", "--backplane", self.url]
-        env = {**os.environ, "MEHO_TENANT": self.tenant} if self.tenant else None
+        extra = {"MEHO_TENANT": self.tenant, "SSL_CERT_FILE": self.ca_file}
+        env = {**os.environ, **{k: v for k, v in extra.items() if v}}
         try:
             done = subprocess.run(
                 command, capture_output=True, text=True, timeout=TIMEOUT, check=False, env=env

@@ -15,11 +15,16 @@ generator, so a wrong rule in the generator shows as a failed line.
 
 The fake also has a token address (:data:`TOKEN_PATH`): it renews a token
 with a refresh token, as the identity provider of an install does.
+
+With *tls*, the fake answers HTTPS with a certificate from a made-up CA of
+its own (:func:`make_ca`), as an install with its own CA does.
 """
 
 from __future__ import annotations
 
 import json
+import ssl
+import subprocess
 import sys
 import threading
 import uuid
@@ -148,10 +153,56 @@ def _relation_kind(column: str) -> str:
     return {"person": "other_person"}.get(column, "any_agent")
 
 
+#: The openssl settings of :func:`make_ca`: no questions, and the parts of a CA
+#: and of a server certificate that a strict TLS check asks for.
+_OPENSSL_CONFIG = """\
+[req]
+distinguished_name = name
+prompt = no
+[name]
+CN = made-up-ca
+[ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+[server]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = IP:127.0.0.1
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+"""
+
+
+def make_ca(folder: Path) -> tuple[Path, ssl.SSLContext]:
+    """A made-up CA, and a server certificate from it for 127.0.0.1, made with openssl.
+
+    Gives the CA's PEM file and the TLS context of a server with that certificate.
+    """
+    (folder / "openssl.cnf").write_text(_OPENSSL_CONFIG, encoding="utf-8")
+
+    def openssl(args: str) -> None:
+        command = ["openssl", *args.split()]
+        subprocess.run(command, cwd=folder, check=True, capture_output=True, timeout=30)
+
+    new_key = "-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -config openssl.cnf"
+    openssl(f"req -x509 {new_key} -extensions ca -days 2 -keyout ca.key -out ca.pem")
+    openssl(f"req -new {new_key} -subj /CN=127.0.0.1 -keyout server.key -out server.csr")
+    openssl(
+        "x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 "
+        "-extfile openssl.cnf -extensions server -out server.pem"
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(folder / "server.pem", folder / "server.key")
+    return folder / "ca.pem", context
+
+
 class FakeInstall:
     """The made-up install. Each knob below breaks one thing."""
 
-    def __init__(self) -> None:
+    def __init__(self, tls: ssl.SSLContext | None = None) -> None:
         self.health: dict[str, Any] = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "on"}
         #: (level, column) whose REST call answers the other way.
         self.wrong_rest_answer: tuple[str, str] | None = None
@@ -165,6 +216,8 @@ class FakeInstall:
         self.redirect: tuple[int, str] | None = None
         #: Logins whose previews answer HTTP 500.
         self.preview_fails: set[str] = set()
+        #: Logins whose previews get no HTTP answer: the connection closes first.
+        self.preview_drops: set[str] = set()
         #: op_id -> the status its preview answers with HTTP 200.
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
@@ -224,8 +277,15 @@ class FakeInstall:
         self.log: list[dict[str, Any]] = []
         self.requests: dict[str, dict[str, Any]] = {}
         self.rows: dict[str, dict[str, Any]] = {}
+        #: The path of each HEAD request: the runner's check that a place answers.
+        self.reached: list[str] = []
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        scheme = "http"
+        if tls is not None:
+            # A client that does not trust the certificate ends the handshake: no route runs.
+            self._server.socket = tls.wrap_socket(self._server.socket, server_side=True)
+            scheme = "https"
+        self.url = f"{scheme}://127.0.0.1:{self._server.server_address[1]}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
     def __enter__(self) -> FakeInstall:
@@ -453,6 +513,12 @@ class FakeInstall:
             def do_POST(self) -> None:
                 install.route(self, "POST", self._body())
 
+            def do_HEAD(self) -> None:
+                install.reached.append(self.path)
+                self.send_response(405)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
         return Handler
 
     def route(self, h: Any, method: str, body: Any) -> None:
@@ -510,6 +576,9 @@ class FakeInstall:
             h.send_header("Content-Length", "100")
             h.end_headers()
             h.wfile.write(b'{"de')
+            h.close_connection = True
+            return
+        if path == "/api/v1/operations/preview" and login in self.preview_drops:
             h.close_connection = True
             return
         if path == "/api/v1/operations/preview" and login in self.preview_fails:

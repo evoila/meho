@@ -312,9 +312,10 @@ FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d
 # The pinned base can carry a Debian trixie package that Trivy flags as
 # fixable CRITICAL/HIGH, with the fix already served by the trixie security
 # apt repo but NOT yet in a rebuilt upstream python:3.14-slim manifest. Then
-# a base-digest bump alone cannot clear it. (As of this layer's last touch the
-# pinned base, built 2026-11-24, is the newest python:3.14-slim and still
-# ships libzstd1 1.5.7+dfsg-1, below the trixie security fix.)
+# a base-digest bump alone cannot clear it. (At this layer's last touch, on
+# 2026-12-05, the pinned base, built 2026-11-24, is the newest
+# python:3.14-slim; its libzstd1 and OpenSSL packages are below the floors
+# listed below.)
 # Rather than publish a release image with a known fixable CRITICAL/HIGH, we
 # upgrade just those already-present binaries to the trixie security version in
 # one apt layer (indexes dropped in the same RUN, so no apt metadata persists
@@ -337,11 +338,13 @@ FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d
 #
 # Source package (binaries in `pkgs`) and floor:
 #   libzstd (libzstd1)        >= 1.5.7+dfsg-1+deb13u1
+#   openssl (libssl3t64, openssl, openssl-provider-legacy)
+#                             >= 3.5.10-1~deb13u1
 # Drop a package from `pkgs` once a base-digest bump lands a rebuilt base
 # already carrying it at (or above) its floor, and drop a floor once no
 # package of its source is left. When `pkgs` is empty, drop this layer.
 RUN set -eu; \
-    pkgs='libzstd1'; \
+    pkgs='libzstd1 libssl3t64 openssl openssl-provider-legacy'; \
     apt-get update; \
     apt-get install -y --no-install-recommends --only-upgrade $pkgs; \
     rm -rf /var/lib/apt/lists/*; \
@@ -350,6 +353,7 @@ RUN set -eu; \
       pkg="${row%%|*}"; rest="${row#*|}"; src="${rest%%|*}"; have="${rest#*|}"; \
       case "${src}" in \
         libzstd)    floor='1.5.7+dfsg-1+deb13u1' ;; \
+        openssl)    floor='3.5.10-1~deb13u1' ;; \
         *) echo "ERROR: ${pkg} (source ${src}) has no security floor in this layer -- add one to the case list" >&2; exit 1 ;; \
       esac; \
       if ! dpkg --compare-versions "${have}" ge "${floor}"; then \

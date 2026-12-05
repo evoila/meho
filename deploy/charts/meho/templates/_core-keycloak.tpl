@@ -15,7 +15,9 @@ values, so the parent checks:
   PostgreSQL (`corePostgres.enabled: false`) the host is required, and so is
   a password Secret or an admin Secret for the Job that makes the database;
   a made password Secret keeps the key `password`; a verified TLS mode
-  needs the CA ConfigMap, and the CA ConfigMap needs a verified TLS mode.
+  needs the CA ConfigMap, and the CA ConfigMap needs a verified TLS mode;
+- that CA ConfigMap is not `<release>-core-ca` while the chart makes the
+  TLS certificate: the install keeps that name for its own CA.
 */}}
 {{- define "meho.coreKeycloakChecks" -}}
 {{- if and .Values.ingress.enabled (ne .Values.coreKeycloak.hostname .Values.ingress.host) -}}
@@ -27,6 +29,9 @@ values, so the parent checks:
 {{- end -}}
 {{- end -}}
 {{- $db := .Values.coreKeycloak.database -}}
+{{- if and (include "meho.core.makesTls" .) (eq $db.caBundle.configMapName (include "meho.core.caConfigMap" .)) -}}
+{{- fail (printf "coreKeycloak.database.caBundle.configMapName must not be %q: the install keeps that name for the CA of its own certificate. Name the ConfigMap with the CA of your PostgreSQL." $db.caBundle.configMapName) -}}
+{{- end -}}
 {{- if .Values.corePostgres.enabled -}}
 {{- if or (ne $db.name "keycloak") (ne $db.user "keycloak") $db.passwordSecret.name (ne $db.passwordSecret.key "password") $db.create.enabled $db.sslMode $db.caBundle.configMapName -}}
 {{- fail "coreKeycloak.database.name, user, passwordSecret.name, passwordSecret.key, sslMode, caBundle.configMapName and create.enabled are only for your own PostgreSQL: leave them unset while corePostgres.enabled is on (the built-in PostgreSQL makes the database and the role itself)." -}}

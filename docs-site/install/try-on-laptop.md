@@ -185,12 +185,11 @@ To watch it from a second terminal: `kubectl -n meho get pods -w`.
 ## Step 5: Check that MEHO answers
 
 The install made a self-signed certificate for `meho.localhost`. Save
-the certificate of the authority that signed it, and ask MEHO for its
-health:
+the certificate of the authority that signed it (it is in the ConfigMap
+`meho-core-ca`, because it is not secret), and ask MEHO for its health:
 
 ```bash
-kubectl -n meho get secret meho-core-tls -o jsonpath='{.data.ca\.crt}' \
-  | base64 -d > meho-ca.crt
+kubectl -n meho get configmap meho-core-ca -o jsonpath='{.data.ca\.crt}' > meho-ca.crt
 curl -fsS --cacert meho-ca.crt https://meho.localhost/healthz; echo
 ```
 

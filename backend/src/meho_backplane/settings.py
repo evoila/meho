@@ -2630,6 +2630,11 @@ class Settings(BaseModel):
     # triggers can match them. Off by default: nothing is written and nothing
     # else changes. Set via ``CHECKS_AGENT_EVENTS``.
     checks_agent_events: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    # With this switch on, the stored result of a check run whose call failed
+    # also names the HTTP status of the call, or the phase when no HTTP
+    # answer came. Off by default: the result is as before. Set via
+    # ``CHECKS_FAILED_CALL_DETAILS``.
+    checks_failed_call_details: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # With this switch on, the results of a runner count like the results of a
     # central check: they set the state of the check, show on the dashboard,
     # send mails and can start the investigator. Off by default: results are
@@ -4014,6 +4019,7 @@ def get_settings() -> Settings:
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_agent_events=parse_bool_env(os.environ.get("CHECKS_AGENT_EVENTS", "false")),
+        checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
         runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
         runner_check_results_retention_days=int(
             os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),

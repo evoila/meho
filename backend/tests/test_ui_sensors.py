@@ -141,6 +141,7 @@ def _seed_sensor(
     last_value: Any = 3,
     op_id: str = "vmware.vm.list",
     evaluated: bool = True,
+    last_evidence: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     """Insert a Sensor ORM row directly (no connector / descriptor round-trip)."""
     now = datetime.now(UTC)
@@ -171,7 +172,9 @@ def _seed_sensor(
                     for_seconds=0,
                     last_state=last_state,
                     last_value=last_value if evaluated else None,
-                    last_evidence={"observed": last_value} if evaluated else None,
+                    last_evidence=(
+                        (last_evidence or {"observed": last_value}) if evaluated else None
+                    ),
                     last_evaluated_at=(now - timedelta(seconds=30)) if evaluated else None,
                     state_since=(now - timedelta(hours=1)) if evaluated else None,
                     identity_sub="__sensor__",
@@ -276,6 +279,29 @@ def test_list_renders_uncomposed_sensor() -> None:
         mock.stop()
     assert response.status_code == 200, response.text
     assert "orphan-sensor" in response.text
+
+
+def test_list_shows_the_http_status_of_a_failed_call() -> None:
+    """A Sensor whose last call got HTTP 404 shows the status in its row."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_sensor(
+        tenant_id=_TENANT_A,
+        name="vm-count",
+        last_state="unknown",
+        last_value=None,
+        last_evidence={
+            "reason": "dispatch_not_ok",
+            "dispatch_status": "error",
+            "http_status": 404,
+        },
+    )
+    client, mock = _client_with_role(tenant_id=_TENANT_A)
+    try:
+        response = client.get("/ui/sensors")
+    finally:
+        mock.stop()
+    assert response.status_code == 200, response.text
+    assert 'data-testid="sensor-failed-call">Call failed: HTTP 404</div>' in response.text
 
 
 def test_list_last_state_uses_five_state_badge() -> None:

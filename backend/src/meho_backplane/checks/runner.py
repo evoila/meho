@@ -174,6 +174,11 @@ from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
 from meho_backplane.operations.dispatcher import dispatch
+from meho_backplane.operations.failed_call import (
+    FailedCall,
+    FailedCallCapture,
+    failed_call_capture_var,
+)
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
 from meho_backplane.operations.reducer import FullResultCapture, full_result_capture_var
 from meho_backplane.operations.shutdown_drain import is_draining
@@ -404,44 +409,16 @@ def own_error_word(value: object) -> str | None:
     return value if isinstance(value, str) and _OWN_WORD.fullmatch(value) else None
 
 
-def _failed_call_evidence(result: OperationResult) -> dict[str, object]:
-    """The evidence of a call that did not end ``ok``, with only text MEHO writes.
+def _failed_call_evidence(call: FailedCall | None) -> dict[str, object]:
+    """The HTTP status, or the phase, of the call that failed.
 
-    The error text of a dispatch result can hold the vendor's own words, and
-    a vendor can repeat the request path there. A check result is shown on
-    the console pages, in the mail and in the investigator's briefing, so it
-    keeps only MEHO's own short sentence: the error code, the error class,
-    and the HTTP status or the phase. Each of them is kept only when it is
-    a number or a short word. The caller of the operation still gets
-    the full error. ``dispatch_error`` starts with ``<error_code>: <class>.``,
-    the shape the reach check of :mod:`meho_backplane.connectors.spaces.drift`
-    reads.
+    Only the facts the call had: a call with an HTTP answer has no phase,
+    and a call with no answer has no status.
     """
-    extras = result.extras or {}
-    code = own_error_word(extras.get("error_code")) or result.status
-    status = extras.get("http_status")
-    http_status = status if isinstance(status, int) and not isinstance(status, bool) else None
-    phase = own_error_word(extras.get("phase"))
-    if http_status is not None:
-        sentence = f"The call to the target failed with HTTP {http_status}."
-    elif phase is not None:
-        sentence = f"The call to the target failed in the {phase} phase."
-    elif result.status == "error":
-        sentence = "The call to the target failed."
-    else:
-        sentence = f"The call ended with status {result.status}."
-    exception_class = own_error_word(extras.get("exception_class"))
-    head = f"{code}: {exception_class}." if exception_class else f"{code}:"
-    evidence: dict[str, object] = {
-        "dispatch_status": result.status,
-        "dispatch_error": f"{head} {sentence} {CHECK_ERROR_TEXT_NOTE}",
-        "error_code": code,
-    }
-    if http_status is not None:
-        evidence["http_status"] = http_status
-    if phase is not None:
-        evidence["phase"] = phase
-    return evidence
+    if call is None:
+        return {}
+    facts = {"http_status": call.http_status, "phase": call.phase}
+    return {key: value for key, value in facts.items() if value is not None}
 
 
 def _target_resolution_outcome(envelope: dict[str, object]) -> AssertionOutcome:
@@ -564,6 +541,8 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             # the shortened result, so the rule runs over every row.
             capture = FullResultCapture()
             token = full_result_capture_var.set(capture)
+            failed = FailedCallCapture()
+            failed_token = failed_call_capture_var.set(failed)
             # A Sensor always reads the default view, with secret values
             # hidden. The create, edit and import checks refuse
             # ``reveal_secret``; a stored row that has it runs without it.
@@ -577,6 +556,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
                     params=params,
                 )
             finally:
+                failed_call_capture_var.reset(failed_token)
                 full_result_capture_var.reset(token)
     except TimeoutError:
         return _unknown_outcome(
@@ -591,7 +571,20 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         return _unknown_outcome("dispatch_error", error=str(exc))
 
     if result.status != "ok":
-        return _unknown_outcome("dispatch_not_ok", **_failed_call_evidence(result))
+        extra: dict[str, object] = {}
+        if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:
+            extra["error_code"] = AUTH_FAILED_ERROR_CODE
+        return _unknown_outcome(
+            "dispatch_not_ok",
+            dispatch_status=result.status,
+            dispatch_error=result.error,
+            **(
+                _failed_call_evidence(failed.call)
+                if get_settings().checks_failed_call_details
+                else {}
+            ),
+            **extra,
+        )
 
     try:
         spec = AssertionSpec.model_validate(snap.assertion)

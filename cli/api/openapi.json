@@ -5482,7 +5482,7 @@
           "connectors"
         ],
         "summary": "List Imported Groups Endpoint",
-        "description": "List every group with an imported operation, its confirmation and its counts.\n\n``enabled_op_count`` counts the imported operations of the group whose\n``is_enabled`` is true, the value the connector review read shows as\n``is_enabled``; a tenant's own setting for a built-in operation is not\npart of it. ``undeclared_op_count`` counts the imported operations of the\ngroup with an empty stored fact; every call of such an operation waits\nfor a person. ``attributes_confirmed_at`` is a UTC time with its offset.\n``connectors`` holds, per connector, the imported operations in no group.\nThe answer is not paged.",
+        "description": "List every group with an imported operation, its confirmation and its counts.\n\n``enabled_op_count`` counts the imported operations of the group whose\n``is_enabled`` is true, the value the connector review read shows as\n``is_enabled``; a tenant's own setting for a built-in operation is not\npart of it. ``undeclared_op_count`` counts the imported operations of the\ngroup with an empty stored fact; every call of such an operation waits\nfor a person. ``attributes_confirmed_at`` is a UTC time with its offset.\n``connectors`` holds, per connector, the imported operations in no group\nand, in ``ungrouped_undeclared_op_count``, the ones of them with an empty\nstored fact.\nThe answer is not paged.",
         "operationId": "list_imported_groups_endpoint_api_v1_connectors_imported_groups_get",
         "parameters": [
           {
@@ -19579,13 +19579,56 @@
         }
       }
     },
+    "/ui/connectors/registry/{connector_id}/review/ungrouped": {
+      "get": {
+        "tags": [
+          "ui-connectors"
+        ],
+        "summary": "Ui Connectors Registry Review Ungrouped",
+        "description": "``GET .../{connector_id}/review/ungrouped`` -- the imported operations in no group.",
+        "operationId": "ui_connectors_registry_review_ungrouped_ui_connectors_registry__connector_id__review_ungrouped_get",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/connectors/registry/{connector_id}/review/confirm-groups": {
       "post": {
         "tags": [
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Review Confirm Groups",
-        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups are read from the form, so this route takes no\ndependency that FastAPI could read as the body.",
+        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups and the ticked line of the operations in no group\nare read from the form, so this route takes no dependency that FastAPI\ncould read as the body.",
         "operationId": "ui_connectors_registry_review_confirm_groups_ui_connectors_registry__connector_id__review_confirm_groups_post",
         "parameters": [
           {
@@ -39495,6 +39538,11 @@
           "ungrouped_imported_op_count": {
             "type": "integer",
             "title": "Ungrouped Imported Op Count"
+          },
+          "ungrouped_undeclared_op_count": {
+            "type": "integer",
+            "title": "Ungrouped Undeclared Op Count",
+            "description": "The imported operations in no group with an empty stored fact. Every call of such an operation waits for a person until an Admin confirms the line 'Operations in no group' in the console review drawer."
           }
         },
         "type": "object",
@@ -39502,7 +39550,8 @@
           "connector_id",
           "product",
           "scope",
-          "ungrouped_imported_op_count"
+          "ungrouped_imported_op_count",
+          "ungrouped_undeclared_op_count"
         ],
         "title": "ImportedConnectorRow",
         "description": "One connector with an imported operation: how many are in no group."

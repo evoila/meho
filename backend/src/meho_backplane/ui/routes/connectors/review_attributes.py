@@ -7,8 +7,8 @@ For one group the drawer shows who confirmed the attributes of its imported
 operations and when, or that nobody did. For each imported operation it shows
 MEHO's suggestion
 (:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggestion_for`).
-It names each operation that an import found to delete while the stored
-answer says it does not: such an operation clears the group's mark.
+It lists each operation that the import says deletes while its stored
+answer says it does not delete.
 An Admin confirms the group "as suggested" with one button.
 
 The click needs a fresh sign-in: the console check of a direct change

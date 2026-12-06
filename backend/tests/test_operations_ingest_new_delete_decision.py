@@ -7,7 +7,8 @@ A person confirms a group, so its stored answers say an operation does not
 delete. When a later import of a changed API file decides that the operation
 deletes (here: only its ``operationId`` changes to a delete name), MEHO clears
 the group's mark and writes one audit row that names the group and the
-operation. The stored answers, the stored level and the approval flag stay.
+operation. Clearing the confirm keeps the stored answers; the import itself
+can raise the stored level or turn approval on, as every import does.
 Only a change from "no" to "yes" does this: a new import of the same file
 keeps the mark.
 """
@@ -52,6 +53,7 @@ _CONNECTOR_ID = f"{_IMPL_ID}-{_VERSION}"
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007895")
 _LIST = "GET:/items"
 _ACTION = "POST:/items/{id}/action"
+_OTHER = "POST:/items/{id}/other"
 _PERSON = "person-7895"
 
 _CATALOG = f"""
@@ -75,6 +77,7 @@ _PROPOSE = json.dumps(
     ]
 )
 _ASSIGN = json.dumps({_LIST: "items", _ACTION: "items"})
+_ASSIGN_TWO = json.dumps({_LIST: "items", _ACTION: "items", _OTHER: "items"})
 
 
 def _spec(operation_id: str, summary: str = "Run an action on an item") -> str:
@@ -95,6 +98,21 @@ paths:
         - {{name: id, in: path, required: true, schema: {{type: string}}}}
       responses: {{"204": {{description: Done.}}}}
 """
+
+
+def _two_actions_spec(action_id: str, other_id: str) -> str:
+    return (
+        _spec(action_id)
+        + f"""
+  /items/{{id}}/other:
+    post:
+      operationId: {other_id}
+      summary: Run another action on an item
+      parameters:
+        - {{name: id, in: path, required: true, schema: {{type: string}}}}
+      responses: {{"204": {{description: Done.}}}}
+"""
+    )
 
 
 class _StubLlm:
@@ -203,6 +221,26 @@ async def _audit_rows() -> list[AuditLog]:
         return list(found.scalars())
 
 
+async def _drawer() -> tuple[Any, str]:
+    """The drawer's view of the group, and the group body the drawer renders from it."""
+    payload = await ReviewService(_operator()).get_review_payload(_CONNECTOR_ID, _TENANT)
+    attributes = await load_group_attributes(payload, "items")
+    html = (
+        get_templates()
+        .env.get_template("connectors/_review_group_body.html")
+        .render(
+            connector_id=_CONNECTOR_ID,
+            group_key="items",
+            ops=[],
+            attributes=attributes,
+            is_tenant_admin=False,
+            can_confirm=False,
+            csrf_token="",
+        )
+    )
+    return attributes, html
+
+
 def _policy(rows: dict[str, EndpointDescriptor]) -> dict[str, tuple[Any, ...]]:
     return {
         op_id: (row.safety_level, row.requires_approval, row.is_enabled, row.op_class)
@@ -306,34 +344,55 @@ async def test_new_operation_id_with_a_delete_name_ends_a_persons_mark(
 
 
 @pytest.mark.asyncio
-async def test_the_review_names_the_operation_that_ends_the_mark(
+async def test_drawer_of_a_mixed_group_asks_for_a_confirm_without_a_claim_on_other_calls(
     embedding: AsyncMock,
 ) -> None:
     await _first_import(embedding)
     await _confirm()
     await _import(embedding, _spec("DeleteItem"))
 
-    payload = await ReviewService(_operator()).get_review_payload(_CONNECTOR_ID, _TENANT)
-    attributes = await load_group_attributes(payload, "items")
+    attributes, html = await _drawer()
 
+    rows = await _rows()
+    assert rows[_LIST].effect == "read"
+    assert rows[_LIST].deletes is False
     assert attributes.confirmed_by is None
     assert attributes.new_deletes == [_ACTION]
-    html = (
-        get_templates()
-        .env.get_template("connectors/_review_group_body.html")
-        .render(
-            connector_id=_CONNECTOR_ID,
-            group_key="items",
-            ops=[],
-            attributes=attributes,
-            is_tenant_admin=False,
-            can_confirm=False,
-            csrf_token="",
-        )
-    )
     assert "data-attributes-not-confirmed" in html
+    assert "This group needs a confirm by an Admin" in html
+    assert "a later import changed what MEHO found" in html
+    assert "waits" not in html
     assert "data-attributes-new-deletes" in html
+    assert "The import says these operations delete" in html
     assert _ACTION in html
+    assert _LIST not in html.split("data-attributes-new-deletes", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_drawer_lists_every_operation_the_import_says_deletes_against_a_stored_no(
+    embedding: AsyncMock,
+) -> None:
+    await _import(
+        embedding, _two_actions_spec("DeleteItem", "runOther"), llm=[_PROPOSE, _ASSIGN_TWO]
+    )
+    await _confirm(await _explicit_answers())
+    assert (await _rows())[_ACTION].deletes is False
+
+    await _import(embedding, _two_actions_spec("DeleteItem", "DeleteOther"))
+
+    (audit,) = await _audit_rows()
+    assert [change["op_id"] for change in audit.payload["changes"]] == [_OTHER]
+    rows = await _rows()
+    for op_id in (_ACTION, _OTHER):
+        assert rows[op_id].deletes_at_import is True
+        assert rows[op_id].deletes is False
+    attributes, html = await _drawer()
+    assert attributes.confirmed_by is None
+    assert attributes.new_deletes == [_ACTION, _OTHER]
+    assert (
+        "The import says these operations delete, but their stored answer says they do not" in html
+    )
+    assert f"{_ACTION}, {_OTHER}" in html
 
 
 @pytest.mark.asyncio
@@ -349,8 +408,7 @@ async def test_confirm_as_suggested_after_the_change_stores_the_delete(
     rows = await _rows()
     assert rows[_ACTION].deletes is True
     assert (await _group()).attributes_confirmed_by == _PERSON
-    payload = await ReviewService(_operator()).get_review_payload(_CONNECTOR_ID, _TENANT)
-    assert (await load_group_attributes(payload, "items")).new_deletes == []
+    assert (await _drawer())[0].new_deletes == []
 
 
 @pytest.mark.asyncio

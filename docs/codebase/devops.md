@@ -4393,6 +4393,10 @@ Own pools have no `gh` program: a job that needs it installs it in a step.
 
 Every workflow that runs on `pull_request` also has `concurrency` with
 `cancel-in-progress`, so a new push cancels the run of the old commit.
+In `compat-gates.yml` only the runs for new commits share a group, so a
+new commit cancels the run of the old one. A run for a label or a text change has a group of its own
+(made from its run id), so it is never cancelled; see
+`docs/codebase/compat-gates.md`.
 For `merge_group` it is always off, because a cancelled queue check
 fails the merge. `test_pull_request_workflows_cancel_old_runs_but_not_merge_group`
 checks this.

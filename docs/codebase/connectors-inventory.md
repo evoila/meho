@@ -378,6 +378,8 @@ Per source:
   every virtual hard disk, so no disk is `independent`.
   Hyper-V allows two VMs with the same name, and the per-VM reads find a VM
   by name, so for a repeated name those reads are skipped (`not_supported`).
+  A disk whose path does not start with a drive letter, a colon and a slash
+  is not read: the step stores `not_supported` for that disk and keeps the VM.
 - **Proxmox VE.** Only `proxmox.api.get`: `nodes`, `nodes/{node}/qemu`,
   each VM's `config` and `snapshot`, and for a running VM with the guest
   agent on, `agent/get-osinfo`. Cores are cores times sockets. `ovmf` is

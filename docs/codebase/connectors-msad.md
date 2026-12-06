@@ -102,7 +102,7 @@ central-dial / on-site only).
 | `msad.computer.delete` | **dangerous** | **yes** | `Remove-ADComputer -Confirm:$false` |
 | `msad.ou.list` | safe | no | `Get-ADOrganizationalUnit -Filter *` (capped) |
 | `msad.ou.create` | caution | no | `New-ADOrganizationalUnit` |
-| `msad.ou.move` | caution | no | `Move-ADObject` |
+| `msad.ou.move` | dangerous | no | `Move-ADObject` |
 | `msad.group.create` | dangerous | **yes** | `New-ADGroup` (returns an existing group with `created: false`) |
 | `msad.ou.grant-create-child` | dangerous | **yes** | `Get-Acl` / `Set-Acl` on `AD:\<dn>` with an `ActiveDirectoryAccessRule` (like `dsacls /I:T /G group:CC;<class>`) |
 | `msad.ou.revoke-create-child` | dangerous | **yes** | removes that rule again |
@@ -135,6 +135,17 @@ need a written reason; the REST API and the CLI also need a fresh sign-in. The
 edit is written to the audit log. After it, a person's call in the web
 console still waits, because these two are `dangerous`. A standing grant or a
 run approval does not cover them.
+
+`ou.move` is `dangerous` and declares `changes_rights=True`. The object
+takes the rights it inherits from its new parent, so a move changes who has
+access to it. Its approval flag stays off, like `user.create`. A person's
+call in the web interface waits for an approval click, as for every
+`dangerous` op. A call made with a token waits too, with one difference:
+with the switch `CUSTOM_POLICY` off, a service login with a matching
+standing grant runs the move at once. With `CUSTOM_POLICY` on, the change
+of rights in the domain waits by the fixed rule `target_rights_waits`, and
+no standing grant covers it. A
+satellite runner does not run it.
 
 The three `dangerous` ops (`user.delete`, `group.delete`, `computer.delete`) are
 `requires_approval=True` — a dispatch parks at `needs-approval` for a human

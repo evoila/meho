@@ -671,7 +671,7 @@
     "wsfc-ssh-2022.x wsfc.witness.set": "1111 1111 1111 1111 1111"
   },
   "full_answers_how": "Every built-in operation, the whole answer of preview_dispatch for an agent of the tenant, a target of the row's product and version, and no params; CUSTOM_POLICY and PREVIEW_TYPED_WRITES off, POLICY_CLASSIFICATION on. The keyed fields preview_hash and params_digest are left out: their key is new in every process. unmoved_answers_sha256: one sha256 of the answers of every operation that does not move its level, together, as one JSON object sorted by connector and operation. full_answers_moved: the whole answer of each operation that moves its level.",
-  "unmoved_answers_sha256": "13b77749c5a447c218a476f1c83caeb358f4e0f8aef258a8d22084b1cf86d1dc",
+  "unmoved_answers_sha256": "306224da5caf61e910363ffe70202f24d0bc2ade631723eca900001b15e196a3",
   "full_answers_moved": {
     "azure-arm-2026.10 azure.migrate.group.create": {
       "connector_id": "azure-arm-2026.10",
@@ -2211,6 +2211,22 @@
       "source_kind": "typed",
       "status": "error"
     },
+    "msad-ssh-2022.x msad.ou.move": {
+      "connector_id": "msad-ssh-2022.x",
+      "error": "preview_unavailable: op 'msad.ou.move' is source_kind='typed', not an HTTP-ingested op -- it runs a typed/composite handler with no single literal HTTP request to preview. The dispatch-request preview covers source_kind='ingested' ops only.",
+      "extras": {
+        "error_code": "preview_unavailable",
+        "reason": "not_ingested",
+        "source_kind": "typed"
+      },
+      "op_id": "msad.ou.move",
+      "policy_reason": "verdict=needs-approval; source=safety_level default (caution)",
+      "policy_verdict": "needs-approval",
+      "requires_approval": false,
+      "safety_level": "caution",
+      "source_kind": "typed",
+      "status": "unavailable"
+    },
     "msad-ssh-2022.x msad.ou.revoke-create-child": {
       "connector_id": "msad-ssh-2022.x",
       "error": "invalid_params: params failed the operation's parameter_schema; fix the params shape (see extras.validation_errors) before previewing.",
@@ -2971,7 +2987,7 @@
     }
   },
   "shadow_how": "The same answers with POLICY_ENGINE_SHADOW on: it adds the fields policy_rule and approvers and changes no other field. unmoved_answers_sha256_shadow: one sha256 of the answers of every operation that does not move its level, made as unmoved_answers_sha256. policy_rules_moved_shadow: the policy_rule of each operation that moves its level.",
-  "unmoved_answers_sha256_shadow": "50f9617b854f313a28f068763eb416412372fa6ee3d832622452eac91ed72333",
+  "unmoved_answers_sha256_shadow": "ed93ab1bc0d6d613547b03663497df97239358e2c33ef159b0d3cf50d606bd9f",
   "policy_rules_moved_shadow": {
     "azure-arm-2026.10 azure.migrate.group.create": {
       "decided": false,
@@ -3334,6 +3350,12 @@
       "text": "risk level caution: a call made with a token runs only safe operations at once"
     },
     "msad-ssh-2022.x msad.ou.grant-create-child": {
+      "decided": false,
+      "rule_id": "token_runs_only_safe",
+      "source": "floor",
+      "text": "risk level caution: a call made with a token runs only safe operations at once"
+    },
+    "msad-ssh-2022.x msad.ou.move": {
       "decided": false,
       "rule_id": "token_runs_only_safe",
       "source": "floor",

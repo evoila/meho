@@ -529,7 +529,7 @@ async def test_a_group_with_a_row_of_a_missing_package_stores_nothing() -> None:
     assert waiting["alpha"].imported_op_count == 1
     before = await _state()
 
-    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
+    with pytest.raises(AttributesNotConfirmableError, match="group 'alpha': 1 operation of"):
         await ReviewService(_operator()).confirm_groups_as_suggested(
             _CONNECTOR_ID,
             {key: group.check for key, group in waiting.items()},

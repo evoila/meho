@@ -9,7 +9,8 @@ connector that still wait
 per group the number of imported operations, how many are switched on, and
 what "as suggested" stores, in counts. An Admin ticks groups and confirms
 them in one step. A group with an operation whose suggestion has no delete
-answer has no tick box.
+answer, or with an imported operation of a connector package that is not
+installed, has no tick box.
 
 Both routes check the read role of the drawer first
 (:func:`~meho_backplane.ui.routes.connectors.review_drawer._require_review_role`).

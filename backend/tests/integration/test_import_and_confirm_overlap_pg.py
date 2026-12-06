@@ -695,8 +695,8 @@ async def test_confirmation_does_not_wait_for_the_grouping_model(
     assert group.attributes_confirmed_by == "person-b"
 
 
+@pytest.mark.usefixtures("pg_engine")
 async def test_an_edit_during_the_bulk_confirm_waits_and_sees_the_confirmed_group(
-    pg_engine: None,  # noqa: F811 — fixture
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The bulk step checks the group, then an edit switches on one of its operations.

@@ -2242,3 +2242,41 @@ def test_a_reader_gets_the_same_refusal_for_the_table_of_an_old_copy_and_a_missi
 
     assert old_copy.status_code == missing.status_code == 403
     assert old_copy.text == missing.text
+
+
+def test_select_all_skips_a_group_with_a_row_of_a_package_that_is_not_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(
+        tenant_id=_TENANT_A,
+        groups=_THREE_GROUPS,
+        op_ids=(_OP_ID, "GET:/api/v1/resource/hidden"),
+    )
+    _set_owner_package("GET:/api/v1/resource/hidden", "meho-connector-not-installed")
+
+    table = _waiting_table().text
+    select_all = re.findall(r'name="group"\s+value="([^"]+)"', table)
+    response = _bulk_click(monkeypatch, select_all)
+
+    assert "Groups not confirmed (3)" in table
+    assert "data-bulk-unconfirmable" in table
+    assert "1 group" in table
+    assert "belongs to a connector package that is not installed" in table
+    assert sorted(value.partition(":")[2] for value in select_all) == ["clusters", "nodes"]
+    assert response.status_code == 200, response.text
+    assert "Confirmed 2 groups" in response.text
+    assert _confirmed_by_group() == {"resources": None, "clusters": _OP_ADMIN, "nodes": _OP_ADMIN}
+
+    async def _audited_groups() -> list[str]:
+        async with get_sessionmaker()() as session:
+            rows = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.path == "meho_connector_confirm_group_attributes"
+                    )
+                )
+            ).scalars()
+            return sorted(row.payload["group_key"] for row in rows)
+
+    assert asyncio.run(_audited_groups()) == ["clusters", "nodes"]

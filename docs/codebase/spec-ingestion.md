@@ -1742,9 +1742,11 @@ the operation.
   on, and what "as suggested" stores, in counts: read, change, delete,
   credential, address from the caller. Groups with a delete, a credential
   or an address from the caller come first. A group with an operation
-  whose suggestion has no delete answer has no tick box: its row says it
-  needs a new import of the API file or the person's own answers, and a
-  line above the table says how many such groups there are. An Admin
+  whose suggestion has no delete answer, or with an imported operation of
+  a connector package that is not installed, has no tick box: its row says
+  why (a new import of the API file or the person's own answers; or the
+  package that is not installed), and a line above the table says how many
+  such groups there are. An Admin
   ticks the other groups (or "select all"); the button names the totals
   (`static/src/app/review-bulk-confirm.js`). The click
   (`POST .../review/confirm-groups`) needs a web session, the CSRF token
@@ -1755,8 +1757,9 @@ the operation.
   order of the row id. The locks hold until the commit: an edit of one of
   these operations (for example `meho connector edit-op --enable`) that
   comes in during the step waits, and then sees the confirmed group. Then,
-  for each ticked group, it refuses a group with an
-  operation that has no delete answer, and checks the group against the
+  for each ticked group, it refuses by name a group with an
+  operation that has no delete answer or with an imported operation of a
+  connector package that is not installed, and checks the group against the
   check value the page showed: a hash of the group's id, the scope of its
   copy of the connector, its mark, and of each imported operation: its op
   id, whether it is switched on, and what "as suggested" stores. A group
@@ -1764,8 +1767,7 @@ the operation.
   groups changed since this page was built; load it again": the click
   resolves to another copy of the connector, the group is gone, an
   operation joined or left the group, an operation was switched on or off
-  or its suggestion changed, the group has a new mark, or the group holds
-  an imported operation of a connector package that is not installed.
+  or its suggestion changed, or the group has a new mark.
   Then it runs
   `confirm_group` once per group, in one transaction, and writes one
   `meho_connector_confirm_group_attributes` audit row per group with

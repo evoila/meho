@@ -14,9 +14,10 @@
   caller come first. An Admin ticks groups and confirms them in one step;
   ``review-bulk-confirm.js`` keeps "select all" and the totals on the button
   up to date. Each tick box sends ``<check value>:<group key>``. A group with
-  an operation whose suggestion has no delete answer has no tick box: its
-  row says it needs a new import of the API file or the person's own
-  answers, and a line above the table counts such groups. The section loads
+  an operation whose suggestion has no delete answer, or with an imported
+  operation of a connector package that is not installed, has no tick box:
+  its row says why (``WaitingGroup.why_not_confirmable``), and a line above
+  the table counts such groups. The section loads
   again after a single group is confirmed (``meho:review-group-confirmed``).
 
   Context contract:
@@ -54,10 +55,7 @@
     {% if unconfirmable %}
       <p class="text-xs text-warning mt-1" data-bulk-unconfirmable>
         {{ unconfirmable }} group{{ "" if unconfirmable == 1 else "s" }}
-        {{ "holds" if unconfirmable == 1 else "hold" }} an operation whose delete answer MEHO
-        does not know. Import the API file again, or confirm
-        {{ "it" if unconfirmable == 1 else "them" }} with your own answers
-        (<span class="font-mono">meho connector confirm-group --file</span>).
+        cannot be confirmed in one step; the row of each says why.
       </p>
     {% endif %}
     <form
@@ -107,11 +105,8 @@
                   {{ group.name }}
                   <span class="font-mono text-subtle">{{ group.group_key }}</span>
                   {% if not group.confirmable %}
-                    <span class="block text-xs text-warning" data-needs-new-import>
-                      Needs a new import of the API file, or your own answers:
-                      MEHO does not know whether
-                      {{ group.unknown_deletes | length }}
-                      operation{{ "" if group.unknown_deletes | length == 1 else "s" }} delete.
+                    <span class="block text-xs text-warning" data-not-confirmable>
+                      {{ group.why_not_confirmable }}
                     </span>
                   {% endif %}
                 </td>

@@ -3588,7 +3588,9 @@ It reads a Hyper-V host's inventory, VM configuration (including the
 firmware generation and secure-boot state a target needs), virtual-disk
 format and differencing chains, and checkpoints — the inputs a migration
 plan is built from. It can also create a checkpoint, start or stop a VM,
-and run <code>Export-VM</code> to seed the migration (all <code>caution</code>). Reverting or
+and run <code>Export-VM</code> to seed the migration (all <code>caution</code>). A disk path or
+an export folder starts with a drive letter, a colon and a slash; any other
+path is refused. Reverting or
 deleting a checkpoint is <code>dangerous</code> and waits for a person to approve
 it.
 It manages the <em>source</em> estate so you can plan and stage the move; it does

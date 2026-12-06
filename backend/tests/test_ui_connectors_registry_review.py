@@ -2177,3 +2177,68 @@ def test_a_request_naming_a_group_with_no_delete_answer_is_refused_by_name(
     assert "GET:/api/v1/nodes/item" in response.text
     assert "Import the API file again" in response.text
     assert set(_confirmed_by_group().values()) == {None}
+
+
+def _set_owner_package(op_id: str, package: str) -> None:
+    """Give the row *op_id* an owner package; a package of that name is not installed."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+                )
+            ).scalar_one()
+            row.owner_package = package
+
+    asyncio.run(_do())
+
+
+def test_a_row_of_a_package_that_is_not_installed_is_not_in_the_table() -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, groups=_THREE_GROUPS)
+    _set_owner_package("GET:/api/v1/nodes/item", "meho-connector-not-installed")
+
+    table = _waiting_table().text
+
+    assert "Groups not confirmed (2)" in table
+    assert 'data-waiting-group="nodes"' not in table
+    values = re.findall(r'name="group"\s+value="([^"]+)"', table)
+    assert sorted(value.partition(":")[2] for value in values) == ["clusters", "resources"]
+
+
+def _seed_old_copy_only() -> None:
+    """The tenant holds the connector only under a former product name."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A, product="oldharbor", groups=_THREE_GROUPS)
+
+
+def test_the_table_of_an_old_copy_gives_the_409_of_the_drawer() -> None:
+    _seed_old_copy_only()
+
+    drawer = _get_review("", role=TenantRole.TENANT_ADMIN, platform_admin=None)
+    table = _waiting_table()
+
+    assert drawer.status_code == 409, drawer.text
+    assert table.status_code == 409, table.text
+    assert table.json() == drawer.json()
+    assert table.json()["detail"]["detail"] == "connector_legacy_tenant_copy"
+
+
+def test_a_reader_gets_the_same_refusal_for_the_table_of_an_old_copy_and_a_missing_one() -> None:
+    _seed_old_copy_only()
+
+    old_copy = _waiting_table(TenantRole.READ_ONLY)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.READ_ONLY
+    )
+    try:
+        missing = client.get(
+            "/ui/connectors/registry/ghost-connector-0.0/review/waiting-groups",
+            headers={"HX-Request": "true"},
+        )
+    finally:
+        mock.stop()
+
+    assert old_copy.status_code == missing.status_code == 403
+    assert old_copy.text == missing.text

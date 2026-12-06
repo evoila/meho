@@ -1731,10 +1731,14 @@ the operation.
   `ui/routes/connectors/review_bulk.py`). `ReviewService.waiting_groups`
   resolves the connector's scope like the review read, then
   `waiting_groups` in `ingest/bulk_confirm.py` reads the groups of that
-  scope with their imported operations in one SQL statement. Only the
-  product the drawer shows counts, so an old copy is not mixed in. The
-  counts, the suggestions and the check value of a group all come from
-  these rows. Per group: the imported operations, how many are switched
+  scope with their imported operations in one SQL statement. It selects
+  the rows the list read selects (`listed_imported_row_clauses` in
+  `ingest/imported_groups.py`): a row of a connector package that is not
+  installed is in neither. Only the product the drawer shows counts, so an
+  old copy is not mixed in; for a tenant that holds only an old copy, the
+  table answers `409 connector_legacy_tenant_copy`, as the drawer's review
+  read does. The counts, the suggestions and the check value of a group
+  all come from these rows. Per group: the imported operations, how many are switched
   on, and what "as suggested" stores, in counts: read, change, delete,
   credential, address from the caller. Groups with a delete, a credential
   or an address from the caller come first. A group with an operation
@@ -1747,7 +1751,11 @@ the operation.
   and a fresh sign-in. `ReviewService.confirm_groups_as_suggested` refuses
   an agent, service or runner login and checks the role like a single
   confirmation. It locks every group of the connector in the order of the
-  group id. Then, for each ticked group, it refuses a group with an
+  group id, then every imported operation of the ticked groups in the
+  order of the row id. The locks hold until the commit: an edit of one of
+  these operations (for example `meho connector edit-op --enable`) that
+  comes in during the step waits, and then sees the confirmed group. Then,
+  for each ticked group, it refuses a group with an
   operation that has no delete answer, and checks the group against the
   check value the page showed: a hash of the group's id, the scope of its
   copy of the connector, its mark, and of each imported operation: its op
@@ -1756,7 +1764,9 @@ the operation.
   groups changed since this page was built; load it again": the click
   resolves to another copy of the connector, the group is gone, an
   operation joined or left the group, an operation was switched on or off
-  or its suggestion changed, or the group has a new mark. Then it runs
+  or its suggestion changed, the group has a new mark, or the group holds
+  an imported operation of a connector package that is not installed.
+  Then it runs
   `confirm_group` once per group, in one transaction, and writes one
   `meho_connector_confirm_group_attributes` audit row per group with
   `"bulk": true`. It stores exactly what the single "as suggested" button

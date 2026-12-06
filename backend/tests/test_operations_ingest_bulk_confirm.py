@@ -14,6 +14,9 @@
   is refused.
 * A group with an operation whose suggestion has no delete answer has no
   tick box, and a request that names it is refused before any write.
+* The table selects the rows the list read selects: a row of a connector
+  package that is not installed is in neither, and a click on a group with
+  such a row stores nothing.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     ConfirmNeedsTenantAdminError,
     refuse_unknown_deletes,
 )
+from meho_backplane.operations.ingest.imported_groups import imported_counts
 from meho_backplane.operations.ingest.service import ReviewService
 from meho_backplane.policy.level import level_in_force
 from meho_backplane.settings import get_settings
@@ -488,3 +492,49 @@ async def test_an_operator_of_the_tenant_is_refused() -> None:
         await ReviewService(_operator(role=TenantRole.OPERATOR)).confirm_groups_as_suggested(
             _CONNECTOR_ID, {"alpha": waiting["alpha"].check}, tenant_id=_TENANT
         )
+
+
+async def _hide_behind_a_missing_package(op_id: str) -> None:
+    """Give the row *op_id* an owner package that is not installed."""
+    async with get_sessionmaker()() as session, session.begin():
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id)
+            )
+        ).scalar_one()
+        row.owner_package = "meho-connector-not-installed"
+
+
+@pytest.mark.asyncio
+async def test_the_table_and_the_list_read_leave_out_a_row_of_a_missing_package() -> None:
+    await _seed()
+    await _hide_behind_a_missing_package("POST:/charlie")
+
+    waiting = await _waiting()
+    async with get_sessionmaker()() as session:
+        listed = await imported_counts(session, tenant_id=_TENANT, connector_id=_CONNECTOR_ID)
+
+    assert sorted(waiting) == ["alpha", "bravo"]
+    assert sorted(group.group_key for group in listed.groups) == ["alpha", "bravo"]
+    for group in listed.groups:
+        assert group.imported_op_count == waiting[group.group_key].imported_op_count
+        assert group.enabled_op_count == waiting[group.group_key].enabled_op_count
+
+
+@pytest.mark.asyncio
+async def test_a_group_with_a_row_of_a_missing_package_stores_nothing() -> None:
+    await _seed()
+    await _hide_behind_a_missing_package("GET:/alpha/{id}")
+    waiting = await _waiting()
+    assert waiting["alpha"].imported_op_count == 1
+    before = await _state()
+
+    with pytest.raises(AttributesNotConfirmableError, match="groups changed since this page"):
+        await ReviewService(_operator()).confirm_groups_as_suggested(
+            _CONNECTOR_ID,
+            {key: group.check for key, group in waiting.items()},
+            tenant_id=_TENANT,
+        )
+
+    assert await _state() == before
+    assert await _audit_rows() == []

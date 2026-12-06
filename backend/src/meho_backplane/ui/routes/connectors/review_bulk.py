@@ -15,7 +15,9 @@ Both routes check the read role of the drawer first
 (:func:`~meho_backplane.ui.routes.connectors.review_drawer._require_review_role`).
 A refusal that tells about the connector (not found, a former product name,
 no Admin role) is shown only to a person who may open the drawer; anyone
-else gets the drawer's ``403``.
+else gets the drawer's ``403``. For a tenant's old copy under a former
+product name, the table answers as the drawer's review read does: ``409``
+``connector_legacy_tenant_copy``, with the way out.
 
 The click needs a fresh sign-in, the same check as the single "Confirm as
 suggested" button
@@ -38,6 +40,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+from meho_backplane.api.v1.connectors_ingest import _legacy_tenant_copy_409
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations.ingest import (
     AmbiguousConnectorScopeError,
@@ -133,7 +136,12 @@ async def render_waiting_groups(
             HTTPException(status_code=409, detail=build_connector_scope_ambiguous_detail(exc)),
             connector_id=connector_id,
         )
-    except (ConnectorNotFoundError, LegacyTenantConnectorCopyError) as exc:
+    except LegacyTenantConnectorCopyError as exc:
+        _require_operator_role(operator)
+        return _panel_from_http_exception(
+            request, _legacy_tenant_copy_409(exc), connector_id=connector_id
+        )
+    except ConnectorNotFoundError as exc:
         _require_operator_role(operator)
         return _panel_from_http_exception(
             request, HTTPException(status_code=404, detail=str(exc)), connector_id=connector_id

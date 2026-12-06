@@ -19585,7 +19585,7 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Registry Review Confirm Groups",
-        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.\n\nThe service checks the person, the role and every ticked group before\nit stores anything. The ticked groups are read from the form, so this\nroute takes no dependency that FastAPI could read as the body.",
+        "description": "``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.\n\nThe route checks the read role of the drawer first. The service checks\nthe person, the role and every ticked group before it stores anything.\nThe ticked groups are read from the form, so this route takes no\ndependency that FastAPI could read as the body.",
         "operationId": "ui_connectors_registry_review_confirm_groups_ui_connectors_registry__connector_id__review_confirm_groups_post",
         "parameters": [
           {

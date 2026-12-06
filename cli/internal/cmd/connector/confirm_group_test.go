@@ -177,3 +177,14 @@ func TestRunConfirmGroupShowsTheRefusalForUnknownDeleteAnswers(t *testing.T) {
 		}
 	}
 }
+
+func TestConfirmGroupHelpSaysTheDeleteRuleFirst(t *testing.T) {
+	help := strings.Join(strings.Fields(newConfirmGroupCmd().Long), " ")
+	deleteRule := strings.Index(help,
+		"An operation that the import says deletes is stored as a change that deletes "+
+			"and cannot be undone, whatever its method")
+	verbs := strings.Index(help, "GET and HEAD read")
+	if deleteRule < 0 || verbs < 0 || deleteRule > verbs {
+		t.Errorf("confirm-group help does not say the delete rule before the methods:\n%s", help)
+	}
+}

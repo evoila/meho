@@ -43,6 +43,7 @@ __all__ = [
     "ImportedGroupCounts",
     "UngroupedImportedCount",
     "imported_counts",
+    "listed_imported_row_clauses",
     "undeclared_clause",
 ]
 
@@ -87,11 +88,20 @@ def _shown_connector_id() -> ColumnElement[str]:
     return EndpointDescriptor.impl_id + "-" + EndpointDescriptor.version
 
 
+def listed_imported_row_clauses() -> list[ColumnElement[bool]]:
+    """The rows this read lists: imported, of a connector package that is installed.
+
+    The review drawer's table of the groups that still wait
+    (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`)
+    selects its rows with the same clauses.
+    """
+    return [EndpointDescriptor.source_kind == "ingested", installed_owner_clause()]
+
+
 def _visible_imported_rows(tenant_id: UUID, connector_id: str | None) -> list[ColumnElement[bool]]:
     clauses = [
-        EndpointDescriptor.source_kind == "ingested",
+        *listed_imported_row_clauses(),
         EndpointDescriptor.tenant_id.is_(None) | (EndpointDescriptor.tenant_id == tenant_id),
-        installed_owner_clause(),
     ]
     if connector_id is not None:
         clauses.append(_shown_connector_id() == connector_id)

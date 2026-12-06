@@ -6,14 +6,20 @@
 The console review drawer lists the groups of one connector that still wait
 (:func:`waiting_groups`): no confirmation, or an imported operation with an
 empty stored fact. One SQL statement reads the groups of the connector's
-scope and their imported operations. The counts of a group, what "as
-suggested" stores for it, and its check value all come from these rows.
+scope and their imported operations. It selects the rows the list read
+selects
+(:func:`~meho_backplane.operations.ingest.imported_groups.listed_imported_row_clauses`):
+the rows of a connector package that is not installed are left out. The
+counts of a group, what "as suggested" stores for it, and its check value
+all come from these rows.
 
 The check value (:attr:`WaitingGroup.check`) is a hash of the group's id,
 the scope of its copy of the connector, its mark, and of each imported
 operation: its op id, whether it is switched on, and what "as suggested"
-stores for it. :func:`confirm_groups_as_suggested` builds it again under the
-group locks, from the copy the click resolves to. When one group differs,
+stores for it. :func:`confirm_groups_as_suggested` locks the ticked groups
+and every imported operation of them, then builds the check value again
+from the copy the click resolves to. The locks hold until the commit, so an
+edit of one of these operations waits for the step. When one group differs,
 the step stores nothing: the person stores exactly what the page showed, or
 nothing.
 
@@ -37,7 +43,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import and_, select
+from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
@@ -48,11 +54,11 @@ from meho_backplane.operations.ingest.group_attributes import (
     STORED_ANSWERS,
     AttributesNotConfirmableError,
     confirm_group,
-    imported_rows,
     lock_connector_groups,
     refuse_unknown_deletes,
     unknown_delete_op_ids,
 )
+from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
 
 __all__ = [
     "SuggestedCounts",
@@ -162,13 +168,19 @@ def _waiting_group(group: OperationGroup, rows: Sequence[EndpointDescriptor]) ->
     )
 
 
+def _row_tenant_clause(scope: ConnectorScope) -> ColumnElement[bool]:
+    if scope.tenant_id is None:
+        return EndpointDescriptor.tenant_id.is_(None)
+    return EndpointDescriptor.tenant_id == scope.tenant_id
+
+
 async def waiting_groups(session: AsyncSession, scope: ConnectorScope) -> list[WaitingGroup]:
     """The groups of the connector *scope* that still wait.
 
     One statement reads the groups of the scope with their imported rows,
-    the rows :func:`confirm_group` writes. Only the groups stored under the
-    scope's product count, so a tenant's old copy of the connector under a
-    former product name is left out. Groups that store a delete, a
+    selected as the list read selects them (:func:`listed_imported_row_clauses`).
+    Only the groups stored under the scope's product count, so a tenant's old
+    copy of the connector under a former product name is left out. Groups that store a delete, a
     credential or an address from the caller come first, then by group key.
     """
     stmt = (
@@ -177,10 +189,8 @@ async def waiting_groups(session: AsyncSession, scope: ConnectorScope) -> list[W
             EndpointDescriptor,
             and_(
                 EndpointDescriptor.group_id == OperationGroup.id,
-                EndpointDescriptor.source_kind == "ingested",
-                EndpointDescriptor.tenant_id.is_(None)
-                if scope.tenant_id is None
-                else EndpointDescriptor.tenant_id == scope.tenant_id,
+                _row_tenant_clause(scope),
+                *listed_imported_row_clauses(),
             ),
         )
         .where(
@@ -228,6 +238,54 @@ async def _load_group(
     return group
 
 
+async def _locked_rows(
+    session: AsyncSession, scope: ConnectorScope, groups: Sequence[OperationGroup]
+) -> dict[UUID, list[EndpointDescriptor]]:
+    """Lock every imported row of *groups*, then read the ones the table shows.
+
+    The first statement locks the rows :func:`confirm_group` writes, in the
+    order of the row id; the locks hold until the commit. The second reads
+    the rows the table selects (:func:`listed_imported_row_clauses`) again.
+    A group with a locked row the table does not show is refused as changed:
+    the step stores only the operations the table counted.
+    """
+    group_ids = [group.id for group in groups]
+    locked = (
+        await session.execute(
+            select(EndpointDescriptor.id, EndpointDescriptor.group_id)
+            .where(
+                EndpointDescriptor.group_id.in_(group_ids),
+                EndpointDescriptor.source_kind == "ingested",
+                _row_tenant_clause(scope),
+            )
+            .order_by(EndpointDescriptor.id)
+            .with_for_update()
+        )
+    ).all()
+    shown = (
+        (
+            await session.execute(
+                select(EndpointDescriptor)
+                .where(
+                    EndpointDescriptor.group_id.in_(group_ids),
+                    _row_tenant_clause(scope),
+                    *listed_imported_row_clauses(),
+                )
+                .execution_options(populate_existing=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(shown) != len(locked):
+        raise AttributesNotConfirmableError(_CHANGED)
+    rows: dict[UUID, list[EndpointDescriptor]] = {group_id: [] for group_id in group_ids}
+    for row in shown:
+        if row.group_id is not None:
+            rows[row.group_id].append(row)
+    return rows
+
+
 async def confirm_groups_as_suggested(
     session: AsyncSession,
     scope: ConnectorScope,
@@ -240,8 +298,11 @@ async def confirm_groups_as_suggested(
 
     *checks* maps each ticked group key to the check value the page showed.
     Every group of the connector is locked first, in the order of the group
-    id, the same order an import takes. Then every check runs before the
-    first write, and each refusal raises
+    id, the same order an import takes. Then every imported operation of the
+    ticked groups is locked, in the order of the row id. The locks hold until
+    the caller commits: an edit of one of these operations that comes in
+    during the step waits, and then sees the confirmed group. Every check
+    runs before the first write, and each refusal raises
     :class:`AttributesNotConfirmableError` with nothing written:
 
     * no ticked group;
@@ -249,7 +310,9 @@ async def confirm_groups_as_suggested(
       text names the group, the operations and the two ways out;
     * a group that is gone, or whose check value differs: the page was built
       for another copy of the connector, or the group's mark, its
-      operations, their suggestion or whether they are switched on changed.
+      operations, their suggestion or whether they are switched on changed;
+    * a group with an imported operation that the table does not show (of a
+      connector package that is not installed).
 
     The caller writes the audit rows and commits.
     """
@@ -262,14 +325,13 @@ async def confirm_groups_as_suggested(
         impl_id=scope.impl_id,
         tenant_id=scope.tenant_id,
     )
-    groups: list[OperationGroup] = []
-    for group_key in sorted(checks):
-        group = await _load_group(session, scope, group_key)
-        rows = await imported_rows(session, group, fresh=True)
-        refuse_unknown_deletes(_suggested(rows), group_key=group_key)
-        if _check_value(group, rows) != checks[group_key]:
+    groups = [await _load_group(session, scope, group_key) for group_key in sorted(checks)]
+    rows_by_group = await _locked_rows(session, scope, groups)
+    for group in groups:
+        rows = rows_by_group[group.id]
+        refuse_unknown_deletes(_suggested(rows), group_key=group.group_key)
+        if _check_value(group, rows) != checks[group.group_key]:
             raise AttributesNotConfirmableError(_CHANGED)
-        groups.append(group)
     return {
         group.group_key: await confirm_group(
             session, group, confirmed_by=confirmed_by, now=now, answers=None

@@ -15,6 +15,7 @@ Route inventory::
     GET   /ui/connectors/registry/{connector_id}/review
     GET   /ui/connectors/registry/{connector_id}/review/groups/{group_key}
     GET   /ui/connectors/registry/{connector_id}/review/waiting-groups
+    GET   /ui/connectors/registry/{connector_id}/review/ungrouped
     POST  /ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes
     POST  /ui/connectors/registry/{connector_id}/review/confirm-groups
     PATCH /ui/connectors/registry/{connector_id}/operations/{op_id:path}
@@ -71,6 +72,7 @@ from meho_backplane.ui.routes.connectors.operator import (
 from meho_backplane.ui.routes.connectors.review_attributes import submit_confirm
 from meho_backplane.ui.routes.connectors.review_bulk import (
     GROUP_CONFIRMED_EVENT,
+    render_ungrouped_operations,
     render_waiting_groups,
     submit_bulk_confirm,
 )
@@ -248,17 +250,28 @@ async def _waiting_groups_handler(
     )
 
 
+async def _ungrouped_handler(
+    request: Request,
+    connector_id: str,
+    session_ctx: UISessionContext = _require_session_dep,
+) -> HTMLResponse:
+    """``GET .../{connector_id}/review/ungrouped`` -- the imported operations in no group."""
+    operator = await _resolve_operator(session_ctx)
+    return await render_ungrouped_operations(request, connector_id=connector_id, operator=operator)
+
+
 async def _bulk_confirm_handler(
     request: Request,
     connector_id: str,
     session_ctx: UISessionContext = _require_session_dep,
 ) -> HTMLResponse:
-    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked groups.
+    """``POST .../{connector_id}/review/confirm-groups`` -- confirm the ticked lines.
 
     The route checks the read role of the drawer first. The service checks
     the person, the role and every ticked group before it stores anything.
-    The ticked groups are read from the form, so this route takes no
-    dependency that FastAPI could read as the body.
+    The ticked groups and the ticked line of the operations in no group
+    are read from the form, so this route takes no dependency that FastAPI
+    could read as the body.
     """
     operator = await _resolve_operator(session_ctx)
     form = await request.form()
@@ -266,6 +279,7 @@ async def _bulk_confirm_handler(
         request,
         connector_id=connector_id,
         ticked=[value for value in form.getlist("group") if isinstance(value, str)],
+        ungrouped=[value for value in form.getlist("ungrouped") if isinstance(value, str)],
         session_ctx=session_ctx,
         operator=operator,
         can_confirm=_can_confirm(operator),
@@ -335,6 +349,13 @@ def build_review_router() -> APIRouter:
         _waiting_groups_handler,
         methods=["GET"],
         name="ui_connectors_registry_review_waiting_groups",
+        response_class=HTMLResponse,
+    )
+    router.add_api_route(
+        "/ui/connectors/registry/{connector_id}/review/ungrouped",
+        _ungrouped_handler,
+        methods=["GET"],
+        name="ui_connectors_registry_review_ungrouped",
         response_class=HTMLResponse,
     )
     router.add_api_route(

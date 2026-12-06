@@ -226,7 +226,8 @@ async def test_two_ticked_groups_are_stored_and_the_third_stays_as_it_was() -> N
         tenant_id=_TENANT,
     )
 
-    assert confirmed == {"alpha": 2, "bravo": 1}
+    assert confirmed.groups == {"alpha": 2, "bravo": 1}
+    assert confirmed.ungrouped == 0
     state = await _state()
     assert state["GET:/alpha"][:3] == ("read", False, "person-7890")
     assert state["GET:/alpha/{id}"][:3] == ("read", False, "person-7890")
@@ -439,7 +440,8 @@ async def test_a_group_with_no_delete_answer_has_no_tick_and_is_refused_by_name(
         {key: waiting[key].check for key in ("alpha", "bravo")},
         tenant_id=_TENANT,
     )
-    assert confirmed == {"alpha": 2, "bravo": 1}
+    assert confirmed.groups == {"alpha": 2, "bravo": 1}
+    assert confirmed.ungrouped == 0
 
 
 def test_the_refusal_for_unknown_delete_answers_counts_and_names_the_first_ten() -> None:
@@ -462,7 +464,7 @@ def test_the_refusal_for_unknown_delete_answers_counts_and_names_the_first_ten()
 async def test_no_ticked_group_is_refused() -> None:
     await _seed()
 
-    with pytest.raises(AttributesNotConfirmableError, match="at least one group"):
+    with pytest.raises(AttributesNotConfirmableError, match="at least one line"):
         await ReviewService(_operator()).confirm_groups_as_suggested(
             _CONNECTOR_ID, {}, tenant_id=_TENANT
         )

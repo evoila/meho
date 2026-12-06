@@ -150,6 +150,7 @@ from meho_backplane.operations.ingest.exceptions import (
 )
 from meho_backplane.operations.ingest.group_attributes import (
     OP_CONFIRM_GROUP_ATTRIBUTES,
+    AttributesNotConfirmableError,
     ConfirmNeedsPersonError,
     ConfirmNeedsTenantAdminError,
     GroupConfirmation,
@@ -172,6 +173,16 @@ from meho_backplane.operations.ingest.payload import (
     ConnectorReviewProvenance,
 )
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
+from meho_backplane.operations.ingest.ungrouped_confirm import (
+    OP_CONFIRM_UNGROUPED_ATTRIBUTES,
+    BulkConfirmed,
+    UngroupedConfirmNeedsPersonError,
+    UngroupedOperation,
+    WaitingUngrouped,
+    confirm_ungrouped_as_suggested,
+    ungrouped_operations,
+    waiting_ungrouped,
+)
 from meho_backplane.operations.op_policy import (
     EffectivePolicy,
     OpKey,
@@ -1738,19 +1749,37 @@ class ReviewService:
 
     async def waiting_groups(
         self, connector_id: str, tenant_id: UUID | None
-    ) -> tuple[ConnectorScope, list[WaitingGroup]]:
-        """The scope of *connector_id* and its groups that still wait.
+    ) -> tuple[ConnectorScope, list[WaitingGroup], WaitingUngrouped | None]:
+        """The scope of *connector_id*, its groups that still wait, and its line in no group.
 
         The scope resolves as in :meth:`get_review_payload`, and the groups
-        are read in the same session
-        (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`).
+        and the line of the imported operations in no group are read in the
+        same session
+        (:func:`~meho_backplane.operations.ingest.bulk_confirm.waiting_groups`,
+        :func:`~meho_backplane.operations.ingest.ungrouped_confirm.waiting_ungrouped`).
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_existing_scope(
                 connector_id, tenant_id, session, allow_legacy_tenant_copy=True
             )
-            return scope, await waiting_groups(session, scope)
+            groups = await waiting_groups(session, scope)
+            return scope, groups, await waiting_ungrouped(session, scope)
+
+    async def ungrouped_operations(
+        self, connector_id: str, tenant_id: UUID | None
+    ) -> tuple[ConnectorScope, list[UngroupedOperation]]:
+        """The scope of *connector_id* and its imported operations in no group.
+
+        The scope resolves as in :meth:`waiting_groups`
+        (:func:`~meho_backplane.operations.ingest.ungrouped_confirm.ungrouped_operations`).
+        """
+        sessionmaker = self._sessionmaker()
+        async with sessionmaker() as session:
+            scope = await self._resolve_existing_scope(
+                connector_id, tenant_id, session, allow_legacy_tenant_copy=True
+            )
+            return scope, await ungrouped_operations(session, scope)
 
     async def confirm_groups_as_suggested(
         self,
@@ -1758,53 +1787,103 @@ class ReviewService:
         checks: Mapping[str, str],
         *,
         tenant_id: UUID | None,
-    ) -> dict[str, int]:
+        ungrouped_check: str | None = None,
+    ) -> BulkConfirmed:
         """Confirm many groups of one connector as suggested, in one transaction.
 
         *checks* maps each ticked group key to the check value the console
         page showed
         (:attr:`~meho_backplane.operations.ingest.bulk_confirm.WaitingGroup.check`).
+        *ungrouped_check* is the check value of the line of the imported
+        operations in no group, when it is ticked
+        (:attr:`~meho_backplane.operations.ingest.ungrouped_confirm.WaitingUngrouped.check`).
         An agent, service or runner login is refused
-        (:class:`ConfirmNeedsPersonError`); the role is checked as in
-        :meth:`confirm_group_attributes`. Each group gets the same audit row
-        as a single confirmation, with ``"bulk": true``. A refusal of one
-        group stores nothing for any group. Returns the operations confirmed
-        per group.
+        (:class:`ConfirmNeedsPersonError`; its text names the operations in
+        no group when only that line is ticked). The role is checked as in
+        :meth:`confirm_group_attributes`. When only the line in no group is
+        ticked, the connector is found by its rows, as the table finds it,
+        so a connector with no group row is found too. Each group gets the
+        same audit row as a single confirmation, with ``"bulk": true``. The
+        line in no group gets one audit row of its own: who, for which
+        connector, how many operations. A refusal of one group or of the line stores nothing.
+        Returns the operations confirmed per group and in no group.
         """
+        only_ungrouped = not checks and ungrouped_check is not None
         if not is_human_principal(self._operator):
+            if only_ungrouped:
+                raise UngroupedConfirmNeedsPersonError()
             raise ConfirmNeedsPersonError()
+        if not checks and ungrouped_check is None:
+            raise AttributesNotConfirmableError("tick at least one line to confirm.")
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
-            scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            scope = await self._resolve_writable_scope(
+                connector_id,
+                tenant_id,
+                session,
+                probe=scope_has_rows if only_ungrouped else scope_has_groups,
+            )
             if scope.tenant_id is not None and self._operator.tenant_role is not (
                 TenantRole.TENANT_ADMIN
             ):
                 raise ConfirmNeedsTenantAdminError()
-            confirmed = await confirm_groups_as_suggested(
-                session,
-                scope,
-                checks=checks,
-                confirmed_by=self._operator.sub,
-                now=datetime.now(UTC),
-            )
-            for group_key, count in confirmed.items():
-                await write_audit_row(
+            confirmed: dict[str, int] = {}
+            if checks:
+                confirmed = await confirm_groups_as_suggested(
                     session,
-                    operator_sub=self._operator.sub,
-                    operator_tenant_id=self._operator.tenant_id,
-                    op_id=OP_CONFIRM_GROUP_ATTRIBUTES,
-                    event_class=AuditEventClass.CONFIG_CHANGE,
-                    payload={
-                        "connector_id": connector_id,
-                        "group_key": group_key,
-                        "scope": _scope_name(scope.tenant_id),
-                        "operations_confirmed": count,
-                        "as_suggested": True,
-                        "bulk": True,
-                    },
+                    scope,
+                    checks=checks,
+                    confirmed_by=self._operator.sub,
+                    now=datetime.now(UTC),
+                )
+            ungrouped = 0
+            if ungrouped_check is not None:
+                ungrouped = await confirm_ungrouped_as_suggested(
+                    session, scope, check=ungrouped_check
+                )
+            for group_key, count in confirmed.items():
+                await self._write_bulk_audit(
+                    session,
+                    OP_CONFIRM_GROUP_ATTRIBUTES,
+                    {"connector_id": connector_id, "group_key": group_key},
+                    scope=scope,
+                    count=count,
+                )
+            if ungrouped_check is not None:
+                await self._write_bulk_audit(
+                    session,
+                    OP_CONFIRM_UNGROUPED_ATTRIBUTES,
+                    {"connector_id": connector_id},
+                    scope=scope,
+                    count=ungrouped,
                 )
             await session.commit()
-        return confirmed
+        return BulkConfirmed(groups=confirmed, ungrouped=ungrouped)
+
+    async def _write_bulk_audit(
+        self,
+        session: AsyncSession,
+        op_id: str,
+        payload: dict[str, object],
+        *,
+        scope: ConnectorScope,
+        count: int,
+    ) -> None:
+        """Write the audit row of one line the bulk step confirmed as suggested."""
+        await write_audit_row(
+            session,
+            operator_sub=self._operator.sub,
+            operator_tenant_id=self._operator.tenant_id,
+            op_id=op_id,
+            event_class=AuditEventClass.CONFIG_CHANGE,
+            payload={
+                **payload,
+                "scope": _scope_name(scope.tenant_id),
+                "operations_confirmed": count,
+                "as_suggested": True,
+                "bulk": True,
+            },
+        )
 
     async def disable_connector(
         self,

@@ -3283,7 +3283,12 @@ import. So the next file of the same import, and an import that waits
 for the lock, see the new checksum. A file that brings an operation an
 earlier file of the same import wrote under another address is refused
 as a clash (`_refuse_clash_within_import`), also when it names that
-address in `replaces`.
+address in `replaces`. An operation counts as written by a file only
+when the import took it: an operation the import refuses (one a typed
+connector owns) is listed in `refused_ops`, and two files that both hold
+it import their other operations. The refusal of a clash between two
+files of one import names both files and says to remove the overlap or
+to import only the file that is meant (`OpIdCollision.same_import`).
 
 One source has one name: `a.yaml` and `spec:a.yaml` are the same source
 (`source_identity`). `record_source` keeps one checksum row per source and
@@ -3293,18 +3298,25 @@ both spellings, `sources_replaced_by` reads the newest one.
 `_check_cross_source_collision` lets the rows of a replaced source
 through. The update then runs the code of every second import, from the
 same address too: the group, the texts, the on/off state and the
-confirmed answers stay, and the row stores the new address. A risk level
-or an approval that a person raised is an `operation_policy_override`
-row; it is keyed on the operation's name, so every import keeps it. A
+confirmed answers stay, and the row stores the new address. When a row
+comes from a replaced source, the stored risk level and approval flag
+of the row only go up: the stricter of the stored value and the new
+file's value is kept (`_takes_over` in `_keeps_stored_policy`). A risk
+level or an approval that a person raised is an
+`operation_policy_override` row; it is keyed on the operation's name,
+so every import keeps it. A
 third source that defines the same operation still clashes. Before the
 commit, `forget_unused_sources` deletes the `spec_provenance` row of each
 replaced source that no operation still uses (an operation that the new
 file no longer has keeps the old address, and its row stays).
 
 The refusal of a cross-source clash starts with the way out: the
-command with `--replaces` and the earlier address, and the console
-field. A background job keeps only the start of a long message, so the
-instruction comes before the rest.
+instruction to import with `--replaces` (or the console field), then
+the earlier address on a line of its own, then the whole command. The
+command quotes each value for a shell (`shlex.join`), so a pasted
+command passes the address as it is, also one with a quote sign or a
+dollar sign. A background job keeps only the start of a long message,
+so the instruction and the address come first.
 
 ## Security: fetch address and local-file guard
 

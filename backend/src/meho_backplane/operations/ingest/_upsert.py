@@ -335,13 +335,13 @@ def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> Non
     lands on this branch (unchanged embedding text) yet still carries
     the newly bundled schema.
     """
+    _apply_safety_metadata(existing, ctx)
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
     existing.tags = ctx.tags_with_marker
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
-    _apply_safety_metadata(existing, ctx)
     existing.needs_reingest = False
     existing.updated_at = ctx.now
 
@@ -357,6 +357,7 @@ def _apply_reembed_update(
     :func:`_apply_skip_reembed` — the incoming schema self-resolves by
     construction (#3102).
     """
+    _apply_safety_metadata(existing, ctx)
     existing.method = ctx.proto.method
     existing.path = ctx.proto.path
     existing.summary = ctx.proto.summary
@@ -365,7 +366,6 @@ def _apply_reembed_update(
     existing.parameter_schema = ctx.proto.parameter_schema
     existing.response_schema = ctx.proto.response_schema
     _seed_llm_instructions(existing, ctx)
-    _apply_safety_metadata(existing, ctx)
     existing.needs_reingest = False
     existing.embedding = embedding
     existing.updated_at = ctx.now
@@ -426,14 +426,25 @@ def _seed_llm_instructions(existing: EndpointDescriptor, ctx: UpsertContext) -> 
         existing.llm_instructions = ctx.proto.llm_instructions
 
 
+def _takes_over(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
+    """True when the row comes from another source that this file replaces."""
+    stored = _extract_persisted_spec_source(existing)
+    return stored is not None and _normalize_spec_source(stored) != _normalize_spec_source(
+        ctx.spec_source
+    )
+
+
 def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bool:
     """Return whether a re-ingest may only raise the stored risk level and approval flag.
 
-    True when a floor governs the operation, or when the row has a class
-    (the stored class stays when the floor gives none): the stricter
-    stored policy of such a row must not be lowered.
+    True when a floor governs the operation, when the row has a class
+    (the stored class stays when the floor gives none), or when the import
+    takes the row over from an earlier source (:func:`_takes_over`): the
+    stricter stored policy of such a row must not be lowered.
     """
     if existing.op_class is not None or ctx.proto.op_class is not None:
+        return True
+    if _takes_over(existing, ctx):
         return True
     return has_safety_floor(
         product=ctx.product,
@@ -445,6 +456,9 @@ def _keeps_stored_policy(existing: EndpointDescriptor, ctx: UpsertContext) -> bo
 
 def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
     """Refresh safety metadata without weakening a connector-owned floor.
+
+    Runs first, while the row holds the ``spec:`` tag of its source, so
+    :func:`_keeps_stored_policy` sees the source the row came from.
 
     A class from the floor is stored. When the floor gives none, the stored
     class stays, like the stored risk level: a re-ingest never weakens a row.

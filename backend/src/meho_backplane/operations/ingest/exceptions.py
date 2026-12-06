@@ -126,6 +126,7 @@ precisely without catching unrelated runtime faults.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
@@ -330,6 +331,7 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
         impl_id: str,
         existing_spec_source: str | None = None,
         incoming_spec_source: str | None = None,
+        same_import: bool = False,
     ) -> None:
         self.op_ids = sorted(op_ids)
         self.product = product
@@ -344,7 +346,15 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
                 f" between spec_source={existing_spec_source!r} (persisted) "
                 f"and spec_source={incoming_spec_source!r} (incoming)"
             )
-        self.remediation = self._build_remediation(is_cross_call, existing_spec_source)
+        self.same_import = same_import
+        if same_import:
+            self.remediation = _same_import_remediation(existing_spec_source, incoming_spec_source)
+        elif is_cross_call:
+            self.remediation = _replace_remediation(
+                product, version, impl_id, existing_spec_source, incoming_spec_source
+            )
+        else:
+            self.remediation = self._build_remediation(is_cross_call)
         fault = (
             f"op_id collision while ingesting into "
             f"({product!r}, {version!r}, {impl_id!r}): {self.op_ids!r}{spec_suffix}."
@@ -352,55 +362,96 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
         # The way out comes first: a background job keeps only the start of
         # a long message, and the earlier address can be long.
         super().__init__(
-            f"{self.remediation} {fault} See docs/codebase/error-message-shape.md."
-            if is_cross_call
+            f"{self.remediation}\n{fault} See docs/codebase/error-message-shape.md."
+            if is_cross_call and not same_import
             else f"{fault} {self.remediation} See docs/codebase/error-message-shape.md."
         )
 
     @staticmethod
-    def _build_remediation(is_cross_call: bool, existing_spec_source: str | None = None) -> str:
+    def _build_remediation(is_cross_call: bool) -> str:
         """Name the operator's way out, branched on which raise site fired.
 
         Surfaced on ``remediation`` and folded into the message so all
         three transports (REST 400 ``detail``, MCP ``-32602`` ``data``,
         async-job ``error``) tell the operator what to do, not just what
-        broke (#2273). The two raise sites have genuinely different fixes:
+        broke (#2273). A cross-call clash between two imports gets the text
+        of :func:`_replace_remediation`; a clash between two files of one
+        import gets the text of :func:`_same_import_remediation`. Here:
 
-        * **Cross-call** -- the incoming spec collides with rows a prior
-          call persisted, the shape a crashed ingest leaves behind when
-          the retry presents the same spec under a *different* URI. Names
-          both remedies: re-run under the **original** spec URI (a
-          same-URI re-ingest updates the rows in place instead of
-          colliding), or clear the stranded rows with the
-          ``meho_connector_delete`` MCP tool (omit ``tenant_id`` for the
-          built-in/global scope) and retry. When the new file replaces the
-          earlier source (its address changed), a person names that source:
-          ``--replaces`` on the command line or the console's field
-          (:mod:`~meho_backplane.operations.ingest.source_replacement`).
-          This instruction comes first and holds the earlier address, so a
-          cut of a long message keeps it.
+        * **Cross-call** without a known address -- re-run under the
+          original spec URI, or clear the stranded rows with the
+          ``meho_connector_delete`` MCP tool and retry.
         * **Within-batch** -- two ops in one spec share an ``op_id``;
           the spec itself has to change (rename one op or split it) since
           no single row can hold both.
         """
         if is_cross_call:
-            earlier = (
-                "<earlier address>" if existing_spec_source is None else repr(existing_spec_source)
-            )
-            return (
-                "A person can import this file in place of the earlier source with: "
-                f"meho connector ingest --replaces {earlier} "
-                "(in the web console: the field 'Replaces an earlier source'). "
-                "Or re-run the ingest with the original spec URI -- a same-URI "
-                "re-ingest updates the persisted rows in place instead of "
-                "colliding. If the rows are debris from a crashed ingest, "
-                "clear them first with the meho_connector_delete MCP tool "
-                "(omit tenant_id for the built-in/global scope), then retry."
-            )
+            return _RERUN_OR_CLEAR
         return (
             "Two operations in this spec share an op_id; rename one or split "
             "the spec so every op_id is unique within a single ingest."
         )
+
+
+_RERUN_OR_CLEAR = (
+    "Re-run the ingest with the original spec URI -- a same-URI "
+    "re-ingest updates the persisted rows in place instead of "
+    "colliding. If the rows are debris from a crashed ingest, "
+    "clear them first with the meho_connector_delete MCP tool "
+    "(omit tenant_id for the built-in/global scope), then retry."
+)
+
+
+def _replace_remediation(
+    product: str,
+    version: str,
+    impl_id: str,
+    existing_spec_source: str | None,
+    incoming_spec_source: str | None,
+) -> str:
+    """The way out of a clash with an earlier import: a person names the earlier source.
+
+    The instruction comes first and the earlier address follows on a line of
+    its own, so a cut of a long message keeps both. The command quotes each
+    value for a shell (:func:`shlex.quote`), so a pasted command passes the
+    address as it is (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    """
+    earlier = "<earlier address>" if existing_spec_source is None else existing_spec_source
+    new = "<new address>" if incoming_spec_source is None else incoming_spec_source
+    command = shlex.join(
+        [
+            "meho",
+            "connector",
+            "ingest",
+            "--product",
+            product,
+            "--version",
+            version,
+            "--impl",
+            impl_id,
+            "--spec",
+            new,
+            "--replaces",
+            earlier,
+        ]
+    )
+    return (
+        "A person can import this file in place of the earlier source: run the "
+        "import with --replaces and the earlier address (in the web console: the "
+        "field 'Replaces an earlier source'). The earlier address:\n"
+        f"{earlier}\n"
+        f"The command:\n{command}\n"
+        f"Other ways out: {_RERUN_OR_CLEAR}"
+    )
+
+
+def _same_import_remediation(first_file: str | None, second_file: str | None) -> str:
+    """The way out of a clash between two files of one import."""
+    return (
+        f"The files {first_file!r} and {second_file!r} of this import bring the "
+        "same operations. Remove the overlap from one of the files, or import "
+        "only the file that is meant."
+    )
 
 
 class InvalidStateTransitionError(Exception):

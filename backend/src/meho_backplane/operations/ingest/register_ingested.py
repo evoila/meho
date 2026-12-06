@@ -423,7 +423,8 @@ class _Tally:
     refused: list[RefusedOp] = field(default_factory=list)
     answer_changes: list[AnswerChange] = field(default_factory=list)
     marks_cleared: dict[UUID, str] = field(default_factory=dict)
-    #: ``op_id`` -> the address of the file of this import that wrote it.
+    #: ``op_id`` -> the address of the file of this import that wrote it;
+    #: an operation the import refused is not in it.
     written_by: dict[str, str] = field(default_factory=dict)
 
 
@@ -905,10 +906,11 @@ def _refuse_clash_within_import(
 
     Without this check, a later file that replaces the earlier source (by
     its checksum or by ``replaces``) would overwrite what the earlier file
-    of the same import just wrote.
+    of the same import just wrote. The refusal names both files: the way
+    out is to remove the overlap, not to name a replaced source.
     """
-    earlier = tally.written_by.setdefault(op_id, spec_source)
-    if source_identity(earlier) != source_identity(spec_source):
+    earlier = tally.written_by.get(op_id)
+    if earlier is not None and source_identity(earlier) != source_identity(spec_source):
         raise OpIdCollision(
             op_ids=[op_id],
             product=coords.product,
@@ -916,6 +918,7 @@ def _refuse_clash_within_import(
             impl_id=coords.impl_id,
             existing_spec_source=earlier,
             incoming_spec_source=spec_source,
+            same_import=True,
         )
 
 
@@ -948,6 +951,7 @@ async def _upsert_and_tally(
         tally.refused.append(RefusedOp(op_id=op_id, reason=_refusal_reason(op_id)))
         log.warning("ingested_operation_refused_typed_row", **where)
         return
+    tally.written_by.setdefault(op_id, ctx.spec_source)
     tally.counts[action] += 1
     if safety_shift is not None:
         tally.shifts.append(safety_shift)

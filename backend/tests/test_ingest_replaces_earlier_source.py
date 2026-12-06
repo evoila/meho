@@ -17,13 +17,20 @@ the same operation from another address was refused as a clash. Now:
   import is refused, and two files with one address and different
   decisions are refused before any write;
 * ``a.yaml`` and ``spec:a.yaml`` are one source for the checksum;
-* the refusal on a background job keeps the retry instruction whole.
+* the refusal on a background job keeps the retry instruction and the
+  earlier address whole;
+* a replacement never lowers the stored risk level or approval of a row;
+* an operation the import refuses (a typed one) does not count as written
+  by a file, so two files that both hold it import their other operations;
+* a clash between two files of one import names both files;
+* the retry command quotes the earlier address for a shell.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import shlex
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -194,8 +201,8 @@ async def test_a_changed_file_from_a_new_address_is_refused_and_names_the_earlie
         await _import(monkeypatch, embedding, _SECOND, _CHANGED_SPEC)
 
     assert refused.value.existing_spec_source == _FIRST
-    assert repr(_FIRST) in refused.value.remediation
-    assert "--replaces" in refused.value.remediation
+    assert f"\n{_FIRST}\n" in refused.value.remediation
+    assert f"--replaces {_FIRST}\n" in refused.value.remediation
     assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
 
 
@@ -436,6 +443,7 @@ async def test_one_import_refuses_old_bytes_after_the_updated_file(
 
     assert refused.value.existing_spec_source == _FIRST
     assert refused.value.incoming_spec_source == _SECOND
+    assert refused.value.same_import is True
     assert await _sources() == {"GET:/widgets": _FIRST, "POST:/widgets": _FIRST}
     async with get_sessionmaker()() as session:
         assert (await _row(session, "GET:/widgets")).summary == "List widgets"
@@ -555,7 +563,151 @@ async def test_a_background_job_keeps_the_retry_instruction_with_long_addresses(
     assert status.error_class == "OpIdCollision"
     assert status.error is not None
     assert status.error.startswith(
-        "A person can import this file in place of the earlier source with: "
-        f"meho connector ingest --replaces {_LONG_FIRST!r} "
+        "A person can import this file in place of the earlier source: run the "
+        "import with --replaces and the earlier address (in the web console: the "
+        "field 'Replaces an earlier source'). The earlier address:\n"
+        f"{_LONG_FIRST}\n"
     )
     assert await _sources() == {"GET:/widgets": _LONG_FIRST, "POST:/widgets": _LONG_FIRST}
+
+
+def _post_named(operation_id: str) -> str:
+    """A file with one ``POST /widgets`` whose operationId is *operation_id*."""
+    return (
+        _SPEC.split("    get:")[0]
+        + "    post:"
+        + _SPEC.split("    post:")[1].replace("addWidget", operation_id)
+    )
+
+
+async def _post_row() -> EndpointDescriptor:
+    async with get_sessionmaker()() as session:
+        return await _row(session, "POST:/widgets")
+
+
+async def test_a_named_replacement_keeps_the_stricter_level_on_the_row(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    await _import(monkeypatch, embedding, _FIRST, _post_named("DeleteWidgets"))
+    stored = await _post_row()
+    assert (stored.safety_level, stored.requires_approval) == ("dangerous", True)
+
+    await _import(monkeypatch, embedding, _SECOND, _post_named("UpdateWidgets"), replaces=_FIRST)
+
+    row = await _post_row()
+    assert row.tags[-1] == f"spec:{_SECOND}"
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+
+
+async def test_the_same_file_from_a_new_address_keeps_the_stricter_level_on_the_row(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    update = _post_named("UpdateWidgets")
+    await _import(monkeypatch, embedding, _FIRST, update)
+    async with get_sessionmaker()() as session:
+        row = await _row(session, "POST:/widgets")
+        assert (row.safety_level, row.requires_approval) == ("caution", False)
+        row.safety_level = "dangerous"
+        row.requires_approval = True
+        await session.commit()
+
+    await _import(monkeypatch, embedding, _SECOND, update)
+
+    row = await _post_row()
+    assert row.tags[-1] == f"spec:{_SECOND}"
+    assert (row.safety_level, row.requires_approval) == ("dangerous", True)
+
+
+async def test_two_files_with_one_typed_operation_import_their_other_operations(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    async with get_sessionmaker()() as session:
+        session.add(
+            EndpointDescriptor(
+                tenant_id=None,
+                **_CONNECTOR,
+                op_id="GET:/widgets",
+                source_kind="typed",
+                method="GET",
+                path="/widgets",
+                group_id=None,
+                summary="Typed list of widgets",
+                safety_level="safe",
+                requires_approval=False,
+                is_enabled=True,
+            )
+        )
+        await session.commit()
+    first = _SPEC
+    second = _SPEC.replace(
+        "    post:\n      operationId: addWidget", "    put:\n      operationId: putWidgets"
+    )
+    service = _service(monkeypatch, embedding, _person())
+
+    result = await service.ingest(
+        **_CONNECTOR,
+        specs=[SpecSource(uri=_FIRST, content=first), SpecSource(uri=_OTHER, content=second)],
+        tenant_id=None,
+    )
+
+    refused = [op.op_id for op in result.ingestion.refused_ops]
+    assert set(refused) == {"GET:/widgets"}
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(EndpointDescriptor))).scalars().all()
+    assert {row.op_id: (row.source_kind, row.tags[-1] if row.tags else None) for row in rows} == {
+        "GET:/widgets": ("typed", None),
+        "POST:/widgets": ("ingested", f"spec:{_FIRST}"),
+        "PUT:/widgets": ("ingested", f"spec:{_OTHER}"),
+    }
+
+
+async def test_a_clash_between_two_files_of_one_import_names_both_files(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    service = _service(monkeypatch, embedding, _person())
+
+    with pytest.raises(OpIdCollision) as refused:
+        await service.ingest(
+            **_CONNECTOR,
+            specs=[
+                SpecSource(uri="a.yaml", content=_SPEC),
+                SpecSource(uri="b.yaml", content=_OTHER_SPEC),
+            ],
+            tenant_id=None,
+        )
+
+    text = refused.value.remediation
+    assert "'a.yaml'" in text and "'b.yaml'" in text
+    assert "Remove the overlap" in text and "import only the file that is meant" in text
+    assert "--replaces" not in str(refused.value)
+    assert await _sources() == {}
+
+
+async def test_the_retry_command_quotes_the_earlier_address_for_a_shell(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    earlier = "O'Brien/$draft.yaml"
+    await _import(monkeypatch, embedding, earlier, _SPEC)
+
+    with pytest.raises(OpIdCollision) as refused:
+        await _import(monkeypatch, embedding, "b.yaml", _CHANGED_SPEC)
+
+    text = refused.value.remediation
+    assert f"\n{earlier}\n" in text
+    command = text.split("The command:\n")[1].split("\n")[0]
+    assert shlex.split(command) == [
+        "meho",
+        "connector",
+        "ingest",
+        "--product",
+        "widgets",
+        "--version",
+        "1.0",
+        "--impl",
+        "widgets-rest",
+        "--spec",
+        "b.yaml",
+        "--replaces",
+        earlier,
+    ]
+    assert "--replaces 'O'\"'\"'Brien/$draft.yaml'" in command

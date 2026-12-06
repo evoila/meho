@@ -25,33 +25,38 @@ from policy_plan_standin import Operation
 GRANTS_PATH = "/api/v1/service-principals/grants"
 #: Rows per page of the grants read.
 PAGE = 100
-#: The read stops after this many pages: an answer that never ends is a fault.
-MAX_PAGES = 100
 
 
 def read_grants(rest: Callable[[str], Reply], sub: str) -> tuple[list[Any] | None, Reply | None]:
     """Every active grant of *sub*, read page by page; or None and the answer that failed.
 
-    *rest* sends one GET to a path. A page with fewer rows than :data:`PAGE`
-    is the last one. After :data:`MAX_PAGES` full pages it gives (None, None).
+    *rest* sends one GET to a path. The read goes on until a page with fewer
+    rows than :data:`PAGE` arrives: that page, also an empty one, is the last.
+    A full page that holds the same rows as the page before means the
+    answer does not move on: it gives (None, None).
     """
     grants: list[Any] = []
-    for page in range(MAX_PAGES):
+    last_page: list[Any] | None = None
+    offset = 0
+    while True:
         query = {
             "principal_sub": sub,
             "include_revoked": "false",
             "include_expired": "false",
             "limit": PAGE,
-            "offset": page * PAGE,
+            "offset": offset,
         }
         reply = rest(f"{GRANTS_PATH}?{urlencode(query)}")
         rows = reply.body.get("grants") if reply.ok else None
         if not isinstance(rows, list):
             return None, reply
-        grants.extend(rows)
         if len(rows) < PAGE:
-            return grants, reply
-    return None, None
+            return grants + rows, reply
+        if rows == last_page:
+            return None, None
+        grants.extend(rows)
+        last_page = rows
+        offset += PAGE
 
 
 def _active(grant: Mapping[str, Any], now: datetime) -> bool:

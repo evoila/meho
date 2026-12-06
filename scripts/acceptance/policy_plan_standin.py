@@ -206,6 +206,9 @@ def _check_callers(callers: dict[str, Login]) -> None:
             raise StandInError(f"callers.{key}: a person's login (its token is the personal agent)")
         if kind == "service_agent" and login.kind == "person":
             raise StandInError(f"callers.{key}: an agent or service login")
+        if key == "service_agent_with_grant" and login.kind != "service":
+            # MEHO reads standing grants only for a call of a service login.
+            raise StandInError(f"callers.{key}: a service login (kind: service)")
 
 
 def _requesters(logins: dict[str, Login], data: Any) -> dict[str, Login]:

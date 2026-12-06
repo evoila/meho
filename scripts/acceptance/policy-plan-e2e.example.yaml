@@ -68,6 +68,10 @@ logins:
     kind: agent
     role: Operator
     token_env: PPE_LONE_AGENT_TOKEN
+  demo-service:
+    kind: service
+    role: Operator
+    token_env: PPE_SERVICE_TOKEN
 
 # The login that reads the health answer, the audit rows and the requests,
 # and rejects the requests of the run at the end. An Admin or a Platform Admin.
@@ -89,10 +93,12 @@ callers:
   # covered": run the default policy once more in a tenant without rules.
   personal_agent_with_rule: operator
   service_agent_with_rule: demo-agent
-  # The login that a standing grant covers. The runner reads its grants
-  # first: the case counts only with an active grant for this login, the
-  # destructive operation under levels, and its target.
-  service_agent_with_grant: demo-agent
+  # The login that a standing grant covers. MEHO reads standing grants only
+  # for a service login, so this must be a login with kind: service. The
+  # runner reads its grants first, and again before each check: the case
+  # counts only with an active grant for this login, the destructive
+  # operation under levels, and its target.
+  service_agent_with_grant: demo-service
 
 # Who approves: the login of each role. Each reads the requests of the run.
 roles:

@@ -28,7 +28,9 @@ cases need. An agent-rule case counts only when a call of the login with
 the rule runs and MEHO names the rule of the cases file for it (the audit
 row). A standing-grant case counts only when a read of every page of the
 login's grants shows an active grant for this login, this operation and
-this target. Anything else makes the case "not covered", with the reason.
+this target; it reads the grants again right before each REST and MCP
+check of the case. Anything else makes the case "not covered", with the
+reason.
 
 A result line holds only fixed fields from an answer of MEHO, each checked
 to have its shape (a word from a known set, a rule name, an ID). Anything
@@ -80,8 +82,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from policy_plan_cases import GROUP_OF_ROLE
-from policy_plan_covers import MAX_PAGES, grant_covers, read_grants
+from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE
+from policy_plan_covers import grant_covers, read_grants
 from policy_plan_install import (
     Hider,
     Install,
@@ -106,6 +108,9 @@ PASS, FAIL, NOT_COVERED = "pass", "fail", "not covered"
 CONSOLE_WAY = "not covered: the console way is Task #7715"
 #: The key under ``callers`` of the login of a case, after its kind of caller, per cover.
 _COVER_KEY = {"none": "", "agent_rule": "_with_rule", "standing_grant": "_with_grant"}
+#: The rule MEHO names when an agent rule lets a cell run above the limit of
+#: the caller's role: the call waits (``policy/model.py``).
+ABOVE_LIMIT = "model:above_limit_waits"
 #: Why an explain line of an operation with parameters is not covered: explain
 #: asks about a call with no parameters, so it cannot ask the same call.
 EXPLAIN_PARAMS = "not covered: meho policy explain cannot send the call's parameters"
@@ -142,6 +147,25 @@ _ERROR_CODES = (
     "connector_timeout",
     "connector_auth_failed",
     "dispatch_error",
+    # The other codes of a preview answer (``operations/_request_preview.py``
+    # and the builders in ``operations/_errors.py`` it uses).
+    "invalid_op_schema",
+    "ambiguous_connector",
+    "ambiguous_target",
+    "target_invalid_type",
+    "unqualified_target_version",
+    "target_connector_mismatch",
+    "connector_not_allowed",
+    "connector_package_not_installed",
+    "operation_left_out",
+    "ingested_ops_not_accepted",
+    "handler_unreachable",
+    "license_read_off",
+    "denied",
+    "insufficient_role",
+    "agent_no_grant",
+    "agent_steps_not_declared",
+    "read_scope_denied",
 )
 #: The ``detail`` codes of an approvals answer that is not HTTP 200.
 _DETAILS = (
@@ -364,8 +388,9 @@ class Runner:
         self._subs: dict[str, str] = {}
         #: (kind of caller, cover) -> why its cases cannot count.
         self._cover_problem: dict[tuple[str, str], str] = {}
-        #: (kind of caller, level) -> the rule of an agent rule proven at that level.
-        self._ruled: dict[tuple[str, str], str] = {}
+        #: (kind of caller, level) -> the rule MEHO names at that level for the
+        #: login with the agent rule, and that login's role.
+        self._ruled: dict[tuple[str, str], tuple[str, str]] = {}
         #: login name -> whether MEHO refuses it every approvals read.
         self._approvals_refused: dict[str, bool] = {}
         self._count = 0
@@ -569,7 +594,9 @@ class Runner:
         reply = answer.body if isinstance(answer.body, dict) else {}
         # Every answer, good or failed, may name the request that the call saved.
         request = self._collect(reply, ref, login)
-        if _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused"):
+        clear = _good(answer, _GOOD_CALL) and answer_word(reply.get("status")) in ("run", "refused")
+        # A known role limit: MEHO refused the call before it made any request.
+        if clear or (_limit(answer) and request is None):
             self.open_refs.pop(ref, None)
         return {
             "sent": True,
@@ -671,45 +698,52 @@ class Runner:
             )
         whys = []
         for level in usable:
-            why = self._agent_rule_at(login, self.s.levels[level], level, key, proof)
+            why, rule = self._agent_rule_at(login, self.s.levels[level], level, key, proof)
             if isinstance(why, _Failed):
                 return why
-            if why is None:
-                self._ruled[(case["caller"], level)] = proof["rule"]
-            else:
+            if rule is not None:
+                self._ruled[(case["caller"], level)] = (rule, login.role)
+            if why is not None:
                 whys.append(why)
         return None if len(whys) < len(usable) else whys[0]
 
     def _agent_rule_at(
         self, login: Login, op: Operation, level: str, key: str, proof: dict[str, Any]
-    ) -> str | None:
+    ) -> tuple[str | None, str | None]:
+        """Why the rule is not proven at *level* (None when it is), and the rule of the cell.
+
+        The rule of the cell is what MEHO names when an agent rule decides it:
+        the proof's rule, or ``model:above_limit_waits`` when the rule lets the
+        cell run above the limit of the login's role. Else it is None.
+        """
         where = f"the agent-rule check of callers.{key} at {level}"
         sent = self.call(login, op, "rest")
         if sent.get("failed"):
-            return _Failed(f"{where}: not sent: {sent['failed']}")
+            return _Failed(f"{where}: not sent: {sent['failed']}"), None
         if not sent["sent"]:
             # A known role limit of the login, also in this set-up, is not a fault.
-            return f"not covered: {where}: not sent: {sent['why']}"
+            return f"not covered: {where}: not sent: {sent['why']}", None
         answer = Reply(sent["code"], sent["reply"], sent["error"])
         if _limit(answer):
             return (
                 f"not covered: {where}: a known role limit: the login may not make this call "
                 f"({_http(answer)})"
-            )
+            ), None
         if not _good(answer, _GOOD_CALL):
-            return _Failed(f"{where}: {_call_problem(answer)}")
+            return _Failed(f"{where}: {_call_problem(answer)}"), None
         row, lookup_failed = self.audit_row(sent["reply"], sent["ref"], op)
         if lookup_failed or row is None:
-            return _Failed(f"{where}: {lookup_failed or 'no audit row found for the call'}")
+            return _Failed(f"{where}: {lookup_failed or 'no audit row found for the call'}"), None
         got = shape(answer_word(sent["reply"].get("status")), _ANSWERS)
         rule = shape(row.get("policy_rule"), pattern=_RULE)
         if (got, rule) == (proof["answer"], proof["rule"]):
-            return None
-        return (
+            return None, rule
+        why = (
             f"not covered: MEHO does not say that an agent rule decided: {where} answered "
             f"{got} with the rule {rule} (audit row {shape(row.get('id'), pattern=_UUID)}); "
             f"the proof needs {proof['answer']} with {proof['rule']}"
         )
+        return why, rule if (got, rule) == ("wait", ABOVE_LIMIT) else None
 
     def _prove_grant(self, key: str, login: Login, op: Operation) -> str | None:
         """None when a read shows an active grant of *login* for *op* on its target; else why."""
@@ -727,7 +761,7 @@ class Runner:
             target = read.body
         grants, last = read_grants(lambda path: self.install.rest("GET", path, admin), sub)
         if grants is None:
-            why = _answered(last) if last is not None else f"did not end after {MAX_PAGES} pages"
+            why = _answered(last) if last is not None else "gave the same full page twice"
             return _Failed(f"the standing-grant check: reading the grants {why}")
         now = datetime.now(UTC)
         if any(grant_covers(grant, sub, op, target, now) for grant in grants):
@@ -770,14 +804,11 @@ class Runner:
                 lines.append(_mark(line, self._level_problem[case["level"]]))
             elif cover is not None:
                 lines.append(_mark(line, cover))
-            elif ruled is not None:
-                lines.append(
-                    line.not_covered(
-                        f"not covered: an agent rule of this tenant lets {case['caller']} run at "
-                        f"{case['level']} (MEHO names {ruled}); check this cell in a tenant "
-                        "without agent rules"
-                    )
-                )
+            elif (changed := _ruled_cell(line, case, login, ruled)) is not None:
+                lines.append(line.not_covered(changed))
+            elif case["cover"] == "standing_grant" and (gone := self._prove_grant(key, login, op)):
+                # Read again right before each check: a grant may end or be revoked.
+                lines.append(_mark(line, gone))
             else:
                 lines.append(self._column_way(line, case, way, login, op))
         return []
@@ -871,8 +902,13 @@ class Runner:
     def _case_approve(self, case: dict[str, Any]) -> list[Line]:
         line = Line(case["id"], "approval_read", dict(case["expect"]))
         reader = self.s.roles.get(case["role"])
-        way = _REQUESTER.get(case["relation"], ("", ""))[1]
-        if reader is not None and way != "console" and self._refused_approvals(reader):
+        who, way = _REQUESTER.get(case["relation"], ("", ""))
+        # The shortcut counts only when the case's requester is named: else
+        # the case is "not covered", with that reason, below.
+        named = (
+            who == "reader" or self.s.requesters.get(who.removeprefix("requesters.")) is not None
+        )
+        if reader is not None and way != "console" and named and self._refused_approvals(reader):
             # MEHO refuses this login every approvals read: it may approve nothing,
             # also when no request of this case waits (a safe call runs at once).
             line.got = {"may_approve": False, "reason": "insufficient_role"}
@@ -998,6 +1034,30 @@ class Runner:
         return [line]
 
 
+def _ruled_cell(
+    line: Line, case: dict[str, Any], login: Login, ruled: tuple[str, str] | None
+) -> str | None:
+    """Why an agent rule of the tenant makes this default-policy cell not covered; else None.
+
+    Where the rule lets the cell run above the limit of the role, the cell
+    waits with ``model:above_limit_waits``: the line then expects that, for a
+    login with the same role as the login of the proof.
+    """
+    if ruled is None:
+        return None
+    rule, role = ruled
+    if rule == ABOVE_LIMIT and login.role == role:
+        line.expected["answer"] = "wait"
+        if "rule" in line.expected:
+            line.expected["rule"] = ABOVE_LIMIT
+        return None
+    return (
+        f"not covered: an agent rule of this tenant changes the cell of {case['caller']} at "
+        f"{case['level']} (MEHO names {rule} for a login with the role {role}); "
+        "check this cell in a tenant without agent rules"
+    )
+
+
 def _compare_may_approve(line: Line) -> Line:
     if line.got["may_approve"] != line.expected["may_approve"]:
         line.fail(
@@ -1110,6 +1170,15 @@ def _say(hider: Hider, text: str) -> None:
         sys.stderr.write("policy_plan_e2e: a message was held back: it held a secret value\n")
 
 
+def _without_proof(cases: dict[str, Any]) -> str | None:
+    """The ID of the first case that needs a proof and has none; None when all have one."""
+    for case in cases["cases"]:
+        needs = case["table"] == "hard_limit" and case.get("cover") in COVER_PROOF
+        if needs and not isinstance(case.get("proof"), dict):
+            return shape(case.get("id"), pattern=re.compile(r"[a-z_:]{1,120}"))
+    return None
+
+
 def main(
     argv: list[str] | None = None,
     env: Mapping[str, str] | None = None,
@@ -1123,6 +1192,14 @@ def main(
     args = parser.parse_args(argv)
     hider = Hider()
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
+    old = _without_proof(cases)
+    if old is not None:
+        _say(
+            hider,
+            f"the cases file is from an older policy_plan_cases.py: the case {old} has no "
+            "proof; make the cases file again with scripts/acceptance/policy_plan_cases.py",
+        )
+        return 2
     rules = [case["rule"] for case in cases["cases"] if case["table"] == "rule_table"]
     try:
         stand_in = load_stand_in(

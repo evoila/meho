@@ -86,14 +86,17 @@ checks:
   at a level only when the call runs and the audit row names the rule of
   the cases file (`model:agent_cell_runs`). Two different answers prove
   nothing: only the rule that MEHO itself names counts.
-- **A standing grant.** The runner reads the grants of the login under
-  `callers.service_agent_with_grant` (`GET
-  /api/v1/service-principals/grants`, every page, 100 rows a page). The
-  case counts only with a grant that is active (not revoked, not expired)
-  and is for this login, the `destructive` operation under `levels`, and
-  its target: the same target ID, or a target selector that fits the
-  target's product and name. Without a target, only a grant without a
-  target counts.
+- **A standing grant.** MEHO reads standing grants only for a call of a
+  service login, so `callers.service_agent_with_grant` must name a login
+  with `kind: service`. The runner reads the grants of that login (`GET
+  /api/v1/service-principals/grants`, 100 rows a page, until a page with
+  fewer rows arrives). The case counts only with a grant that is active
+  (not revoked, not expired) and is for this login, the `destructive`
+  operation under `levels`, and its target: the same target ID, or a
+  target selector that fits the target's product and name. Without a
+  target, only a grant without a target counts. The runner reads the
+  grants again right before each REST and MCP check of the case: a grant
+  that ended or was revoked in between makes that check "not covered".
 
 When the proof fails, the case is "not covered", with the reason, for
 example "no active standing grant of callers.service_agent_with_grant
@@ -106,8 +109,28 @@ An agent rule changes the answer for a whole kind of caller in the
 tenant, not for one login. So in a tenant with an agent rule, the
 default-policy cells of that kind of caller at each level where the rule
 is proven are "not covered", with the note "an agent rule of this tenant
-lets ... run". To cover every cell, run the test twice: once in a tenant
-without agent rules, and once in a tenant with them.
+changes the cell ...". To cover every cell, run the test twice: once in
+a tenant without agent rules, and once in a tenant with them.
+
+A rule may also let a cell run above the limit of the login's role. An
+Operator, for example, runs at `caution` at most. Then MEHO lets the call
+wait and names `model:above_limit_waits`. At that level the runner
+expects this answer for the default-policy cell of the same kind of
+caller, when its login has the same role. The rule itself is still
+proven at a level the role can reach, for an Operator at `caution`.
+
+**Which build the two kinds of cases need.** Both kinds of cases need a
+build in which the new policy model decides each call: the policy switch
+must be on in the test install. Only then does MEHO name the rule of an
+agent rule (`model:agent_cell_runs`) on the audit row, and only then do
+the result lines show the rule names that the cases file expects. In a
+build where the switch is off, no call decision reads agent rules, so the
+agent-rule cases are "not covered".
+
+**A cases file from an older version.** The agent-rule cases of the
+cases file say how the runner proves the rule (`proof`). A cases file
+that `policy_plan_cases.py` made before it wrote this field stops the run
+at the start, with a message that says to make the cases file again.
 
 An agent login acts as an Operator at most. So the stand-in file refuses
 an agent login with the role Admin or Platform Admin. Give an agent rule
@@ -323,7 +346,7 @@ holds its token. An example with made-up names:
 | `logins` | Each login: `kind` (`person`, `agent` or `service`), `role` (`Reader`, `Operator`, `Admin` or `Platform Admin`; an `agent` login only `Reader` or `Operator`), `token_env`. Optional: `refresh_token_env`, the variable that holds the login's refresh token. |
 | `renew` | Needed when a login names `refresh_token_env`. `token_url`: the token address of the install's sign-in (`https://`, or `http://` for `localhost` and the loopback address). The runner uses it exactly as written, also with a `/` at its end. `client_id`: the client name that the tokens were made for. |
 | `admin` | The login that reads the health answer, the audit rows and the requests, and rejects the requests at the end. An Admin or a Platform Admin. |
-| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. Optional: `personal_agent_with_rule` (a person) and `service_agent_with_rule`, the logins that an agent rule names; `service_agent_with_grant`, the login that a standing grant covers. Without them, those cases are not covered. |
+| `callers` | The login of each kind of caller: `person` (a person, for its `explain` lines), `personal_agent` (a person), `service_agent`. Optional: `personal_agent_with_rule` (a person) and `service_agent_with_rule`, the logins that an agent rule names; `service_agent_with_grant`, the service login (`kind: service`) that a standing grant covers. Without them, those cases are not covered. |
 | `roles` | The login of each role, for the "who approves" cases. |
 | `requesters` | Optional. An agent or service login for `any_agent` (MEHO knows the people behind it) and one for `unknown_requester` (nobody known behind it). Without it, those "who approves" cells are not covered. |
 | `levels` | One operation of each risk level: `connector`, `op_id`, `target`, `params`, `may_run`. Only an operation with `may_run: true` gets a real call. Only an operation without `params` gets checked `explain` lines. |

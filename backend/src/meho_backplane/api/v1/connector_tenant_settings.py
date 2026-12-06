@@ -39,6 +39,7 @@ waits for an Admin's approval (:mod:`meho_backplane.api.v1._switch_on`).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
@@ -47,7 +48,11 @@ from fastapi import status as http_status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from meho_backplane.api.v1._switch_on import SWITCH_ON_RESPONSES, rest_switch_on
+from meho_backplane.api.v1._switch_on import (
+    SWITCH_ON_RESPONSES,
+    rest_switch_on,
+    switch_on_at_once,
+)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
 from meho_backplane.operations.tenant_operation_settings import (
@@ -132,6 +137,30 @@ def _switch_on_params(
     return params
 
 
+async def _waiting(
+    operator: Operator, body: TenantSettingBody, params: dict[str, Any]
+) -> JSONResponse | None:
+    """The ``202`` of a write that may turn something on and must wait; ``None`` otherwise.
+
+    ``enabled=false`` turns nothing on, so it runs at once for every caller.
+    """
+    if body.enabled is False:
+        return None
+    return await rest_switch_on(operator, params)
+
+
+async def _write[T](
+    operator: Operator,
+    body: TenantSettingBody,
+    params: dict[str, Any],
+    write: Callable[[], Awaitable[T]],
+) -> T:
+    """Run *write*; one that may turn something on checks in its transaction that it does not."""
+    if body.enabled is False:
+        return await write()
+    return await switch_on_at_once(operator, params, write)
+
+
 @router.get(
     "/{connector_id}/tenant-settings",
     response_model=TenantOperationSettingsResponse,
@@ -171,19 +200,22 @@ async def set_tenant_operation_setting_endpoint(
     approval request id (:mod:`meho_backplane.api.v1._switch_on`).
     """
     target_tenant = authorize_tenant_scope(operator, tenant_id)
-    waiting = await rest_switch_on(
-        operator,
-        _switch_on_params(connector_id, target_tenant, body, op_id=op_id),
-    )
+    params = _switch_on_params(connector_id, target_tenant, body, op_id=op_id)
+    waiting = await _waiting(operator, body, params)
     if waiting is not None:
         return waiting
     try:
-        return await set_operation_setting(
+        return await _write(
             operator,
-            tenant_id=target_tenant,
-            connector_id=connector_id,
-            op_id=op_id,
-            enabled=body.enabled,
+            body,
+            params,
+            lambda: set_operation_setting(
+                operator,
+                tenant_id=target_tenant,
+                connector_id=connector_id,
+                op_id=op_id,
+                enabled=body.enabled,
+            ),
         )
     except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
         raise _http_error(exc) from exc
@@ -208,19 +240,22 @@ async def set_tenant_group_setting_endpoint(
     ``202`` with the approval request id.
     """
     target_tenant = authorize_tenant_scope(operator, tenant_id)
-    waiting = await rest_switch_on(
-        operator,
-        _switch_on_params(connector_id, target_tenant, body, group_key=group_key),
-    )
+    params = _switch_on_params(connector_id, target_tenant, body, group_key=group_key)
+    waiting = await _waiting(operator, body, params)
     if waiting is not None:
         return waiting
     try:
-        items = await set_group_setting(
+        items = await _write(
             operator,
-            tenant_id=target_tenant,
-            connector_id=connector_id,
-            group_key=group_key,
-            enabled=body.enabled,
+            body,
+            params,
+            lambda: set_group_setting(
+                operator,
+                tenant_id=target_tenant,
+                connector_id=connector_id,
+                group_key=group_key,
+                enabled=body.enabled,
+            ),
         )
     except (TenantOwnsConnectorError, TenantOperationSettingNotFoundError) as exc:
         raise _http_error(exc) from exc

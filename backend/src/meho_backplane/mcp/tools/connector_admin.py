@@ -152,7 +152,9 @@ from meho_backplane.mcp.tools._connector_shared import (
     raise_invalid_params_for_legacy_tenant_copy,
 )
 from meho_backplane.mcp.tools._connector_switch_on import (
+    at_once_from_tool,
     op_switch_on_from_tool,
+    op_switch_on_params,
     switch_on_from_tool,
 )
 from meho_backplane.mcp.tools._short_tool_texts import CONNECTOR_LIST_SHORT
@@ -722,26 +724,28 @@ async def _edit_op_handler(
     )
     if requested is not None:
         return requested
+    tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
+    switch_on = op_switch_on_params(arguments, tenant_id)
+    switching = await op_switch_on_from_tool(operator, arguments, switch_on)
+    if switching is not None:
+        return switching
     waiting = await request_policy_edit_from_tool(operator, arguments, _EDIT_OP_FIELDS)
     if waiting is not None:
         return waiting
-    tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
-    switching = await op_switch_on_from_tool(operator, arguments, tenant_id)
-    if switching is not None:
-        return switching
     patch: dict[str, Any] = {key: arguments[key] for key in _EDIT_OP_FIELDS if key in arguments}
     service = ReviewService(operator)
     try:
         # #4711: an AI client may make an operation stricter, never looser.
         # ``tighten_only`` refuses ``requires_approval: false`` and any lower
         # risk level with a message that names the console / CLI path.
-        warnings = await service.edit_op(
-            connector_id,
-            op_id,
-            tenant_id=tenant_id,
-            tighten_only=True,
-            **patch,
-        )
+        with at_once_from_tool(operator, switch_on, "meho_connector_edit_op"):
+            warnings = await service.edit_op(
+                connector_id,
+                op_id,
+                tenant_id=tenant_id,
+                tighten_only=True,
+                **patch,
+            )
     except BuiltinConnectorWriteForbiddenError as exc:
         # Built-in row + tenant_admin without platform_admin → -32602
         # builtin_connector_write_forbidden (#3616 parity), not the
@@ -779,20 +783,18 @@ async def _enable_handler(
     """
     connector_id: str = arguments["connector_id"]
     tenant_id = _coerce_tenant_id(arguments.get("tenant_id"))
-    switching = await switch_on_from_tool(
-        operator,
-        {
-            "what": "connector",
-            "connector_id": connector_id,
-            "tenant_id": None if tenant_id is None else str(tenant_id),
-        },
-        tool="meho_connector_enable",
-    )
+    switch_on = {
+        "what": "connector",
+        "connector_id": connector_id,
+        "tenant_id": None if tenant_id is None else str(tenant_id),
+    }
+    switching = await switch_on_from_tool(operator, switch_on, tool="meho_connector_enable")
     if switching is not None:
         return switching
     service = ReviewService(operator)
     try:
-        await service.enable_connector(connector_id, tenant_id=tenant_id)
+        with at_once_from_tool(operator, switch_on, "meho_connector_enable"):
+            await service.enable_connector(connector_id, tenant_id=tenant_id)
     except BuiltinConnectorWriteForbiddenError as exc:
         # Built-in row + tenant_admin without platform_admin → -32602
         # builtin_connector_write_forbidden (#3616 parity), not the
@@ -1104,6 +1106,8 @@ register_mcp_tool(
             "Use during review (after meho_connector_review surfaces the "
             "op) when an LLM-generated description is misleading or when "
             "a DELETE-shaped op needs a higher safety_level or approval. "
+            "is_enabled=true that turns the operation on waits for an "
+            "Admin's approval and must come in a call of its own. "
             "is_enabled=false here "
             "STICKS: a subsequent meho_connector_enable will NOT "
             "clobber the operator's per-op disable. Do not use this "
@@ -1161,8 +1165,12 @@ register_mcp_tool(
             "meho_connector_review + applying any needed edits. "
             "Idempotent — already-enabled groups are a no-op (no audit "
             "row written). DO NOT use this on a connector that's still "
-            "actively being reviewed; the agent surface starts "
-            "dispatching its operations the moment this returns."
+            "actively being reviewed. When it takes effect: a person who "
+            "switches on in the web console makes it take effect at once; "
+            "for every other caller, MCP included, a call that turns "
+            "something on waits for an Admin's approval (a platform admin "
+            "for the whole install), and the answer names the approval "
+            "request. The operations go on when the request is approved."
         ),
         inputSchema={
             "type": "object",

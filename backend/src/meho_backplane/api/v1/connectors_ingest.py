@@ -199,7 +199,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse, Response
 
-from meho_backplane.api.v1._switch_on import SWITCH_ON_RESPONSES, rest_switch_on
+from meho_backplane.api.v1._switch_on import (
+    SWITCH_ON_RESPONSES,
+    rest_switch_on,
+    switch_on_at_once,
+)
 from meho_backplane.api.v1.operations import connector_not_ingested_404
 from meho_backplane.api.v1.policy_classification import (
     CLASSIFICATION_PATCH_RESPONSES,
@@ -1607,15 +1611,14 @@ async def edit_op_endpoint(
     )
     if classification is not None:
         return await classification_request_response(operator, classification)
-    if edit_waits(body):
-        params = op_edit_params(connector_id, op_id, body, operator)
-        return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
+    switch_on = op_switch_on_params(connector_id, op_id, body, operator)
     if body.is_enabled is True:
         # From a caller who is not a person in the web console, a switch-on
-        # waits for an Admin: 202 with the approval request id (_switch_on.py).
+        # waits for an Admin: 202 with the approval request id. It comes in a
+        # call of its own, also with CUSTOM_POLICY on (_switch_on.py).
         waiting = await rest_switch_on(
             operator,
-            op_switch_on_params(connector_id, op_id, body, operator),
+            switch_on,
             alone=all(
                 value is None
                 for value in (body.custom_description, body.safety_level, body.requires_approval)
@@ -1623,13 +1626,22 @@ async def edit_op_endpoint(
         )
         if waiting is not None:
             return waiting
-    return await apply_op_edit(
-        connector_id,
-        op_id,
-        body,
-        operator,
-        person_present=has_fresh_sign_in(operator),
-    )
+    if edit_waits(body):
+        params = op_edit_params(connector_id, op_id, body, operator)
+        return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
+
+    async def write() -> EditOpResponse:
+        return await apply_op_edit(
+            connector_id,
+            op_id,
+            body,
+            operator,
+            person_present=has_fresh_sign_in(operator),
+        )
+
+    if body.is_enabled is True:
+        return await switch_on_at_once(operator, switch_on, write)
+    return await write()
 
 
 async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any]) -> JSONResponse:
@@ -1822,17 +1834,20 @@ async def enable_endpoint(
     switch-on waits for an Admin's approval, and the answer names the
     approval request (:mod:`meho_backplane.api.v1._switch_on`).
     """
-    waiting = await rest_switch_on(
-        operator,
-        {"what": "connector", "connector_id": connector_id, "tenant_id": str(operator.tenant_id)},
-    )
+    switch_on = {
+        "what": "connector",
+        "connector_id": connector_id,
+        "tenant_id": str(operator.tenant_id),
+    }
+    waiting = await rest_switch_on(operator, switch_on)
     if waiting is not None:
         return waiting
     service = ReviewService(operator)
     try:
-        await service.enable_connector(
-            connector_id,
-            tenant_id=operator.tenant_id,
+        await switch_on_at_once(
+            operator,
+            switch_on,
+            lambda: service.enable_connector(connector_id, tenant_id=operator.tenant_id),
         )
     except BuiltinConnectorWriteForbiddenError as exc:
         # A built-in (global) connector row is shared by every tenant, so

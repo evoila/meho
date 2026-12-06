@@ -52,7 +52,7 @@ from meho_backplane.db.models import (
     TenantOperationSetting,
 )
 from meho_backplane.operations._lookup import parse_connector_id
-from meho_backplane.operations.switch_record import switch_audit_fields
+from meho_backplane.operations.switch_record import run_switch_guard, switch_audit_fields
 
 __all__ = [
     "OP_TENANT_OPERATION_SETTING",
@@ -287,8 +287,26 @@ async def _apply(
     op_ids: list[str],
     enabled: bool | None,
 ) -> list[str]:
-    """Write *enabled* for every op in *op_ids*; return the op ids that changed."""
+    """Write *enabled* for every op in *op_ids*; return the op ids that changed.
+
+    Locks the built-in rows of *op_ids* first, so two writes of the same
+    operations run one after the other. A switch-on that waited or runs at
+    once checks what it turns on here, with the rows locked
+    (:func:`~meho_backplane.operations.switch_record.run_switch_guard`).
+    """
+    from meho_backplane.operations.ingest.switch_plan import lock_rows
+
     product, version, impl_id = triple
+    await lock_rows(
+        session,
+        EndpointDescriptor,
+        EndpointDescriptor.tenant_id.is_(None),
+        EndpointDescriptor.product == product,
+        EndpointDescriptor.version == version,
+        EndpointDescriptor.impl_id == impl_id,
+        EndpointDescriptor.op_id.in_(op_ids),
+    )
+    await run_switch_guard(session)
     current = await load_tenant_settings(
         session, tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
     )

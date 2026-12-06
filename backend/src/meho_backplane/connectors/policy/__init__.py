@@ -32,9 +32,10 @@ that ends approval or changes the whole install.
 
 ``policy.switch_on`` (:mod:`meho_backplane.connectors.policy.switch_on`)
 is a switch-on of an operation, a group or a connector by any caller that
-is not a person in the web console. It always exists, has no setting and
-waits for an Admin's approval on each call; a platform admin approves a
-switch-on for the whole install.
+is not a person in the web console, for the caller's own tenant or for the
+whole install. It always exists and has no setting. A call that turns
+something on waits for an Admin's approval; a platform admin approves a
+switch-on for the whole install. A call that turns nothing on runs at once.
 """
 
 from meho_backplane.auth.operator import TenantRole
@@ -76,9 +77,10 @@ from meho_backplane.connectors.policy.switch_on import (
     platform_admin_approves_switch_on,
     register_switch_on_operation,
     switch_on_park_check,
+    switch_on_runs_at_once,
 )
 from meho_backplane.op_classes import declare_per_call_approval
-from meho_backplane.operations._park_check import register_park_check
+from meho_backplane.operations._park_check import register_park_check, register_runs_at_once
 from meho_backplane.operations._preview import (
     register_permission_preflight,
     register_preview_builder,
@@ -142,6 +144,7 @@ register_role_floor(SWITCH_ON_OP_ID, TenantRole.TENANT_ADMIN)
 declare_per_call_approval([SWITCH_ON_OP_ID])
 register_preview_builder(SWITCH_ON_OP_ID, build_switch_on_preview)
 register_park_check(SWITCH_ON_OP_ID, switch_on_park_check)
+register_runs_at_once(SWITCH_ON_OP_ID, switch_on_runs_at_once)
 register_platform_admin_approves(SWITCH_ON_OP_ID, platform_admin_approves_switch_on)
 
 __all__ = [

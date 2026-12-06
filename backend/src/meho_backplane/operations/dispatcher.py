@@ -443,7 +443,7 @@ from meho_backplane.operations._lookup import (
     parse_connector_id,
 )
 from meho_backplane.operations._op_miss import op_miss_result
-from meho_backplane.operations._park_check import park_check_refusal
+from meho_backplane.operations._park_check import park_check_refusal, runs_at_once
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
     PreviewContext,
@@ -5020,6 +5020,15 @@ async def _dispatch_now(
             ):
                 _log.info("composite_child_keeps_own_approval_after_approval", op_id=op_id)
                 verdict, gate_reason = PermissionVerdict.NEEDS_APPROVAL, step_wait
+            # A call that changes nothing that needs an approval runs at once
+            # (``_park_check.register_runs_at_once``), for example a switch-on of
+            # what is already on. Its handler checks it again inside its write.
+            if (
+                verdict is PermissionVerdict.NEEDS_APPROVAL
+                and composite_depth_var.get() == COMPOSITE_DEPTH_TOP_LEVEL
+                and await runs_at_once(op_id, operator, params)
+            ):
+                verdict = PermissionVerdict.AUTO_EXECUTE
             if verdict is not PermissionVerdict.DENY:
                 step_refusal = await _agent_step_refusal(
                     operator=operator,

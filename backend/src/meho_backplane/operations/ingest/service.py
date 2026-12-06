@@ -184,7 +184,7 @@ from meho_backplane.operations.op_policy import (
     load_overrides,
     remove_override,
 )
-from meho_backplane.operations.switch_record import switch_audit_fields
+from meho_backplane.operations.switch_record import run_switch_guard, switch_audit_fields
 from meho_backplane.operations.tenant_operation_settings import load_tenant_settings
 from meho_backplane.settings import get_settings
 
@@ -1178,6 +1178,9 @@ class ReviewService:
                 probe=scope_has_rows,
                 builtin_needs_platform_admin=row_edit,
             )
+            if is_enabled is True:
+                # A switch-on that waited or runs at once checks what it turns on here.
+                await run_switch_guard(session)
             op_row = await load_op(session, scope, connector_id, op_id)
             if isinstance(policy_scope_tenant_id, _UnsetType):
                 policy_scope_tenant_id = self._policy_scope_tenant_id(scope)
@@ -2008,6 +2011,9 @@ class ReviewService:
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
             scope = await self._resolve_writable_scope(connector_id, tenant_id, session)
+            if target_status == "enabled":
+                # A switch-on that waited or runs at once checks what it turns on here.
+                await run_switch_guard(session)
             groups = await load_groups(session, scope, connector_id)
             transitionable = []
             rejected = []

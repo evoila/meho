@@ -2005,43 +2005,67 @@ login. There is no setting.
 | `PUT .../tenant-settings/groups/{group_key}` | `tenant_group` |
 | `call_operation` of `policy-registry-1.x` / `policy.switch_on` (the way an agent asks) | any |
 
+- **Own tenant.** A switch-on is for the caller's own tenant or for the
+  whole install. A named tenant goes through the tenant check of the
+  tenant settings routes (`auth/rbac.authorize_tenant_scope`) and must be
+  the caller's own; another tenant is refused (`403` /
+  `-32602` `switch_on_other_tenant`), and the answer says to make that
+  change in the web console. `tenant_operation` / `tenant_group` without a
+  `tenant_id` are for the caller's own tenant.
+- **The reason first.** The reason is checked for a secret
+  (`operations/change_reason.reason_refusal`) before anything else, so a
+  refused reason makes no request and no card.
 - **Plan first.** `operations/ingest/switch_plan.py` works out what the
   call turns on, with the rules and the refusals of the write, and writes
-  nothing. A call that turns nothing on (the operation is already on, every
-  group is already enabled, a tenant setting to off) runs as before.
+  nothing. The risk level of each operation is the level in force for the
+  tenant (`op_policy.effective_policy_map`, the level the connector
+  review shows).
+- **Nothing to turn on.** A call that turns nothing on (the operation is
+  already on, every group is already enabled, a tenant setting to off)
+  needs no approval on every path: the REST routes and the MCP tools
+  write at once, and a `call_operation` of `policy.switch_on` runs at once
+  (`_park_check.register_runs_at_once`, read by the dispatcher) and saves
+  the choice, for example the tenant's own setting.
 - **The request.** `connectors/policy/switch_on.py` asks with the typed
   operation `policy.switch_on` through `call_operation`. It is `dangerous`,
   needs approval on every call (no standing grant, no run approval) and
   has the role floor `tenant_admin` for the approver. The REST routes
   answer `202` with `ClassificationRequestResponse` (the PATCH answer
-  shape); its `message` says who approves and names the request id. The
+  shape); its `message` says who approves (an Admin of the tenant, or a
+  platform admin for the whole install) and names the request id. The
   MCP tools answer `status: awaiting_approval` with the request id. The
   CLI prints the request id and exits 0.
-- **Alone.** From a caller who is not a person, `is_enabled=true` with
-  `custom_description`, `safety_level` or `requires_approval` is refused
-  (`400` / `-32602` `switch_on_alone`). A `reason` may come with it.
+- **Alone.** From a caller who is not a person, `is_enabled=true` that
+  turns something on, with `custom_description`, `safety_level` or
+  `requires_approval`, is refused (`400` / `-32602` `switch_on_alone`) on
+  REST and MCP, also with `CUSTOM_POLICY` on: the check runs before the
+  policy edit. A `reason` may come with it.
 - **The card.** The approval card names the connector, the group or the
   operation, the scope (`tenant` or `install`), how many operations go
-  from off to on (`ops_switched_on`), their highest risk level (with the
-  stored overrides), the groups, every op id it turns on, and the kind of
-  caller who asked (`requested_by`).
+  from off to on (`ops_switched_on`), their highest risk level, at most
+  the first 50 op ids and groups (`names_shown`), a digest of the whole
+  set (`ops_digest`) and the kind of caller who asked (`requested_by`).
+  No answer an agent reads holds more than these 50 names.
 - **Who approves.** An Admin of the tenant for a switch-on of the tenant.
   A platform admin for one of the whole install (an import for the
-  install, a built-in connector) or of another tenant: the approval queue
-  checks the card with `grant_approval.platform_admin_card_refusal` next to
-  the role floor. A machine login never approves. A person approves their
-  own request (also one of their own token) only where the rules for an
-  own change allow it.
-- **The run.** The approved run works the card out again with the rights
-  of the person who runs it and refuses when it differs from the approved
-  card. A run that was not approved is refused.
+  install, a built-in connector): the approval queue checks the card with
+  `grant_approval.platform_admin_card_refusal` next to the role floor. A
+  machine login never approves. A person approves their own request (also
+  one of their own token) only where the rules for an own change allow it.
+- **One step.** The write works out what it turns on again inside its own
+  transaction, after it locked the rows it changes (the groups, then the
+  operations; for a tenant setting, the built-in rows), and writes only
+  when the result is the approved card, or, for a call that runs at once,
+  only when it turns nothing on (`switch_record.switch_guard` /
+  `run_switch_guard`). Otherwise it writes nothing: `409` on REST,
+  `-32602` `switch_on_changed` on MCP.
 - **Audit.** Every audit row of a switch change (`meho_connector_edit_op`
   with `is_enabled`, `meho_connector_enable`, `meho_connector_disable`,
   `meho_connector_enable_group`, `meho_connector_tenant_setting`) has
   `caller_kind` and `approval_request_id` in its payload
-  (`operations/switch_record.py`). After an approval, `caller_kind` is the
-  kind of the caller who asked.
-- **Switching off** is not changed: it runs at once for every caller.
+  (`operations/switch_record.py`). In a run after an approval,
+  `caller_kind` is the kind of the caller who asked, from the card.
+- **Switching off** runs at once for every caller.
 - The web console calls the service in process with a web session, so a
   person there switches on at once.
 

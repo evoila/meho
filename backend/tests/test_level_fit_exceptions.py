@@ -603,7 +603,11 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     # One digest for the answers of every operation that did not move, as one
     # sorted JSON object; on a difference, the digest of each answer of this
     # run is listed, to compare with a dump of main.
-    unmoved = {key: answer for key, answer in sorted(answers.items()) if key not in moved}
+    unmoved = {
+        key: answer
+        for key, answer in sorted(answers.items())
+        if key not in moved and key in stored["answers"]
+    }
     digest = stored["unmoved_answers_sha256_shadow" if on else "unmoved_answers_sha256"]
     assert _sha256(unmoved) == digest, "\n".join(
         f"{key} {_sha256(answer)}" for key, answer in unmoved.items()
@@ -664,3 +668,26 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
         if answer["policy_verdict"] != on_main["policy_verdict"]:
             verdict_changed.add(key)
     assert verdict_changed == {"gh-rest-3 gh.composite.sub_issue_move"}
+
+
+@pytest.mark.asyncio
+async def test_the_preview_answer_of_the_switch_on_operation_waits_at_its_own_level(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``policy.switch_on`` is not in the saved answers of main: its own answer waits."""
+    monkeypatch.setenv("CUSTOM_POLICY", "false")
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", "false")
+    get_settings.cache_clear()
+    stored = json.loads(_ON_MAIN.read_text(encoding="utf-8"))
+    rows = [
+        d
+        for d in await register_all_descriptors()
+        if d.tenant_id is None and d.op_id == "policy.switch_on"
+    ]
+    reset_dispatcher_caches()
+    answers, _ = await _full_preview_answers(rows)
+    assert list(answers) == ["policy-registry-1.x policy.switch_on"]
+    assert not set(answers) & set(stored["answers"])
+    answer = answers["policy-registry-1.x policy.switch_on"]
+    assert (answer["safety_level"], answer["requires_approval"]) == ("dangerous", True)
+    assert answer["policy_verdict"] == "needs-approval", answer

@@ -221,7 +221,8 @@ GROUP_WHEN_TO_USE = (
     "labels and the always-wait mark of connectors, operation groups and operations. "
     "A category decides who may approve, so every change here is a change of rights: "
     "a call with a token waits until a tenant admin approves it in the web console. "
-    "Run the dry run first."
+    "Run the dry run first. Ask with policy.switch_on to switch on an operation, a group "
+    "or a connector: it waits until an Admin approves it."
 )
 
 _DESCRIPTION = (

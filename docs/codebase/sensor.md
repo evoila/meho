@@ -734,7 +734,8 @@ A Dashboard and its Sensors can move to another site as one JSON file
   of ASCII letters, digits and `_`, with at most 64 characters, that does
   not start with a digit (`is_error_name` in `checks/runner.py`). A code
   that breaks this rule gives `error`. A class name that breaks it is left
-  out, so `dispatch_error` holds the code alone.
+  out of `dispatch_error`, and the code stays. Such a class name reads
+  `error` only for a step of the run that raises and for the rule step.
 
   When a step of the run raises, the evidence holds `reason: dispatch_error`
   and the key `error` holds the error class. The log line
@@ -743,12 +744,13 @@ A Dashboard and its Sensors can move to another site as one JSON file
   When the rule step raises, the evidence holds
   `reason: assertion_evaluation_error`. For a stored rule that does not
   fit the rule format, the key `error` names the path and the kind of each
-  error, and no value. For any other error, it holds the error class
-  (`rule_error_text` in `checks/runner.py`). A check on a remote runner
-  does the same.
+  error, and no value. A key of the stored rule is named by its place in
+  the rule (`<key 3>`), never by its text. For any other error, it holds
+  the error class (`rule_error_text` in `checks/runner.py`). A check on a
+  remote runner does the same.
 
-  For a check on a remote runner, MEHO keeps only the leading class name of
-  the runner's error text, at the one place where the runner's results come
+  For a check on a remote runner, MEHO keeps only the leading error code
+  or class name of the runner's error text, at the one place where the runner's results come
   in (`error_class_only` in `gateway/runner_checks.py`). The stored runner
   result and the key `runner_error` of the evidence hold this name. A text
   that does not start with an error name and a colon gives `error`.

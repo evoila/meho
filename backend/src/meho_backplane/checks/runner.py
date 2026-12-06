@@ -412,15 +412,16 @@ def error_name(value: str) -> str:
     return value if is_error_name(value) else UNNAMED_ERROR
 
 
-def rule_error_text(exc: Exception) -> str:
-    """The ``error`` of a rule step that raised.
+def rule_error_text(exc: Exception, rule: object) -> str:
+    """The ``error`` of a rule step that raised on the stored *rule*.
 
     A refused rule gives the path and the kind of each error
-    (:func:`~meho_backplane.input_refusal.refusal_text`, no value). Any other
+    (:func:`~meho_backplane.input_refusal.refusal_text`, no value). A key of
+    the rule is named by its place (``<key N>``), not by its text. Any other
     error gives its class name (:func:`error_name`).
     """
     if isinstance(exc, ValidationError):
-        return refusal_text(exc)
+        return refusal_text(exc, sent=rule if isinstance(rule, Mapping) else None)
     return error_name(type(exc).__name__)
 
 
@@ -429,6 +430,13 @@ def _raised_outcome(snap: _SensorSnapshot, exc: Exception) -> AssertionOutcome:
     error_class = error_name(type(exc).__name__)
     _log().warning("sensor_evaluation_raised", sensor_id=str(snap.id), error_class=error_class)
     return _unknown_outcome("dispatch_error", error=error_class)
+
+
+def _rule_failed_outcome(snap: _SensorSnapshot, exc: Exception) -> AssertionOutcome:
+    """The ``unknown`` outcome of a rule step that raised on the stored rule of *snap*."""
+    return _unknown_outcome(
+        "assertion_evaluation_error", error=rule_error_text(exc, snap.assertion)
+    )
 
 
 def _check_error_text(error: str | None, extras: Mapping[str, object]) -> str | None:
@@ -631,7 +639,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
     except Exception as exc:
         # Never-raises contract: a corrupt persisted spec or an unexpected
         # evaluator failure is an ``unknown`` outcome, not a crashed task.
-        return _unknown_outcome("assertion_evaluation_error", error=rule_error_text(exc))
+        return _rule_failed_outcome(snap, exc)
 
 
 def _evaluate_result(

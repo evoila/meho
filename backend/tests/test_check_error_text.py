@@ -295,11 +295,11 @@ def _failing_rule(*_args: object, **_kwargs: object) -> object:
 
 def test_a_rule_step_error_keeps_its_class() -> None:
     """An error of the rule step that is not a refused rule gives its class name."""
-    assert rule_error_text(_ReadError(_TARGET_WORDS)) == "_ReadError"
+    assert rule_error_text(_ReadError(_TARGET_WORDS), _RULE) == "_ReadError"
 
 
-async def test_a_central_rule_step_error_keeps_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The rule step of a central check stores the error class, and no text."""
+def _stub_central_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the central run so it reaches the rule step with the answer ``{"count": 0}``."""
 
     async def _no_floor(_snap: Any) -> None:
         return None
@@ -327,8 +327,10 @@ async def test_a_central_rule_step_error_keeps_no_text(monkeypatch: pytest.Monke
     monkeypatch.setattr(checks_runner, "_sensor_operator", _operator_for)
     monkeypatch.setattr(checks_runner, "_resolve_target_or_error", _resolved)
     monkeypatch.setattr(checks_runner, "dispatch", _ok)
-    monkeypatch.setattr(checks_runner, "evaluate_assertion", _failing_rule)
-    snap = checks_runner._SensorSnapshot(
+
+
+def _snapshot(rule: dict[str, Any]) -> Any:
+    return checks_runner._SensorSnapshot(
         id=uuid.uuid4(),
         tenant_id=uuid.uuid4(),
         name="s1",
@@ -336,11 +338,17 @@ async def test_a_central_rule_step_error_keeps_no_text(monkeypatch: pytest.Monke
         op_id="net.tcp_check",
         target=None,
         params={},
-        assertion=_RULE,
+        assertion=rule,
         identity_sub="__sensor__",
     )
 
-    outcome = await checks_runner._run_evaluation(snap)
+
+async def test_a_central_rule_step_error_keeps_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rule step of a central check stores the error class, and no text."""
+    _stub_central_call(monkeypatch)
+    monkeypatch.setattr(checks_runner, "evaluate_assertion", _failing_rule)
+
+    outcome = await checks_runner._run_evaluation(_snapshot(_RULE))
 
     assert outcome.evidence == {"reason": "assertion_evaluation_error", "error": "_ReadError"}
 
@@ -358,6 +366,50 @@ def test_a_remote_rule_step_error_keeps_no_text(monkeypatch: pytest.MonkeyPatch)
     )
 
     assert outcome.evidence == {"reason": "assertion_evaluation_error", "error": "_ReadError"}
+
+
+#: A key text that a stored rule must never copy into the evidence, built at run time.
+_KEY_TEXT = " ".join(("Bearer", "".join(("demo", "Key", "5678"))))
+
+
+def _rule_with_unknown_key() -> dict[str, Any]:
+    """A stored rule with one key that the rule format does not know, at place 3."""
+    return {**_RULE, _KEY_TEXT: 1}
+
+
+def _assert_names_key_by_place(evidence: dict[str, object]) -> None:
+    assert evidence["reason"] == "assertion_evaluation_error"
+    text = str(evidence["error"])
+    assert text.startswith("<key 3>: ")
+    assert "(extra_forbidden)" in text
+    assert _KEY_TEXT not in repr(evidence)
+    assert "demoKey" not in repr(evidence)
+
+
+async def test_a_central_refused_rule_names_a_key_by_its_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A central check keeps an unknown key of a stored rule as its place, never its text."""
+    _stub_central_call(monkeypatch)
+    snap = _snapshot(_rule_with_unknown_key())
+
+    outcome = await checks_runner._run_evaluation(snap)
+
+    _assert_names_key_by_place(dict(outcome.evidence))
+
+
+def test_a_remote_refused_rule_names_a_key_by_its_place() -> None:
+    """A check on a remote runner keeps an unknown key of a stored rule as its place."""
+    sensor: Any = types.SimpleNamespace(assertion=_rule_with_unknown_key())
+    item = RunnerResult(
+        result_uid="r1", check_ref="c1", op_id="net.tcp_check", status="ok", result={"count": 0}
+    )
+
+    outcome = runner_checks._outcome_for(
+        sensor, item, too_large=False, received_at=datetime.now(UTC)
+    )
+
+    _assert_names_key_by_place(dict(outcome.evidence))
 
 
 #: A rule that is valid, so the step reaches the read of the answer.

@@ -101,6 +101,7 @@ func NewRootCmd() *cobra.Command {
 	cmd.AddCommand(newEditGroupCmd())
 	cmd.AddCommand(newEditOpCmd())
 	cmd.AddCommand(newConfirmGroupCmd())
+	cmd.AddCommand(newGroupsCmd())
 	cmd.AddCommand(newClassifyCmd())
 	cmd.AddCommand(newOverridesCmd())
 	cmd.AddCommand(newRemoveOverrideCmd())

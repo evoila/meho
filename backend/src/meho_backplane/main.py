@@ -100,6 +100,9 @@ from meho_backplane.api.v1.connector_tenant_settings import (
 from meho_backplane.api.v1.connectors_group_attributes import (
     router as api_v1_connectors_group_attributes_router,
 )
+from meho_backplane.api.v1.connectors_imported_groups import (
+    router as api_v1_connectors_imported_groups_router,
+)
 from meho_backplane.api.v1.connectors_ingest import (
     router as api_v1_connectors_ingest_router,
 )
@@ -1339,6 +1342,9 @@ app.include_router(api_v1_operations_router)
 # The target form route goes first: ``/target-form`` must not be read as a
 # connector id by the ``/{connector_id}`` routes of the ingest router.
 app.include_router(api_v1_connectors_target_form_router)
+# The groups with imported operations, their confirmation and their counts.
+# Before the ingest router, like ``/target-form``.
+app.include_router(api_v1_connectors_imported_groups_router)
 app.include_router(api_v1_connectors_ingest_router)
 # #7327 -- a person confirms the attributes of an imported operation group.
 app.include_router(api_v1_connectors_group_attributes_router)

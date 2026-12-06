@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""msad organizational-unit ops — ``list`` (safe) + ``create`` / ``move`` (caution).
+"""msad organizational-unit ops — ``list`` (safe), ``create`` (caution), ``move`` (dangerous).
 
 OU inventory / provisioning via the ``ActiveDirectory`` module cmdlets
 (``Get-ADOrganizationalUnit`` / ``New-ADOrganizationalUnit`` / ``Move-ADObject``)
-over the shared PowerShell-over-SSH transport. ``create`` and ``move`` are
-``caution`` (recoverable — an OU can be moved back / removed). OU deletion is out
-of scope for this connector cut.
+over the shared PowerShell-over-SSH transport. ``create`` is ``caution``
+(recoverable — an OU can be removed). ``move`` is ``dangerous``: it is
+recoverable, but the object takes the inherited rights of its new parent, so
+it changes rights (``changes_rights=True``). OU deletion is out of scope for
+this connector cut.
 
 PowerShell injection safety
 ---------------------------
@@ -107,11 +109,11 @@ async def msad_ou_move(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``msad.ou.move`` (caution) — ``Move-ADObject``.
+    """Handler for ``msad.ou.move`` (dangerous) — ``Move-ADObject``.
 
     Moves the object at ``identity`` (a distinguished name) under the new parent
     ``target_path`` (a distinguished name). Recoverable (move it back).
-    safety_level=caution.
+    safety_level=dangerous.
     """
     identity = params["identity"]
     target_path = params["target_path"]
@@ -264,11 +266,11 @@ OU_OPS: tuple[MsadOp, ...] = (
     MsadOp(
         op_id="msad.ou.move",
         handler_attr="msad_ou_move",
-        summary="Move an object / OU to a new parent via ``Move-ADObject`` (caution).",
+        summary="Move an object / OU to a new parent via ``Move-ADObject`` (dangerous).",
         description=(
             "Runs ``Move-ADObject -Identity <dn> -TargetPath <parent-dn>`` — "
             "moves the object at ``identity`` under the parent at "
-            "``target_path``. Recoverable (move it back). safety_level=caution. "
+            "``target_path``. Recoverable (move it back). safety_level=dangerous. "
             "Note: a ``ProtectedFromAccidentalDeletion`` object refuses the "
             "move until the protection is cleared."
         ),
@@ -300,7 +302,7 @@ OU_OPS: tuple[MsadOp, ...] = (
         },
         group_key="ou",
         tags=("write", "ou", "move"),
-        safety_level="caution",
+        safety_level="dangerous",
         requires_approval=False,
         effect="change",
         deletes=False,
@@ -309,12 +311,13 @@ OU_OPS: tuple[MsadOp, ...] = (
         turns_off_safeguard=False,
         interrupts_service=False,
         credential="none",
-        changes_rights=False,
+        # The object takes the inherited rights of its new parent.
+        changes_rights=True,
         caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Move an object or OU to a new parent OU (both given as "
-                "distinguished names). Recoverable; safety_level=caution. " + SSH_TRANSPORT_NOTE
+                "distinguished names). Recoverable; safety_level=dangerous. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {
                 "identity": "Required. DN of the object/OU to move.",

@@ -253,6 +253,7 @@ def _seed_connector(
                             safety_level=group_safety,
                             requires_approval=group_approval,
                             is_enabled=group_enabled,
+                            deletes_at_import=method == "DELETE",
                         ),
                     )
 
@@ -1466,6 +1467,34 @@ def test_confirm_as_suggested_with_a_fresh_sign_in_stores_the_attributes(
     assert "data-attributes-confirmed" in response.text
     assert _OP_ADMIN in response.text
     assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def _forget_import_decisions() -> None:
+    """Make every row look like one imported before the delete decision was stored."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for row in (await session.execute(select(EndpointDescriptor))).scalars():
+                row.deletes_at_import = None
+
+    asyncio.run(_do())
+
+
+def test_confirm_as_suggested_with_an_unknown_delete_decision_shows_the_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    _forget_import_decisions()
+
+    response = _confirm_click(monkeypatch, fresh=True)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Not confirmed" in response.text
+    assert _OP_ID in response.text
+    assert "Import the API file again" in response.text
+    assert _read_attributes() == (None, None)
 
 
 def test_confirm_without_a_fresh_sign_in_asks_to_sign_in_and_stores_nothing(

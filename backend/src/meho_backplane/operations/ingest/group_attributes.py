@@ -275,13 +275,20 @@ def _resolve_answers(
     answers: Mapping[str, DeclaredAttributes] | None,
 ) -> list[tuple[EndpointDescriptor, OperationFacts]]:
     """Pair each row with its answer. Refuse the whole request on any gap."""
-    from meho_backplane.operations.ingest.attribute_suggestion import (
-        floor_marks_of,
-        suggest_attributes,
-    )
+    from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
 
     if answers is None:
-        return [(row, suggest_attributes(row.method or "", floor_marks_of(row))) for row in rows]
+        paired = [(row, suggestion_for(row)) for row in rows]
+        unknown_deletes = [row.op_id for row, facts in paired if facts.deletes is None]
+        if unknown_deletes:
+            raise AttributesNotConfirmableError(
+                "MEHO does not know whether these operations delete, because they were "
+                "imported before MEHO stored the import's delete decision: "
+                f"{', '.join(unknown_deletes)}. Import the API file again, then confirm the "
+                "group as suggested, or send explicit answers for the group. Nothing was stored.",
+                op_id=unknown_deletes[0],
+            )
+        return paired
     by_op_id = {row.op_id: row for row in rows}
     unknown = sorted(set(answers) - set(by_op_id))
     if unknown:
@@ -376,7 +383,10 @@ async def confirm_group(
 ) -> int:
     """Store the nine attributes of every imported operation of *group*.
 
-    *answers* ``None`` stores the suggestion of each operation. Otherwise it
+    *answers* ``None`` stores the suggestion of each operation; it is refused
+    when the suggestion of one of them has no answer for "deletes"
+    (:func:`~meho_backplane.operations.ingest.attribute_suggestion.import_delete_decision`).
+    Otherwise it
     must hold one answer per imported operation of the group, by op id. Every
     check runs before the first write, so a refusal writes nothing. Returns
     the number of operations confirmed. The caller commits.

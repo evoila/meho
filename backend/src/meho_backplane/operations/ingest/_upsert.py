@@ -372,6 +372,7 @@ def _build_new_descriptor(
         safety_level=ctx.proto.safety_level,
         requires_approval=ctx.proto.requires_approval,
         op_class=ctx.proto.op_class,
+        deletes_at_import=ctx.proto.deletes_at_import,
         hard_to_undo=None,
         changes_rights=None,
         effect=None,
@@ -426,9 +427,11 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     ``credential_mint``) is never replaced by another class.
 
     An imported operation has no ``hard_to_undo``: each re-import clears it.
+    Each re-import writes the import's own delete decision.
     Its nine attributes are kept or cleared by :func:`_apply_attributes`.
     """
     existing.hard_to_undo = None
+    existing.deletes_at_import = ctx.proto.deletes_at_import
     if ctx.proto.op_class is not None and existing.op_class not in SECRET_CLASSES:
         existing.op_class = ctx.proto.op_class
     if not _keeps_stored_policy(existing, ctx):

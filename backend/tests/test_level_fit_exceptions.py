@@ -343,9 +343,20 @@ _PREVIEW_OPENED: dict[str, tuple[tuple[str, str], ...]] = {
     "winsrv-ssh-2022.x winsrv.service.stop": _FOUR,
     "winsrv-ssh-2022.x winsrv.storage.disk.format": _FOUR,
 }
+#: The operation that declares "changes rights" with its level move, from
+#: ``caution`` to ``dangerous``: ``msad.ou.move`` (the object takes the
+#: inherited rights of its new parent). With ``CUSTOM_POLICY`` on, a change of
+#: rights in a target system waits for a person, and the waiting call gets the
+#: agent preview, also with an override that turns approval off. The compare
+#: file holds ``unavailable`` for these cells. Its approval mark stays off, so
+#: with ``CUSTOM_POLICY`` off the answer is the compare file's.
+_CUSTOM_POLICY_ON = (("none", "true"), ("tenant_false", "true"), ("install_false", "true"))
+_CHANGES_RIGHTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "msad-ssh-2022.x msad.ou.move": _CUSTOM_POLICY_ON,
+}
 _ALLOWED_DIFFERENCES |= {
     (key, override, custom_policy, "false")
-    for opened in (_PREVIEW_OPENED, _ADDRESS_FROM_CALLER)
+    for opened in (_PREVIEW_OPENED, _ADDRESS_FROM_CALLER, _CHANGES_RIGHTS)
     for key, cells in opened.items()
     for override, custom_policy in cells
 }
@@ -385,7 +396,8 @@ async def test_an_agent_gets_the_preview_answer_it_got_on_main(
     file names but that is gone is passed over, so the file never blocks a
     later change. Only ``_ALLOWED_DIFFERENCES`` may differ, and all of them do.
     Each of them opens a preview where main gave none: an operation of
-    ``_PREVIEW_OPENED`` or of ``_ADDRESS_FROM_CALLER``, in its cells.
+    ``_PREVIEW_OPENED``, ``_ADDRESS_FROM_CALLER`` or ``_CHANGES_RIGHTS``, in
+    its cells.
     """
     on_main = json.loads(_ON_MAIN.read_text(encoding="utf-8"))["answers"]
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
@@ -415,6 +427,50 @@ async def test_an_agent_gets_the_preview_answer_it_got_on_main(
                     differ.add((key, override, custom_policy, switch))
     await _store_overrides(rows, None, False)
     assert differ == _ALLOWED_DIFFERENCES, sorted(differ ^ _ALLOWED_DIFFERENCES)
+
+
+#: The agent preview of ``msad.ou.move``, called with its params, for each
+#: pair of ``CUSTOM_POLICY`` and ``PREVIEW_TYPED_WRITES`` and no stored
+#: override. With ``PREVIEW_TYPED_WRITES`` on, it opens. With both switches
+#: off, it is ``unavailable``. With ``CUSTOM_POLICY`` on, every call waits for
+#: a person, and the waiting call gets the preview (``_CHANGES_RIGHTS``).
+_AD_MOVE_PREVIEW_OPENS = [
+    ("false", "false", False),
+    ("true", "false", True),
+    ("false", "true", True),
+    ("true", "true", True),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("custom_policy", "switch", "opens"), _AD_MOVE_PREVIEW_OPENS)
+async def test_the_ad_move_preview_opens_with_the_switch_on(
+    monkeypatch: pytest.MonkeyPatch, custom_policy: str, switch: str, opens: bool
+) -> None:
+    await register_all_descriptors()
+    monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
+    get_settings.cache_clear()
+    reset_dispatcher_caches()
+    agent = _make_operator(
+        sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
+    )
+    params = {"identity": "OU=Web,DC=example,DC=test", "target_path": "OU=Apps,DC=example,DC=test"}
+    with respx.mock(assert_all_called=False) as router:
+        answer = await preview_dispatch(
+            operator=agent,
+            connector_id="msad-ssh-2022.x",
+            op_id="msad.ou.move",
+            target=_FakeTarget(product="msad", version="2022.x"),
+            params=params,
+        )
+    assert router.calls.call_count == 0
+    if opens:
+        assert answer["status"] == "ok", (answer.get("error"), answer.get("extras"))
+        assert answer["preview_hash"]
+        return
+    assert answer["status"] == "unavailable", answer
+    assert answer["extras"]["error_code"] == "preview_unavailable"
 
 
 #: The two fields of a preview answer that are keyed digests: the key is made
@@ -542,7 +598,7 @@ async def test_the_whole_preview_answer_is_main_s_but_the_level_in_force(
     rows = [d for d in await register_all_descriptors() if d.tenant_id is None]
     reset_dispatcher_caches()
     answers, with_hash = await _full_preview_answers(rows)
-    assert len(moved) == 99
+    assert len(moved) == 100
     assert set(moved) <= set(answers), sorted(set(moved) - set(answers))
     # One digest for the answers of every operation that did not move, as one
     # sorted JSON object; on a difference, the digest of each answer of this

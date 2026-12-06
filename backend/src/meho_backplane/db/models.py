@@ -2241,6 +2241,11 @@ class EndpointDescriptor(Base):
     # for them the op class and the parameter schema give these two facts.
     credential: Mapped[str | None] = mapped_column(Text, nullable=True)
     caller_address: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
+    # The import's own decision that an imported op deletes: the verb is
+    # ``DELETE``, or a delete name is in the ``operationId`` or the path. Each
+    # import writes it. NULL for a row written before the column existed, and
+    # for typed ops. Only the attribute suggestion reads it.
+    deletes_at_import: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

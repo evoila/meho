@@ -3,8 +3,11 @@
 
 """The attributes of imported operations: suggested, confirmed per group, declared by a pack.
 
-* :func:`suggest_attributes` reads only the HTTP verb and the marks of the
-  floors.
+* :func:`suggest_attributes` reads the HTTP verb, the import's own delete
+  decision and the marks of the floors. For a row imported before the
+  decision was stored, a delete name in the path gives "deletes"; any other
+  such row has no answer for "deletes", and a confirmation "as suggested"
+  of its group is refused.
 * A whole import of a small API file leaves the attributes empty and the
   group not confirmed; a person confirms the group as suggested, and the
   rows then hold the nine attributes (the rule table reads them like those
@@ -37,7 +40,12 @@ from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.ingest import catalog as catalog_module
 from meho_backplane.operations.ingest import safety_floors
 from meho_backplane.operations.ingest.api_schemas import SpecSource
-from meho_backplane.operations.ingest.attribute_suggestion import FloorMarks, suggest_attributes
+from meho_backplane.operations.ingest.attribute_suggestion import (
+    FloorMarks,
+    import_delete_decision,
+    suggest_attributes,
+    suggestion_for,
+)
 from meho_backplane.operations.ingest.catalog import CatalogError, parse_catalog
 from meho_backplane.operations.ingest.declared_attributes import (
     AttributesOverlayEntry,
@@ -248,9 +256,15 @@ async def _changed_answers_audit() -> list[AuditLog]:
 _NO_FLOORS = FloorMarks(credential=None, caller_address=False)
 
 
+def _suggest(
+    verb: str, floors: FloorMarks = _NO_FLOORS, *, deletes: bool | None = False
+) -> OperationFacts:
+    return suggest_attributes(verb, floors, deletes=deletes)
+
+
 @pytest.mark.parametrize("verb", ["GET", "get", "HEAD"])
 def test_suggestion_of_a_read_verb_is_read_with_every_flag_off(verb: str) -> None:
-    assert suggest_attributes(verb, _NO_FLOORS) == OperationFacts(
+    assert _suggest(verb) == OperationFacts(
         effect="read",
         credential="none",
         changes_rights=False,
@@ -265,7 +279,7 @@ def test_suggestion_of_a_read_verb_is_read_with_every_flag_off(verb: str) -> Non
 
 @pytest.mark.parametrize("verb", ["POST", "PUT", "PATCH"])
 def test_suggestion_of_a_write_verb_is_change(verb: str) -> None:
-    facts = suggest_attributes(verb, _NO_FLOORS)
+    facts = _suggest(verb)
     assert facts.effect == "change"
     assert facts.deletes is False
     assert facts.cannot_be_undone is False
@@ -273,7 +287,7 @@ def test_suggestion_of_a_write_verb_is_change(verb: str) -> None:
 
 
 def test_suggestion_of_delete_deletes_and_cannot_be_undone() -> None:
-    facts = suggest_attributes("DELETE", _NO_FLOORS)
+    facts = _suggest("DELETE")
     assert facts.effect == "change"
     assert facts.deletes is True
     assert facts.cannot_be_undone is True
@@ -281,11 +295,67 @@ def test_suggestion_of_delete_deletes_and_cannot_be_undone() -> None:
 
 
 def test_suggestion_takes_the_credential_class_and_address_mark_of_the_floors() -> None:
-    facts = suggest_attributes("GET", FloorMarks(credential="read", caller_address=True))
+    facts = _suggest("GET", FloorMarks(credential="read", caller_address=True))
     assert facts.effect == "read"
     assert facts.credential == "read"
     assert facts.caller_address is True
     assert lowest_level(facts).level == "dangerous"
+
+
+@pytest.mark.parametrize("verb", ["POST", "GET", "PUT"])
+def test_suggestion_of_an_import_delete_deletes_whatever_the_verb(verb: str) -> None:
+    facts = _suggest(verb, deletes=True)
+    assert facts.effect == "change"
+    assert facts.deletes is True
+    assert facts.cannot_be_undone is True
+
+
+@pytest.mark.parametrize("deletes", [False, None])
+def test_suggestion_of_delete_deletes_also_when_the_import_said_no(deletes: bool | None) -> None:
+    facts = _suggest("DELETE", deletes=deletes)
+    assert facts.deletes is True
+    assert facts.cannot_be_undone is True
+
+
+@pytest.mark.parametrize(("verb", "effect"), [("POST", "change"), ("GET", "read")])
+def test_suggestion_without_a_decision_has_no_delete_answer(verb: str, effect: str) -> None:
+    facts = _suggest(verb, deletes=None)
+    assert facts.effect == effect
+    assert facts.deletes is None
+    assert facts.cannot_be_undone is None
+
+
+def _stored(path: str, deletes_at_import: bool | None) -> EndpointDescriptor:
+    return EndpointDescriptor(method="POST", path=path, deletes_at_import=deletes_at_import)
+
+
+def test_decision_of_the_import_wins_over_the_path() -> None:
+    assert import_delete_decision(_stored("/items/{id}/Destroy", False)) is False
+    assert import_delete_decision(_stored("/items/{id}/action", True)) is True
+
+
+@pytest.mark.parametrize(
+    "path", ["/items/{id}/Destroy", "/items/{id}/Remove_Task", "/links/{id}?action=delete"]
+)
+def test_decision_of_an_earlier_row_reads_a_delete_name_in_the_path(path: str) -> None:
+    assert import_delete_decision(_stored(path, None)) is True
+
+
+def test_decision_of_an_earlier_row_without_a_delete_name_is_not_known() -> None:
+    assert import_delete_decision(_stored("/items/{id}/action", None)) is None
+
+
+def test_parsed_operation_claims_no_decision_unless_the_import_sets_it() -> None:
+    proto = EndpointDescriptorProto(op_id="POST:/items", method="POST", path="/items")
+    assert proto.deletes_at_import is None
+    parsed = parse_openapi("items.yaml", spec_source="items.yaml", content=_ACTION_SPEC)
+    assert {op.op_id: op.deletes_at_import for op in parsed} == {
+        _LIST: False,
+        _ADD: False,
+        _DROP: True,
+        _ACTION: True,
+        _DESTROY: True,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -355,8 +425,189 @@ async def test_confirm_as_suggested_does_not_lower_any_level(
         assert row.safety_level == stored[op_id]
         level = level_in_force(row, high_risk=False).level
         assert order.index(level) >= order.index(stored[op_id]), (op_id, level, stored[op_id])
-    assert level_in_force(rows[_DESTROY], high_risk=False).level == "dangerous"
+    assert rows[_DESTROY].deletes is True
+    assert (
+        level_in_force(rows[_DESTROY], high_risk=False).level
+        == level_in_force(rows[_DROP], high_risk=False).level
+    )
     assert level_in_force(rows[_SEARCH], high_risk=False).level == stored[_SEARCH]
+
+
+_ACTION = "POST:/items/{id}/action"
+_ACTION_SPEC = (
+    _spec()
+    + """
+  /items/{id}/action:
+    post:
+      operationId: DeleteItem
+      summary: Run an action on an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Done.}}
+  /items/{id}/Destroy:
+    post:
+      summary: Destroy an item
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {"204": {description: Destroyed.}}
+"""
+)
+_ACTION_ASSIGN = json.dumps(dict.fromkeys((_LIST, _ADD, _DROP, _ACTION, _DESTROY), "items"))
+
+
+async def _forget_import_decisions() -> None:
+    """Make every row look like one imported before the decision was stored."""
+    async with get_sessionmaker()() as session, session.begin():
+        result = await session.execute(
+            select(EndpointDescriptor).where(EndpointDescriptor.product == _PRODUCT)
+        )
+        for row in result.scalars():
+            row.deletes_at_import = None
+
+
+@pytest.mark.asyncio
+async def test_an_operation_id_delete_is_suggested_and_stored_as_a_delete(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _ACTION_SPEC, llm=[_PROPOSE, _ACTION_ASSIGN])
+    rows = await _rows()
+    assert {op_id: row.deletes_at_import for op_id, row in rows.items()} == {
+        _LIST: False,
+        _ADD: False,
+        _DROP: True,
+        _ACTION: True,
+        _DESTROY: True,
+    }
+    assert suggestion_for(rows[_ACTION]).deletes is True
+    assert suggestion_for(rows[_ADD]).deletes is False
+
+    await _confirm()
+
+    rows = await _rows()
+    assert rows[_ACTION].deletes is True
+    assert rows[_ACTION].cannot_be_undone is True
+    assert rows[_ACTION].effect == "change"
+    assert rows[_ADD].deletes is False
+    assert (
+        level_in_force(rows[_ACTION], high_risk=False).level
+        == level_in_force(rows[_DROP], high_risk=False).level
+    )
+
+
+def _answers(
+    rows: dict[str, EndpointDescriptor], deletes: set[str]
+) -> dict[str, DeclaredAttributes]:
+    """A person's explicit answers: the verb's suggestion, "deletes" for *deletes*."""
+    return {
+        op_id: DeclaredAttributes(
+            **{
+                **dataclasses.asdict(_suggest(row.method or "", deletes=op_id in deletes)),
+                "credential": None,
+            }
+        )
+        for op_id, row in rows.items()
+    }
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_of_an_earlier_unknown_row_is_refused(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _ACTION_SPEC, llm=[_PROPOSE, _ACTION_ASSIGN])
+    await _forget_import_decisions()
+    rows = await _rows()
+    assert suggestion_for(rows[_DESTROY]).deletes is True
+    assert suggestion_for(rows[_DROP]).deletes is True
+    # The delete name is only in the operationId, which is not stored.
+    assert suggestion_for(rows[_ACTION]).deletes is None
+    assert suggestion_for(rows[_ACTION]).cannot_be_undone is None
+
+    with pytest.raises(AttributesNotConfirmableError) as refused:
+        await _confirm()
+
+    message = str(refused.value)
+    assert _ACTION in message
+    assert "Import the API file again" in message
+    assert "explicit answers" in message
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+
+    await _import(embedding, _ACTION_SPEC, llm=[])
+    assert suggestion_for((await _rows())[_ACTION]).deletes is True
+    await _confirm()
+
+    rows = await _rows()
+    assert rows[_ACTION].deletes is True
+    assert rows[_ACTION].cannot_be_undone is True
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+
+
+@pytest.mark.asyncio
+async def test_earlier_caution_row_has_no_delete_answer_and_blocks_confirm_as_suggested(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    """A stored level below ``dangerous`` does not prove that no delete name raised it."""
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _spec())
+    await _forget_import_decisions()
+    rows = await _rows()
+    assert rows[_ADD].safety_level == "caution"
+    assert rows[_ADD].requires_approval is False
+    facts = suggestion_for(rows[_ADD])
+    assert facts.effect == "change"
+    assert facts.deletes is None
+
+    with pytest.raises(AttributesNotConfirmableError) as refused:
+        await _confirm()
+
+    assert _ADD in str(refused.value)
+    assert (await _group()).attributes_confirmed_by is None
+
+
+@pytest.mark.asyncio
+async def test_explicit_answers_for_a_group_with_an_earlier_unknown_row_are_stored(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _ACTION_SPEC, llm=[_PROPOSE, _ACTION_ASSIGN])
+    await _forget_import_decisions()
+
+    await ReviewService(_operator()).confirm_group_attributes(
+        _CONNECTOR_ID,
+        "items",
+        tenant_id=_TENANT,
+        answers=_answers(await _rows(), {_DROP, _DESTROY, _ACTION}),
+    )
+
+    rows = await _rows()
+    assert rows[_ACTION].deletes is True
+    assert rows[_ADD].deletes is False
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+
+
+@pytest.mark.asyncio
+async def test_a_new_import_that_only_writes_the_decision_keeps_a_persons_answer(
+    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
+) -> None:
+    _serve_catalog(monkeypatch, _CATALOG_HEAD)
+    await _import(embedding, _ACTION_SPEC, llm=[_PROPOSE, _ACTION_ASSIGN])
+    await _forget_import_decisions()
+    await ReviewService(_operator()).confirm_group_attributes(
+        _CONNECTOR_ID,
+        "items",
+        tenant_id=_TENANT,
+        answers=_answers(await _rows(), {_DROP, _DESTROY}),
+    )
+
+    await _import(embedding, _ACTION_SPEC, llm=[])
+
+    rows = await _rows()
+    assert rows[_ACTION].deletes_at_import is True
+    assert rows[_ACTION].deletes is False
+    assert (await _group()).attributes_confirmed_by == "person-7327"
+    assert await _changed_answers_audit() == []
 
 
 @pytest.mark.asyncio
@@ -407,7 +658,7 @@ async def test_confirmed_rights_change_does_not_change_the_approval_decision(
     answers = {
         op_id: DeclaredAttributes(
             **{
-                **dataclasses.asdict(suggest_attributes(op_id.split(":", 1)[0], _NO_FLOORS)),
+                **dataclasses.asdict(_suggest(op_id.split(":", 1)[0])),
                 "credential": None,
             }
         )

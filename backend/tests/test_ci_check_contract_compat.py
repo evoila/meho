@@ -689,6 +689,143 @@ def test_script_fails_closed_on_a_broken_snapshot(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# The two calls of the workflow: --check-only, then --decide
+# ---------------------------------------------------------------------------
+
+
+def test_check_only_exits_0_when_nothing_breaks(tmp_path: Path) -> None:
+    root = _repo(tmp_path, _snap(_tool()))
+    result = _run(root, _fake_oasdiff(tmp_path, 0), "--check-only")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "No breaking change" in result.stdout
+
+
+def test_check_only_exits_3_on_a_break_and_does_not_decide(tmp_path: Path) -> None:
+    root = _repo(tmp_path, _snap(_tool(), _tool("old")))
+    (root / compat.MCP_PATH).write_text(json.dumps(_snap(_tool())))
+    body = tmp_path / "body.md"
+    body.write_text("## Breaking changes\n- use `list_things`.\n")
+    result = _run(
+        root,
+        _fake_oasdiff(tmp_path, 0),
+        "--check-only",
+        "--labels",
+        "breaking-change",
+        "--pr-body-file",
+        str(body),
+    )
+    assert result.returncode == compat.EXIT_FOUND == 3
+    assert "MCP tool old: removed" in result.stdout
+    assert "Allowed" not in result.stdout
+
+
+def test_check_only_exits_2_when_the_check_cannot_run(tmp_path: Path) -> None:
+    root = _repo(tmp_path, _snap(_tool()))
+    (root / compat.MCP_PATH).write_text("{not json")
+    result = _run(root, _fake_oasdiff(tmp_path, 0), "--check-only")
+    assert result.returncode == 2
+    assert "could not run" in result.stdout
+
+
+def test_check_only_crash_does_not_exit_with_the_found_code(tmp_path: Path) -> None:
+    # A tool without inputSchema makes the check raise KeyError. Python
+    # exits 1 then, which the workflow treats as "could not run".
+    broken = _tool()
+    del broken["inputSchema"]
+    root = _repo(tmp_path, _snap(broken))
+    result = _run(root, _fake_oasdiff(tmp_path, 0), "--check-only")
+    assert result.returncode not in (0, compat.EXIT_FOUND)
+    assert "KeyError" in result.stderr
+
+
+def _pr_file(tmp_path: Path, pr: Any) -> Path:
+    path = tmp_path / "pr.json"
+    path.write_text(pr if isinstance(pr, str) else json.dumps(pr))
+    return path
+
+
+def _decide(path: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(_SCRIPT), "--decide", str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+_SECTION = "Text.\n\n## Breaking changes\n- read `uuid` instead of `id`.\n"
+
+
+def test_decide_allows_with_label_and_section(tmp_path: Path) -> None:
+    pr = {"labels": [{"name": "docs"}, {"name": "breaking-change"}], "body": _SECTION}
+    result = _decide(_pr_file(tmp_path, pr))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Allowed" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("pr", "expected"),
+    [
+        ({"labels": [{"name": "docs"}], "body": _SECTION}, "the 'breaking-change' label"),
+        ({"labels": [{"name": "breaking-change"}], "body": "Text only.\n"}, "section"),
+        ({"labels": [{"name": "breaking-change"}], "body": ""}, "section"),
+        ({"labels": [{"name": "breaking-change"}], "body": None}, "section"),
+    ],
+    ids=["label-missing", "section-missing", "empty-text", "no-text"],
+)
+def test_decide_blocks_without_label_or_section(
+    tmp_path: Path, pr: dict[str, Any], expected: str
+) -> None:
+    result = _decide(_pr_file(tmp_path, pr))
+    assert result.returncode == 1
+    assert "::error title=Breaking change::" in result.stdout
+    assert expected in result.stdout
+
+
+@pytest.mark.parametrize(
+    "pr",
+    [
+        "{not json",
+        [],
+        {"body": _SECTION},
+        {"labels": ["breaking-change"], "body": _SECTION},
+        {"labels": [{"name": "breaking-change"}], "body": 7},
+    ],
+    ids=["not-json", "not-an-object", "no-labels", "label-without-name", "text-not-a-string"],
+)
+def test_decide_exits_2_on_a_file_it_cannot_read(tmp_path: Path, pr: Any) -> None:
+    result = _decide(_pr_file(tmp_path, pr))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "could not run" in result.stdout
+
+
+def test_decide_exits_2_on_a_missing_file(tmp_path: Path) -> None:
+    result = _decide(tmp_path / "no-such-file.json")
+    assert result.returncode == 2
+    assert "could not run" in result.stdout
+
+
+def test_decide_takes_no_base(tmp_path: Path) -> None:
+    pr = {"labels": [{"name": "breaking-change"}], "body": _SECTION}
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT), "--decide", str(_pr_file(tmp_path, pr)), "--base", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "--decide takes no --base" in result.stderr
+
+
+def test_base_is_needed_without_decide() -> None:
+    result = subprocess.run(
+        [sys.executable, str(_SCRIPT)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 2
+    assert "--base is required" in result.stderr
+
+
+# ---------------------------------------------------------------------------
 # Helm values
 # ---------------------------------------------------------------------------
 

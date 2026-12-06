@@ -47,9 +47,12 @@
 # custom-policy-check runs its tests against recorded answers and stand-in
 # curl and meho programs. They contact no install and use no secret.
 #
-# The policy plan test (scripts/acceptance/policy_plan_*.py) and the plan's
-# data file are triggers too: job policy-plan-e2e runs its tests against a
-# made-up install on 127.0.0.1. They contact no install and use no secret.
+# The policy plan test (scripts/acceptance/policy_plan_*.py), the plan's
+# data file and the file of the answers the tests pin
+# (scripts/acceptance/policy_plan_pinned.json) are triggers too: job
+# policy-plan-e2e runs its tests against a made-up install on 127.0.0.1.
+# They contact no install and use no secret. The backend files that the
+# answers file is made from are triggers as well.
 #
 # Advisory (non-required) and path-scoped, like plugin-test.yml: a required
 # check would need the `changes`-job + job-`if:` shape ci.yml uses.
@@ -75,10 +78,16 @@ on:
       - 'scripts/tests/custom_policy_check_fixture.py'
       - 'docs/acceptance/custom-policy-check.md'
       - 'scripts/acceptance/policy_plan_*.py'
+      - 'scripts/acceptance/policy_plan_pinned.json'
       - 'scripts/acceptance/policy-plan-e2e.example.yaml'
       - 'scripts/tests/test_policy_plan_e2e.py'
       - 'scripts/tests/policy_plan_e2e_fixture.py'
       - 'backend/tests/policy_plan/plan_tables.yaml'
+      - 'backend/tests/test_policy_approve_rule.py'
+      - 'backend/tests/test_policy_model.py'
+      - 'backend/tests/test_reader_change_refused.py'
+      - 'backend/src/meho_backplane/policy/approvals_part.py'
+      - 'backend/src/meho_backplane/policy/approve_rule.py'
       - 'docs/acceptance/policy-plan-e2e.md'
   workflow_dispatch:
 

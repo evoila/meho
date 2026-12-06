@@ -382,18 +382,16 @@ async def test_create_node_park_approve_execute_with_novel_kind(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("switch", "unavailable"), [("false", True), ("true", False)])
-async def test_an_agent_preview_of_create_node_opens_only_with_the_switch(
+@pytest.mark.parametrize("switch", ["false", "true"])
+async def test_an_agent_preview_of_create_node_opens_and_writes_no_node(
     _registered_topology_ops: None,
     _seeded_tenant: None,
     monkeypatch: pytest.MonkeyPatch,
     switch: str,
-    unavailable: bool,
 ) -> None:
-    """With ``PREVIEW_TYPED_WRITES`` off the agent preview stays ``unavailable``, as released.
+    """``topology.create_node`` needs approval, so its agent preview opens with either switch value.
 
-    The approval mark that the level move gave ``topology.create_node`` does
-    not open the preview: the op is in ``preview_needs_switch.LEVEL_MOVE_OPS``.
+    The preview writes no node.
     """
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
     get_settings.cache_clear()
@@ -405,7 +403,7 @@ async def test_an_agent_preview_of_create_node_opens_only_with_the_switch(
         target=None,
         params={"kind": "dns-record", "name": "api.example.com"},
     )
-    assert (answer["status"] == "unavailable") is unavailable, answer
+    assert answer["status"] == "ok", answer
     assert await _fetch_nodes("dns-record") == []
 
 

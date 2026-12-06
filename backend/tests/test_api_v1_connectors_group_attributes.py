@@ -131,8 +131,12 @@ def _authed(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _seed_rows(*, tenant_id: uuid.UUID | None) -> None:
-    """Seed one group with one imported op per verb of :data:`_METHODS`."""
+async def _seed_rows(*, tenant_id: uuid.UUID | None, earlier: bool = False) -> None:
+    """Seed one group with one imported op per verb of :data:`_METHODS`.
+
+    Each row holds the import's delete decision; *earlier* leaves it empty,
+    like a row imported before MEHO stored it.
+    """
     async with get_sessionmaker()() as session:
         group_id = uuid.uuid4()
         session.add(
@@ -166,6 +170,7 @@ async def _seed_rows(*, tenant_id: uuid.UUID | None) -> None:
                     safety_level="safe",
                     requires_approval=False,
                     is_enabled=False,
+                    deletes_at_import=None if earlier else method == "DELETE",
                 )
             )
         await session.commit()
@@ -254,6 +259,28 @@ async def test_confirm_as_suggested_stores_attributes_and_marks_the_group(
     assert audit.payload["operations_confirmed"] == 3
     assert audit.operator_sub == "op-tenant_admin"
     assert audit.event_class == "config_change"
+
+
+@pytest.mark.asyncio
+async def test_confirm_as_suggested_with_an_unknown_delete_decision_is_refused(
+    client: TestClient,
+) -> None:
+    tenant = uuid.uuid4()
+    key, token = _token(tenant_id=tenant)
+    await _seed_rows(tenant_id=tenant, earlier=True)
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "GET:/items" in detail
+    assert "POST:/items" in detail
+    assert "DELETE:/items" not in detail
+    assert "Import the API file again" in detail
+    assert "explicit answers" in detail
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
 
 
 @pytest.mark.asyncio

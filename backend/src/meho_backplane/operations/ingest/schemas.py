@@ -105,10 +105,12 @@ class EndpointDescriptorProto(BaseModel):
     also flip it during review (T4) for ops that should pause the
     dispatcher for out-of-band approval."""
 
-    deletes_at_import: bool = False
-    """True when the verb is ``DELETE`` or a delete name is in the
-    ``operationId`` or the path (the same rule that turns approval on).
-    Registration stores it on the row; the attribute suggestion reads it."""
+    deletes_at_import: bool | None = None
+    """The import's own decision that the operation deletes: true when the
+    verb is ``DELETE`` or a delete name is in the ``operationId`` or the path
+    (the same rule that turns approval on). ``None`` unless the import sets
+    it; the import sets it for every operation it parses. Registration
+    stores it on the row; the attribute suggestion reads it."""
 
     op_class: str | None = None
     """The class a connector's safety floor gave to this operation, for

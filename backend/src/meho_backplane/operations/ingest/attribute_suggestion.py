@@ -20,7 +20,13 @@ from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.delete_names import destructive_action_name_in_path
 from meho_backplane.operations.attribute_rules import Credential, OperationFacts, facts_of
 
-__all__ = ["FloorMarks", "floor_marks_of", "suggest_attributes", "suggestion_for"]
+__all__ = [
+    "FloorMarks",
+    "floor_marks_of",
+    "import_delete_decision",
+    "suggest_attributes",
+    "suggestion_for",
+]
 
 _READ_VERBS = frozenset({"GET", "HEAD"})
 
@@ -43,23 +49,21 @@ def floor_marks_of(descriptor: EndpointDescriptor) -> FloorMarks:
     return FloorMarks(credential=credential, caller_address=bool(facts.caller_address))
 
 
-def suggest_attributes(
-    method: str, floors: FloorMarks, *, path: str, deletes_at_import: bool | None
-) -> OperationFacts:
+def suggest_attributes(method: str, floors: FloorMarks, *, deletes: bool | None) -> OperationFacts:
     """Suggest the nine attributes of an operation.
 
-    The verb ``DELETE`` gives "deletes". So does *deletes_at_import*, the
-    import's own decision (a delete name in the ``operationId`` or the path).
-    ``None`` means a row imported before MEHO stored that decision: then a
-    delete name in *path* gives "deletes". An operation that deletes is a
-    ``change`` that cannot be undone. Otherwise ``GET`` and ``HEAD`` give
-    ``read`` and every other verb gives ``change``. Every other yes-or-no
-    attribute is ``False``.
+    *deletes* is the import's own decision that the operation deletes
+    (:func:`import_delete_decision`). The verb ``DELETE`` always gives
+    "deletes". An operation that deletes is a ``change`` that cannot be
+    undone, also for ``GET``: the stricter answer. ``None`` means MEHO does
+    not know the decision: then "deletes" and "cannot be undone" have no
+    answer (``None``), and a confirmation "as suggested" is refused.
+    Otherwise ``GET`` and ``HEAD`` give ``read`` and every other verb gives
+    ``change``. Every other yes-or-no attribute is ``False``.
     """
     verb = method.upper()
-    if deletes_at_import is None:
-        deletes_at_import = destructive_action_name_in_path(path) is not None
-    deletes = verb == "DELETE" or deletes_at_import
+    if verb == "DELETE":
+        deletes = True
     return OperationFacts(
         effect="read" if verb in _READ_VERBS and not deletes else "change",
         credential=floors.credential or "none",
@@ -73,11 +77,25 @@ def suggest_attributes(
     )
 
 
+def import_delete_decision(row: EndpointDescriptor) -> bool | None:
+    """The import's decision that the stored imported operation *row* deletes.
+
+    Each import stores it (``deletes_at_import``). A row imported before MEHO
+    stored it has it empty, and MEHO keeps no copy of the API file's text,
+    so it cannot read the ``operationId`` again. For such a row a delete
+    name in the path still gives ``True``. Any other such row gives
+    ``None``: its stored risk level and approval flag do not prove whether
+    the delete rule fired.
+    """
+    if row.deletes_at_import is not None:
+        return row.deletes_at_import
+    if destructive_action_name_in_path(row.path or "") is not None:
+        return True
+    return None
+
+
 def suggestion_for(row: EndpointDescriptor) -> OperationFacts:
     """Suggest the nine attributes of the stored imported operation *row*."""
     return suggest_attributes(
-        row.method or "",
-        floor_marks_of(row),
-        path=row.path or "",
-        deletes_at_import=row.deletes_at_import,
+        row.method or "", floor_marks_of(row), deletes=import_delete_decision(row)
     )

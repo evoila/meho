@@ -73,6 +73,8 @@ def describe_facts(facts: OperationFacts) -> str:
         (facts.cannot_be_undone, "cannot be undone"),
     )
     parts.extend(text for value, text in flags if value)
+    if facts.deletes is None:
+        parts.append("deletes and cannot be undone not known: import the API file again")
     return ", ".join(parts)
 
 

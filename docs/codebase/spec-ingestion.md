@@ -2281,8 +2281,9 @@ the same counts of inserted, updated, skipped and refused operations.
 Its `safety_changes` list is empty, on REST and through the tool
 `meho_connector_ingest`. It writes nothing: no operation, no group, no
 stored spec record, no audit row of an import (a dry run into another
-tenant writes the one audit row described in "Platform-admin ingest
-into another tenant"), and it registers no connector class. It skips
+tenant writes one audit row with `dry_run: true` in its payload,
+described in "Platform-admin ingest into another tenant"), and it
+registers no connector class. It skips
 the slow embedding step (a zero vector stands in, and the rows are
 rolled back) and the LLM grouping, so it returns `grouping=None`.
 The steps after the register phase (the stored spec record, the login
@@ -2989,7 +2990,8 @@ admin seat yet. The rules:
   session too: the background task copies the tool call's context.
   If that write fails, the ingest stops with nothing written. A dry
   run into another tenant reads that tenant's stored operations, so it
-  writes this same audit row, and nothing else.
+  writes this audit row too, with `dry_run: true` in the payload, and
+  nothing else.
 - The `--auth-scheme` profile stamp follows the same allowance:
   `ReviewService.record_profile_stamp` passes
   `allow_platform_admin_cross_tenant=True` to `_resolve_scope`. No

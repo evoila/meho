@@ -175,7 +175,9 @@ class _DryRunEmbedding(EmbeddingService):
     """
 
     def __init__(self) -> None:
-        """Load nothing: :meth:`encode_one` needs no model."""
+        # The base class loads its model on the first encode only, and
+        # :meth:`encode_one` below never asks for it.
+        super().__init__(model_name="dry-run-zero-vector", cache_dir="")
 
     async def encode_one(self, text: str) -> list[float]:
         return [0.0] * EMBEDDING_DIMENSION
@@ -832,9 +834,11 @@ class IngestionPipelineService:
         )
 
         # A dry run reads the stored operations of the named tenant, so it
-        # writes the same audit row as an import into another tenant.
+        # writes this audit row too, marked as a dry run.
         if tenant_id is not None and tenant_id != self._operator.tenant_id:
-            await self._audit_cross_tenant_ingest(connector_id=connector_id, tenant_id=tenant_id)
+            await self._audit_cross_tenant_ingest(
+                connector_id=connector_id, tenant_id=tenant_id, dry_run=dry_run
+            )
 
         if dry_run:
             # A dry run changes nothing, so it writes no audit row of an import (#3757).
@@ -875,25 +879,31 @@ class IngestionPipelineService:
 
     # ----- private helpers ------------------------------------------------
 
-    async def _audit_cross_tenant_ingest(self, *, connector_id: str, tenant_id: UUID) -> None:
+    async def _audit_cross_tenant_ingest(
+        self, *, connector_id: str, tenant_id: UUID, dry_run: bool
+    ) -> None:
         """Commit the audit row for a platform-admin ingest into another tenant (#3800).
 
         The row carries the acting operator (``operator_sub`` and the
         operator's own tenant on the row) and the target tenant in the
-        payload. It commits before the register phase writes anything,
-        so a failed audit write stops the ingest with no rows written.
+        payload. The payload of a dry run also holds ``dry_run: true``.
+        It commits before the register phase writes anything, so a
+        failed audit write stops the ingest with no rows written.
         """
+        payload: dict[str, object] = {
+            "connector_id": connector_id,
+            "target_tenant_id": str(tenant_id),
+            "platform_admin": True,
+        }
+        if dry_run:
+            payload["dry_run"] = True
         async with self._sessionmaker()() as session:
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,
                 operator_tenant_id=self._operator.tenant_id,
                 op_id=OP_CROSS_TENANT_INGEST,
-                payload={
-                    "connector_id": connector_id,
-                    "target_tenant_id": str(tenant_id),
-                    "platform_admin": True,
-                },
+                payload=payload,
             )
             await session.commit()
 

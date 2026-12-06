@@ -41,6 +41,7 @@ from meho_backplane.operations.ingest._internals import OP_CROSS_TENANT_INGEST
 from meho_backplane.operations.ingest.api_schemas import SpecSource
 from meho_backplane.operations.ingest.llm_groups import GroupingResult
 from meho_backplane.operations.ingest.pipeline import IngestionPipelineService
+from meho_backplane.retrieval.embedding import EmbeddingService
 
 _PRODUCT = "xtenant"
 _VERSION = "1.0"
@@ -341,7 +342,7 @@ async def test_same_tenant_and_builtin_ingest_write_no_cross_tenant_row(
 async def test_dry_run_into_foreign_tenant_writes_nothing() -> None:
     """A dry run into another tenant reads that tenant's operations.
 
-    So it writes the one audit row an import into another tenant writes,
+    So it writes one cross-tenant audit row, marked with ``dry_run: true``,
     and no operation row.
     """
     operator = _operator(platform_admin=True)
@@ -367,7 +368,33 @@ async def test_dry_run_into_foreign_tenant_writes_nothing() -> None:
         "connector_id": _CONNECTOR_ID,
         "target_tenant_id": str(target),
         "platform_admin": True,
+        "dry_run": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_dry_run_into_foreign_tenant_loads_no_embedding_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dry run counts the operations without loading the embedding model."""
+
+    def _no_model(self: EmbeddingService) -> Any:
+        raise AssertionError("a dry run must not load the embedding model")
+
+    monkeypatch.setattr(EmbeddingService, "_ensure_loaded", _no_model)
+    service = IngestionPipelineService(_operator(platform_admin=True))
+
+    result = await service.ingest(
+        product=_PRODUCT,
+        version=_VERSION,
+        impl_id=_IMPL_ID,
+        specs=[SpecSource(uri="fixture://xtenant/spec.yaml", content=_SPEC_YAML)],
+        tenant_id=uuid.uuid4(),
+        dry_run=True,
+    )
+
+    assert result.ingestion.inserted_count == 1
+    assert await _descriptor_tenants() == []
 
 
 # ---------------------------------------------------------------------------

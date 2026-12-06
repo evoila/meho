@@ -80,6 +80,9 @@ HBAC_TEST_OP = FreeipaTypedOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 ACCESS_OPS: tuple[FreeipaTypedOp, ...] = (

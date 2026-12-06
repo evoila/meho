@@ -317,6 +317,9 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         params_check=add_params_problem,
     ),
     CompositeSpec(
@@ -344,6 +347,9 @@ COMPOSITES: tuple[CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=SUB_ISSUE_MOVE_LLM_INSTRUCTIONS,
     ),
 )

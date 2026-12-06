@@ -268,6 +268,9 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call to check the domain-wide settings of a new or existing domain in "
@@ -319,6 +322,8 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -375,6 +380,8 @@ DOMAIN_CONFIG_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (

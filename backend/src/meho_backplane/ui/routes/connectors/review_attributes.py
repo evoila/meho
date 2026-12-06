@@ -64,7 +64,7 @@ class GroupAttributes:
 def describe_facts(facts: OperationFacts) -> str:
     """A short plain text of *facts*, for example ``change, deletes, cannot be undone``."""
     parts: list[str] = [facts.effect or "not declared"]
-    if facts.credential is not None:
+    if facts.credential not in (None, "none"):
         parts.append(f"credential {facts.credential}")
     flags = (
         (facts.changes_rights, "changes rights"),

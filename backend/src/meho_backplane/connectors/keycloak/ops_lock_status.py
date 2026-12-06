@@ -298,6 +298,9 @@ LOCK_STATUS_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     KeycloakOp(
         op_id=_SETTINGS_OP,
@@ -337,5 +340,8 @@ LOCK_STATUS_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

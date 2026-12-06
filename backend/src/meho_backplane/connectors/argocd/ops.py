@@ -56,6 +56,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["ARGOCD_OPS", "ARGOCD_WHEN_TO_USE_BY_GROUP", "ArgoCdOp"]
 
 
@@ -88,7 +90,7 @@ class ArgoCdOp:
     #: What a call can do for good (``register_typed_operation``): delete,
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     #: What a call does (``register_typed_operation``). None means "not declared".
     effect: Literal["read", "change"] | None = None
     deletes: bool | None = None
@@ -96,6 +98,8 @@ class ArgoCdOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -246,6 +250,9 @@ _APP_LIST = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call first when the operator asks about the fleet of ArgoCD apps "
@@ -313,6 +320,9 @@ _APP_GET = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator names a specific app and wants its full "
@@ -377,6 +387,9 @@ _APP_DIFF = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when an app is OutOfSync and the operator wants the concrete "
@@ -445,6 +458,9 @@ _APP_RESOURCE_TREE = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator wants the child-resource hierarchy of an "
@@ -504,6 +520,9 @@ _APPPROJECT_LIST = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator asks which projects exist or what a "
@@ -560,6 +579,9 @@ _REPO_LIST = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator asks which repos ArgoCD knows about, or to "
@@ -620,6 +642,9 @@ _CLUSTER_LIST = ArgoCdOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call when the operator asks which destination clusters ArgoCD "

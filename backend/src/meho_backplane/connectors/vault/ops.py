@@ -1484,6 +1484,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "read",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_read,
         "summary": "Read a single KV v2 secret from HashiCorp Vault.",
         "description": (
@@ -1514,6 +1517,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_list,
         "summary": "List key names at a KV v2 folder path.",
         "description": (
@@ -1541,6 +1547,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "write",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_put,
         "summary": "Write a new version of a KV v2 secret.",
         "description": (
@@ -1570,6 +1579,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "write",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_patch,
         "summary": "Merge fields onto the current version of a KV v2 secret.",
         "description": (
@@ -1599,6 +1611,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_versions,
         "summary": "Read the version metadata for a KV v2 secret.",
         "description": (
@@ -1625,6 +1640,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_delete,
         "summary": "Soft-delete specific versions of a KV v2 secret.",
         "description": (
@@ -1653,6 +1671,9 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "runs_caller_code": False,
         "turns_off_safeguard": False,
         "interrupts_service": False,
+        "credential": "none",
+        "changes_rights": False,
+        "caller_address": False,
         "handler": vault_kv_metadata_delete,
         "summary": "Permanently remove a KV v2 secret: every version and its metadata.",
         "description": (

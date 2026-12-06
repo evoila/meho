@@ -55,6 +55,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 from meho_backplane.operations._validate import params_problem, register_params_check
+from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = [
     "API_BASE",
@@ -253,7 +254,7 @@ class ProxmoxOp:
     #: What a call can do for good (``register_typed_operation``): delete,
     #: stop or overwrite something, and whether it gives or takes rights.
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     #: What a call does (``register_typed_operation``). None means "not
     #: declared"; every op of this package declares all six.
     effect: Literal["read", "change"] | None = None
@@ -262,6 +263,8 @@ class ProxmoxOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +377,9 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     ProxmoxOp(
         op_id="proxmox.api.get",
@@ -429,6 +435,9 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     ProxmoxOp(
         op_id="proxmox.task.status",
@@ -497,5 +506,8 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

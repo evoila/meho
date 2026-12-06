@@ -233,6 +233,9 @@ LOGIN_CHECK_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        changes_rights=False,
+        caller_address=False,
     ),
 )
 

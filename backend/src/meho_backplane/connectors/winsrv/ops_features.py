@@ -237,6 +237,9 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate Windows roles/features and their install "
@@ -294,6 +297,9 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Install a Windows role/feature (e.g. ``Failover-Clustering`` "
@@ -351,6 +357,9 @@ FEATURE_OPS: tuple[WinsrvOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Remove a Windows role/feature. Disruptive. MEHO cannot always undo this change. "

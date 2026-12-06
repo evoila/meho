@@ -15,7 +15,7 @@ function that reads a stored row), and the rule table gives the lowest level
   :data:`~meho_backplane.operations.typed_register._MARK_FIT_CHECKS`.
 * Any **other** operation (a connector package, or code outside MEHO) keeps
   the level and the approval mark it declares. When it leaves out a fact, or
-  when it declares all six facts and its level is below the table, one
+  when it declares all nine facts and its level is below the table, one
   warning names the missing facts or the gap. Nothing else changes for it.
 * A level **above** the table registers as it is, with a warning. The
   optional ``level_reason`` says why.
@@ -66,9 +66,12 @@ __all__ = [
 
 _CORE_PREFIX: Final[str] = "meho_backplane."
 
-#: The six facts every built-in operation declares in its code.
+#: The nine facts every built-in operation declares in its code.
 DECLARED_FACTS: Final[tuple[str, ...]] = (
     "effect",
+    "credential",
+    "changes_rights",
+    "caller_address",
     "deletes",
     "cannot_be_undone",
     "runs_caller_code",
@@ -140,12 +143,11 @@ def registration_facts(
     op_id: str,
     *,
     parameter_schema: Mapping[str, Any],
-    changes_rights: bool,
     declared: Mapping[str, bool | str | None],
 ) -> OperationFacts:
     """The nine facts of an operation at registration, read like a stored row.
 
-    *declared* holds the six facts of :data:`DECLARED_FACTS`. The row is
+    *declared* holds the nine facts of :data:`DECLARED_FACTS`. The row is
     never added to a session: it only feeds
     :func:`~meho_backplane.operations.attribute_rules.facts_of`, so a
     registration and a stored row give the same facts.
@@ -154,14 +156,13 @@ def registration_facts(
         op_id=op_id,
         op_class=None,
         parameter_schema=dict(parameter_schema),
-        changes_rights=changes_rights,
         **declared,
     )
     return facts_of(row)
 
 
 def missing_facts(declared: Mapping[str, object]) -> list[str]:
-    """The names of the six facts that *declared* leaves out."""
+    """The names of the nine facts that *declared* leaves out."""
     return [name for name in DECLARED_FACTS if declared.get(name) is None]
 
 
@@ -188,7 +189,7 @@ def fit_to_table(
     A built-in operation below the table is left out by
     :data:`~meho_backplane.operations.typed_register._MARK_FIT_CHECKS`.
     Any other operation gets one warning when it leaves out a fact, or when
-    it declares all six facts and its level is below the table.
+    it declares all nine facts and its level is below the table.
     """
     table = lowest_level(facts)
     built_in = is_built_in(handler_ref)

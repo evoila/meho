@@ -89,6 +89,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -149,6 +151,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -201,6 +205,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -269,6 +275,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -323,6 +331,8 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         group_key=GROUP_HOSTS,
@@ -364,5 +374,7 @@ HOST_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )

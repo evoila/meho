@@ -49,6 +49,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = [
     "RABBITMQ_OPS",
     "RABBITMQ_REDACTED_OP_IDS",
@@ -88,6 +90,9 @@ class RabbitMqOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -239,6 +244,9 @@ def _op(
     runs_caller_code: bool | None = None,
     turns_off_safeguard: bool | None = None,
     interrupts_service: bool | None = None,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
     parameter_schema: dict[str, Any] | None = None,
     extra_tags: tuple[str, ...] = (),
 ) -> RabbitMqOp:
@@ -268,6 +276,9 @@ def _op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
     )
 
 
@@ -295,6 +306,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call first for cluster identity, version, and aggregate health.",
         output_shape="An object: {rabbitmq_version, cluster_name, object_totals, message_stats}.",
     ),
@@ -320,6 +334,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to check per-node running state and resource alarms.",
         output_shape="An array of node objects: [{name, running, type, mem_alarm, ...}].",
     ),
@@ -344,6 +361,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to enumerate exchanges and their types/durability.",
         output_shape="An array of exchange objects: [{name, vhost, type, durable, ...}].",
         parameter_schema=_VHOST_OPTIONAL_PARAMS,
@@ -369,6 +389,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to inspect queue depth, consumer counts, and state.",
         output_shape="An array of queue objects: [{name, vhost, messages, consumers, state, ...}].",
         parameter_schema=_VHOST_OPTIONAL_PARAMS,
@@ -394,6 +417,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to see how exchanges and queues are wired together.",
         output_shape="An array of binding objects: [{source, destination, routing_key, ...}].",
         parameter_schema=_VHOST_OPTIONAL_PARAMS,
@@ -418,6 +444,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to list the virtual hosts on the broker.",
         output_shape="An array of vhost objects: [{name, description, messages, ...}].",
     ),
@@ -441,6 +470,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to list open client connections and their users.",
         output_shape="An array of connection objects: [{name, user, vhost, state, ...}].",
     ),
@@ -464,6 +496,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to inspect open channels and their consumer/ack counts.",
         output_shape="An array of channel objects: [{name, user, consumer_count, ...}].",
     ),
@@ -487,6 +522,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to list active consumers and the queues they drain.",
         output_shape="An array of consumer objects: [{queue, consumer_tag, active, ...}].",
     ),
@@ -513,6 +551,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to read how dynamic shovels are configured (URIs redacted).",
         output_shape="An array of shovel-parameter objects: [{name, vhost, value:{src-uri, ...}}].",
         parameter_schema=_VHOST_OPTIONAL_PARAMS,
@@ -540,6 +581,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to check whether shovels are currently running.",
         output_shape="An array of shovel-status objects: [{name, vhost, state, ...}].",
         parameter_schema=_VHOST_OPTIONAL_PARAMS,
@@ -566,6 +610,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to check federation link status across sites.",
         output_shape="An array of federation-link objects: [{upstream, vhost, status, ...}].",
         extra_tags=("federation",),
@@ -591,6 +638,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to list all runtime parameters (URIs redacted).",
         output_shape="An array of parameter objects: [{component, name, vhost, value}].",
         extra_tags=("federation",),
@@ -616,6 +666,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call to read the policies that govern queues/exchanges.",
         output_shape="An array of policy objects: [{name, vhost, pattern, definition}].",
         parameter_schema=_VHOST_OPTIONAL_PARAMS,
@@ -643,6 +696,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use="Call for the full backup/audit snapshot of the broker (secrets redacted).",
         output_shape=(
             "An object: {rabbitmq_version, users, vhosts, permissions, parameters, "
@@ -676,6 +732,9 @@ RABBITMQ_OPS: tuple[RabbitMqOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         when_to_use=(
             "Call only when no curated op covers the needed path; supply the full "
             "'/api/...' path. Non-GET/HEAD methods are refused."

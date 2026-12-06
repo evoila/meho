@@ -46,6 +46,7 @@ from meho_backplane.connectors.msad.ops import (
     ad_list_read,
     validate_limit,
 )
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -312,13 +313,15 @@ def _member_write_op(
     verb: str,
     cmdlet: str,
     *,
-    changes_rights: bool,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
     safety_level: Literal["dangerous", "destructive"],
 ) -> MsadOp:
     """Build one membership write op (add-member / remove-member); both wait for approval."""
@@ -354,6 +357,8 @@ def _member_write_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        caller_address=caller_address,
         changes_rights=changes_rights,
         llm_instructions={
             "when_to_use": (
@@ -398,6 +403,9 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate AD groups (bounded by ``limit``) or find a "
@@ -436,6 +444,9 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one AD group's category / scope / description by "
@@ -471,6 +482,9 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to list the direct members of an AD group (e.g. confirm a "
@@ -573,6 +587,8 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -611,6 +627,8 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         safety_level="dangerous",
     ),
     _member_write_op(
@@ -625,6 +643,8 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         safety_level="dangerous",
     ),
     MsadOp(
@@ -663,6 +683,8 @@ GROUP_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         hard_to_undo="deletes",
         changes_rights=True,
         llm_instructions={

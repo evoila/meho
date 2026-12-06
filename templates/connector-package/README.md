@@ -58,8 +58,8 @@ caller. It never puts the token into an answer or an error.
 ## The kit range
 
 `pyproject.toml` says which kit versions the package fits:
-`dependencies = ["meho-connector-kit>=1.10,<2"]`. The sample declares the
-six facts of each operation, so it needs kit 1.10 or higher. The kit has
+`dependencies = ["meho-connector-kit>=1.16,<2"]`. The sample declares the
+nine facts of each operation, so it needs kit 1.16 or higher. The kit has
 its own version. It is not the MEHO release number. A package that uses
 `effect` or `deletes` needs kit 1.9 or higher: set
 `meho-connector-kit>=1.9,<2` in `pyproject.toml`. A package that uses
@@ -70,7 +70,9 @@ its own version. It is not the MEHO release number. A package that uses
 `meho-connector-kit>=1.11,<2`. A package that uses `build_http_client` needs
 kit 1.12 or higher: set `meho-connector-kit>=1.12,<2`. A package that uses
 `OperatorTokenRequiredError` needs kit 1.14 or higher: set
-`meho-connector-kit>=1.14,<2`.
+`meho-connector-kit>=1.14,<2`. A package that uses `credential` or
+`caller_address` needs kit 1.16 or higher: set
+`meho-connector-kit>=1.16,<2`.
 
 - The first number goes up when a change can break a package: a name
   is removed, a function gets a new input that can be given by its place

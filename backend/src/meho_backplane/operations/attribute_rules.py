@@ -9,16 +9,18 @@ fits counts, and the highest level wins. On a tie, the first rule in table
 order names the result.
 
 :func:`facts_of` reads the nine attributes of a stored operation from its
-declared sources only: the stored columns, the parameter schema and the op
-class. An empty column of the six newer attributes (``effect``, ``deletes``,
-``cannot_be_undone``, ``runs_caller_code``, ``turns_off_safeguard``,
-``interrupts_service``) stays "not declared". For these six it never guesses
-from a name, a pattern or a verb. A fact that is not declared makes the level
-``destructive``: the strictest case. The three older attributes (the credential
-kind, "changes rights" and "address from the caller") keep the sources they
-have on main until #7337: the credential kind can be decided by the op id (the
-op id lists and the ``audit.`` prefix), and an empty "changes rights" counts
-as no.
+declared sources only. For a typed or multi-step operation these are the
+nine stored columns, and an empty column stays "not declared". It never
+guesses from an op id, a name, a pattern or a verb. A fact that is not
+declared makes the level ``destructive``: the strictest case. A parameter
+marked as an address (``x-meho-caller-address``) makes "address from the
+caller" yes when the column says no. An empty column stays "not declared",
+also with the mark; the mark still makes every call wait for a person
+(:mod:`meho_backplane.operations.caller_address`).
+
+An imported operation (``source_kind="ingested"``) keeps its sources: the
+credential kind comes from its op class, "address from the caller" from its
+parameter schema, and an empty "changes rights" counts as no.
 
 Registration compares the level of every operation with :func:`lowest_level`
 (:mod:`meho_backplane.operations.level_fit`). The policy gate does not call
@@ -41,10 +43,24 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations.ingest.schemas import SafetyLevel
 
-__all__ = ["RULES", "Decision", "OperationFacts", "Rule", "facts_of", "lowest_level"]
+__all__ = [
+    "RULES",
+    "Decision",
+    "OperationFacts",
+    "Rule",
+    "class_credential",
+    "facts_of",
+    "lowest_level",
+]
 
 Effect = Literal["read", "change"]
-Credential = Literal["read", "mint", "write", "use"]
+Credential = Literal["none", "read", "mint", "write", "use"]
+
+#: The credential kinds that count for the ``credential`` rule.
+_CREDENTIAL_KINDS: Final[frozenset[str]] = frozenset({"read", "mint", "write", "use"})
+
+#: The values of the stored ``credential`` column.
+_DECLARABLE_CREDENTIALS: Final[frozenset[str]] = frozenset({"none", *_CREDENTIAL_KINDS})
 
 #: Lowest first.
 LEVELS: Final[tuple[SafetyLevel, ...]] = ("safe", "caution", "dangerous", "destructive")
@@ -54,8 +70,7 @@ LEVELS: Final[tuple[SafetyLevel, ...]] = ("safe", "caution", "dangerous", "destr
 class OperationFacts:
     """The nine attributes of one operation. ``None`` means "not declared".
 
-    ``credential`` is the one exception: ``None`` means "no credential",
-    because its source (the op class) always decides it.
+    ``credential`` is ``"none"`` for an operation that handles no credential.
     """
 
     effect: Effect | None
@@ -88,7 +103,7 @@ class Rule:
 RULES: Final[tuple[Rule, ...]] = (
     Rule("read", "safe", lambda f: f.effect == "read"),
     Rule("change", "caution", lambda f: f.effect == "change"),
-    Rule("credential", "dangerous", lambda f: f.credential is not None),
+    Rule("credential", "dangerous", lambda f: f.credential in _CREDENTIAL_KINDS),
     Rule("changes_rights", "dangerous", lambda f: f.changes_rights is True),
     Rule("caller_address", "dangerous", lambda f: f.caller_address is True),
     Rule("runs_caller_code", "dangerous", lambda f: f.runs_caller_code is True),
@@ -97,6 +112,7 @@ RULES: Final[tuple[Rule, ...]] = (
     Rule("deletes", "dangerous", lambda f: f.deletes is True),
     Rule("cannot_be_undone", "destructive", lambda f: f.cannot_be_undone is True),
     Rule("effect_not_declared", "destructive", lambda f: f.effect is None),
+    Rule("credential_not_declared", "destructive", lambda f: f.credential is None),
     Rule("changes_rights_not_declared", "destructive", lambda f: f.changes_rights is None),
     Rule("caller_address_not_declared", "destructive", lambda f: f.caller_address is None),
     Rule("runs_caller_code_not_declared", "destructive", lambda f: f.runs_caller_code is None),
@@ -124,29 +140,48 @@ def _effect(descriptor: EndpointDescriptor) -> Effect | None:
     return cast("Effect | None", effect)
 
 
-def _credential(descriptor: EndpointDescriptor) -> Credential | None:
-    """``read``, ``mint``, ``write`` or ``use`` for a credential class, else ``None``.
+def class_credential(descriptor: EndpointDescriptor) -> Credential:
+    """``read``, ``mint``, ``write`` or ``use`` for a credential class, else ``none``.
 
     A ``credential_read`` op counts only when its answer can hold a secret
     value, also when a call must ask to see the values.
     """
     op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
     if op_class not in CREDENTIAL_OP_CLASSES:
-        return None
+        return "none"
     if op_class == "credential_read" and not has_credential_read_floor(
         descriptor.op_id, reveal_secret=True, stored_op_class=descriptor.op_class
     ):
-        return None
+        return "none"
     return cast("Credential", op_class.removeprefix("credential_"))
+
+
+def _credential(descriptor: EndpointDescriptor) -> Credential | None:
+    credential = descriptor.credential
+    if credential is not None and credential not in _DECLARABLE_CREDENTIALS:
+        raise ValueError(f"{descriptor.op_id}: unknown credential {credential!r}")
+    return cast("Credential | None", credential)
+
+
+def _caller_address(descriptor: EndpointDescriptor) -> bool | None:
+    declared = descriptor.caller_address
+    if declared is None:
+        return None
+    return declared or has_caller_address(descriptor.parameter_schema)
 
 
 def facts_of(descriptor: EndpointDescriptor) -> OperationFacts:
     """Return the nine attributes that *descriptor* declares."""
+    imported = descriptor.source_kind == "ingested"
     return OperationFacts(
         effect=_effect(descriptor),
-        credential=_credential(descriptor),
-        changes_rights=bool(descriptor.changes_rights),
-        caller_address=has_caller_address(descriptor.parameter_schema),
+        credential=class_credential(descriptor) if imported else _credential(descriptor),
+        changes_rights=bool(descriptor.changes_rights) if imported else descriptor.changes_rights,
+        caller_address=(
+            has_caller_address(descriptor.parameter_schema)
+            if imported
+            else _caller_address(descriptor)
+        ),
         cannot_be_undone=descriptor.cannot_be_undone,
         runs_caller_code=descriptor.runs_caller_code,
         turns_off_safeguard=descriptor.turns_off_safeguard,

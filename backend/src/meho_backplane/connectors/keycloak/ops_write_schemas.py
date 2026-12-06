@@ -279,6 +279,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.realm.update",
@@ -345,6 +347,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.create",
@@ -389,6 +393,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client.update",
@@ -452,6 +458,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=True,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.client_scope.create",
@@ -491,6 +499,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.protocol_mapper.create",
@@ -540,6 +550,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.create",
@@ -587,6 +599,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.user.reset_password",
@@ -637,6 +651,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.role_mapping.assign",
@@ -691,6 +707,8 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     # Group-lifecycle write ops (#3280) — metadata table lives in the sibling
     # ``ops_write_groups_schemas`` module (handlers in ``ops_write_groups``).
@@ -757,5 +775,7 @@ WRITE_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
 )

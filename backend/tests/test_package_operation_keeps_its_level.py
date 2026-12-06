@@ -6,8 +6,8 @@
 The handler of each made-up operation lives in this test module, outside
 MEHO's own package, so registration treats it like a connector package
 operation (:mod:`meho_backplane.operations.level_fit`). Two leave out a
-fact, two declare all six facts and sit below the rule table, and one is a
-control with all six facts at the table.
+fact, two declare all nine facts and sit below the rule table, and one is a
+control with all nine facts at the table.
 
 Each is called by a person in the web console (``dispatch``), a person's
 token and an agent's token (REST ``/api/v1/operations/call``), with the
@@ -53,15 +53,18 @@ _PRODUCT, _VERSION, _IMPL = "pkgdemo", "1.0", "pkgdemo-api"
 _CONNECTOR = "pkgdemo-api-1.0"
 _TARGET = "pkgdemo-widget-01"
 
-_ALL_SIX: dict[str, Any] = {
+_ALL_NINE: dict[str, Any] = {
     "effect": "read",
+    "credential": "none",
+    "changes_rights": False,
+    "caller_address": False,
     "deletes": False,
     "cannot_be_undone": False,
     "runs_caller_code": False,
     "turns_off_safeguard": False,
     "interrupts_service": False,
 }
-_CHANGE: dict[str, Any] = {**_ALL_SIX, "effect": "change"}
+_CHANGE: dict[str, Any] = {**_ALL_NINE, "effect": "change"}
 
 
 def _without(facts: dict[str, Any], name: str) -> dict[str, Any]:
@@ -82,7 +85,7 @@ _OPS: dict[str, _Op] = {
         "pkgdemo.widget.list",
         "safe",
         False,
-        _without(_ALL_SIX, "interrupts_service"),
+        _without(_ALL_NINE, "interrupts_service"),
         "runs",
         "leaves out interrupts_service",
     ),
@@ -110,7 +113,7 @@ _OPS: dict[str, _Op] = {
         "waits",
         "level 'caution' is below the table",
     ),
-    "read-with-all-six": _Op("pkgdemo.widget.show", "safe", False, dict(_ALL_SIX), "runs", None),
+    "read-with-all-nine": _Op("pkgdemo.widget.show", "safe", False, dict(_ALL_NINE), "runs", None),
 }
 
 _CALLERS = ("person-console", "person-token", "agent-token")

@@ -220,6 +220,9 @@ DISK_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate a VM's attached virtual disks (controller + "
@@ -275,6 +278,9 @@ DISK_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one VHD/VHDX file's format, size, parent, and "
@@ -326,6 +332,9 @@ DISK_OPS: tuple[HypervOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to see a differencing disk's full parent chain to the base "

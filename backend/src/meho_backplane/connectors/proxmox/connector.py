@@ -615,6 +615,8 @@ class ProxmoxConnector(HttpConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

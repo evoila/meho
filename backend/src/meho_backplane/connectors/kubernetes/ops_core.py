@@ -559,6 +559,9 @@ CORE_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_LS_LLM_INSTRUCTIONS,
     ),
     KubernetesOp(
@@ -586,6 +589,9 @@ CORE_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_NAMESPACE_LIST_LLM_INSTRUCTIONS,
     ),
     KubernetesOp(
@@ -615,6 +621,9 @@ CORE_OPS: tuple[KubernetesOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=K8S_NODE_LIST_LLM_INSTRUCTIONS,
     ),
 )

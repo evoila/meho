@@ -56,7 +56,7 @@ def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 #: Every attribute declared, and every yes-or-no attribute declared as no.
 _ALL_NO = OperationFacts(
     effect="read",
-    credential=None,
+    credential="none",
     changes_rights=False,
     caller_address=False,
     cannot_be_undone=False,
@@ -80,6 +80,7 @@ _ONE_RULE: list[tuple[str, dict[str, Any], str]] = [
     ("deletes", {"deletes": True}, "dangerous"),
     ("cannot_be_undone", {"cannot_be_undone": True}, "destructive"),
     ("effect_not_declared", {"effect": None}, "destructive"),
+    ("credential_not_declared", {"credential": None}, "destructive"),
     ("changes_rights_not_declared", {"changes_rights": None}, "destructive"),
     ("caller_address_not_declared", {"caller_address": None}, "destructive"),
     ("runs_caller_code_not_declared", {"runs_caller_code": None}, "destructive"),
@@ -89,10 +90,10 @@ _ONE_RULE: list[tuple[str, dict[str, Any], str]] = [
     ("cannot_be_undone_not_declared", {"cannot_be_undone": None}, "destructive"),
 ]
 
-#: Every fact that can be "not declared". The credential kind cannot: its
-#: source always decides it.
+#: Every fact can be "not declared", in the order of the table's rules.
 _CAN_BE_NOT_DECLARED = [
     "effect",
+    "credential",
     "changes_rights",
     "caller_address",
     "runs_caller_code",
@@ -138,8 +139,16 @@ def test_one_fact_not_declared_makes_the_level_destructive(fact: str) -> None:
     )
 
 
-def test_every_fact_but_the_credential_can_be_not_declared() -> None:
-    assert {*_CAN_BE_NOT_DECLARED, "credential"} == set(OperationFacts.__annotations__)
+def test_each_of_the_nine_facts_can_be_not_declared() -> None:
+    assert set(_CAN_BE_NOT_DECLARED) == set(OperationFacts.__annotations__)
+    assert len(_CAN_BE_NOT_DECLARED) == 9
+
+
+def test_no_credential_is_not_the_same_as_not_declared() -> None:
+    assert lowest_level(replace(_ALL_NO, credential="none")) == Decision("safe", "read")
+    assert lowest_level(replace(_ALL_NO, credential=None)) == Decision(
+        "destructive", "credential_not_declared"
+    )
 
 
 def test_a_declared_yes_names_its_own_rule_before_a_fact_not_declared() -> None:
@@ -202,12 +211,12 @@ _FROM_ONE_SOURCE: list[tuple[str, dict[str, Any], str, object]] = [
     ("effect", {"effect": "change"}, "effect", "change"),
     ("deletes", {"deletes": True}, "deletes", True),
     ("changes_rights", {"changes_rights": True}, "changes_rights", True),
-    ("caller_address", {"parameter_schema": _ADDRESS_SCHEMA}, "caller_address", True),
+    ("caller_address", {"caller_address": True}, "caller_address", True),
     ("cannot_be_undone", {"cannot_be_undone": False}, "cannot_be_undone", False),
     ("runs_caller_code", {"runs_caller_code": True}, "runs_caller_code", True),
     ("turns_off_safeguard", {"turns_off_safeguard": True}, "turns_off_safeguard", True),
     ("interrupts_service", {"interrupts_service": False}, "interrupts_service", False),
-    ("credential", {"op_class": "credential_mint"}, "credential", "mint"),
+    ("credential", {"credential": "mint"}, "credential", "mint"),
 ]
 
 
@@ -232,23 +241,82 @@ async def test_facts_of_reads_each_attribute_from_its_stored_source(
 
 @pytest.mark.asyncio
 async def test_an_empty_row_declares_nothing() -> None:
-    facts = facts_of(await _stored(_row(changes_rights=None)))
+    facts = facts_of(await _stored(_row()))
     assert facts == OperationFacts(
         effect=None,
         credential=None,
-        changes_rights=False,
-        caller_address=False,
+        changes_rights=None,
+        caller_address=None,
         cannot_be_undone=None,
         runs_caller_code=None,
         turns_off_safeguard=None,
         interrupts_service=None,
         deletes=None,
     )
+    assert lowest_level(facts) == Decision("destructive", "effect_not_declared")
 
 
-def test_a_vault_list_reads_no_credential_and_a_vault_read_does() -> None:
-    assert facts_of(_row("vault.kv.list")).credential is None
-    assert facts_of(_row("vault.kv.read")).credential == "read"
+def test_an_address_mark_on_a_parameter_makes_a_declared_no_yes() -> None:
+    facts = facts_of(_row(parameter_schema=_ADDRESS_SCHEMA, caller_address=False))
+    assert facts.caller_address is True
+
+
+def test_an_address_mark_does_not_hide_a_caller_address_that_is_not_declared() -> None:
+    """A read with the other eight facts declared and a marked URL stays ``destructive``."""
+    declared = {
+        "effect": "read",
+        "credential": "none",
+        "changes_rights": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
+        "deletes": False,
+    }
+    facts = facts_of(_row(parameter_schema=_ADDRESS_SCHEMA, caller_address=None, **declared))
+    assert facts.caller_address is None
+    assert lowest_level(facts) == Decision("destructive", "caller_address_not_declared")
+
+
+@pytest.mark.parametrize("op_id", ["vault.kv.read", "vault.kv.put", "vault.token.create"])
+def test_a_typed_row_takes_no_credential_from_its_op_id(op_id: str) -> None:
+    assert facts_of(_row(op_id)).credential is None
+    assert facts_of(_row(op_id, credential="none")).credential == "none"
+
+
+@pytest.mark.parametrize("op_id", ["audit.widget.read", "vault.kv.list", "demo.widget.get"])
+def test_a_declared_credential_read_is_dangerous_whatever_the_op_id(op_id: str) -> None:
+    """``audit.`` gives an audit class, ``vault.kv.list`` a read with no secret value.
+
+    No name lowers a declared credential read, and no list of op ids is needed.
+    """
+    declared = {
+        "effect": "read",
+        "credential": "read",
+        "changes_rights": False,
+        "caller_address": False,
+        "cannot_be_undone": False,
+        "runs_caller_code": False,
+        "turns_off_safeguard": False,
+        "interrupts_service": False,
+        "deletes": False,
+    }
+    assert lowest_level(facts_of(_row(op_id, **declared))) == Decision("dangerous", "credential")
+
+
+def test_an_imported_row_keeps_its_sources() -> None:
+    """An imported row: the op class, the parameter schema, and an empty "changes rights" as no."""
+    assert facts_of(_row("vault.kv.list", source_kind="ingested")).credential == "none"
+    assert facts_of(_row("vault.kv.read", source_kind="ingested")).credential == "read"
+    imported = facts_of(_row(source_kind="ingested", parameter_schema=_ADDRESS_SCHEMA))
+    assert imported.caller_address is True
+    assert imported.changes_rights is False
+    assert facts_of(_row(source_kind="ingested")).caller_address is False
+
+
+def test_an_unknown_credential_is_refused_not_guessed() -> None:
+    with pytest.raises(ValueError, match="unknown credential 'secret'"):
+        facts_of(_row(credential="secret"))
 
 
 @pytest.mark.asyncio
@@ -314,7 +382,9 @@ def review_list(descriptors: list[EndpointDescriptor]) -> str:
 def test_the_review_list_sorts_by_rule_then_op_id_and_counts_not_declared() -> None:
     declared = {
         "effect": "change",
+        "credential": "none",
         "changes_rights": False,
+        "caller_address": False,
         "cannot_be_undone": False,
         "runs_caller_code": False,
         "turns_off_safeguard": False,

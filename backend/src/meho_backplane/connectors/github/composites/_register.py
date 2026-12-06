@@ -259,6 +259,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_view",
@@ -286,6 +289,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_item_add",
@@ -310,6 +316,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.project_item_set_field",
@@ -336,6 +345,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _CompositeSpec(
         op_id="gh.composite.issue_search",
@@ -359,6 +371,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=ISSUE_SEARCH_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -383,6 +398,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=ISSUE_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -407,6 +425,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=ISSUE_CREATE_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -430,6 +451,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=ISSUE_COMMENT_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -457,6 +481,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_call": (
                 "Call when you need the basic facts of one repository: whether it "
@@ -504,6 +531,8 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
         changes_rights=True,
         llm_instructions={
             "when_to_call": (
@@ -552,6 +581,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=GIT_REF_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -576,6 +608,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=GIT_TREE_VIEW_LLM_INSTRUCTIONS,
     ),
     _CompositeSpec(
@@ -605,6 +640,9 @@ _COMPOSITES: tuple[_CompositeSpec, ...] = (
         # never runs on a schedule.
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=BRANCH_COMMIT_FILES_LLM_INSTRUCTIONS,
     ),
     # The rows of the feature modules (``COMPOSITES``), found by the package itself.
@@ -687,6 +725,8 @@ async def register_github_composite_operations(
             runs_caller_code=spec.runs_caller_code,
             turns_off_safeguard=spec.turns_off_safeguard,
             interrupts_service=spec.interrupts_service,
+            credential=spec.credential,
+            caller_address=spec.caller_address,
             hard_to_undo=spec.hard_to_undo,
             changes_rights=spec.changes_rights,
             llm_instructions=spec.llm_instructions,

@@ -586,6 +586,9 @@ class RabbitMqConnector(HttpConnector):
                 runs_caller_code=op.runs_caller_code,
                 turns_off_safeguard=op.turns_off_safeguard,
                 interrupts_service=op.interrupts_service,
+                credential=op.credential,
+                changes_rights=op.changes_rights,
+                caller_address=op.caller_address,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

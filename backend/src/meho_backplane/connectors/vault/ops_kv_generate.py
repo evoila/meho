@@ -474,6 +474,9 @@ async def register_vault_kv_generate_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="mint",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_kv_generate,
         summary="Make a random password that meets given rules and store it in a KV v2 field.",
         description=(

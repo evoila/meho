@@ -327,6 +327,9 @@ async def register_vault_kv_read_hidden_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         handler=vault_kv_read_hidden,
         summary="List the key names and version of one KV v2 secret, never a value.",
         description=(

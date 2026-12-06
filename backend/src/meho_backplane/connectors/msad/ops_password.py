@@ -438,6 +438,9 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to find out how old an AD account's password is and when it "
@@ -524,6 +527,8 @@ PASSWORD_OPS: tuple[MsadOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="write",
+        caller_address=False,
         hard_to_undo="overwrites",
         changes_rights=True,
         llm_instructions={

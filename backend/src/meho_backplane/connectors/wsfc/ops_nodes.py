@@ -256,6 +256,9 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the cluster's nodes and their Up/Down state "
@@ -302,6 +305,9 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named node's current state (e.g. is ``SQL02`` "
@@ -352,6 +358,9 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Pause a node for maintenance (e.g. before patching). Drains "
@@ -397,6 +406,9 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Bring a paused node back into the cluster (e.g. after "
@@ -445,6 +457,9 @@ NODE_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         hard_to_undo="deletes",
         llm_instructions={
             "when_to_use": (

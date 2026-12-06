@@ -204,6 +204,9 @@ _BUCKET_CREATE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call as the first step of setting up a backup bucket. The bucket is private by "
@@ -297,6 +300,9 @@ _BUCKET_UPDATE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=True,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call after the bucket exists, to keep old versions, protect objects for a set time "
@@ -371,6 +377,9 @@ _BUCKET_READ_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to check a backup bucket: before a change, to see the settings and who has "
@@ -454,6 +463,8 @@ _ACCESS_ADD_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to let one identity use a bucket, for example to give the backup service "
@@ -532,6 +543,8 @@ _SA_CREATE_OP = GcloudOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to make the identity that will write backups to a bucket. The account has "

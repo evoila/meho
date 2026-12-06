@@ -273,6 +273,9 @@ async def register_harbor_artifact_copy_operation(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=_ARTIFACT_COPY_LLM_INSTRUCTIONS,
         embedding_service=embedding_service,
     )

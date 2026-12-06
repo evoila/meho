@@ -252,7 +252,7 @@ _NO_FLOORS = FloorMarks(credential=None, caller_address=False)
 def test_suggestion_of_a_read_verb_is_read_with_every_flag_off(verb: str) -> None:
     assert suggest_attributes(verb, _NO_FLOORS) == OperationFacts(
         effect="read",
-        credential=None,
+        credential="none",
         changes_rights=False,
         caller_address=False,
         cannot_be_undone=False,
@@ -406,7 +406,10 @@ async def test_confirmed_rights_change_does_not_change_the_approval_decision(
     before = await decision()
     answers = {
         op_id: DeclaredAttributes(
-            **dataclasses.asdict(suggest_attributes(op_id.split(":", 1)[0], _NO_FLOORS))
+            **{
+                **dataclasses.asdict(suggest_attributes(op_id.split(":", 1)[0], _NO_FLOORS)),
+                "credential": None,
+            }
         )
         for op_id in await _rows()
     }

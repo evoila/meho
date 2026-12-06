@@ -30,6 +30,7 @@ from meho_backplane.connectors.freeipa.access_writes import (
     PWPOLICY_OPTIONS,
     PWPOLICY_SET_OP_ID,
 )
+from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["ACCESS_WRITE_OPS"]
 
@@ -72,13 +73,15 @@ def _create_op(
     example: dict[str, Any],
     tags: tuple[str, ...],
     llm_instructions: dict[str, Any],
-    changes_rights: bool = False,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
 ) -> FreeipaTypedOp:
     """A write that creates one object, picked by *name_key*, with an optional description."""
     return write_op(
@@ -101,6 +104,8 @@ def _create_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        caller_address=caller_address,
     )
 
 
@@ -117,13 +122,15 @@ def _member_add_op(
     tags: tuple[str, ...],
     llm_instructions: dict[str, Any],
     external: bool = False,
-    changes_rights: bool = False,
+    changes_rights: bool | None = None,
     effect: Literal["read", "change"],
     deletes: bool,
     cannot_be_undone: bool,
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
 ) -> FreeipaTypedOp:
     """A write that adds members to the rule ``name``.
 
@@ -156,6 +163,8 @@ def _member_add_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        caller_address=caller_address,
     )
 
 
@@ -228,6 +237,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _create_op(
         op_id="freeipa.sudorule.create",
@@ -267,6 +278,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _member_add_op(
         op_id="freeipa.sudorule.user.add",
@@ -309,6 +322,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _member_add_op(
         op_id="freeipa.sudorule.host.add",
@@ -353,6 +368,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _member_add_op(
         op_id="freeipa.sudorule.command.add",
@@ -396,6 +413,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _create_op(
         op_id="freeipa.hbacrule.create",
@@ -437,6 +456,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _member_add_op(
         op_id="freeipa.hbacrule.user.add",
@@ -473,6 +494,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _member_add_op(
         op_id="freeipa.hbacrule.host.add",
@@ -512,6 +535,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     _member_add_op(
         op_id="freeipa.hbacrule.service.add",
@@ -561,6 +586,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         op_id=HBACRULE_DISABLE_OP_ID,
@@ -611,6 +638,8 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        caller_address=False,
     ),
     write_op(
         op_id=PWPOLICY_SET_OP_ID,
@@ -672,5 +701,7 @@ ACCESS_WRITE_OPS: tuple[FreeipaTypedOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=True,
         interrupts_service=False,
+        credential="none",
+        caller_address=False,
     ),
 )

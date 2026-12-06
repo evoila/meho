@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from meho_backplane.connectors.postgres.session import MAX_SQL_LENGTH
+from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = ["PG_OPS", "PG_WHEN_TO_USE_BY_GROUP", "PostgresOp"]
 
@@ -68,6 +69,9 @@ class PostgresOp:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
+    changes_rights: bool | None = None
 
 
 #: Curated ``when_to_use`` blurbs per group. ``register_typed_operation``
@@ -165,6 +169,9 @@ _DATABASES = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call first to see the databases on a Postgres instance and their "
@@ -205,6 +212,9 @@ _SCHEMAS = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to enumerate the schemas in a database before listing its tables.",
         "parameter_hints": {"database": "Database to inspect; omit for the default."},
@@ -242,6 +252,9 @@ _TABLES = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to find bloated or un-vacuumed tables, or to see which tables "
@@ -289,6 +302,9 @@ _INDEXES = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": "Call to find unused indexes (idx_scan = 0) or the largest indexes.",
         "parameter_hints": {
@@ -332,6 +348,9 @@ _ACTIVITY = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to triage live activity: long-running or idle-in-transaction "
@@ -386,6 +405,9 @@ _SETTINGS = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to read effective configuration (memory, connections, "
@@ -434,6 +456,9 @@ _REPLICATION = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to check streaming replication health and standby lag before "
@@ -524,6 +549,9 @@ _QUERY = PostgresOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call only when no curated op fits. The statement must be a "

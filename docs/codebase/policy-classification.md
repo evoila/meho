@@ -336,7 +336,7 @@ column. A row with the scope "whole install" holds for every tenant and
 shows the install's values; a tenant's own rules can make the operation
 stricter for that tenant. The page says so.
 
-## What a call does: `hard_to_undo`, `changes_rights`, `effect`, `deletes` and four yes/no facts
+## What a call does: `hard_to_undo` and the nine facts
 
 These facts come from the operation's own definition in code, not from
 a policy. A typed or multi-step operation sets them when it registers
@@ -344,14 +344,17 @@ a policy. A typed or multi-step operation sets them when it registers
 `operations/typed_register.py`). A connector package sets them through the
 connector kit (`hard_to_undo` and `changes_rights` from kit 1.7, `effect`
 and `deletes` from kit 1.9, `cannot_be_undone`, `runs_caller_code`,
-`turns_off_safeguard` and `interrupts_service` from kit 1.10).
+`turns_off_safeguard` and `interrupts_service` from kit 1.10, `credential`
+and `caller_address` from kit 1.16).
 
 <!-- policy-plan:attributes -->
 
 | Field | Values | Means |
 |---|---|---|
 | `hard_to_undo` | `deletes`, `stops`, `overwrites`, or none (the default) | A call can delete, stop or overwrite something, and no later call of the same connector brings it back. |
-| `changes_rights` | yes or no (the default) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
+| `changes_rights` | yes, no, or not declared (the default; `False` is the default of the connector kit) | A call that changes who or what may reach or use something in the target system: a login, a group or role, an access list, a firewall rule. |
+| `credential` | `none`, `read`, `mint`, `write`, `use`, or not declared (the default) | `read`: the answer can hold a secret value. `mint`: the call makes a new credential and returns it. `write`: it sets or stores a password, key, token or certificate. `use`: the request carries a secret, or MEHO sends a stored secret, but nothing is written. `none`: no credential. |
+| `caller_address` | yes, no, or not declared (the default) | A parameter is a host or a web address that MEHO or the target connects to. Sending data out to such an address counts too. That parameter also carries the schema mark `x-meho-caller-address`. |
 | `effect` | `read`, `change`, or not declared (the default) | `read` means that with any parameters the call changes nothing in the target system and nothing in MEHO's stores. MEHO's own record of the call (audit row, stored result, cache) does not count. Anything else is `change`. |
 | `deletes` | yes, no, or not declared (the default) | The call removes an object, an entry or a membership, in the target system or in a MEHO store. |
 | `cannot_be_undone` | yes, no, or not declared (the default) | After the call, no later call of the same connector brings the old state back with nothing lost: an overwrite that keeps no copy, a wipe, a delete that loses data. A delete that takes the objects under it with it counts here when they cannot come back. |
@@ -371,9 +374,16 @@ answer is left out at registration.
 and `cannot_be_undone=True`; `overwrites` means `cannot_be_undone=True`;
 `stops` gives no first answer. The coder checks each.
 
-`effect`, `deletes` and the four yes/no facts are optional for a connector
-package. A built-in operation must declare all six; registration leaves it
-out otherwise (see "Registration checks the level" below).
+All nine facts are optional for a connector package. A built-in operation
+must declare all nine; registration leaves it out otherwise (see
+"Registration checks the level" below). A missing fact counts as the
+strictest case. The op id never decides a fact: the lists of op ids in
+`broadcast/events.py` and the classes of `op_classes.py` still give the op
+class, which decides what the feed, the preview and the audit row hide and
+whether a grant can cover a call, but the rule table does not read them.
+For a built-in operation, `caller_address` must match the
+`x-meho-caller-address` mark of its parameter schema; a mismatch leaves it
+out.
 
 - Registration refuses any `cannot_be_undone`, `runs_caller_code`,
   `turns_off_safeguard` or `interrupts_service` value other than yes, no
@@ -544,18 +554,17 @@ so no level changes because of it.
   It returns the level and the name of the rule that decided.
 - Every rule that fits counts. The highest level wins. On a tie, the first
   rule in table order names the result.
-- `facts_of(descriptor)` reads the nine attributes of a stored operation:
-  the columns, the address mark on the parameter schema, and the credential
-  class. An empty column of the six newer attributes (`effect`, `deletes`,
-  `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard`,
-  `interrupts_service`) stays "not declared". For these six it never
-  guesses from a name, a pattern or a verb. The three older attributes (the
-  credential kind, "changes rights" and "address from the caller") keep the
-  sources they have on main until #7337: the credential kind can be decided
-  by the op id (the op id lists and the `audit.` prefix), and an empty
-  "changes rights" counts as no. It does not read `hard_to_undo`.
+- `facts_of(descriptor)` reads the nine attributes of a typed or
+  multi-step operation from its nine columns. All nine are declared, and an
+  empty column stays "not declared". It never guesses from an op id, a
+  name, a pattern or a verb. A parameter with the address mark makes
+  "address from the caller" yes when the column says no. An empty column
+  stays "not declared", also with the mark; the mark still makes every
+  call wait for a person. It does not read `hard_to_undo`.
 - The approval table reads its attribute columns through `facts_of`.
-- `facts_of` reads an imported row like a typed row. An imported row
+- `facts_of` reads the seven stored attributes of an imported row like
+  those of a typed row; its credential kind and "address from the caller"
+  come from its op class and its parameter schema (below). An imported row
   whose group nobody confirmed has empty attributes, so the table gives
   `destructive` for it.
 
@@ -575,23 +584,28 @@ so no level changes because of it.
 | `<attribute>_not_declared` | the attribute is not declared | `destructive` |
 
 A fact that is not declared counts as the strictest case. When at least one
-of `effect`, `changes_rights`, `caller_address`, `deletes`,
+of `effect`, `credential`, `changes_rights`, `caller_address`, `deletes`,
 `cannot_be_undone`, `runs_caller_code`, `turns_off_safeguard` or
 `interrupts_service` is not declared, the level is `destructive`, and the
 rule has the name of the attribute with `_not_declared` at the end (for
 example `deletes_not_declared`). These rules come after the rules above, in
 the order of this list. An operation that declares every fact is not
-touched by them. `facts_of` takes the credential kind from the op class
-(`resolve_op_class`): the class stored on the row, which a connector's
-safety floor sets on an imported row, and the class of the op id (a class
-the connector declares, the op id lists, or a rule on the op id's name or
-HTTP verb). A `credential_read` class counts only when the answer can hold
-a secret value. When the op class gives no credential, the kind is "no
-credential", so the rule table has no "not declared" case for it. `facts_of` still reads an empty
-"changes rights" as no, and "address from the caller" from the parameter
-schema, so for a stored row only the six newer attributes can be "not
-declared" today. `level_in_force` (`policy/level.py`) reads an empty
-`changes_rights` of an imported row as not declared.
+touched by them. The credential kind `none` is a declared "no credential";
+an empty one is "not declared". A declared credential kind is never
+lowered by a name: an op id that starts with `audit.`, or one that a list
+marks as a read with no secret value, still gets `dangerous` when it
+declares `read`.
+
+An imported operation keeps the sources it had: `facts_of` takes its
+credential kind from the op class (`resolve_op_class`: the class stored on
+the row, which a connector's safety floor sets, and the class of the op
+id), "address from the caller" from the parameter schema, and an empty
+"changes rights" as no. A `credential_read` class counts only when the
+answer can hold a secret value. `level_in_force` (`policy/level.py`) reads
+an empty `changes_rights` of an imported row as not declared. For the
+high-risk raise it takes the credential kind of a typed or multi-step row
+from its op class when the row does not declare one, so such a row gets
+the same raise as from its op class.
 
 `backend/tests/test_attribute_rules.py::test_print_the_review_list` prints
 the review list: the built-in operations whose level today is below or
@@ -611,8 +625,11 @@ connector package (`connector_package_of(handler_ref)` is `None`). It is left
 out at registration, with one `operation_left_out` log line that names the
 operation and the reason, when:
 
-- it leaves out one of `effect`, `deletes`, `cannot_be_undone`,
+- it leaves out one of the nine facts: `effect`, `credential`,
+  `changes_rights`, `caller_address`, `deletes`, `cannot_be_undone`,
   `runs_caller_code`, `turns_off_safeguard` and `interrupts_service`;
+- its `caller_address` does not match the `x-meho-caller-address` mark of
+  its parameter schema;
 - it is a read (`effect="read"`) and says yes to `deletes`,
   `cannot_be_undone`, `interrupts_service`, `turns_off_safeguard` or
   `changes_rights`;
@@ -661,7 +678,7 @@ never leave it out:
 
 - a fault gives one warning; the level and the approval mark stay as
   declared. The warning `operation_facts_warning` names the operation and
-  the facts it leaves out. When it declares all six facts and its level is
+  the facts it leaves out. When it declares all nine facts and its level is
   below the table, the warning names the gap: its level, the table's level
   and the rule.
 

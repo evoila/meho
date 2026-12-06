@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from meho_backplane.connectors._shared.pwsh import ps_single_quote, pwsh_run
 from meho_backplane.connectors.wsfc.ops import SSH_TRANSPORT_NOTE, WsfcOp, normalise_json_rows
+from meho_backplane.operations.attribute_rules import Credential
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -222,6 +223,9 @@ def _power_op(
     runs_caller_code: bool,
     turns_off_safeguard: bool,
     interrupts_service: bool,
+    credential: Credential | None = None,
+    caller_address: bool | None = None,
+    changes_rights: bool | None = None,
 ) -> WsfcOp:
     """Build one dangerous+approval group power op (offline / online)."""
     return WsfcOp(
@@ -253,6 +257,9 @@ def _power_op(
         runs_caller_code=runs_caller_code,
         turns_off_safeguard=turns_off_safeguard,
         interrupts_service=interrupts_service,
+        credential=credential,
+        changes_rights=changes_rights,
+        caller_address=caller_address,
         llm_instructions={
             "when_to_use": (
                 f"Take a clustered role {verb}. Destructive to the running "
@@ -287,6 +294,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to enumerate the cluster's roles and their Online/Offline "
@@ -333,6 +343,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Call to read one named role's state and owner (e.g. is the "
@@ -389,6 +402,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions={
             "when_to_use": (
                 "Fail a clustered role over to another node (planned "
@@ -412,6 +428,9 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     _power_op(
         "wsfc.groups.online",
@@ -424,5 +443,8 @@ GROUP_OPS: tuple[WsfcOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

@@ -318,6 +318,9 @@ FLOW_READ_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.required_action.list",
@@ -357,6 +360,9 @@ FLOW_READ_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
     KeycloakOp(
         op_id="keycloak.events.config.get",
@@ -394,5 +400,8 @@ FLOW_READ_OPS: tuple[KeycloakOp, ...] = (
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
     ),
 )

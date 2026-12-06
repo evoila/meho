@@ -56,6 +56,14 @@ def test_the_risk_level_and_approval_mark(op_id: str, level: str, needs_approval
     assert op.requires_approval is needs_approval
 
 
+@pytest.mark.parametrize("op_id", ["mssql.backup.database", "mssql.backup.restore"])
+def test_the_backup_path_is_marked_as_an_address_from_the_caller(op_id: str) -> None:
+    """The path can be a network share that the SQL Server connects to."""
+    op = _OPS[op_id]
+    assert has_caller_address(op.parameter_schema["properties"]["path"])
+    assert op.caller_address is True
+
+
 def test_bind9_record_add_still_does_not_interrupt_a_service() -> None:
     assert _OPS["bind9.record.add"].interrupts_service is False
 
@@ -66,7 +74,7 @@ def test_the_rule_table_gives_caution_for_bind9_record_add() -> None:
     assert op.cannot_be_undone is False
     facts = OperationFacts(
         effect=op.effect,
-        credential=None,
+        credential=op.credential,
         changes_rights=op.changes_rights,
         caller_address=has_caller_address(op.parameter_schema),
         cannot_be_undone=op.cannot_be_undone,

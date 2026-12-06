@@ -120,6 +120,9 @@ def _read(
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=False,
+        credential="none",
+        changes_rights=False,
+        caller_address=False,
         llm_instructions=guidance,
     )
 
@@ -310,6 +313,9 @@ _TAG_UPDATE = AzureTypedOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_call": (
             "Call to add, change or remove tags on one resource or resource group of "

@@ -273,6 +273,8 @@ def _with_stored_facts(step: EndpointDescriptor, stored: EndpointDescriptor) -> 
         op_class=stored.op_class,
         hard_to_undo=stored.hard_to_undo,
         changes_rights=changes_rights_in_force(stored),
+        credential=stored.credential,
+        caller_address=stored.caller_address,
         effect=stored.effect,
         deletes=stored.deletes,
         cannot_be_undone=stored.cannot_be_undone,

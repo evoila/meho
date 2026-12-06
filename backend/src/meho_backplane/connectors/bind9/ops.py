@@ -39,6 +39,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.operations.attribute_rules import Credential
+
 __all__ = ["BIND9_OPS", "Bind9Op"]
 
 
@@ -71,7 +73,7 @@ class Bind9Op:
     requires_approval: bool
     llm_instructions: dict[str, Any] | None
     hard_to_undo: Literal["deletes", "stops", "overwrites"] | None = None
-    changes_rights: bool = False
+    changes_rights: bool | None = None
     #: What a call does (``register_typed_operation``). None means "not
     #: declared"; every op of this package declares all six.
     effect: Literal["read", "change"] | None = None
@@ -80,6 +82,8 @@ class Bind9Op:
     runs_caller_code: bool | None = None
     turns_off_safeguard: bool | None = None
     interrupts_service: bool | None = None
+    credential: Credential | None = None
+    caller_address: bool | None = None
 
 
 #: The single T1 canary op. ``bind9.about`` is the operator-facing
@@ -151,6 +155,9 @@ _BIND9_ABOUT_OP = Bind9Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 

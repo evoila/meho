@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.15**.
+The kit version this page describes: **1.16**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -366,7 +366,8 @@ The inputs of `register_typed_operation`:
     still runs. When you fix the mark, the next start uses the operation
     again, with the settings an operator stored on it.
   - `changes_rights=True` when a call gives or takes rights, a login or
-    an access policy in the target system. The default is `False`. MEHO
+    an access policy in the target system, `False` when it does not. The
+    default is `False`. MEHO
     leaves an operation that sets `changes_rights` at the risk level
     `safe` out at registration, and the log line names it. Every other
     operation registers.
@@ -400,6 +401,22 @@ The inputs of `register_typed_operation`:
   - `interrupts_service`: the call stops, restarts or moves running work,
     and a later call of your connector brings it back.
 
+- **Credential and address** (kit 1.16 or higher). Both are optional:
+  leave one out (`None`) and it is "not declared".
+  - `credential`: the kind of credential a call handles. `"read"`: the
+    answer can hold a secret value. `"mint"`: the call makes a new
+    credential and returns it. `"write"`: it sets or stores a password,
+    key, token or certificate. `"use"`: the request carries a secret, or
+    MEHO sends a stored secret, but nothing is written. `"none"`: no
+    credential. MEHO refuses any other word. The operation's name never
+    decides it.
+  - `caller_address`: `True` when a parameter is a host or a web address
+    that MEHO or the target connects to. Mark that parameter with
+    `x-meho-caller-address` too (below). A marked parameter makes a
+    declared `False` count as `True`. Left out, `caller_address` stays
+    "not declared", also with the mark, and every call of a marked
+    operation still waits for a person.
+
   An operation with `deletes=True` must also set `cannot_be_undone` to
   `True` or `False`. Without it, MEHO leaves the operation out at
   registration, and the log line names it. MEHO stores all four on the
@@ -409,10 +426,11 @@ The inputs of `register_typed_operation`:
   leaves out a fact keeps its level and its approval mark. MEHO writes one
   warning at registration, `operation_facts_warning`, that names the
   missing facts. The level does not change. A pack operation that declares
-  all six facts (`effect`, `deletes`, `cannot_be_undone`,
-  `runs_caller_code`, `turns_off_safeguard`, `interrupts_service`) but has
-  a level below what the facts give also keeps its level, with the same
-  warning. Declare all six facts, and a level at or above what they give.
+  all nine facts (`effect`, `credential`, `changes_rights`,
+  `caller_address`, `deletes`, `cannot_be_undone`, `runs_caller_code`,
+  `turns_off_safeguard`, `interrupts_service`) but has a level below what
+  the facts give also keeps its level, with the same warning. Declare all
+  nine facts, and a level at or above what they give.
   A level above what the facts give stays, with the warning
   `operation_level_above_table`. The optional `level_reason` (kit 1.15 or
   higher, one line of text) says why; the warning shows it.

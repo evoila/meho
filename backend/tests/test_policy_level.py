@@ -256,12 +256,35 @@ def _built_in(table_row: dict[str, Any]) -> EndpointDescriptor:
         impl_id=impl_id,
         op_class=table_row["class"],
         changes_rights=table_row["changes_rights"],
+        credential=table_row["credential"],
     )
 
 
 def _op(op_id: str) -> EndpointDescriptor:
     (table_row,) = [r for r in _table() if r["op_id"] == op_id]
     return _built_in(table_row)
+
+
+@pytest.mark.parametrize(
+    ("op_id", "fact", "value"),
+    [
+        ("mssql.backup.database", "caller_address", True),
+        ("mssql.backup.restore", "caller_address", True),
+        ("k8s.apply", "credential", "write"),
+        ("secret.move", "credential", "write"),
+        ("argocd.app.set", "credential", "write"),
+        ("k8s.label", "changes_rights", True),
+    ],
+)
+def test_the_registered_row_declares_the_fact_of_its_handler(
+    op_id: str, fact: str, value: object
+) -> None:
+    """The level and the approval mark stay; a rights or credential write is raised on high risk."""
+    (table_row,) = [r for r in _table() if r["op_id"] == op_id]
+    assert table_row[fact] == value
+    assert (table_row["risk_level"], table_row["needs_approval"]) == ("dangerous", True)
+    if fact != "caller_address":
+        assert level_in_force(_built_in(table_row), high_risk=True).level == "destructive"
 
 
 def test_high_risk_has_no_default_and_is_keyword_only() -> None:
@@ -290,6 +313,27 @@ def test_a_credential_mint_on_a_high_risk_target_is_destructive() -> None:
     generate = _op("vault.kv.generate")
     assert generate.changes_rights is False
     assert level_in_force(generate, high_risk=True).level == "destructive"
+
+
+def test_a_typed_row_with_no_declared_credential_takes_the_kind_of_its_op_class() -> None:
+    """A credential-write class with no ``credential`` column is ``destructive`` on high risk."""
+    row = _row("dangerous", "lvl.secret.put", op_class="credential_write", changes_rights=False)
+    assert row.credential is None
+    assert level_in_force(row, high_risk=True) == LevelInForce(
+        "destructive", ("code_level", "high_risk_target")
+    )
+    assert level_in_force(row, high_risk=False) == LevelInForce("dangerous", ("code_level",))
+
+
+def test_a_declared_credential_wins_over_the_kind_of_the_op_class() -> None:
+    row = _row(
+        "dangerous",
+        "lvl.secret.put",
+        op_class="credential_write",
+        changes_rights=False,
+        credential="none",
+    )
+    assert level_in_force(row, high_risk=True) == LevelInForce("dangerous", ("code_level",))
 
 
 def test_a_read_and_a_credential_read_or_use_keep_their_level_on_a_high_risk_target() -> None:

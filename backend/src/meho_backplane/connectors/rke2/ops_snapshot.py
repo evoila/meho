@@ -551,6 +551,9 @@ _RKE2_ETCD_SNAPSHOT_SAVE_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to capture an on-demand managed-etcd snapshot on an RKE2 "
@@ -634,6 +637,9 @@ _RKE2_ETCD_SNAPSHOT_LIST_OP = Rke2Op(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions={
         "when_to_use": (
             "Call to inventory the managed-etcd snapshots on an RKE2 server "

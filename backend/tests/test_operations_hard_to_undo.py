@@ -235,6 +235,19 @@ async def test_a_start_without_changes_rights_clears_a_stored_true(
     await _register(session, embedding, op_id, **policy)
     row = await _row(session, op_id)
     assert row is not None
+    assert row.changes_rights is None
+
+
+@pytest.mark.asyncio
+async def test_a_start_with_changes_rights_false_stores_false(
+    session: AsyncSession, embedding: AsyncMock
+) -> None:
+    op_id = "undo-demo.widget.grant"
+    policy: dict[str, Any] = {"safety_level": "caution", "requires_approval": True}
+    await _register(session, embedding, op_id, **policy, changes_rights=True)
+    await _register(session, embedding, op_id, **policy, changes_rights=False)
+    row = await _row(session, op_id)
+    assert row is not None
     assert row.changes_rights is False
 
 

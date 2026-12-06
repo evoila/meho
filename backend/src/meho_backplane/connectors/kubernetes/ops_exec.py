@@ -586,6 +586,9 @@ EXEC_OP = KubernetesOp(
     runs_caller_code=True,
     turns_off_safeguard=True,
     interrupts_service=True,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
     llm_instructions=K8S_EXEC_LLM_INSTRUCTIONS,
 )
 

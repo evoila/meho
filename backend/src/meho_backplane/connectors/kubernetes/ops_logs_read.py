@@ -200,6 +200,9 @@ _LOGS_READ_OP = KubernetesOp(
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
+    credential="none",
+    changes_rights=False,
+    caller_address=False,
 )
 
 #: Collected by :func:`~meho_backplane.connectors.kubernetes.ops.collect_ops`.

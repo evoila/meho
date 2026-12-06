@@ -344,7 +344,7 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
                 f" between spec_source={existing_spec_source!r} (persisted) "
                 f"and spec_source={incoming_spec_source!r} (incoming)"
             )
-        self.remediation = self._build_remediation(is_cross_call)
+        self.remediation = self._build_remediation(is_cross_call, existing_spec_source)
         super().__init__(
             f"op_id collision while ingesting into "
             f"({product!r}, {version!r}, {impl_id!r}): {self.op_ids!r}"
@@ -353,7 +353,7 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
         )
 
     @staticmethod
-    def _build_remediation(is_cross_call: bool) -> str:
+    def _build_remediation(is_cross_call: bool, existing_spec_source: str | None = None) -> str:
         """Name the operator's way out, branched on which raise site fired.
 
         Surfaced on ``remediation`` and folded into the message so all
@@ -368,7 +368,10 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
           same-URI re-ingest updates the rows in place instead of
           colliding), or clear the stranded rows with the
           ``meho_connector_delete`` MCP tool (omit ``tenant_id`` for the
-          built-in/global scope) and retry.
+          built-in/global scope) and retry. When the new file replaces the
+          earlier source (its address changed), a person names that source:
+          ``--replaces`` on the command line or the console's field
+          (:mod:`~meho_backplane.operations.ingest.source_replacement`).
         * **Within-batch** -- two ops in one spec share an ``op_id``;
           the spec itself has to change (rename one op or split it) since
           no single row can hold both.
@@ -377,7 +380,11 @@ class OpIdCollision(ValueError):  # noqa: N818 -- Task #403 API contract pins th
             return (
                 "Re-run the ingest with the original spec URI -- a same-URI "
                 "re-ingest updates the persisted rows in place instead of "
-                "colliding. If the rows are debris from a crashed ingest, "
+                "colliding. If this file replaces the earlier source "
+                f"{existing_spec_source!r}, a person imports it again and names that source: "
+                "'meho connector ingest --replaces <earlier address>', or the "
+                "'Replaces an earlier source' field in the web console. "
+                "If the rows are debris from a crashed ingest, "
                 "clear them first with the meho_connector_delete MCP tool "
                 "(omit tenant_id for the built-in/global scope), then retry."
             )

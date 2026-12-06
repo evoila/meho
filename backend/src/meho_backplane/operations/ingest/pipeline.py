@@ -155,6 +155,11 @@ from meho_backplane.operations.ingest.register_ingested import (
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.ingest.source_replacement import (
+    ensure_person_may_replace,
+    forget_replaced_provenance,
+    replaced_sources,
+)
 from meho_backplane.operations.ingest.spec_corrections import apply_spec_corrections
 from meho_backplane.operations.ingest.spec_provenance import upsert_spec_provenance
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -784,6 +789,7 @@ class IngestionPipelineService:
         registers nothing).
         """
         self.authorize_scope(tenant_id)
+        ensure_person_may_replace(self._operator, specs)
         # Round-trip guard runs first — before the spec-vs-label
         # cross-check (which fetches each spec's ``info.version``) and
         # before either dispatch path — so a divergent product is
@@ -1152,8 +1158,12 @@ class IngestionPipelineService:
         ``inline`` / ``shipped`` origin, operator, timestamp — is upserted
         via :func:`upsert_spec_provenance` in its own transaction, keyed on
         ``(triple, uri, scope)`` so a re-ingest updates the row rather than
-        duplicating it. The aggregated counts roll up every spec's
-        individual result. ``connector_registered`` is ``True`` when ANY
+        duplicating it. A spec whose file is the same as an earlier source's
+        (same sha256), or that names the earlier source it replaces, updates
+        that source's rows and stores its new address
+        (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+        The aggregated counts roll up every spec's individual result.
+        ``connector_registered`` is ``True`` when ANY
         spec triggered the auto-shim registration — on a fresh connector
         the first spec flips it, subsequent specs see it already there.
 
@@ -1171,6 +1181,18 @@ class IngestionPipelineService:
         """
         register_shim = execution_profile is None
         parsed = [await self._parse_spec(spec) for spec in specs]
+        async with sessionmaker() as session:
+            replaced = await replaced_sources(
+                session,
+                tenant_id=tenant_id,
+                product=product,
+                version=version,
+                impl_id=impl_id,
+                specs=[
+                    (spec, provenance.sha256)
+                    for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
+                ],
+            )
         registered = await register_ingested_specs(
             [(spec.uri, protos) for spec, (protos, _provenance) in zip(specs, parsed, strict=True)],
             product=product,
@@ -1182,6 +1204,7 @@ class IngestionPipelineService:
             embedding_service=self._embedding_service,
             register_shim=register_shim,
             operator=self._operator,
+            replaced_sources=replaced,
         )
         for _protos, provenance in parsed:
             await upsert_spec_provenance(
@@ -1195,6 +1218,14 @@ class IngestionPipelineService:
                 origin=provenance.origin,
                 operator_sub=self._operator.sub,
             )
+        await forget_replaced_provenance(
+            sessionmaker,
+            tenant_id=tenant_id,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            replaced=replaced,
+        )
         login_setup: LoginSetupOutcome | None = None
         connector_registered = registered.connector_registered
 

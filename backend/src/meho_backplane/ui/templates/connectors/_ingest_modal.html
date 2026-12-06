@@ -236,6 +236,24 @@
             + Add another spec URL
           </button>
         </div>
+
+        {# The earlier source this spec replaces, when its address changed.
+           Works with one spec URL. #}
+        <label class="flex flex-col gap-1" data-replaces>
+          <span class="text-sm font-medium">Replaces an earlier source (optional)</span>
+          <input
+            type="text"
+            name="replaces"
+            class="input input-bordered input-sm w-full"
+            maxlength="2048"
+            placeholder="file:///old/path/openapi.yaml"
+            autocomplete="off"
+          />
+          <span class="text-xs opacity-70">
+            Fill this in when you import the file again from a new address.
+            Write the earlier address, as the refusal names it. Use one spec URL.
+          </span>
+        </label>
       </div>
 
       {# ---------- Write scope (#2209) ---------- #}

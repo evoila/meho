@@ -303,6 +303,7 @@ from meho_backplane.operations.ingest.group_attributes import AttributesNotConfi
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
+from meho_backplane.operations.ingest.source_replacement import ensure_person_may_replace
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
 from meho_backplane.policy.switches import custom_policy_on
@@ -547,6 +548,7 @@ async def ingest_endpoint(
         llm_client_factory=llm_client_factory,
     )
     _authorize_write_scope_or_403(service, resolved.tenant_id)
+    _authorize_source_replacement_or_403(operator, resolved.specs)
     if body.dry_run or not body.async_:
         return await _run_sync_ingest(
             service=service,
@@ -604,6 +606,18 @@ def _authorize_write_scope_or_403(
     """
     try:
         service.authorize_scope(tenant_id)
+    except PermissionError as exc:
+        raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
+
+
+def _authorize_source_replacement_or_403(operator: Operator, specs: list[SpecSource]) -> None:
+    """Refuse a spec with ``replaces`` from a login that is not a person, before either branch.
+
+    Like :func:`_authorize_write_scope_or_403`: the async branch would
+    otherwise answer 202 and fail the job. The service re-checks it.
+    """
+    try:
+        ensure_person_may_replace(operator, specs)
     except PermissionError as exc:
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
 

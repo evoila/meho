@@ -32960,6 +32960,12 @@
             "title": "Scope",
             "default": "global"
           },
+          "replaces": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Replaces",
+            "default": ""
+          },
           "session_ctx": {
             "$ref": "#/components/schemas/UISessionContext",
             "nullable": true
@@ -47828,6 +47834,15 @@
             "maxLength": 20971520,
             "nullable": true,
             "title": "Content"
+          },
+          "replaces": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "nullable": true,
+            "title": "Replaces",
+            "description": "The address of an earlier source of this connector that this spec replaces. The import then updates that source's operations instead of refusing them as a clash. Only a person may set it: a call with an agent or service login is refused.",
+            "x-omitempty": true
           }
         },
         "additionalProperties": false,

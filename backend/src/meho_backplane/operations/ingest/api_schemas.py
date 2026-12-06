@@ -151,6 +151,20 @@ class SpecSource(BaseModel):
     # ~20 MiB coarse char guard; the authoritative byte cap lives in
     # openapi._load_spec_bytes.
     content: str | None = Field(default=None, max_length=20 * 1024 * 1024)
+    replaces: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2048,
+        description=(
+            "The address of an earlier source of this connector that this spec "
+            "replaces. The import then updates that source's operations instead of "
+            "refusing them as a clash. Only a person may set it: a call with an "
+            "agent or service login is refused."
+        ),
+        # The CLI leaves the key out when unset, so it still works with a
+        # server that does not know the field (``extra="forbid"``).
+        json_schema_extra={"x-omitempty": True},
+    )
 
 
 #: Minimum digit count for a ``version`` to be treated as a Unix-epoch

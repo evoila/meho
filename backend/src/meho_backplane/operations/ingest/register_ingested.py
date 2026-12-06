@@ -118,8 +118,8 @@ Two consequences of the single-commit boundary, both deliberate:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -381,12 +381,17 @@ def _build_ingestion_result(
 
 @dataclass(frozen=True, slots=True)
 class _BatchCoordinates:
-    """Connector coordinates threaded through the batch loop."""
+    """Connector coordinates threaded through the batch loop.
+
+    ``replaced_sources`` maps a spec's source to the earlier sources it
+    replaces (:mod:`~meho_backplane.operations.ingest.source_replacement`).
+    """
 
     tenant_id: UUID | None
     product: str
     version: str
     impl_id: str
+    replaced_sources: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 async def _run_upsert_loop(
@@ -533,8 +538,12 @@ async def register_ingested_specs(
     embedding_service: EmbeddingService | None,
     register_shim: bool,
     operator: Operator | None,
+    replaced_sources: Mapping[str, frozenset[str]] | None = None,
 ) -> IngestionResult:
     """Register the operations of every spec of one import as one whole.
+
+    *replaced_sources* maps a spec's source to the earlier sources whose
+    rows it updates instead of refusing them as a clash.
 
     *specs* holds ``(spec_source, operations)`` per spec. The rows of all
     specs are written in one transaction that commits once. The import
@@ -584,7 +593,11 @@ async def register_ingested_specs(
         session=session,
         sessionmaker=sessionmaker,
         coords=_BatchCoordinates(
-            tenant_id=tenant_id, product=product, version=version, impl_id=impl_id
+            tenant_id=tenant_id,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            replaced_sources=replaced_sources or {},
         ),
         batches=batches,
         embedding_service=embedding_service,
@@ -793,6 +806,7 @@ async def _register_in_session(
             spec_source=spec_source,
             proto=proto,
             now=now,
+            replaces=coords.replaced_sources.get(spec_source, frozenset()),
         )
         action, safety_shift, changed, cleared_mark = await upsert_one_operation(
             session,

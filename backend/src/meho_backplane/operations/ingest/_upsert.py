@@ -61,6 +61,8 @@ __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
     "build_upsert_context",
+    "same_source",
+    "source_of_tags",
     "upsert_one_operation",
     "with_source_marker",
     "without_source_marker",
@@ -108,6 +110,7 @@ class UpsertContext:
     incoming_hash: str
     now: datetime
     overlay: Mapping[tuple[str, str], AttributesOverlayEntry] = field(default_factory=dict)
+    replaces: frozenset[str] = frozenset()
 
 
 def with_source_marker(tags: Sequence[str], spec_source: str) -> list[str]:
@@ -134,6 +137,7 @@ def build_upsert_context(
     spec_source: str,
     proto: EndpointDescriptorProto,
     now: datetime,
+    replaces: frozenset[str] = frozenset(),
 ) -> UpsertContext:
     """Compose the per-op upsert context from caller args + parser proto.
 
@@ -141,6 +145,9 @@ def build_upsert_context(
     synthetic ``f"spec:{spec_source}"`` marker appended -- the helper
     accepts the bare label (``"vcenter.yaml"``) and formats the prefix
     itself per the Task #403 API contract.
+
+    *replaces* holds the earlier sources whose rows this spec may take
+    over (:mod:`~meho_backplane.operations.ingest.source_replacement`).
     """
     tags_with_marker = with_source_marker(proto.tags, spec_source)
     incoming_text = build_embedding_text(
@@ -161,6 +168,7 @@ def build_upsert_context(
         incoming_hash=compute_embedding_text_hash(incoming_text),
         now=now,
         overlay=attributes_overlay_for(product, version),
+        replaces=replaces,
     )
 
 
@@ -199,10 +207,20 @@ def _extract_persisted_spec_source(existing: EndpointDescriptor) -> str | None:
     (older rows, hand-edited fixtures) return ``None`` and let the caller
     skip the cross-call check rather than raise a spurious collision.
     """
-    for tag in reversed(existing.tags or []):
+    return source_of_tags(existing.tags or [])
+
+
+def source_of_tags(tags: Sequence[str]) -> str | None:
+    """The source of a stored row's *tags*: its last ``spec:`` tag, without the prefix."""
+    for tag in reversed(tags):
         if tag.startswith(_SPEC_TAG_PREFIX):
             return tag[len(_SPEC_TAG_PREFIX) :]
     return None
+
+
+def same_source(first: str, second: str) -> bool:
+    """Whether two source labels name the same source (:func:`_normalize_spec_source`)."""
+    return _normalize_spec_source(first) == _normalize_spec_source(second)
 
 
 def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
@@ -225,11 +243,18 @@ def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertConte
     (#2274). A missing marker (older rows, hand-edited fixtures) skips
     the check. The raised exception carries the *raw* labels for
     diagnostics.
+
+    A row of a source the spec replaces (``ctx.replaces``: the same file
+    under another address, or the source a person named) is no clash: the
+    import updates it and stores the new address.
     """
     existing_spec_source = _extract_persisted_spec_source(existing)
     if existing_spec_source is None:
         return
-    if _normalize_spec_source(existing_spec_source) == _normalize_spec_source(ctx.spec_source):
+    existing_identity = _normalize_spec_source(existing_spec_source)
+    if existing_identity == _normalize_spec_source(ctx.spec_source):
+        return
+    if existing_identity in {_normalize_spec_source(source) for source in ctx.replaces}:
         return
     raise OpIdCollision(
         op_ids=[ctx.proto.op_id],

@@ -3202,6 +3202,44 @@ fabricating a record. This is a spec-level table by design: a single
 spec fans out to hundreds of descriptor rows, so per-descriptor
 provenance columns would be the wrong shape.
 
+### Import a file again from a new address
+
+Each imported operation keeps the address of its file as its last tag
+(`spec:<address>`). A second import that brings the same operation from
+another address is refused with `OpIdCollision`, because two different
+files of one connector must not write over each other's operations. An
+address goes stale easily (a path on the machine that ran the CLI, a
+temp folder), so `ingest/source_replacement.py` lets a spec take over
+the operations of an earlier source in two cases:
+
+1. **The same file.** `replaced_sources` reads the stored
+   `spec_provenance` rows of the connector. A row with the same `sha256`
+   as the new spec, under another address, is an earlier source of the
+   same file. This works for every caller, agents too.
+2. **A person names it.** `SpecSource.replaces` holds the earlier
+   address: `meho connector ingest --replaces <address>` (manual mode,
+   one `--spec`), or the field "Replaces an earlier source" in the
+   console's import form (explicit mode, one spec URL). It is for a
+   changed file, or a connector imported before MEHO kept a checksum.
+   `ensure_person_may_replace` refuses it for an agent, service or
+   runner login (`PermissionError`, HTTP 403 at the REST route, before
+   the async job starts). The MCP tool `meho_connector_ingest` has no
+   such argument.
+
+The register phase passes the result to `register_ingested_specs`
+(`replaced_sources`), and `_check_cross_source_collision` lets the rows
+of a replaced source through. The update then runs the usual second-import
+rules: the group, the texts, a stricter level, the on/off state and the
+confirmed answers stay as for any second import, and the row stores the
+new address. A third source that defines the same operation still clashes.
+After the provenance write, `forget_replaced_provenance` deletes the
+`spec_provenance` row of each replaced source that no operation still
+uses (an operation that the new file no longer has keeps the old
+address, and its row stays).
+
+The refusal of a cross-source clash names the earlier address and says
+how to name it with `--replaces` or the console field.
+
 ## Security: fetch address and local-file guard
 
 `_load_spec_bytes` (the fetch sink shared by `parse_openapi` and
